@@ -3950,6 +3950,94 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
   });
 });
 
+test('刷新后恢复的撤销跟随原消息，继续提问和重开会话后仍可使用', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  const written = Promise.withResolvers(), release = Promise.withResolvers();
+  const { post } = await mockAiTurn(t, srv.baseUrl, async last => {
+    if (last.role === 'user' && last.content.includes('保存书签')) {
+      return [['manage_bookmarks', { action: 'save', name: '刷新后可撤销' }]];
+    }
+    if (last.role === 'tool') { written.resolve(); await release.promise; }
+    return [];
+  });
+  t.after(() => release.resolve());
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  const open = async () => {
+    await br.waitFor('Boolean(window.__cg?.view?.projectId)');
+    await br.evaluate('aiBtn.click()');
+    await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  };
+  const savedChats = () => br.evaluate("import('/lib/api.js').then(({api}) => api.aiChats())");
+  await open();
+  await br.evaluate("aiAccessMode.click(); aiPromptInput.value = '保存书签'; aiSendChat.click()");
+  await written.promise;
+  const pending = await savedChats();
+  const original = pending.threads.find(th => th.id === pending.activeId).messages[0];
+  assert.ok(original.pendingTurn?.turnId);
+  await br.send('Page.reload');
+  await open();
+  release.resolve();
+  await br.waitFor("Boolean(document.querySelector('.ai-undo-btn'))");
+  await br.evaluate("document.querySelector('[data-recovery=inspect]').click()");
+  await br.waitFor("aiStopChat.hidden && aiMessages.lastElementChild?.textContent.includes('已完成')");
+  const saved = await savedChats();
+  const history = saved.threads.find(th => th.id === saved.activeId).messages;
+  assert.equal(history[1].role, 'assistant');
+  assert.equal(history[1].changeset?.id, original.pendingTurn.turnId, '恢复的撤销记录持久绑定到原提问后的消息');
+  assert.equal(history[1].recovery?.turnId, original.pendingTurn.turnId);
+  assert.equal(history.at(-1).changeset, undefined);
+  await br.send('Page.reload'); await open();
+  await br.waitFor("Boolean(document.querySelector('.ai-msg.assistant .ai-undo-btn'))");
+  await br.evaluate(`aiNewChat.click(); aiChatSelect.value = ${JSON.stringify(saved.activeId)};
+    aiChatSelect.dispatchEvent(new Event('change'));`);
+  await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
+  assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
+
+  // 兼容已经写入历史的非末尾对象型 pendingTurn，即使当时没有保存恢复 UI 也能补回。
+  await post('/api/ai/chats', { activeId: saved.activeId, threads: [{ id: saved.activeId,
+    messages: [original, ...history.slice(2)] }] });
+  await br.send('Page.reload'); await open();
+  await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
+  assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
+  await br.evaluate("document.querySelector('.ai-undo-btn').click()");
+  await br.waitFor("document.querySelector('.ai-undo-btn')?.textContent.includes('已撤销')");
+  const bookmarks = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());
+  assert.deepEqual(bookmarks.list, []);
+});
+
+test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读选择', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'user' && last.content.includes('arrange_canvas')
+    ? [['arrange_canvas', { action: 'tidy' }]] : []);
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  await br.waitFor('Boolean(window.__cg?.view?.projectId)');
+  await br.evaluate('aiBtn.click()');
+  await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  await br.evaluate(`import('/lib/api.js').then(({api}) => {
+    const send = api.aiChat;
+    window.followupRequests = [];
+    api.aiChat = (body, signal) => { window.followupRequests.push(body); return send(body, signal); };
+  })`);
+  await br.evaluate("aiPromptInput.value = '你好'; aiSendChat.click()");
+  await br.waitFor("aiStopChat.hidden && Boolean(aiMessages.lastElementChild?.querySelector('.ai-followups'))");
+  await br.evaluate("Array.from(aiMessages.lastElementChild.querySelectorAll('.ai-followups button')).find(b => b.textContent.includes('整理画布')).click()");
+  await br.waitFor("window.followupRequests.length === 2 && aiStopChat.hidden");
+  const request = await br.evaluate('window.followupRequests.at(-1)');
+  assert.equal(request.accessMode, 'edit');
+  assert.notEqual(request.readOnly, true);
+  assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false');
+  assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 0);
+  assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true, '整理实际执行并产生可撤销变更');
+});
+
 test('浏览器修改模式连续发送保持生效，切回只读后阻止画布和书签写入', async t => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const srv = await launchServer();

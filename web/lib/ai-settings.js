@@ -978,7 +978,7 @@ function buildFallbackFollowups(message) {
   if (state.view?.nodes?.length) {
     return [
       translateFollowup(LABELS_FOLLOWUP),
-      { label: t('ai.follow.tidy'), prompt: t('ai.action.tidy') },
+      { label: t('ai.follow.tidy'), prompt: t('ai.action.tidy'), edit: true },
       { label: t('ai.follow.git'), prompt: t('ai.reviewFiles'), readOnly: true },
     ];
   }
@@ -2174,21 +2174,6 @@ function renderRecovery(box, entry, thread, original = thread.messages[thread.me
   box.append(row);
 }
 
-// Reload can close the stream before its error handler runs. The saved user row carries
-// its turn reference. Looking it up never overwrites another tab's in-flight transcript.
-async function showPendingTurn(original, thread) {
-  const box = document.createElement('div');
-  box.className = 'ai-msg assistant';
-  messagesEl.append(box);
-  const project = chatProjectId;
-  const turn = original.pendingTurn;
-  const status = await readTurnStatus(turn.turnId, thread.id);
-  if (!box.isConnected || project !== chatProjectId || original !== thread.messages.at(-1)) return;
-  const recovery = { ...turn, state: status.changeset ? 'changed' : status.canRetry ? 'safe' : 'unknown' };
-  if (status.changeset) renderChangesetUndo(box, status.changeset);
-  renderRecovery(box, { recovery }, thread, original);
-}
-
 function renderChangesetUndo(box, changeset) {
   if (!changeset?.id || box.querySelector('.ai-undo-btn')) return;
   const bar = document.createElement('div');
@@ -2243,7 +2228,6 @@ function renderThreadMessages({ preserveStatus = false } = {}) {
       div.className = 'ai-msg user';
       buildUserBubbleContent(div, m.text || '', m.attachedImages || [], m.attachedFiles || []);
       messagesEl.appendChild(div);
-      if (!activeAbort && m.pendingTurn && m === th.messages.at(-1)) void showPendingTurn(m, th);
     } else {
       const box = document.createElement('div');
       box.className = m.error ? 'ai-msg assistant error' : 'ai-msg assistant';
@@ -2287,20 +2271,29 @@ async function readTurnChangeset(id, projectId) {
 }
 
 async function recoverInterruptedChat(thread, projectId, gen) {
-  for (const user of thread.messages.filter(m => typeof m.pendingTurn === 'string')) {
-    const result = await readTurnChangeset(user.pendingTurn, projectId);
+  for (const user of thread.messages.filter(m => m.pendingTurn)) {
+    const pending = user.pendingTurn;
+    const legacy = typeof pending === 'string';
+    const result = legacy ? await readTurnChangeset(pending, projectId) : await readTurnStatus(pending.turnId, thread.id);
     if (gen !== chatGeneration || projectId !== chatProjectId || !chatThreads.includes(thread)) return;
     const index = thread.messages.indexOf(user), next = thread.messages[index + 1];
-    if (!result || index < 0 || !user.pendingTurn || (next?.role === 'assistant' && !next.error)) continue;
-    delete user.pendingTurn;
-    if (!result.changeset) continue;
-    if (next?.role === 'assistant') next.changeset = result.changeset;
-    else thread.messages.splice(index + 1, 0, {
-      role: 'assistant', text: t(result.interrupted ? 'ai.interruptedUndo' : 'ai.availableUndo'),
-      error: Boolean(result.interrupted), changeset: result.changeset,
-    });
-    // 加载历史时只补充本窗口的副本，保留其他窗口可能已经保存的完整回复。
-    if (thread.id === activeChatId) renderThreadMessages();
+    if (!result || index < 0 || user.pendingTurn !== pending ||
+        (next?.role === 'assistant' && !next.error && !next.recovery)) continue;
+    // 未结束或状态未知时保留原请求编号，下次重开仍可补查；已完成的回复不被恢复记录覆盖。
+    if (legacy || result.state === 'settled') delete user.pendingTurn;
+    if (legacy && !result.changeset) continue;
+    const entry = next?.role === 'assistant' ? next : {
+      role: 'assistant', text: t(result.changeset ? 'ai.availableUndo' : 'ai.interrupted'),
+      error: legacy ? Boolean(result.interrupted) : true,
+    };
+    if (result.changeset) entry.changeset = result.changeset;
+    if (!legacy) entry.recovery = { ...pending,
+      state: result.changeset ? 'changed' : result.canRetry ? 'safe' : 'unknown',
+    };
+    if (entry !== next) thread.messages.splice(index + 1, 0, entry);
+    // 恢复结果进入原提问后的消息，后续发送会一并保存。单独读取历史不回写其他窗口的对话。
+    // 新请求正在流式输出时保留其 DOM，避免恢复旧记录打断它的回调。
+    if (thread.id === activeChatId && !activeAbort) renderThreadMessages({ preserveStatus: true });
   }
 }
 
