@@ -883,7 +883,7 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
     stroke();
   }
 
-  ctx.strokeStyle = mutedTrace && traceColor ? traceColor : color;
+  ctx.strokeStyle = color;
   ctx.lineWidth = mutedTrace ? 1.9 * Math.min(1, 1 / cam.k) : traceColor ? 3 * Math.min(1, 1 / cam.k) : selected ? 2.5
     : hasRole ? Math.min(10, (relationMeta.emphasized ? 3.4 : 2.6) * invK)
     : related ? 2.2 : 1.4;

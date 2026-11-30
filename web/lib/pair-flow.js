@@ -117,7 +117,7 @@ function syncPairDisplay(pair) {
 function togglePairStatic() {
   const pair = state.pairFlow;
   if (!pair) return;
-  pair.showStatic = !pair.showStatic;
+  pair.showStatic = !syncPairDisplay(pair)?.showingStatic;
   pair.selectedPathIndex = null;
   syncPairDisplay(pair);
   renderPanel();
