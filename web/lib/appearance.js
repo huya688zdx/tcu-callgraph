@@ -62,7 +62,6 @@ const SECTIONS = [
     title: 'style.edges',
     items: [
       { path: 'edge.call', label: 'legend.call', kind: 'line' },
-      { path: 'edge.fnptr', label: 'legend.fnptr', kind: 'line' },
       { path: 'edge.var', label: 'style.dataFlow', kind: 'dash' },
       { path: 'edge.added', label: 'style.newEdge', kind: 'line' },
       { path: 'edge.manual', label: 'style.manualPreview', kind: 'dash' },

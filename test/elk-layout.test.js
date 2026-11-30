@@ -156,6 +156,23 @@ test('同一调用方的目标按调用先后沿横切轴排布，输出仍保�
   }
 });
 
+test('没有显式编号的源码调用顺序也约束画布中的跨文件目标排列', async () => {
+  const nodes = ['caller', 'third', 'first', 'second'].map(id => ({
+    id, file: id === 'caller' ? 'entry.c' : 'steps.c',
+  }));
+  const edges = ['third', 'first', 'second'].map((to, i) => ({
+    from: 'caller', to, kind: i === 0 ? 'fnptr' : 'direct', line: [30, 10, 20][i],
+  }));
+  for (const group of [true, false]) {
+    const view = await layoutElk(nodes, edges, { group });
+    const axis = view.layoutDirection === 'RIGHT' ? 'y' : 'x';
+    const positions = new Map(view.nodes.map(n => [n.id, n[axis]]));
+    assert.ok(positions.get('first') < positions.get('second') && positions.get('second') < positions.get('third'));
+    assert.deepEqual(view.edges.map(({ points, ...e }) => e), edges);
+    assertMidpointPorts(view);
+  }
+});
+
 test('数据流从写入函数经变量到读取函数，输出路径仍按存储端点顺序', async () => {
   const nodes = [{ id: 'reader', file: 'reader.c' }, { id: 'writer', file: 'writer.c' },
     { id: 'var::g', kind: 'var', file: 'state.c' }];

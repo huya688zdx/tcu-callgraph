@@ -449,7 +449,7 @@ function finalizeCandidate(view) {
   return fitRoutedBounds(view);
 }
 
-/** 保护基准布局已成立的同级显式调用顺序与跨顶层容器数据流向。 */
+/** 保护基准布局已成立的同级调用顺序与跨顶层容器数据流向，源码行号同样生效。 */
 function preservesSemanticOrder(baseline, candidate, edges) {
   const posMap = (view, axis) => new Map(view.nodes.map((n) => [n.id, n[axis]]));
   const nodeById = new Map(baseline.nodes.map((n) => [n.id, n]));
@@ -458,7 +458,7 @@ function preservesSemanticOrder(baseline, candidate, edges) {
   const byCaller = new Map();
   for (const e of edges) {
     if (e.from === e.to || e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-')) continue;
-    if (!explicitRank(e)) continue;
+    if (!callRank(e)) continue;
     if (!byCaller.has(e.from)) byCaller.set(e.from, new Map());
     const targets = byCaller.get(e.from);
     targets.set(e.to, Math.min(targets.get(e.to) ?? Infinity, callRank(e)));
@@ -795,11 +795,11 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     }
     const pad = `[top=${top},left=${sidePad},bottom=${sidePad},right=${sidePad}]`;
     const gap = box.fileGroup ? 16 + extra : hybrid ? 20 : 30;
-    // 同一外部调用者显式编号的一组孤立目标需要共用一层，避免矩形装箱把顺序折到下一行。
+    // 同一外部调用者的一组孤立目标按调用顺序共用一层，避免装箱打乱源码顺序。
     if (!period && agg.size === 0 && !states.length) {
       const calls = new Map();
       for (const e of edges) {
-        const target = memberOf.get(e.to), rank = explicitRank(e);
+        const target = memberOf.get(e.to), rank = callRank(e);
         if (!target || !rank || memberOf.has(e.from) || e.kind === 'var' || e.kind?.startsWith('df-')) continue;
         if (!calls.has(e.from)) calls.set(e.from, new Map());
         const ranks = calls.get(e.from);
@@ -1025,7 +1025,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
       const owner = new Map(children.flatMap(c => c.ids.map(id => [id, c.id])));
       const ordered = new Map();
       for (const e of edges) {
-        if (!owner.has(e.to) || !explicitRank(e)) continue;
+        if (!owner.has(e.to) || !callRank(e)) continue;
         if (!ordered.has(e.from)) ordered.set(e.from, new Set());
         ordered.get(e.from).add(owner.get(e.to));
       }

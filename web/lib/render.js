@@ -789,8 +789,8 @@ function drawGroup(ctx, g, dimmed = false) {
   ctx.restore();
 }
 
-/** 圆角正交折线（严格水平/垂直段，折点用二次贝塞尔过渡） */
-function strokeRounded(ctx, pts, radius = 7) {
+/** 正交折线默认使用直角；显式传入半径时兼容圆角绘制。 */
+function strokeRounded(ctx, pts, radius = 0) {
   if (!pts || pts.length < 2) return;
   const clean = [pts[0]];
   for (let i = 1; i < pts.length; i++) {
@@ -834,8 +834,6 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
     ? THEME.edge.added
     : isDataEdge(e)
     ? THEME.edge.var
-    : e.kind === 'fnptr'
-    ? (THEME.edge.fnptr || THEME.edge.call)
     : THEME.edge.call;
   const color = dimmed
     ? mixHex(THEME.bg, baseColor, e.change === 'added' ? 0.16 : 0.09)
@@ -843,6 +841,7 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
   const invK = Math.max(1, 1 / cam.k);
   ctx.save();
   if (relationMeta?.subdued) ctx.globalAlpha = 0.42;
+  ctx.lineJoin = 'miter';
   const dashed = isDataEdge(e);
   const segments = dashed ? dashSegments(pts) : null;
   if (dashed) ctx.setLineDash(EDGE_DASH);
@@ -877,7 +876,7 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
     stroke();
   } else if (hasRole) {
     ctx.strokeStyle = hexToRgba(roleColor, 0.58);
-    ctx.lineJoin = 'round';
+    ctx.lineJoin = 'miter';
     ctx.lineCap = 'round';
     ctx.lineWidth = Math.min(18, (relationMeta.emphasized ? 6.8 : 5.6) * invK);
     stroke();
@@ -983,7 +982,7 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
 function drawNode(ctx, n, nb = null, focusedNodes = null, nodeRoles = null, trunkEndpoint = false, aiCtx = null) {
   const { x, y, w, h } = n;
   const isVar = n.kind === 'var';
-  const rx = isVar ? Math.min(16, h / 2) : 8;
+  const rx = isVar ? 3 : 8;
   const allNodes = !!state.multiSelection?.nodes;
   const selected = allNodes ? state.multiSelection.nodes.has(n.id) : state.selected === n.id;
   const hover = state.hover === n.id;
