@@ -1028,6 +1028,7 @@ test('e2e：直连旧版无 tools 本地接口，MCP 关闭时仍可一键把 Gi
     await evaluate(`(() => {
       window.__chatProjectChanges = 0;
       document.addEventListener('cg:project-changed', () => { window.__chatProjectChanges++; });
+      document.getElementById('aiAccessMode').click();
       document.querySelector('#aiPromptInput').value = '把工作区改动加入比较画布';
       document.querySelector('#aiSendChat').click();
     })()`);
@@ -2938,6 +2939,7 @@ test('成功撤销 AI 组图后，较早发出的组图请求不能再覆盖页�
   await br.waitFor("document.getElementById('aiModel').value === 'mock'");
   await br.evaluate(`(() => {
     const prompt = document.getElementById('aiPromptInput');
+    document.getElementById('aiAccessMode').click();
     prompt.value = '请把 Gear_Apply 加入当前画布';
     prompt.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('aiSendChat').click();
@@ -3397,6 +3399,7 @@ test('浏览器在 AI 提问卡片中撤销已保存的书签', async t => {
   await br.evaluate("document.getElementById('aiBtn').click()");
   await br.waitFor("document.getElementById('aiModel').value === 'mock'");
   await br.evaluate(`const input = document.getElementById('aiPromptInput');
+    document.getElementById('aiAccessMode').click();
     input.value = '请保存书签，然后问我是否继续'; input.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('aiSendChat').click();`);
   await br.waitFor("document.querySelector('.ai-question-opts button')?.textContent.includes('继续')");
@@ -3421,7 +3424,7 @@ test('浏览器分步导览按当前步骤绘制，退出后可独立播放动�
     if (last.content.includes('独立动画')) {
       return [['canvas_visual', { action: 'play_flow', nodeIds: [ids[2]], edgeKeys: [ids[1] + '->' + ids[2] + ':2'] }]];
     }
-    return [['present_logic', { root: ids[0], direction: 'down', depth: 2, includeDataflow: false, mode: 'replace', title: '逐层查看' }]];
+    return [['present_logic', { root: ids[0], direction: 'down', depth: 2, includeDataflow: false, addToCanvas: false, title: '逐层查看' }]];
   });
   await post('/api/page', { roots: [ids[0]], up: 0, down: 2, groupMode: 'flat' });
   const br = await launchCdp({ url: srv.baseUrl });
@@ -3901,6 +3904,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
   await open();
   for (const scenario of ['error', 'stop', 'reload']) await t.test(scenario, async() => {
     fail = scenario === 'error'; second = Promise.withResolvers(); release = Promise.withResolvers();
+    await br.evaluate("document.getElementById('aiAccessMode').click()");
     await br.evaluate("(() => { const p=document.getElementById('aiPromptInput'); p.value='保存书签'; p.dispatchEvent(new Event('input',{bubbles:true})); document.getElementById('aiSendChat').click(); })()");
     if (!fail) {
       try {
@@ -3942,4 +3946,132 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
     await br.waitFor("document.querySelector('.ai-msg.error .ai-undo-btn')?.textContent.includes('已撤销')");
     assert.equal((await list()).length, 0);
   });
+});
+
+test('浏览器只给明确允许的那一轮修改画布和书签', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  let index = 0;
+  const target = 'gear.c::Gear_Apply';
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'user' ? [
+    ['add_to_canvas', { functions: [target], includeTasks: false }],
+    ['manage_bookmarks', { action: 'save', name: 'one-turn-' + ++index }],
+  ] : []);
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl, width: 390 });
+  t.after(() => br.close());
+  await br.waitFor('window.__cg?.root === "main.c::main"');
+  await br.evaluate("document.getElementById('aiBtn').click()");
+  await br.waitFor("document.getElementById('aiModel').value === 'mock' && !document.getElementById('aiAccessMode').disabled");
+  const mode = () => br.evaluate("document.getElementById('aiAccessMode').getAttribute('aria-pressed')");
+  const arm = () => br.evaluate("document.getElementById('aiAccessMode').click()");
+  const bookmarks = () => fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json()).then(r => r.list.map(b => b.name));
+  const send = async n => {
+    await br.evaluate(`document.getElementById('aiPromptInput').value = '请把 Gear_Apply 加入画布并保存书签';
+      document.getElementById('aiSendChat').click()`);
+    await br.waitFor(`document.querySelectorAll('.ai-msg.assistant').length === ${n} && document.getElementById('aiStopChat').hidden`);
+    return br.evaluate("Array.from(document.querySelectorAll('.ai-msg.assistant')).at(-1).querySelectorAll('.ai-step.blocked').length");
+  };
+  const onCanvas = `window.__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)})`;
+  assert.equal(await mode(), 'false');
+  assert.equal(await send(1), 2);
+  assert.deepEqual(await bookmarks(), []);
+  assert.equal(await br.evaluate(onCanvas), false);
+  await arm();
+  assert.equal(await mode(), 'true');
+  assert.equal(await send(2), 0);
+  await br.waitFor(onCanvas);
+  assert.deepEqual(await bookmarks(), ['one-turn-2']);
+  assert.equal(await mode(), 'false');
+  assert.equal(await send(3), 2);
+  assert.deepEqual(await bookmarks(), ['one-turn-2']);
+  const oldChat = await br.evaluate("document.getElementById('aiChatSelect').value");
+  await arm();
+  await br.evaluate("document.getElementById('aiNewChat').click()");
+  assert.equal(await mode(), 'false');
+  await arm();
+  await br.evaluate(`const select = document.getElementById('aiChatSelect');
+    select.value = ${JSON.stringify(oldChat)}; select.dispatchEvent(new Event('change'))`);
+  assert.equal(await mode(), 'false');
+});
+
+test('中断已落盘的助手改图仍可撤销，安全重试和只读模式隔离工程与会话', async t => {
+  const srv = await launchServer();
+  t.after(srv.close);
+  let release;
+  let reachedWrite;
+  const atWrite = new Promise(resolve => { reachedWrite = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  let pause = true;
+  const { post, run } = await mockAiTurn(t, srv.baseUrl, async last => {
+    if (last.role !== 'tool') return [['manage_bookmarks', { action: 'save', name: '恢复验证' }]];
+    if (pause) { reachedWrite(); await hold; }
+    return [];
+  });
+  const turn = { turnId: 'interrupted-write', threadId: 'work' };
+  const payload = { ...turn, prompt: '请将当前视图保存为书签' };
+  const get = url => fetch(srv.baseUrl + url).then(r => r.json());
+  const status = opts => post('/api/ai/turn-status', opts).then(r => r.json());
+  const bookmarks = () => get('/api/bookmarks').then(result => result.list);
+  const original = await bookmarks();
+  const controller = new AbortController();
+  const res = await fetch(srv.baseUrl + '/api/ai/chat', { method: 'POST', signal: controller.signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  assert.equal(res.status, 200);
+  await atWrite;
+  assert.equal((await status(turn)).state, 'running');
+  controller.abort();
+  release();
+  pause = false;
+  let result;
+  for (let i = 0; i < 30; i++) {
+    result = await status(turn);
+    if (result.state === 'settled') break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(result.changeset?.id);
+  assert.equal(result.canRetry, false);
+  assert.deepEqual(await status({ ...turn, threadId: 'another' }), { state: 'unknown', canRetry: false });
+  const repeat = await post('/api/ai/chat', { ...payload, retryOf: turn.turnId, turnId: 'retry-after-change' });
+  assert.equal(repeat.status, 409);
+  const read = { turnId: 'readonly-inspection', threadId: 'work', accessMode: 'read' };
+  const events = await run(payload.prompt, read);
+  assert.ok(events.some(ev => ev.type === 'tool_end' && ev.blocked));
+  assert.ok(events.some(ev => ev.type === 'tool_end' && ev.summary.includes('未修改画布或书签')));
+  const escalated = await post('/api/ai/chat', { ...read, prompt: payload.prompt,
+    accessMode: 'edit', turnId: 'read-retry-as-edit', retryOf: read.turnId });
+  assert.equal(escalated.status, 409);
+  assert.equal((await status(read)).canRetry, true);
+  assert.equal((await bookmarks()).length, original.length + 1);
+  assert.ok((await (await post('/api/ai/undo-changeset', { changesetId: result.changeset.id })).json()).ok);
+  assert.deepEqual(await bookmarks(), original);
+  await run(payload.prompt, { ...read, turnId: 'readonly-replayed', retryOf: read.turnId });
+  assert.equal((await status(read)).canRetry, false);
+  assert.equal((await post('/api/ai/chat', { ...payload, ...read })).status, 409);
+  const switched = await post('/api/switch', { path: path.resolve('samples/deep') });
+  assert.equal(switched.status, 200);
+  assert.deepEqual(await status(turn), { state: 'unknown', canRetry: false });
+  assert.equal((await post('/api/ai/undo-changeset', { changesetId: result.changeset.id })).status, 404);
+});
+
+test('源码证据来自成功读取的范围，工具结果保留短目标', async t => {
+  const srv = await launchServer();
+  t.after(srv.close);
+  const { run } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'tool' ? [] : [
+    ['read_source', { file: 'gear.c', startLine: 2, endLine: 4 }],
+    ['read_source', { file: 'absent.c', startLine: 1, endLine: 5 }],
+  ]);
+  const events = await run('只读检查源码', { accessMode: 'read' });
+  const result = events.filter(ev => ev.type === 'tool_end');
+  assert.equal(result.length, 2);
+  assert.equal(result[0].target, 'gear.c');
+  assert.equal(result[0].access, 'read');
+  assert.equal(result[0].evidence[0].startLine, 2);
+  assert.equal(result[0].evidence[0].endLine, 4);
+  const source = fs.readFileSync('samples/tcu/gear.c', 'utf8').split(/\r?\n/);
+  assert.equal(result[0].evidence[0].source, source.slice(1, 4).join('\n'));
+  assert.equal(result[1].ok, false);
+  assert.equal(result[1].evidence, undefined);
+  assert.deepEqual(events.at(-1).toolLog.map(item => item.target), ['gear.c', 'absent.c']);
 });

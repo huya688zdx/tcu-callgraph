@@ -283,6 +283,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
 
     const name = 'Gear-' + language;
     replies.push(tool('manage_bookmarks', { action: 'save', name }), { status: 500, error: 'fixture model error' });
+    await browser.evaluate('aiAccessMode.click()');
     await input({ 'zh-CN': '请保存书签 ', ja: '次のブックマークを保存してください：', en: 'Save bookmark ' }[language] + name);
     await finished('500');
     assert.equal(requests.splice(0).length, 2);

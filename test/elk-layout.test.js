@@ -3,8 +3,23 @@ import assert from 'node:assert/strict';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { loadModel, subgraph } from '../src/core/index.js';
 import { graphOf, layoutElk } from '../src/core/layout-elk.js';
-import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
+import { routeLengthAndCrossings, textWidth } from '../src/core/layout-metrics.js';
 import { pathCrossesBody } from '../src/core/routing.js';
+
+test('长目录和文件标题预留宽度且不覆盖相邻分组', async () => {
+  const dir = 'a_very_long_directory_name_for_transmission_controller';
+  const file = 'a_very_long_source_filename_for_transmission_controller.c';
+  const nodes = [{ id: 'a', file: `${dir}/${file}` }, { id: 'b', file: 'other/b.c' }];
+  const view = await layoutElk(nodes, [{ from: 'a', to: 'b', kind: 'direct', line: 1 }]);
+  const boxes = [...view.groups, ...view.containers];
+  for (const label of [dir, file]) {
+    const box = boxes.find(b => b.label === label);
+    assert.ok(box, label);
+    assert.ok(box.w >= textWidth(label) + 20, `标题宽度不足: ${label}`);
+  }
+  const [a, b] = view.groups;
+  assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+});
 
 function assertMidpointPorts(view) {
   const byId = new Map(view.nodes.map((n) => [n.id, n]));

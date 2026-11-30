@@ -159,6 +159,8 @@ export function graphOf(nodes, edges, direction, faces, separateStyles = false, 
         const pad = BOX_PAD + extra / 2;
         const box = { id: 'box:' + key, label: parts[i], fileGroup,
           children: [], layoutOptions: { 'elk.padding': `[top=${TOP_PADDING + extra / 2},left=${pad},bottom=${pad},right=${pad}]`,
+            'elk.nodeSize.constraints': 'MINIMUM_SIZE',
+            'elk.nodeSize.minimum': `(${textWidth(parts[i]) + pad * 2},${TOP_PADDING + pad})`,
             ...(extra > 0 && { 'elk.spacing.nodeNode': String(NODE_GAP + extra),
               'elk.layered.spacing.nodeNodeBetweenLayers': String(LAYER_GAP + extra),
               'elk.spacing.componentComponent': String(NODE_GAP + extra) }),
@@ -721,6 +723,12 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
   if (packMain && mainBox.children.size < 3) return null;
 
   async function layoutBox(box, depth, dirOverride = null) {
+    await layoutBoxContents(box, depth, dirOverride);
+    // 在父层排版前预留标题宽度，避免扩框后覆盖相邻分组。
+    if (depth > 0) box.w = Math.max(box.w, textWidth(period?.boxes.get(box.id)?.label || box.label) + box.pad * 2);
+  }
+
+  async function layoutBoxContents(box, depth, dirOverride = null) {
     const childItems = [];
     for (const child of box.children.values()) {
       childItems.push({ id: 'box:' + child.id, isBox: true, ref: child, width: child.w, height: child.h, ord: child.minOrd });

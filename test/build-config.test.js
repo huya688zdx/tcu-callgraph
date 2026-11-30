@@ -20,10 +20,17 @@ const configName = (vehicle, hw) => `tcu-${vehicle}-${hw}`;
 const relative = (root, file) => path.relative(root, file).split(path.sep).join('/');
 const sorted = (values) => [...values].sort();
 
+const projectServers = new Map();
+
 function temporaryProject(t) {
   // 父目录也由本测试独占，数据库、导出边界和缓存均可在此隔离。
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-build-config-'));
-  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  t.after(async () => {
+    // 服务持有数据库和临时文件，必须先关闭，再删除目录。
+    for (const close of projectServers.get(sandbox) || []) await close();
+    projectServers.delete(sandbox);
+    fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const root = path.join(sandbox, 'project');
   fs.mkdirSync(root);
   return root;
@@ -379,9 +386,11 @@ async function startServer(root) {
   child.stderr.on('data', chunk => { logs += chunk; });
   const closed = once(child, 'close');
   const close = async () => {
-    child.kill();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
   };
+  if (!projectServers.has(sandbox)) projectServers.set(sandbox, []);
+  projectServers.get(sandbox).push(close);
   try {
     const [{ port }] = await Promise.race([
       once(child, 'message', { signal: AbortSignal.timeout(15000) }),
