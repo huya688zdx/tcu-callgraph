@@ -44,7 +44,7 @@ export function buildSVGFromLayout(laid) {
   out.push('</defs>');
 
   for (const e of laid.edges) {
-    const d = roundedPathD(e.points, 7);
+    const d = roundedPathD(e.points, 0);
     const style = e.change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
     const c = C[style];
     out.push(svgEdgeStroke(e, d, c, 1.3, `mk-${style}`, `data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
@@ -55,7 +55,7 @@ export function buildSVGFromLayout(laid) {
     const period = periodSubtitle(n);
     out.push(`<g data-id="${esc(n.id)}" data-name="${esc(n.displayName || n.name)}">`);
     out.push(
-      `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="8" fill="${esc(exportNodeFill(n))}" stroke="#B5D4F4" stroke-width="1"/>`
+      `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${n.kind === 'var' ? 3 : 8}" fill="${esc(exportNodeFill(n))}" stroke="#B5D4F4" stroke-width="1"/>`
     );
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(n.displayName || n.name)}</text>`

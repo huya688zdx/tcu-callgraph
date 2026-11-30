@@ -156,7 +156,6 @@ function syncThemeSideEffects() {
     if (el) el.style.borderTopColor = c;
   };
   chip('lg-call', THEME.edge.call);
-  chip('lg-fnptr', THEME.edge.fnptr);
   chip('lg-var', THEME.edge.var);
   chip('lg-added', THEME.edge.added);
   // 删除边沿用调用色、中央带 X：图例里画的是 SVG，所以走 color 而不是 border

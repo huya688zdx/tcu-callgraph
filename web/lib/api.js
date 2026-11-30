@@ -178,6 +178,13 @@ export const api = {
   /** 按需数据流分析：out=它的写影响谁，in=谁的状态影响它 */
   dataflow: (fn, dir = 'out') =>
     get('/api/dataflow?fn=' + encodeURIComponent(fn) + '&dir=' + encodeURIComponent(dir), { timeout: ANALYSIS_TIMEOUT }),
+  dataflowSource: (scope, version, { file, line }, signal) => {
+    const q = new URLSearchParams({ comparisonId: scope.comparisonId, version, file,
+      startLine: Math.max(1, line - 2), endLine: line + 2 });
+    return request('/api/source?' + q, { signal, headers: {
+      'X-Callgraph-Project': String(scope.projectId), 'X-Callgraph-Session': String(scope.sessionRevision),
+    } }, parseJson);
+  },
   pairDataflow: (a, b, { signal } = {}) => post('/api/dataflow/pair', {
     a,
     b,
@@ -207,6 +214,7 @@ export const api = {
   },
   compactChat: (body, signal) => post('/api/ai/compact', body, { timeout: MODEL_TIMEOUT, signal }),
   aiTurnChangeset: (turnId, projectId) => get('/api/ai/changeset?' + new URLSearchParams({ turnId, projectId })),
+  aiTurnStatus: (turnId, threadId) => post('/api/ai/turn-status', { turnId, threadId, projectId: state.view?.projectId, sessionRevision: state.view?.sessionRevision }, { timeout: 2500 }),
   aiUndoChangeset: (changesetId, language) => post('/api/ai/undo-changeset', { changesetId, language }),
   aiModels: (body, signal) => post('/api/ai/models', body, { timeout: MODEL_TIMEOUT, signal }),
   aiTest: (body) => post('/api/ai/test', body, { timeout: MODEL_TIMEOUT }),

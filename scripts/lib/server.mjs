@@ -32,6 +32,7 @@ export async function launchServer({ target = 'samples/tcu', port = 0, timeoutMs
     env: { ...process.env, CALLGRAPH_DB: dbPath },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  const closedEvent = new Promise(resolve => child.once('close', resolve));
 
   // 收集子进程输出：启动失败时把日志带进错误信息
   let log = '';
@@ -71,14 +72,8 @@ export async function launchServer({ target = 'samples/tcu', port = 0, timeoutMs
     } catch {
       /* ignore */
     }
-    await new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) return resolve();
-      const t = setTimeout(resolve, 3000); // 兜底：不让 close() 卡死调用方
-      child.once('exit', () => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
+    // close 在进程退出并关闭管道后触发，避免 exit 后立即删目录仍被占用。
+    await closedEvent;
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
