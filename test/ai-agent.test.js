@@ -4038,6 +4038,79 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true, '整理实际执行并产生可撤销变更');
 });
 
+test('选区和追问的数据流呈示操作保留编辑授权，只读解释仍阻止写入', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-flow-access-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'logic.c'), [
+    'int shared;', 'void writer(void) { shared = 1; }',
+    'int reader(void) { return shared; }', 'void other(void) {}',
+  ].join('\n'));
+  const srv = await launchServer({ target: dir });
+  t.after(srv.close);
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => {
+    if (last.role !== 'user') return [];
+    if (last.content.includes('检查数据流并生成追问')) return [['inspect_dataflow', { target: 'var::shared' }]];
+    // 解释按钮也收到模型的写入企图，以验证服务端确实执行只读约束。
+    return [['present_logic', { root: 'var::shared', direction: 'both', depth: 1, mode: 'replace' }]];
+  });
+  await post('/api/page', { roots: ['logic.c::other'], up: 0, down: 0 });
+  const page = async () => (await (await fetch(srv.baseUrl + '/api/page?saved=1')).json()).page;
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  await br.waitFor('window.__cg?.root === "logic.c::other"');
+  await br.evaluate('aiBtn.click()');
+  await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  await br.evaluate(`import('/lib/api.js').then(({api}) => {
+    const send = api.aiChat;
+    window.flowRequests = [];
+    api.aiChat = (body, signal) => { window.flowRequests.push(body); return send(body, signal); };
+  })`);
+  const select = detail => br.evaluate("document.dispatchEvent(new CustomEvent('cg:selection-changed', {detail:" + JSON.stringify(detail) + '}))');
+  let sent = 0;
+  const send = async action => {
+    await br.evaluate(action);
+    await br.waitFor(`window.flowRequests.length === ${++sent} && aiStopChat.hidden`);
+    return br.evaluate('window.flowRequests.at(-1)');
+  };
+  for (const selection of [
+    { kind: 'dataflow', targetId: 'var::shared', dir: 'both' },
+    { kind: 'pair', fromId: 'logic.c::writer', toId: 'logic.c::reader' },
+  ]) for (const entry of ['追问', '选区']) for (const mode of ['read', 'edit']) {
+    await t.test(`${selection.kind} ${entry} 输入栏 ${mode}`, async () => {
+      await br.evaluate('aiNewChat.click()');
+      if (mode === 'edit') await br.evaluate('aiAccessMode.click()');
+      const click = index => entry === '追问'
+        ? `aiMessages.lastElementChild.querySelectorAll('.ai-followups button')[${index}].click()`
+        : `aiSelectionQuestions.children[${index}].click()`;
+      const prepare = async () => {
+        await select(selection);
+        await send("aiPromptInput.value = '检查数据流并生成追问'; aiSendChat.click()");
+        assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-followups button').length"), 3);
+      };
+      await prepare();
+      const editing = await send(click(1));
+      assert.equal(editing.accessMode, 'edit');
+      assert.notEqual(editing.readOnly, true);
+      await br.waitFor("window.__cg.view.nodes.some(n => n.id === 'var::shared')");
+      assert.deepEqual((await page()).vars, ['var::shared']);
+      assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true);
+      assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), String(mode === 'edit'));
+      await br.evaluate("aiMessages.lastElementChild.querySelector('.ai-undo-btn').click()");
+      await br.waitFor("!window.__cg.view.nodes.some(n => n.id === 'var::shared')");
+      assert.deepEqual((await page()).roots, ['logic.c::other']);
+
+      await prepare();
+      const explaining = await send(click(0));
+      assert.equal(explaining.accessMode, 'read');
+      assert.equal(explaining.readOnly, true);
+      assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 1);
+      assert.deepEqual((await page()).roots, ['logic.c::other']);
+      assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), String(mode === 'edit'));
+    });
+  }
+});
+
 test('浏览器修改模式连续发送保持生效，切回只读后阻止画布和书签写入', async t => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const srv = await launchServer();

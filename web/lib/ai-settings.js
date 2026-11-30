@@ -1087,7 +1087,7 @@ function describeSelection(selection) {
         { label: t('ai.question.paths'), prompt: t('ai.prompt.paths', { idA, idB }), readOnly: true },
       ] : [
         { label: t('ai.question.noPath'), prompt: t('ai.prompt.noPath', { idA, idB }), readOnly: true },
-        { label: t('ai.question.findRelation'), prompt: t('ai.prompt.findRelation', { idA, idB }) },
+        { label: t('ai.question.findRelation'), prompt: t('ai.prompt.findRelation', { idA, idB }), edit: true },
       ],
     };
   }
@@ -1099,7 +1099,7 @@ function describeSelection(selection) {
       caption: t('ai.selection.flow', { dirLabel, name }),
       questions: [
         { label: t('ai.question.flow'), prompt: t('ai.prompt.flowSelection', { id, dirLabel }), readOnly: true },
-        { label: t('ai.question.present'), prompt: t('ai.prompt.presentFlow', { id }) },
+        { label: t('ai.question.present'), prompt: t('ai.prompt.presentFlow', { id }), edit: true },
       ],
     };
   }
@@ -1271,7 +1271,7 @@ function renderSelectionBar() {
           ? t('ai.pin.limit', { n: MAX_PINNED_SELECTIONS })
           : t('ai.pin.previewHint');
     }
-    for (const { label, prompt, readOnly } of questions) {
+    for (const { label, prompt, readOnly, edit } of questions) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'ai-followup-chip';
@@ -1283,7 +1283,7 @@ function renderSelectionBar() {
         if (!stagedOk && pinnedSelections.length >= MAX_PINNED_SELECTIONS) {
           setChatStatus(() => t('ai.pin.full', { n: MAX_PINNED_SELECTIONS }), false);
         }
-        void sendPrompt(prompt, { uiContext: frozenCtx, readOnly });
+        void sendPrompt(prompt, frozenCtx, { readOnly, ...(edit ? { accessMode: 'edit' } : {}) });
       });
       selectionQuestions.appendChild(chip);
     }
