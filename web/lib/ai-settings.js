@@ -2806,8 +2806,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       setChatStatus(() => t(restored ? 'ai.recovery.readDraft' : 'ai.bookmarkEnter'), true);
       return;
     }
-    composerAccess = 'read';
-    renderAccess();
     await saveViewBookmark(rawInput.slice(BOOKMARK_COMMAND.length).trim());
     return;
   }
@@ -2844,8 +2842,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       projectId: chatProjectId,
       gen: chatGeneration,
     };
-    composerAccess = 'read';
-    renderAccess();
     inputEl.value = '';
     setChatStatus(() => t('ai.steering'));
     activeAbort.abort();
@@ -2859,8 +2855,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   if (!(await ensureChatProject()) || activeAbort || compacting ||
       (submittedProjectId !== null && submittedProjectId !== chatProjectId) ||
       (submittedThreadId && submittedThreadId !== activeChatId)) return;
-  // A queued instruction already consumed its grant when the user submitted it.
-  if (!options.queued) composerAccess = 'read';
+  // 当前会话保留用户选择的权限；本轮（含排队指令）使用提交时确定的 accessMode。
   const thread = activeThread();
   const threadId = thread.id;
   const myProjectId = chatProjectId;
@@ -3067,7 +3062,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       renderRecovery(ui.box, entry, thread);
       if (!messagesEl.contains(ui.box)) renderThreadMessages();
       if (!steering && partial) setChatStatus(message, !stopped);
-      if (!steering && status.canRetry && composerAccess === 'read' && !inputEl.value && !entry.recovery.hasContext &&
+      if (!steering && status.canRetry && (composerAccess === 'read' || composerAccess === accessMode) && !inputEl.value && !entry.recovery.hasContext &&
           !pendingImages.length && !pendingFiles.length && !pinnedSelections.length) {
         inputEl.value = rawInput;
         restoredTurn = { threadId, projectId: myProjectId, accessMode, retryOf: turnId, draft: rawInput };

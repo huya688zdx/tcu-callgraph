@@ -3904,7 +3904,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
   await open();
   for (const scenario of ['error', 'stop', 'reload']) await t.test(scenario, async() => {
     fail = scenario === 'error'; second = Promise.withResolvers(); release = Promise.withResolvers();
-    await br.evaluate("document.getElementById('aiAccessMode').click()");
+    await br.evaluate("(() => { const mode = document.getElementById('aiAccessMode'); if (mode.getAttribute('aria-pressed') !== 'true') mode.click(); })()");
     await br.evaluate("(() => { const p=document.getElementById('aiPromptInput'); p.value='保存书签'; p.dispatchEvent(new Event('input',{bubbles:true})); document.getElementById('aiSendChat').click(); })()");
     if (!fail) {
       try {
@@ -3914,6 +3914,8 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
       } finally { release.resolve(); }
     }
     await br.waitFor("!document.getElementById('aiSendChat').classList.contains('steering') && !!document.querySelector('.ai-msg.assistant:last-child')");
+    assert.equal(await br.evaluate("document.getElementById('aiAccessMode').getAttribute('aria-pressed')"),
+      scenario === 'reload' ? 'false' : 'true', '失败或停止不改变所选模式，页面重载恢复默认只读');
     assert.equal((await list()).filter(b => b.name === '可恢复的书签').length, 1);
     if (scenario === 'error') {
       assert.match(await br.evaluate("document.querySelector('.ai-msg.assistant:last-child').textContent"), /500/);
@@ -3948,7 +3950,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
   });
 });
 
-test('浏览器只给明确允许的那一轮修改画布和书签', async t => {
+test('浏览器修改模式连续发送保持生效，切回只读后阻止画布和书签写入', async t => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const srv = await launchServer();
   t.after(srv.close);
@@ -3956,7 +3958,7 @@ test('浏览器只给明确允许的那一轮修改画布和书签', async t => 
   const target = 'gear.c::Gear_Apply';
   const { post } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'user' ? [
     ['add_to_canvas', { functions: [target], includeTasks: false }],
-    ['manage_bookmarks', { action: 'save', name: 'one-turn-' + ++index }],
+    ['manage_bookmarks', { action: 'save', name: 'access-mode-' + ++index }],
   ] : []);
   await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
   const br = await launchCdp({ url: srv.baseUrl, width: 390 });
@@ -3982,10 +3984,15 @@ test('浏览器只给明确允许的那一轮修改画布和书签', async t => 
   assert.equal(await mode(), 'true');
   assert.equal(await send(2), 0);
   await br.waitFor(onCanvas);
-  assert.deepEqual(await bookmarks(), ['one-turn-2']);
+  assert.deepEqual(await bookmarks(), ['access-mode-2']);
+  assert.equal(await mode(), 'true');
+  assert.equal(await send(3), 0);
+  assert.deepEqual(await bookmarks(), ['access-mode-3', 'access-mode-2']);
+  assert.equal(await mode(), 'true');
+  await arm();
   assert.equal(await mode(), 'false');
-  assert.equal(await send(3), 2);
-  assert.deepEqual(await bookmarks(), ['one-turn-2']);
+  assert.equal(await send(4), 2);
+  assert.deepEqual(await bookmarks(), ['access-mode-3', 'access-mode-2']);
   const oldChat = await br.evaluate("document.getElementById('aiChatSelect').value");
   await arm();
   await br.evaluate("document.getElementById('aiNewChat').click()");
@@ -3994,6 +4001,82 @@ test('浏览器只给明确允许的那一轮修改画布和书签', async t => 
   await br.evaluate(`const select = document.getElementById('aiChatSelect');
     select.value = ${JSON.stringify(oldChat)}; select.dispatchEvent(new Event('change'))`);
   assert.equal(await mode(), 'false');
+});
+
+test('浏览器补充指令按提交时权限执行，只读快捷操作和书签命令保留修改模式', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  let failNext = true;
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => {
+    if (failNext && last.role === 'user' && last.content.includes('受控失败')) {
+      failNext = false;
+      return Response.json({ error: { message: '受控失败' } }, { status: 500 });
+    }
+    return [];
+  });
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  await br.waitFor('Boolean(window.__cg?.view?.projectId)');
+  await br.evaluate('aiBtn.click()');
+  await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  await br.evaluate(`import('/lib/api.js').then(({ api }) => {
+    const send = api.aiChat;
+    window.accessRequests = [];
+    api.aiChat = (body, signal) => {
+      window.accessRequests.push(body);
+      if (body.prompt === '挂起请求') {
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      }
+      return send(body, signal);
+    };
+  })`);
+  const type = text => `aiPromptInput.value = ${JSON.stringify(text)};
+    aiPromptInput.dispatchEvent(new Event('input', { bubbles: true })); aiSendChat.click();`;
+  const mode = () => br.evaluate("aiAccessMode.getAttribute('aria-pressed')");
+  const finished = () => br.waitFor("!aiSendChat.classList.contains('steering') && aiMessages.lastElementChild?.textContent.includes('已完成')");
+  await br.evaluate('aiAccessMode.click();' + type('挂起请求'));
+  await br.waitFor('window.accessRequests.length === 1');
+  assert.equal(await mode(), 'true', '发送进行中也保留修改状态');
+  // 排队后立即切回只读，不得追溯修改已提交的补充指令权限。
+  await br.evaluate(type('继续调整画布') + 'aiAccessMode.click();');
+  await br.waitFor('window.accessRequests.length === 2');
+  await finished();
+  assert.deepEqual(await br.evaluate('window.accessRequests.map(r => r.accessMode)'), ['edit', 'edit']);
+  assert.equal(await mode(), 'false');
+
+  await br.evaluate('aiAccessMode.click();' + type('挂起请求'));
+  await br.waitFor('window.accessRequests.length === 3');
+  await br.evaluate(type('/check'));
+  await br.waitFor('window.accessRequests.length === 4');
+  await finished();
+  assert.deepEqual(await br.evaluate('({ mode: window.accessRequests.at(-1).accessMode, readOnly: window.accessRequests.at(-1).readOnly })'),
+    { mode: 'read', readOnly: true });
+  assert.equal(await mode(), 'true', '只读快捷操作只限制本次请求');
+  await br.evaluate(type('继续调整画布'));
+  await br.waitFor('window.accessRequests.length === 5');
+  await finished();
+  assert.equal(await br.evaluate('window.accessRequests.at(-1).accessMode'), 'edit');
+  assert.equal(await mode(), 'true');
+
+  await br.evaluate(type('/bookmark 模式保持'));
+  await br.waitFor("aiChatStatus.textContent.includes('模式保持')");
+  assert.equal(await mode(), 'true', '保存书签后也保留修改模式');
+  assert.equal(await br.evaluate('window.accessRequests.length'), 5, '书签命令由本地直接执行');
+  const saved = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());
+  assert.ok(saved.list.some(b => b.name === '模式保持'));
+
+  await br.evaluate(type('请执行受控失败'));
+  await br.waitFor("!aiSendChat.classList.contains('steering') && aiMessages.lastElementChild?.textContent.includes('500')");
+  assert.equal(await mode(), 'true');
+  assert.equal(await br.evaluate('aiPromptInput.value'), '请执行受控失败', '无写入的失败仍恢复草稿供重试');
+  await br.evaluate('aiSendChat.click()');
+  await br.waitFor('window.accessRequests.length === 7');
+  await finished();
+  assert.equal(await mode(), 'true');
+  assert.equal(await br.evaluate('window.accessRequests.at(-1).accessMode'), 'edit');
+  assert.equal(await br.evaluate('window.accessRequests.at(-1).retryOf === window.accessRequests.at(-2).turnId'), true);
 });
 
 test('中断已落盘的助手改图仍可撤销，安全重试和只读模式隔离工程与会话', async t => {
