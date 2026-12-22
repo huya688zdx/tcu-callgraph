@@ -180,14 +180,33 @@ function feedback(message, error = false, undo = null) {
   undoables = undoables.filter(({ until }) => Date.now() < until);
   const lines = undoables.map((step) => {
     const line = document.createElement('div');
-    line.append(step.message(), ' ', actionButton(t('common.undo'), (el) => void write(el, 'bookmark.undoFailed', () => {
+    line.append(step.message(), ' ', actionButton(t('common.undo'), (el) => void write(el, 'bookmark.undoFailed', async () => {
+      const message = await step.undo();
       undoables = undoables.filter((other) => other !== step);
-      return step.undo();
+      return message;
     })));
     return line;
   });
   feedbackEl.replaceChildren(...(undo || !message ? [] : [message]), ...lines);
   feedbackEl.classList.toggle('error', error);
+}
+
+/**
+ * 操作后列表会重画，键盘焦点要留在面板里：回到同一行的同一个按钮；它已经不在了就落在面板上，Tab 从头走。
+ */
+let focused = null;
+const rowKey = (row) => row?.dataset.canvas ?? row?.dataset.id;
+const buttonKey = (el) => el.className || el.textContent;
+function rememberFocus() {
+  const el = document.activeElement;
+  if (modal.contains(el) && el !== modal) focused = { row: rowKey(el.closest('.bm')), button: buttonKey(el) };
+}
+function returnFocus() {
+  if (!focused || !modal.classList.contains('show') || modal.contains(document.activeElement)) return;
+  const scope = focused.row ? [...listEl.querySelectorAll('.bm')].find((row) => rowKey(row) === focused.row) : modal;
+  const same = [...scope?.querySelectorAll('button') ?? []].find((el) => !el.disabled && buttonKey(el) === focused.button);
+  (same ?? modal).focus();
+  focused = null;
 }
 
 async function render() {
@@ -210,6 +229,7 @@ async function render() {
     const bm = state.activeBookmark;
     const { kind, name, text, change } = canvasStatus();
     const info = document.createElement('span');
+    rememberFocus();
     info.innerHTML = `<b>${esc(name ? `${name} · ${text}` : text)}</b>
       <span>${esc([kind === 'review' ? t('bookmark.reviewLocked') : change && t('bookmark.change', { change }), baseText].filter(Boolean).join(' · '))}</span>`;
     summaryEl.replaceChildren(info);
@@ -260,6 +280,7 @@ async function render() {
   const loose = drafts.filter((d) => !rows.some((b) => b.id === d.bookmarkId));
   if (!rows.length && !loose.length) {
     listEl.innerHTML = `<div class="empty">${t('bookmark.empty')}</div>`;
+    returnFocus();
     return;
   }
   const renameLabel = esc(t('project.rename'));
@@ -270,7 +291,7 @@ async function render() {
         const status = active && canvasStatus();
         const own = drafts.filter((d) => d.bookmarkId === b.id);
         return `
-    <div class="bm${active ? ' is-active' : ''}">
+    <div class="bm${active ? ' is-active' : ''}" data-id="${b.id}">
       <div class="bm-content">
         <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : own.length ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
         <div class="meta">${esc(meta(b))}</div>
@@ -321,6 +342,7 @@ async function render() {
     rename.addEventListener('click', () => editName(row, b, rename));
     remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', () => deleteBookmark(b)));
   });
+  returnFocus();
 }
 
 function actionButton(text, action) {
@@ -440,6 +462,7 @@ function editName(row, bookmark, renameButton) {
 async function write(button, errorKey, action) {
   if (writing) return false;
   writing = true;
+  rememberFocus();
   button.disabled = true;
   const projectId = state.view?.projectId;
   feedback('');
@@ -459,6 +482,7 @@ async function write(button, errorKey, action) {
     button.disabled = false;
     writing = false;
     if (refreshPending) reloadBookmarks();
+    else returnFocus();
   }
 }
 
@@ -581,6 +605,24 @@ function save(name) {
 }
 
 const saveCurrent = () => save(nameInput.value.trim());
+
+/** 面板开着时的 Ctrl+S：和画布上一样更新当前书签；正在输名字就按这个名字另存。结果都写在面板里。 */
+function saveFromPanel(saveAs) {
+  const { kind, name } = canvasStatus();
+  if (state.at) return feedback(t('bookmark.reviewLocked'), true);
+  if (state.view?.comparison) return feedback(t('bookmark.compareLocked'), true);
+  const naming = document.activeElement === nameInput && nameInput.value.trim();
+  if (!saveAs && !naming && kind === 'saved') return feedback(t('bookmark.alreadySaved', { name }));
+  if (!saveAs && !naming && kind === 'changed') return feedback(t('bookmark.conflict', { name }), true);
+  if (!saveAs && !naming && kind === 'unsaved') return void updateCurrent(summaryEl.querySelector('.primary') ?? saveBtn);
+  if (!nameInput.value.trim()) nameInput.focus();
+  void saveCurrent();
+}
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's' || !modal?.classList.contains('show')) return;
+  e.preventDefault(); // 否则弹出浏览器自己的「网页另存为」
+  if (!document.querySelector('.confirm-modal')) saveFromPanel(e.shiftKey);
+});
 
 btn?.addEventListener('click', () => {
   openModal('bookmarkModal');

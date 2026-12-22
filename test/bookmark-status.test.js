@@ -134,3 +134,47 @@ test('窄窗口里提示用足宽度，不挤成一列', async (t) => {
   })()`);
   assert.ok(box.left >= 0 && box.right <= 390 && box.text < 40, JSON.stringify(box));
 });
+
+test('键盘在书签面板里走得通：Ctrl+S 有回应，焦点不丢，Tab 不走到遮罩底下', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  const press = async (key, code, vk, modifiers = 0) => { await u.br.pressKey({ key, code, vk, modifiers, ...(key === 'Enter' && { text: '\r' }) }); await u.settle(); };
+  const save = () => press('s', 'KeyS', 83, 2);
+  const focus = () => u.evaluate("(() => { const el = document.activeElement; return el.id || el.className || el.textContent; })()");
+  const inside = () => u.evaluate("document.getElementById('bookmarkModal').contains(document.activeElement)");
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.panel();
+  await u.evaluate("window.addEventListener('keydown', (e) => { window.prevented = e.defaultPrevented; })");
+  await save();
+  assert.equal((await ws.marks()).换挡, 'r2 shift_top / diag_clear / file');
+  assert.equal(await u.evaluate('window.prevented'), true, '不能弹出浏览器的「网页另存为」');
+  await save();
+  assert.match(await u.feedback(), /「换挡」没有需要保存的改动/);
+
+  await u.closePanel();
+  await u.add('adc_poll');
+  await u.evaluate("document.getElementById('bookmarkBtn').focus()");
+  await press('Enter', 'Enter', 13);
+  for (let i = 0; i < 25; i++) {
+    await press('Tab', 'Tab', 9);
+    assert.ok(await inside(), `第 ${i + 1} 次 Tab`);
+  }
+  await u.evaluate("document.querySelector('.bm.is-active .bm-update').focus()");
+  await press('Enter', 'Enter', 13);
+  assert.equal((await ws.marks()).换挡, 'r3 shift_top / diag_clear+adc_poll / file');
+  assert.ok(await inside(), '更新后按钮变灰，焦点留在面板里');
+  await u.evaluate("document.querySelector('.bm:not(.is-active) .bm-delete').focus()");
+  await press('Enter', 'Enter', 13);
+  assert.ok(await inside(), '那一行没有了，焦点也留在面板里');
+  await press('Escape', 'Escape', 27);
+  assert.equal(await focus(), 'bookmarkBtn');
+
+  await u.click('#clearCanvas');
+  await u.add('oil_leaf');
+  await u.panel();
+  await u.type('#bookmarkName', '新的');
+  await save();
+  assert.equal(await u.canvas(), '新的 r1 |  / oil_leaf / file');
+});
