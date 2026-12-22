@@ -307,3 +307,15 @@ test('加入函数时等着的工夫换了书签，不会加到后来那个书�
   await u.open('换挡');
   assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
 });
+
+test('连按几次撤销就退几步，不因为上一步没做完而漏掉', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  for (const name of ['diag_clear', 'adc_poll', 'oil_leaf']) await u.add(name);
+  await u.evaluate('document.activeElement.blur()');
+  for (let i = 0; i < 3; i++) await u.br.pressKey({ key: 'z', code: 'KeyZ', vk: 90, modifiers: 2 });
+  await u.br.waitFor('!window.requests.open && performance.now() - window.requests.at > 600');
+  assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
+});

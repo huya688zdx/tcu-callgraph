@@ -595,8 +595,8 @@ const emptyGuideCompare = document.getElementById('emptyGuideCompare');
 const selectBar = document.getElementById('multiSelectBar');
 const selectCount = document.getElementById('multiSelectCount');
 let canvasAction = false;
-/** 上一步还在存档时按下的撤销，等它做完再执行；记的是有没有按 Shift。 */
-let queuedUndo = null;
+/** 上一步还在存档时按下的撤销，等它做完按次序逐个执行；记的是有没有按 Shift。 */
+const queuedUndo = [];
 
 function canEditCanvas() {
   return !state.at && state.view?.reviewSnapshot === undefined && !state.view?.comparison && !!state.view?.nodes.length;
@@ -614,10 +614,8 @@ function syncCanvasControls() {
   const count = state.multiSelection?.kind === 'nodes' ? state.multiSelection.nodes.size : 0;
   selectBar.hidden = !count || !canEditCanvas();
   if (!selectBar.hidden) selectCount.textContent = t('canvas.selectedCount', { n: count });
-  if (queuedUndo && !canvasAction) setTimeout(() => {
-    const next = queuedUndo;
-    queuedUndo = null;
-    if (next) undoStep(next.redoing);
+  if (queuedUndo.length && !canvasAction) setTimeout(() => {
+    while (!canvasAction && queuedUndo.length) undoStep(queuedUndo.shift());
   });
 }
 
@@ -629,7 +627,7 @@ document.addEventListener('cg:review-mode', () => {
 });
 
 function reportCanvasError(error) {
-  queuedUndo = null; // 那一步没做成，再撤销就会退掉更早的一步
+  queuedUndo.length = 0; // 那一步没做成，再撤销就会退掉更早的一步
   alert(error.message || t('common.removeFailed'));
 }
 
@@ -714,7 +712,7 @@ async function navigateBack() {
     // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动、从草稿里打开的画布仍要留下。
     const discard = !state.activeBookmark && state.canvas.created === scopeFingerprint(currentViewScope());
     const view = await loadView(prev.roots, { ...prev, binding, discard, nav: false, recordOp: 'view.snapshot' });
-    if (!view) return false;
+    if (!view) { queuedUndo.length = 0; return false; }
     navStack.pop();
     Object.assign(cam, prev.cam);
     constrainCam();
@@ -825,7 +823,7 @@ function canRestoreDelete() {
 
 function undoStep(redoing) {
   if (state.at) return;
-  if (canvasAction) { queuedUndo = { redoing }; return; }
+  if (canvasAction) { queuedUndo.push(redoing); return; }
   if (state.view?.comparison) { navigateBack().catch(reportCanvasError); return; }
   const prior = navStack.at(-1);
   if (redoing) {
@@ -854,7 +852,8 @@ window.addEventListener('keydown', (e) => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
-    undoStep(e.shiftKey);
+    // 按住不放是连续重复，松手就该停，不能攒着；一下一下按的每次都算
+    if (!(e.repeat && canvasAction)) undoStep(e.shiftKey);
     return;
   }
   if (e.key === 'Delete' || e.key === 'Backspace') {
