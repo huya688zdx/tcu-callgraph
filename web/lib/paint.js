@@ -130,11 +130,12 @@ export function titlePlan(scene, k) {
     }
     const room = headRoom(view), placed = [];
     for (const c of [...(view.containers || [])].sort((a, b) => a.depth - b.depth)) {
-      const wanted = overview && !c.root ? 10 / at : Math.min(22, Math.max(12, 11 / at), Math.max(12, ((room.get(c) ?? 32) - 6) / 1.4));
+      if (overview && c.root) continue; // 工程名在工具栏里已有，把位置让给目录名
+      const wanted = overview ? 10 / at : Math.min(22, Math.max(12, 11 / at), Math.max(12, ((room.get(c) ?? 32) - 6) / 1.4));
       const size = Math.min(wanted, (c.w - 16) / 3);
       const text = fitText(String(c.label), size, c.w - 12 - size, 600);
       const w = textWidth(text, size, 600) + size, h = size * 1.4;
-      const box = { text, size, x: c.x + 6, y: overview && !c.root ? c.y - h / 2 : c.y + 4, w, h };
+      const box = { text, size, x: c.x + 6, y: overview ? c.y - h / 2 : c.y + 4, w, h };
       if (overview) {
         if (c.w * at < 40 || placed.some((p) => box.x < p.x + p.w && p.x < box.x + box.w && box.y < p.y + p.h && p.y < box.y + box.h)) continue;
         placed.push(box);
@@ -298,14 +299,14 @@ export class EdgeBatch {
 
   crosses(ctx, k) {
     if (!this.deleted.length) return;
-    const s = 5 / k;
+    const s = Math.min(5 / k, 16); // 缩得很小时跟着变小，不让满屏的 X 盖过函数框
     ctx.beginPath();
     for (const pts of this.deleted) {
       const { x, y } = midAnchor(pts);
       ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s);
       ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s);
     }
-    ctx.lineWidth = 2.2 / k;
+    ctx.lineWidth = s * 0.44;
     ctx.stroke();
   }
 }
