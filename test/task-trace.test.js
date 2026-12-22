@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadModel } from '../src/core/index.js';
+import { loadModel, rebuildIndex } from '../src/core/index.js';
 import { traceToTasks } from '../src/core/task-trace.js';
 import { launchServer } from '../scripts/lib/server.mjs';
 
@@ -55,6 +55,42 @@ void lonely(void) {}
   assert.deepEqual(page.upstreamChains, trace.upstreamChains.slice(1, 2));
   assert.equal(page.traceTruncated, true);
   assert.equal(page.nextOffset, 2);
+});
+
+test('反向搜索与逐边查找的结果逐字段相同，索引重建后不沿用旧图', () => {
+  let seed = 3;
+  const next = n => (seed = (Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) % n;
+  // 参考写法：以 Map 记录每个调用者的最短下一跳，按 inAdj 的顺序广搜。
+  const reference = (model, target) => {
+    const hop = new Map([[target, null]]), queue = [target];
+    for (let i = 0; i < queue.length; i++) for (const edge of model._index.inAdj.get(queue[i]) || []) {
+      if (!['direct', 'macro', 'fnptr'].includes(edge.kind) || hop.has(edge.from)) continue;
+      hop.set(edge.from, edge);
+      queue.push(edge.from);
+    }
+    return model.functions.filter(fn => fn.name.startsWith('Task_') && hop.has(fn.id)).map(fn => {
+      const path = [fn.id], lines = [];
+      for (let edge = hop.get(fn.id); edge; edge = hop.get(edge.to)) { path.push(edge.to); lines.push(edge.line); }
+      return { path, lines };
+    }).sort((a, b) => a.path[0] < b.path[0] ? -1 : 1);
+  };
+  for (let round = 0; round < 60; round++) {
+    const functions = Array.from({ length: 3 + next(40) }, (_, i) => ({ id: `f${i}.c::${i % 5 ? 'fn' : 'Task'}_${i}`, name: `${i % 5 ? 'fn' : 'Task'}_${i}`, file: `f${i}.c`, line: 1, params: [] }));
+    const model = rebuildIndex({ functions, variables: [], files: [], edges: Array.from({ length: next(160) }, (_, line) => ({
+      from: functions[next(functions.length)].id, to: next(12) ? functions[next(functions.length)].id : 'ext::lib', line, kind: ['direct', 'macro', 'fnptr', 'var', 'manual'][next(5)] })) });
+    const check = () => {
+      for (const { id: target } of functions) {
+        const trace = traceToTasks(model, target, { limit: 100 });
+        const chains = trace.upstreamChains.map(chain => ({ path: chain.path, lines: chain.edges.map(edge => edge.line) })).sort((a, b) => a.path[0] < b.path[0] ? -1 : 1);
+        assert.deepEqual(chains, reference(model, target));
+        assert.equal(trace.totalTasks, chains.length);
+      }
+    };
+    check();
+    model.edges = [...model.edges, { from: functions[0].id, to: functions.at(-1).id, line: 999, kind: 'fnptr' }];
+    rebuildIndex(model);
+    check();
+  }
 });
 
 test('节点、源码与独立回溯接口同源；比较删除函数回落修改前，并避免跨版本拼接链路', async t => {
