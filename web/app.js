@@ -92,11 +92,13 @@ function recordViewEvent(op = 'view.snapshot') {
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
   const startedSelected = state.selected;
-  const previous = incremental && !state.at && state.view ? state.view : null;
+  // 撤销时带回当时的画面，坐标、拖动和连线都原样恢复，不重新排版。
+  const restored = opts.view?.projectId === state.view?.projectId && opts.view?.comparison?.id === state.view?.comparison?.id ? opts.view : null;
+  const previous = !state.at && (restored || (incremental && state.view)) || null;
   if (state.pairFlow) clearPairFlow();
   stopCamAnim();
   // 请求成功后才记录跳转；聚焦查找失败时保留原画布和范围。
-  const prior = opts.prior ?? (nav && state.view && !state.at ? { ...currentViewSnapshot(), cam: { ...cam } } : null);
+  const prior = opts.prior ?? (nav && state.view && !state.at ? { ...currentViewSnapshot(), cam: { ...cam }, view: state.view } : null);
   const seq = ++viewSeq;
   viewRequest?.abort();
   const request = new AbortController();
@@ -545,7 +547,7 @@ function reportCanvasError(error) {
 
 async function clearCanvas() {
   if (canvasAction || !canEditCanvas()) return;
-  const prior = { ...currentViewSnapshot(), cam: { ...cam }, composition: true, lastDelete: deleteStack.at(-1) };
+  const prior = { ...currentViewSnapshot(), cam: { ...cam }, view: state.view, composition: true, lastDelete: deleteStack.at(-1) };
   canvasAction = true;
   syncCanvasControls();
   try {
@@ -567,7 +569,7 @@ async function removeFunctions(ids) {
   const varIds = new Set(shown.filter((id) => id.startsWith('var::')));
   const fnIds = shown.filter((id) => !varIds.has(id));
   const removed = new Set(shown);
-  const prior = { ...currentViewSnapshot(), cam: { ...cam }, composition: true, lastDelete: deleteStack.at(-1) };
+  const prior = { ...currentViewSnapshot(), cam: { ...cam }, view: state.view, composition: true, lastDelete: deleteStack.at(-1) };
   const roots = prior.roots.filter((id) => !removed.has(id));
   const expansions = prior.expansions.filter((scope) => !removed.has(scope.root));
   const vars = prior.vars.filter((id) => !varIds.has(id));

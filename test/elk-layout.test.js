@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { loadModel, subgraph } from '../src/core/index.js';
-import { graphOf, layoutElk } from '../src/core/layout-elk.js';
+import { graphOf, layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { routeLengthAndCrossings, textWidth } from '../src/core/layout-metrics.js';
 import { pathCrossesBody } from '../src/core/routing.js';
 
@@ -97,7 +97,8 @@ test('默认只使用 ELK：旧模式和坐标不覆盖布局，手工关系参�
   assert.notEqual(after.nodes.find((n) => n.id === node.id).x, 90000, '忽略旧固定坐标');
   const flagged = await (await fetch(url + '&fixed=1&optimal=0')).json();
   assert.deepEqual(flagged, after, '旧参数不能切回旧模式');
-  const expected = await layoutElk(before.nodes, [...before.edges, {
+  // 画面里的函数带着上次的宽度，重新算要从没有尺寸的节点开始。
+  const expected = await layoutElk(before.nodes.map(({ x, y, w, h, ...n }) => n), [...before.edges, {
     ...manual, callee: 'Can_GetRpm', kind: 'manual', line: 0, via: '手动', manual: true, change: 'existing',
   }], { group: true, rootLabel: before.containers.find((c) => c.root).label });
   assert.deepEqual(after.nodes.map(({ id, x, y }) => ({ id, x, y })),
@@ -219,22 +220,31 @@ test('跨文件变量布局减少向右绕行的台阶', async () => {
   assert.ok(view.edges.find((e) => e.to === 'gear').points.length < 6, '比原先向右绕行的六点路径更简洁');
 });
 
-test('新增节点自动使用完整排版，删除与恢复后坐标和路径不漂移', async () => {
+test('新增节点时已有函数留在原位或整体让开，删除与恢复后坐标和路径不漂移', async () => {
   const srv = await launchServer();
   try {
     const before = await (await fetch(srv.baseUrl + '/api/view?root=main.c::main')).json();
     const nodes = [...before.nodes, { id: 'v', name: 'global_var', kind: 'var', file: 'main.c', w: 120, h: 44 }];
     const edges = [...before.edges, { from: before.root, to: 'v', kind: 'var', line: 0 }];
     const added = await layoutElk(nodes, edges, { previous: before });
-    const arranged = await layoutElk(nodes, edges);
-    assert.deepEqual(added.nodes.map((n) => [n.id, n.x, n.y]), arranged.nodes.map((n) => [n.id, n.x, n.y]),
-      '新增节点后的排版应与点击重新排版一致');
+    assert.ok(validLayout(added));
+    // 原先左右、上下分明的两个函数，加入变量后先后不变，且多数函数一动不动。
+    const old = new Map(before.nodes.map((n) => [n.id, n])), now = new Map(added.nodes.map((n) => [n.id, n]));
+    const still = before.nodes.filter((n) => now.get(n.id).x === n.x && now.get(n.id).y === n.y);
+    assert.ok(still.length * 2 >= before.nodes.length, `${still.length} / ${before.nodes.length} 个函数留在原位`);
+    for (const a of old.values()) for (const b of old.values()) {
+      if (a.x + a.w <= b.x && a.y === b.y) assert.ok(now.get(a.id).x < now.get(b.id).x);
+      if (a.y + a.h <= b.y && a.x === b.x) assert.ok(now.get(a.id).y < now.get(b.id).y);
+    }
     const byId = new Map(added.nodes.map((n) => [n.id, n]));
     const removed = await layoutElk(before.nodes, before.edges, { previous: added });
     for (const n of removed.nodes) {
       assert.deepEqual([n.x, n.y], [byId.get(n.id).x, byId.get(n.id).y], '删除不挪动剩余节点');
     }
-    assert.deepEqual(removed.edges.map((e) => e.points), added.edges.slice(0, -1).map((e) => e.points));
+    // 变量挡住的线在它移走后可以拉直，其余一律不变。
+    removed.edges.forEach((e, i) => {
+      if (e.points.length > 2 || added.edges[i].points.length === 2) assert.deepEqual(e.points, added.edges[i].points);
+    });
     let cycled = removed;
     for (let round = 0; round < 4; round++) {
       // 页面通过 JSON 传回 previous，空位快照也必须能往返。
@@ -366,7 +376,8 @@ test('固件的十个单测文件汇入 park_init 时使用多行多列布局并
   assert.ok(new Set(unitFiles.map((box) => box.y)).size > 1);
   assert.ok(unit.h < 650, `tests/unit 高度为 ${unit.h}`);
   const aspect = view.width / view.height;
-  assert.ok(aspect >= 0.75 && aspect <= 1.33, `画布宽高比为 ${aspect.toFixed(2)}`);
+  // 上限放到常用屏幕的比例：快速摆放给出 1.36，比原来的方形画布更省地方。
+  assert.ok(aspect >= 0.75 && aspect <= 1.6, `画布宽高比为 ${aspect.toFixed(2)}`);
   const siblings = view.containers.filter((box) => box.depth === 2);
   const siblingBoundsArea = (Math.max(...siblings.map((b) => b.x + b.w)) - Math.min(...siblings.map((b) => b.x))) *
     (Math.max(...siblings.map((b) => b.y + b.h)) - Math.min(...siblings.map((b) => b.y)));

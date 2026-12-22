@@ -1,34 +1,30 @@
 // 应用和评估共用 ELK 的层级分组与四中点端口转换。
 import { createRequire } from 'node:module';
 import { tarjan } from './index.js';
-import { numberedCallLabel } from './labels.js';
 import { periodLabels } from './task-periods.js';
 import { textWidth, routeScore, directoryWhitespace } from './layout-metrics.js';
 import { routeView, settleView, repairView } from './route-board.js';
 import { edgeStyleKey, routeOverlapConflicts, portAt } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
+import { callRank, fileClearance, flowSource, flowTarget, isReverseFlow, placeCanvas } from './placement.js';
+import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
 const require = createRequire(import.meta.url);
-const ELK = require('elkjs/lib/elk.bundled.js');
-const elk = new ELK();
+// elkjs 体积大，载入要几百毫秒；只有用到它的小图才载入。
+let engine;
+const elk = { layout: graph => (engine ||= new (require('elkjs/lib/elk.bundled.js'))()).layout(graph) };
 const TOP_PADDING = 32;
 const ROOT_PAD = 24;
 const BOX_PAD = 10;
 const NODE_GAP = 18;
 const LAYER_GAP = 36;
-// 小文件沿用原间距；从第九个成员起逐步留出并行走线和标注的空间。
-const fileClearance = count => Math.min(24, Math.max(0, Math.ceil((count - 8) / 4)) * 4);
+// 从这个数起由 placement.js 摆放：按同一套走线得分，20 个以上的图它几乎总是更好，摆放只要几毫秒。
+const FAST_FROM = 21;
+// 从这个数起，ELK 的分层候选之外再加上快速摆放的结果一起比；更小的图分层布局已经够紧凑。
+const COMPARE_FROM = 8;
+// 函数不多时布线便宜，几种偏好各布一次按实际走线取优：估价看不出的交叉平均少一成半。再大就只布一次。
+const TAKES = [{}, { hub: 0 }, { below: 300, side: 400 }], TAKES_TO = 60;
 const MODEL_ORDER = 'elk.layered.considerModelOrder.strategy';
 const edgeKey = (e) => `${e.from}->${e.to}:${e.line}|${e.kind}|${e.change || 'existing'}`;
-const isReverseFlow = (e) => (e.kind === 'var' || e.kind === 'df-read') && e.via === '读';
-const flowSource = (e) => isReverseFlow(e) ? e.to : e.from;
-const flowTarget = (e) => isReverseFlow(e) ? e.from : e.to;
-function explicitRank(e) {
-  const raw = e.labels ?? e.label;
-  const label = raw && numberedCallLabel(Array.isArray(raw) ? raw : [raw]);
-  return label ? Number(label.text.trim().slice(4)) : parseInt(e.callNumbers?.[0], 10) || Number(e.orderGroup) || 0;
-}
-const callRank = e => explicitRank(e) || e.line || 0;
-
 function modelOrder(nodes, edges) {
   const incoming = new Map(), callers = new Map(), files = new Map(nodes.map(n => [n.id, n.file]));
   const external = new Map(), levels = new Map();
@@ -259,58 +255,6 @@ export function facesOf(view) {
     [sideOf(nodes.get(e.from), e.points[0]), sideOf(nodes.get(e.to), e.points.at(-1))]);
 }
 
-/** 用当前画面的相对位置驱动 ELK 的交互式分层，不读取固定坐标存档。 */
-function seedInteractive(graph, previous, initial) {
-  const vertical = graph.layoutOptions['elk.direction'] === 'DOWN';
-  const positions = (view) => new Map([
-    ...view.nodes, ...(view.groups || []).map((n) => ({ ...n, id: 'box:' + n.id })),
-    ...(view.containers || []).map((n) => ({ ...n, id: 'box:' + n.id })),
-  ].map((n) => [n.id, n]));
-  const old = positions(previous), fresh = positions(initial);
-  const anchors = new Map(previous.nodes.map((n) => [n.id, n]));
-  // 新节点沿用同文件邻居的层次，优先复用空位，不追加到保留的旧框底部。
-  for (const n of initial.nodes) {
-    if (anchors.has(n.id)) continue;
-    const box = old.get('box:' + n.file);
-    if (!box) continue;
-    const edge = initial.edges.find((e) => {
-      const peer = anchors.get(e.from === n.id ? e.to : e.to === n.id ? e.from : null);
-      return peer?.file === n.file;
-    });
-    const peer = edge && anchors.get(edge.from === n.id ? edge.to : edge.from);
-    const occupied = [...anchors.values()].filter((a) => a.file === n.file);
-    const [flow, flowSize, across, acrossSize] = vertical ? ['y', 'h', 'x', 'w'] : ['x', 'w', 'y', 'h'];
-    const at = peer ? edge.from === n.id ? peer[flow] - n[flowSize] - LAYER_GAP : peer[flow] + peer[flowSize] + LAYER_GAP :
-      vertical ? Math.min(...occupied.map((a) => a.y)) : box.x + BOX_PAD;
-    const slots = [Math.min(...occupied.map((a) => a[across])),
-      ...occupied.map((a) => a[across] + a[acrossSize] + NODE_GAP)].sort((a, b) => a - b);
-    const free = slots.find((slot) => occupied.every((a) => at + n[flowSize] + NODE_GAP <= a[flow] ||
-      a[flow] + a[flowSize] + NODE_GAP <= at || slot + n[acrossSize] + NODE_GAP <= a[across] ||
-      a[across] + a[acrossSize] + NODE_GAP <= slot));
-    const p = { ...n, [flow]: at, [across]: free };
-    fresh.set(n.id, p);
-    anchors.set(n.id, p);
-  }
-  const walk = (parent, ox = 0, oy = 0) => {
-    Object.assign(parent.layoutOptions, {
-      'elk.layered.cycleBreaking.strategy': 'INTERACTIVE',
-      'elk.layered.layering.strategy': 'INTERACTIVE',
-      'elk.layered.crossingMinimization.semiInteractive': 'true',
-      'elk.layered.nodePlacement.strategy': 'INTERACTIVE',
-      'elk.separateConnectedComponents': 'false',
-    });
-    for (const n of parent.children || []) {
-      const p = old.get(n.id) || fresh.get(n.id);
-      n.x = p.x - ox - (vertical ? parent === graph ? ROOT_PAD : BOX_PAD : 0);
-      // 输出坐标已含标题留白；参考坐标要扣掉，避免每次增量排版再累加一次。
-      n.y = p.y - oy - TOP_PADDING;
-      (n.layoutOptions ||= {})['elk.position'] = `(${n.x},${n.y})`;
-      if (n.children) walk(n, p.x, p.y);
-    }
-  };
-  walk(graph);
-}
-
 /** 比较走线、相连节点距离、画布比例与目录间留白。 */
 function quality(view, routed = true) {
   const byId = new Map(view.nodes.map((n) => [n.id, n]));
@@ -441,6 +385,21 @@ function preservesSemanticOrder(baseline, candidate, edges) {
     }
   }
   return true;
+}
+
+/** 同一文件里紧挨着函数并排的变量，换一种摆法后仍要并排：挪到别处，读写它的线就得绕着其他函数走。 */
+function keepsWings(before, after, edges) {
+  const beside = (view) => {
+    const at = new Map(view.nodes.map(n => [n.id, n])), close = 80; // 中间放不下别的函数
+    return ({ from, to }) => {
+      const f = at.get(from), v = at.get(to);
+      if (f.group !== v.group) return false;
+      const x = Math.abs(f.x + f.w / 2 - v.x - v.w / 2), y = Math.abs(f.y + f.h / 2 - v.y - v.h / 2);
+      return x < 1 && y - (f.h + v.h) / 2 < close || y < 1 && x - (f.w + v.w) / 2 < close;
+    };
+  };
+  const was = beside(before), is = beside(after);
+  return edges.every(e => e.kind !== 'var' || !was(e) || is(e));
 }
 
 /** 逻辑分组路径供拖动和嵌套校验使用，节点仍保留源码文件路径。 */
@@ -1108,6 +1067,184 @@ function withRoot(view, rootLabel) {
   return view;
 }
 
+function repairRoutes(view, bent = []) {
+  const loose = new Set(bent);
+  const marks = view.edges.map((e) => loose.has(e));
+  onCopies(view, (v) => repairView(v, v.edges.filter((_, i) => marks[i])));
+  for (const e of view.edges) for (const [x, y] of e.points) {
+    view.width = Math.max(view.width, x + ROOT_PAD);
+    view.height = Math.max(view.height, y + ROOT_PAD);
+  }
+  for (const c of view.containers) if (c.root) {
+    c.w = Math.max(c.w, view.width);
+    c.h = Math.max(c.h, view.height);
+  }
+  return view;
+}
+
+/** 旧画面里同一条连线的路径和手工设置。 */
+function priorRoute(e, oldEdges) {
+  const old = oldEdges.get(edgeKey(e));
+  return { ...e, points: old?.points.map((p) => [...p]),
+    custom: old?.custom ?? e.custom, fromSide: old?.fromSide ?? e.fromSide, toSide: old?.toSide ?? e.toSide };
+}
+
+/** 没有新增节点时不移动已有内容；新增关系只补连线，删除则留下原来的空位。 */
+function keepLayout(previous, sized, edges, group) {
+  const oldNodes = new Map(previous.nodes.map((n) => [n.id, n]));
+  const oldEdges = new Map(previous.edges.map((e) => [edgeKey(e), e]));
+  const files = new Set(sized.map((n) => n.file || 'unknown'));
+  const groupDirections = new Map(previous.groups?.map(g => [g.id, g.layoutDirection]));
+  const directories = new Set();
+  for (const file of files) {
+    for (let slash = file.lastIndexOf('/'); slash >= 0; slash = file.lastIndexOf('/', slash - 1)) {
+      directories.add(file.slice(0, slash));
+      if (!slash) break;
+    }
+  }
+  const view = repairRoutes({ width: previous.width, height: previous.height,
+    layoutDirection: previous.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT',
+    nodes: sized.map((n) => ({ ...n, x: oldNodes.get(n.id).x, y: oldNodes.get(n.id).y,
+      ...(group ? { group: n.file || 'unknown' } : {}),
+      ...(group && groupDirections.get(n.file || 'unknown') && { layoutDirection: groupDirections.get(n.file || 'unknown') }) })),
+    edges: edges.map((e) => priorRoute(e, oldEdges)),
+    groups: group ? (previous.groups || []).filter((g) => files.has(g.id)).map((g) => ({ ...g })) : [],
+    containers: group ? (previous.containers || []).filter((c) => c.root || directories.has(c.id)).map((c) => ({ ...c })) : [],
+  });
+  if (previous.layoutBase) view.layoutBase = previous.layoutBase;
+  const ids = new Set(sized.map(n => n.id));
+  if (previous.nodes.some((n) => !ids.has(n.id))) {
+    // 只保存一层快照，不递归携带历史画面。
+    const { nodes, edges, groups, containers, width, height, layoutDirection, layoutBase } = previous;
+    view.layoutSlots = { nodes, edges, groups, containers, width, height, layoutDirection, ...(layoutBase && { layoutBase }) };
+  }
+  return view;
+}
+
+/** 就地放入新增项以后的连线：没动过的线原样保留，跟着整块平移的线一起平移，其余按需重布。放不下时返回 null。 */
+function growLayout({ view, shift }, previous, edges) {
+  const oldEdges = new Map(previous.edges.map((e) => [edgeKey(e), e]));
+  const bent = [];
+  view.edges = edges.map((edge) => {
+    const e = priorRoute(edge, oldEdges), a = shift.get(e.from), b = shift.get(e.to);
+    if (!e.points) return e;
+    if (!a || !b) { e.points = undefined; return e; }
+    if (!a[2] && !b[2] && Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01) {
+      if (a[0] || a[1]) for (const p of e.points) { p[0] += a[0]; p[1] += a[1]; }
+    } else bent.push(e);
+    return e;
+  });
+  repairRoutes(view, bent);
+  if (validLayout(view)) return view;
+  // 窄缝里个别线修不好时，位置不变，整图重新布线。
+  const whole = routeCandidate({ ...view, edges });
+  for (const c of whole.containers) if (c.root) Object.assign(c, { x: 0, y: 0, w: whole.width, h: whole.height });
+  return validLayout(whole) || !validLayout(previous) ? whole : null;
+}
+
+/** 小图：比较 ELK 的横向、纵向布局和自底向上的几种分组排布，按走线实际得分取优。 */
+async function elkLayout(sized, edges, group) {
+  let rightFaces;
+  const generate = async (dir) => {
+    let faces;
+    if (dir === 'DOWN' && rightFaces) {
+      // 横纵候选各自重新摆位和布线。无折行时只把分层方向上的端口提示转到纵向，
+      // 省去一次只为推断端口而做的完整 ELK 布局。自递归仍固定用右、下两个口。
+      const transpose = { EAST: 'SOUTH', WEST: 'NORTH', NORTH: 'WEST', SOUTH: 'EAST' };
+      faces = rightFaces.map(([a, b], i) => edges[i].from === edges[i].to ? ['EAST', 'SOUTH'] : [transpose[a], transpose[b]]);
+    } else if (!edges.length) {
+      faces = [];
+    } else {
+      faces = facesOf(converted(await layoutGraph(graphOf(sized, edges, dir, null, false, group)), sized, edges));
+      if (dir === 'RIGHT') rightFaces = faces;
+    }
+    const result = converted(await layoutGraph(graphOf(sized, edges, dir, faces, true, group)), sized, edges);
+    if (!group) for (const n of result.nodes) delete n.group;
+    return { ...result, layoutDirection: dir };
+  };
+  // 全部候选统一在整理干线后校验和评分，避免纵向/分层候选因未合并干线而被过早淘汰。
+  const baseline = routeCandidate(await generate('RIGHT'));
+  let view = baseline, score = validLayout(baseline) ? quality(baseline) : Infinity;
+  const consider = candidate => {
+    if (!candidate || !validLayout(candidate)) return;
+    if (!preservesSemanticOrder(baseline, candidate, edges)) return;
+    const next = quality(candidate);
+    if (next < score) {
+      view = candidate;
+      score = next;
+    }
+  };
+  const downTask = generate('DOWN').then(routeCandidate);
+  const cache = new Map();
+  const buConfigs = edges.length ? [
+    { rootDir: 'RIGHT', dirDir: 'DOWN' }, { rootDir: 'DOWN', dirDir: 'RIGHT' },
+    { rootDir: 'RIGHT', dirDir: 'DOWN', packMain: true },
+    { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT' },
+  ] : [{ rootDir: 'DOWN', dirDir: 'RIGHT' }];
+  const buTasks = group && sized.length <= 120 && edges.length <= 240
+    ? buConfigs.map(cfg => bottomUpCandidate(sized, edges, { fileDir: 'AUTO', ...cfg, cache }))
+    : [];
+  const [downView, ...buViews] = await Promise.all([downTask, ...buTasks]);
+  consider(downView);
+  for (const cand of buViews) consider(cand);
+  // 分层布局容易拉成长条。快速摆放的结果同样要守住调用顺序和数据流向、变量不离开读写它的函数，才参与比较；一条长链不折行。
+  if (group && edges.length && sized.length >= COMPARE_FROM && !isChain(sized, edges)) {
+    const layered = view;
+    for (const tune of TAKES) {
+      const placed = placeCanvas(sized, edges, { group, tune });
+      if (keepsWings(layered, placed, edges)) consider(routeCandidate(placed));
+    }
+  }
+  if (!Number.isFinite(score)) {
+    // ELK 极窄通道偶尔压住节点。保留几何候选，用避障网格重建全部边再校验。
+    for (const candidate of [baseline, downView, ...buViews]) {
+      if (!candidate) continue;
+      candidate.edges = edges;
+      const repaired = routeCandidate(candidate);
+      if (validLayout(repaired)) { view = repaired; break; }
+    }
+    if (!validLayout(view)) throw new Error('无法为当前节点生成有效的正交布局');
+  }
+  // 最后仅对获选画面的真实交点做局部换面，无需在每个候选中重复搜索。
+  polishRoutes(view);
+  if (!group) for (const n of view.nodes) delete n.group;
+  return view;
+}
+
+/** 首尾相接的一条长链：每个文件一行最清楚，仍由 ELK 分层。 */
+async function chainLayout(sized, edges) {
+  const cache = new Map();
+  for (const packMain of [true, false]) {
+    const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', packMain, cache, deferRouting: true });
+    if (view && validLayout(routeCandidate(view))) return polishRoutes(view);
+  }
+  return null;
+}
+
+const isChain = (nodes, edges) => edges.length === nodes.length - 1 && new Set(edges.map(e => e.from)).size === edges.length &&
+  new Set(edges.map(e => e.to)).size === edges.length && !nodes.some(n => n.kind === 'var');
+
+/** 整图重新摆放。大图用 placement.js，间距从标准值起，窄缝里布不下线时逐步放宽；都不行再交给 ELK。 */
+async function freshLayout(sized, edges, group, placed) {
+  if (group && sized.length > 120 && isChain(sized, edges)) {
+    const view = await chainLayout(sized, edges);
+    if (view) return view;
+  }
+  if (sized.length >= FAST_FROM) for (const loose of [1, 1.6, 2.4]) {
+    let best = null, score = Infinity;
+    for (const [i, tune] of TAKES.entries()) {
+      if (i && sized.length > TAKES_TO) break;
+      const view = routeCandidate(!i && loose === 1 && placed || placeCanvas(sized, edges, { group, loose, tune }));
+      if (!validLayout(view)) continue;
+      const next = quality(view);
+      if (next < score) { best = view; score = next; }
+    }
+    if (!best) continue;
+    return polishRoutes(best);
+  }
+  return elkLayout(sized, edges, group);
+}
+
 export async function layoutElk(nodes, edges, { group = true, groupMode = 'file', rootLabel = '', previous = null } = {}) {
   const ids = new Set(nodes.map((n) => n.id));
   edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
@@ -1123,8 +1260,9 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
     return withRoot(polishRoutes(view), rootLabel);
   }
   if (previous?.groupMode === 'period' || previous?.containers?.some(box => box.kind === 'period-lane')) previous = null;
-  // 删除时保留空位的几何快照。重新加入同一批节点时直接复用，避免再次
-  // 运行 INTERACTIVE 排版产生逐轮漂移；拖动过任一剩余节点就不再复用。
+  const shown = previous ? keepWidths(sized, previous) : sized;
+  // 删除时保留空位的几何快照。重新加入同一批节点时直接复用，画面与删除前完全一致；
+  // 拖动过任一剩余节点就不再复用。
   const slots = previous?.layoutSlots;
   if (slots && Array.isArray(slots.nodes) && Array.isArray(slots.edges) &&
       Array.isArray(slots.groups) && Array.isArray(slots.containers) &&
@@ -1134,161 +1272,31 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       const old = saved.get(n.id);
       return old && ['file', 'x', 'y', 'w', 'h'].every((key) => old[key] === n[key]);
     };
-    if (previous.nodes.every(unchanged) && sized.every((n) => {
+    if (previous.nodes.every(unchanged) && shown.every((n) => {
       const old = saved.get(n.id);
       return old && old.file === n.file && old.w === n.w && old.h === n.h;
     })) {
       const order = new Map(slots.nodes.map((n, i) => [n.id, i]));
-      sized.sort((a, b) => order.get(a.id) - order.get(b.id));
+      shown.sort((a, b) => order.get(a.id) - order.get(b.id));
       previous = { ...slots, edges: [...new Map([...slots.edges, ...previous.edges].map((e) => [edgeKey(e), e])).values()] };
     }
   }
-  // 新增函数或变量时使用与“重新排版”相同的完整布局，避免旧方向与位置约束拉长新图。
+  let placed = null;
   if (previous) {
-    const oldIds = new Set(previous.nodes.map((n) => n.id));
-    if (sized.some((n) => !oldIds.has(n.id))) previous = null;
+    const old = new Map(previous.nodes.map((n) => [n.id, n]));
+    if (shown.every((n) => { const was = old.get(n.id); return was && was.file === n.file && was.w === n.w && was.h === n.h; })) {
+      return keepLayout(previous, shown, edges, group);
+    }
+    // 新增函数、变量时已有内容尽量不动；明显不如重新摆放时才换成新摆的画面。
+    const grown = insertIntoLayout(previous, sized, edges, { group,
+      fresh: sized.length >= FAST_FROM ? () => placeCanvas(sized, edges, { group }) : null });
+    if (grown?.view) {
+      const view = growLayout(grown, previous, edges);
+      if (view) return view;
+    }
+    placed = grown?.fresh;
   }
-  const oldNodes = new Map((previous?.nodes || []).map((n) => [n.id, n]));
-  const oldEdges = new Map((previous?.edges || []).map((e) => [edgeKey(e), e]));
-  const direction = previous?.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT';
-  // 没有新增节点时不移动已有内容；新增关系只补连线，删除则留下原来的空位。
-  if (previous && sized.every((n) => {
-    const old = oldNodes.get(n.id);
-    return old && old.file === n.file && old.w === n.w && old.h === n.h;
-  })) {
-    const files = new Set(sized.map((n) => n.file || 'unknown'));
-    const groupDirections = new Map(previous.groups?.map(g => [g.id, g.layoutDirection]));
-    const directories = new Set();
-    for (const file of files) {
-      for (let slash = file.lastIndexOf('/'); slash >= 0; slash = file.lastIndexOf('/', slash - 1)) {
-        directories.add(file.slice(0, slash));
-        if (!slash) break;
-      }
-    }
-    const view = { width: previous.width, height: previous.height, layoutDirection: direction,
-      nodes: sized.map((n) => ({ ...n, x: oldNodes.get(n.id).x, y: oldNodes.get(n.id).y,
-        ...(group ? { group: n.file || 'unknown' } : {}),
-        ...(group && groupDirections.get(n.file || 'unknown') && { layoutDirection: groupDirections.get(n.file || 'unknown') }) })),
-      edges: edges.map((e) => {
-        const old = oldEdges.get(edgeKey(e));
-        return { ...e, points: old?.points.map((p) => [...p]),
-          custom: old?.custom ?? e.custom, fromSide: old?.fromSide ?? e.fromSide, toSide: old?.toSide ?? e.toSide };
-      }),
-      groups: group ? (previous.groups || []).filter((g) => files.has(g.id)).map((g) => ({ ...g })) : [],
-      containers: group ? (previous.containers || []).filter((c) => c.root || directories.has(c.id)).map((c) => ({ ...c })) : [],
-    };
-    onCopies(view, repairView);
-    for (const e of view.edges) for (const [x, y] of e.points) {
-      view.width = Math.max(view.width, x + ROOT_PAD);
-      view.height = Math.max(view.height, y + ROOT_PAD);
-    }
-    for (const c of view.containers) if (c.root) {
-      c.w = Math.max(c.w, view.width);
-      c.h = Math.max(c.h, view.height);
-    }
-    if (previous.nodes.some((n) => !ids.has(n.id))) {
-      // 只保存一层快照，不递归携带历史画面。
-      const { nodes, edges, groups, containers, width, height, layoutDirection } = previous;
-      view.layoutSlots = { nodes, edges, groups, containers, width, height, layoutDirection };
-    }
-    return view;
-  }
-  let rightFaces;
-  const generate = async (dir) => {
-    let first, faces;
-    if (!previous && dir === 'DOWN' && rightFaces) {
-      // 横纵候选各自重新摆位和布线。无折行时只把分层方向上的端口提示转到纵向，
-      // 省去一次只为推断端口而做的完整 ELK 布局。自递归仍固定用右、下两个口。
-      const transpose = { EAST: 'SOUTH', WEST: 'NORTH', NORTH: 'WEST', SOUTH: 'EAST' };
-      faces = rightFaces.map(([a, b], i) => edges[i].from === edges[i].to ? ['EAST', 'SOUTH'] : [transpose[a], transpose[b]]);
-    } else if (!edges.length && !previous) {
-      faces = [];
-    } else {
-      first = converted(await layoutGraph(graphOf(sized, edges, dir, null, false, group)), sized, edges);
-      faces = facesOf(first);
-      if (dir === 'RIGHT') rightFaces = faces;
-    }
-    if (previous) {
-      const priorFaces = facesOf(previous);
-      const oldFaces = new Map(previous.edges.map((e, i) => [edgeKey(e), priorFaces[i]]));
-      edges.forEach((e, i) => { if (oldFaces.has(edgeKey(e))) faces[i] = oldFaces.get(edgeKey(e)); });
-    }
-    const graph = graphOf(sized, edges, dir, faces, true, group);
-    if (previous && sized.some((n) => oldNodes.has(n.id))) seedInteractive(graph, previous, first);
-    const result = converted(await layoutGraph(graph), sized, edges);
-    if (!group) for (const n of result.nodes) delete n.group;
-    return { ...result, layoutDirection: dir };
-  };
-  const medium = group && (sized.length > 120 || edges.length > 240) && sized.length <= 400 && edges.length <= 900;
-  if (!previous && medium) {
-    const serial = edges.length === sized.length - 1 && new Set(edges.map(e => e.from)).size === edges.length &&
-      new Set(edges.map(e => e.to)).size === edges.length && !sized.some(n => n.kind === 'var');
-    const cache = new Map();
-    const configs = serial ? [
-      { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', packMain: true },
-      { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT' },
-    ] : [
-      { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT' },
-      { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'AUTO', packMain: true },
-      { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'AUTO' },
-      { rootDir: 'DOWN', dirDir: 'RIGHT', fileDir: 'AUTO' },
-    ];
-    // 大图先比较未布线的矩形和端点。只对通过顺序检查的优先候选做整图路由。
-    const candidates = [];
-    for (const cfg of configs) {
-      const candidate = await bottomUpCandidate(sized, edges, { ...cfg, cache, deferRouting: true });
-      if (!candidate) continue;
-      if (serial) {
-        if (validLayout(routeCandidate(candidate))) return withRoot(polishRoutes(candidate), rootLabel);
-      } else if (!candidates.length || preservesSemanticOrder(candidates[0].view, candidate, edges)) {
-        candidates.push({ view: candidate, score: quality(candidate, false) });
-      }
-    }
-    for (const { view } of candidates.sort((a, b) => a.score - b.score)) {
-      if (validLayout(routeCandidate(view))) return withRoot(polishRoutes(view), rootLabel);
-    }
-  }
-  let view = await generate(direction);
-  if (!previous) {
-    // 全部候选统一在整理干线后校验和评分，避免纵向/分层候选因未合并干线而被过早淘汰。
-    const baseline = routeCandidate(view);
-    view = baseline;
-    let score = validLayout(baseline) ? quality(baseline) : Infinity;
-    const consider = candidate => {
-      if (!candidate || !validLayout(candidate)) return;
-      if (!preservesSemanticOrder(baseline, candidate, edges)) return;
-      const next = quality(candidate);
-      if (next < score) {
-        view = candidate;
-        score = next;
-      }
-    };
-    const downTask = generate('DOWN').then(routeCandidate);
-    const cache = new Map();
-    const buConfigs = edges.length ? [
-      { rootDir: 'RIGHT', dirDir: 'DOWN' }, { rootDir: 'DOWN', dirDir: 'RIGHT' },
-      { rootDir: 'RIGHT', dirDir: 'DOWN', packMain: true },
-      { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT' },
-    ] : [{ rootDir: 'DOWN', dirDir: 'RIGHT' }];
-    const buTasks = group && sized.length <= 120 && edges.length <= 240
-      ? buConfigs.map(cfg => bottomUpCandidate(sized, edges, { fileDir: 'AUTO', ...cfg, cache }))
-      : [];
-    const [downView, ...buViews] = await Promise.all([downTask, ...buTasks]);
-    consider(downView);
-    for (const cand of buViews) consider(cand);
-    if (!Number.isFinite(score)) {
-      // ELK 极窄通道偶尔压住节点。保留几何候选，用避障网格重建全部边再校验。
-      for (const candidate of [baseline, downView, ...buViews]) {
-        if (!candidate) continue;
-        candidate.edges = edges;
-        const repaired = routeCandidate(candidate);
-        if (validLayout(repaired)) { view = repaired; break; }
-      }
-      if (!validLayout(view)) throw new Error('无法为当前节点生成有效的正交布局');
-    }
-  } else routeCandidate(view);
-  // 只整理获选的画面，无需在每个候选中重复搜索。
-  polishRoutes(view);
-  if (!group) for (const n of view.nodes) delete n.group;
+  const view = await freshLayout(sized, edges, group, placed);
+  if (view.nodes.length) view.layoutBase = { n: view.nodes.length, price: priceOf(view) };
   return withRoot(view, group && rootLabel);
 }

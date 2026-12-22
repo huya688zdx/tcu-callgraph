@@ -76,11 +76,9 @@ test('文件内缺少直接边时，通过外部调用者和被调者恢复文�
   const edges = chain.slice(1).map((to, i) => ({ from: chain[i], to, kind: 'direct' }));
   const view = await layoutElk(nodes, edges);
   const positions = geometry(view);
-  const direction = view.groups.find(g => g.id === 'core.c').layoutDirection || view.layoutDirection;
-  const axis = direction === 'RIGHT' ? 'x' : 'y', size = direction === 'RIGHT' ? 'w' : 'h';
-  for (const [from, to] of [['first','middle'], ['middle','last']]) {
-    assert.ok(positions.get(from)[axis] + positions.get(from)[size] < positions.get(to)[axis]);
-  }
+  // 逐层往右或逐层往下都读得出先后，三个函数用同一个方向。
+  const steps = [['first','middle'], ['middle','last']].map(ids => ids.map(id => positions.get(id)));
+  assert.ok([['x','w'], ['y','h']].some(([axis, size]) => steps.every(([a, b]) => a[axis] + a[size] < b[axis])));
   assert.deepEqual(view.edges.map(({points, ...e}) => e), edges);
 });
 
