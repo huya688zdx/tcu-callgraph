@@ -1035,7 +1035,7 @@ function listVariants(model, active) {
 const labels = new WeakMap(); // 索引 → 「类别 + 名字」→ 文件 → 标签；同名静态函数可能成百上千，一次算完
 
 function labelNames(space, files) {
-  const result = new Map(), byTag = Map.groupBy(files, file => space.tag(file));
+  const result = new Map(), heads = new Map(), byTag = Map.groupBy(files, file => space.tag(file));
   for (const [tag, group] of byTag) {
     let open = group;
     for (let n = 2; open.length; n++) {
@@ -1043,6 +1043,7 @@ function labelNames(space, files) {
       const settled = file => counts.get(tail(file, n)).length === 1 || n >= file.split('/').length;
       for (const file of open.filter(settled)) {
         const parts = tail(file, n).split('/');
+        heads.set(file, file.split('/').length - n);
         result.set(file, {
           // 测试桩和仿真副本不属于任何车型，也不是公共实现，只写路径。
           ...(byTag.size > 1 && (tag || !auxiliary(file)) ? { variant: tag } : {}),
@@ -1051,6 +1052,21 @@ function labelNames(space, files) {
         });
       }
       open = open.filter(file => !settled(file));
+    }
+    // 中间略去的几段恰好是唯一的差别时，把那一段补回来。
+    const parts = new Map(group.map(file => [file, file.split('/')]));
+    for (const same of Map.groupBy(group.filter(file => result.get(file).place?.includes('…')), file => result.get(file).place).values()) {
+      const shown = new Map(same.map(file => [file, new Set()])), key = file => [...shown.get(file)].map(i => parts.get(file)[i]).join('/');
+      while (same.length > 1) {
+        const clash = [...Map.groupBy(same, key).values()].find(list => list.length > 1);
+        if (!clash) break;
+        const [first] = clash, at = parts.get(first).findIndex((part, i) => clash.some(file => parts.get(file)[i] !== part));
+        for (const file of clash) shown.get(file).add(at);
+      }
+      if (same.length > 1) for (const file of same) {
+        const own = parts.get(file), keep = [...new Set([heads.get(file), ...shown.get(file), own.length - 2, own.length - 1])].sort((a, b) => a - b);
+        result.get(file).place = keep.map((i, n) => (n && i > keep[n - 1] + 1 ? '…/' : '') + own[i]).join('/');
+      }
     }
   }
   return result;

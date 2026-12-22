@@ -89,7 +89,17 @@ export function variableRemapper(model) {
     const possible = pairs.filter(([a, b]) => worldsOf(a) & worldsOf(b));
     return possible.length ? possible : pairs;
   };
-  return { idsOf, ...symbolRemapper(idsOf, edgeEnds) };
+  const remap = symbolRemapper(idsOf, edgeEnds);
+  /** 画布上只有一个车型的函数时，公共的变量名换成这个车型的那一份，不带上别的车型的。 */
+  const page = (view) => {
+    const next = remap.page(view);
+    const functions = [...next?.roots || [], ...(next?.expansions || []).map(({ root }) => root)].map(id => byId.get(id)).filter(node => node && node.kind !== 'var');
+    if (!functions.length || !next.vars.length) return next;
+    const here = functions.reduce((mask, node) => mask | nodeWorlds(space, node), 0n);
+    const vars = next.vars.filter(id => view.vars.includes(id) || (nodeWorlds(space, byId.get(id) || model._df?.byId.get(id)) & here));
+    return { ...next, vars: vars.length ? vars : next.vars };
+  };
+  return { idsOf, ...remap, page };
 }
 
 /** 存档里是否有当前模型不认识、可能因车型划分变化而失效的外部变量 id。 */

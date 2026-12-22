@@ -319,6 +319,14 @@ test('标签只在同名时出现；同一车型内还重名才补路径，宏�
     [['vehicle/Z144/a/x/m.c::Only', ['Z144'], ['header::vehicle/Z144/cfg.h::CALL']], ['vehicle/Z155/a/x/m.c::Same', ['Z155'], ['header::vehicle/Z155/cfg.h::CALL']]]);
 });
 
+test('路径写成省略形式时，唯一有差别的那一段不能被略去', async (t) => {
+  const files = Object.fromEntries(['363/p', '363/q', '281/p', '281/q'].map((dir, i) => [`${dir}/m/app/s/shift.c`, `static void Shift_Main(void) {}\nvoid Own_${i}(void) { Shift_Main(); }`]));
+  const model = await buildIndex(writeProject(project({ ...files, 'z/a/b/c/d/x.c': 'static void Far(void) {}\nvoid F1(void) { Far(); }', 'y/a/b/c/d/x.c': 'static void Far(void) {}\nvoid F2(void) { Far(); }' }), t));
+  const places = name => model.functions.filter(fn => fn.name === name).map(fn => distinguish(model, fn).place).sort();
+  assert.deepEqual(places('Shift_Main'), ['281/p/…/s/shift.c', '281/q/…/s/shift.c', '363/p/…/s/shift.c', '363/q/…/s/shift.c']);
+  assert.deepEqual(places('Far'), ['y/…/d/x.c', 'z/…/d/x.c'], '两头已经分得开的照旧');
+});
+
 test('搜索把同名实现排在一起，车型再多也不挤掉别的名字', async (t) => {
   const files = { 'common/cal.c': 'int Cal_Zero(void) { return 0; }\nint Cal_Last(void) { return 0; }', 'aaa/test/cal_stub.c': 'int Cal_Aaa(void) { return 0; }' };
   const vehicles = Array.from({ length: 12 }, (_, i) => `V${i + 10}`);

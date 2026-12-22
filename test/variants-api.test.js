@@ -325,3 +325,14 @@ test('车型目录增加以后维度改名，原来的选择仍然有效，也�
   assert.equal((await post('/api/variants', { value: null })).dimensions[0].active, null);
   assert.equal((await get('/api/variants')).dimensions[0].active, null);
 });
+
+test('旧书签里只有一个车型的函数时，公共的变量名只换成这个车型的那一份', async (t) => {
+  const { variableRemapper } = await import('../src/core/remap-symbols.js');
+  const { buildIndex } = await import('../src/core/index.js');
+  const files = Object.fromEntries(['363', '281'].map(v => [`${v}/app/shift.c`, `int g_gear = 0;\nvoid Shift_Main(void) { g_gear = ${v}; }\n`]));
+  const { page } = variableRemapper(await buildIndex(writeProject(new Map(Object.entries({ ...files, 'common/run.c': 'void Run(void) { Shift_Main(); }\n' })), t)));
+  const vars = roots => page({ roots, expansions: [], vars: ['var::g_gear'], hiddenVars: [] }).vars.sort();
+  assert.deepEqual(vars(['363/app/shift.c::Shift_Main']), ['var::@363::g_gear']);
+  assert.deepEqual(vars(['281/app/shift.c::Shift_Main']), ['var::@281::g_gear']);
+  assert.deepEqual(vars(['common/run.c::Run', '363/app/shift.c::Shift_Main']), ['var::@281::g_gear', 'var::@363::g_gear'], '画布上有公共代码时两份都可能用到');
+});
