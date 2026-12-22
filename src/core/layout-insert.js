@@ -8,7 +8,7 @@
 import { Placement, SPACE, TUNE, callRank, fileClearance, isDataEdge, isReverseFlow, screenArea, solve } from './placement.js';
 
 // 推动一个已有函数的代价（像素）：空位稍远也比挪动别人好，但不至于绕过大半张图。
-const PUSH = 60, PUSH_FAR = 0.4;
+const PUSH = 240, PUSH_FAR = 0.4;
 // 既不与某一列也不与某一行对齐的位置：省下的一点线抵不上看着乱。
 const ASKEW = 100;
 // 就地放入的结果比重新摆放贵出三成以上，才放弃原画面。
@@ -18,6 +18,8 @@ export const FRESH_RATIO = 1.3;
 const clearlyFine = (n, base) => Math.abs(n - base.n) <= 0.05 * n ? 1.25 : 1.15;
 // 每个新增项最多试推这么多处。
 const TRIES = 40;
+// 函数框在名字两侧留有三十多像素。新名字只比同伴宽出这么点时压进留白里，免得整条右侧都挪几个像素。
+const SQUEEZE = 12;
 // 一次新增不到已有函数的这个比例时，不为了统一宽度去动别的函数。
 const WIDEN_FROM = 0.05;
 
@@ -25,7 +27,7 @@ const parentOf = (id) => id.slice(0, Math.max(0, id.lastIndexOf('/')));
 
 /**
  * 同一文件的函数在大画布上一样宽，比各自的名字要宽。已在画面上的沿用当时的宽度，新放进老文件的与
- * 同伴一样宽；名字变长、原来的宽度放不下时才用新的宽度。
+ * 同伴一样宽或只略宽一点时压到一样宽；名字变长、原来的宽度放不下时才用新的宽度。
  */
 export function keepWidths(sized, previous) {
   const old = new Map(), files = new Map(), most = sized.reduce((w, n) => Math.max(w, n.w), 190);
@@ -33,7 +35,7 @@ export function keepWidths(sized, previous) {
   for (const { file = 'unknown', w } of previous.nodes) files.set(file, files.has(file) && files.get(file) !== w ? 0 : w);
   return sized.map((n) => {
     const w = old.get(n.id) ?? files.get(n.file || 'unknown');
-    return w > n.w && w <= most ? { ...n, w } : n;
+    return w >= n.w - SQUEEZE && w <= most ? { ...n, w } : n;
   });
 }
 

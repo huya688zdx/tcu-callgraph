@@ -36,7 +36,7 @@ test('逐个新增函数：已有函数少动，先后不变，画面始终合�
       moved += grown.moved / grown.kept; steps++;
       view = { ...grown.view, edges: now.edges };
     }
-    assert.ok(moved / steps < 0.2, `平均挪动了 ${(moved / steps * 100).toFixed(0)}% 的函数`);
+    assert.ok(moved / steps < 0.15, `平均挪动了 ${(moved / steps * 100).toFixed(0)}% 的函数`);
     assert.ok(replaced <= 2, `重新摆放了 ${replaced} 次`);
     const ratio = priceOf(view) / priceOf(placeCanvas(nodes, all.edges));
     assert.ok(ratio < FRESH_RATIO * 1.05, `长到 ${nodes.length} 个后比重新摆放贵 ${ratio.toFixed(2)} 倍`);
@@ -127,6 +127,21 @@ test('一次加入许多函数时整个文件统一加宽；只加一个时不�
   for (const n of before.nodes) assert.equal(where(one).get(n.id).w, n.w);
 });
 
+test('名字只比同伴长一点的新函数压到同样宽，右侧的函数不为几个像素让位', () => {
+  const nodes = [...'abcd'].map(id => ({ id, name: id, file: id === 'd' ? 'lib/math.c' : 'app/main.c', w: id === 'd' ? 120 : 160, h: 44 }));
+  const edges = [['a', 'b'], ['a', 'c'], ['c', 'd']].map(([from, to], i) => ({ from, to, kind: 'direct', line: i + 1 })), view = placed(nodes, edges);
+  for (const [w, same] of [[168, true], [190, false]]) {
+    const next = [...nodes.map(({ w, ...n }) => ({ ...n, w: n.id === 'd' ? 120 : 150 })), { id: 'e', name: 'e', file: 'app/main.c', w, h: 44 }];
+    const grown = insertIntoLayout(view, next, [...edges, { from: 'b', to: 'e', kind: 'direct', line: 9 }], {}).view, at = where(grown), old = where(view);
+    assert.equal(at.get('e').w, same ? 160 : 190);
+    if (!same) continue;
+    assert.equal(at.get('d').x - at.get('a').x, old.get('d').x - old.get('a').x);
+    // 压窄过的函数下次新增时仍是这个宽度，不会弹回去。
+    const more = insertIntoLayout({ ...grown, edges: [] }, [...next, { id: 'f', name: 'f', file: 'lib/math.c', w: 120, h: 44 }], [...edges, { from: 'd', to: 'f', kind: 'direct', line: 3 }], {}).view;
+    for (const n of grown.nodes) assert.equal(where(more).get(n.id).w, n.w);
+  }
+});
+
 test('比重新摆放贵三成以上才放弃原画面', () => {
   const all = tcuGraph({ functions: 80 }), nodes = sized(all.nodes), start = part({ nodes, edges: all.edges }, (n, i) => i < 79), view = placed(start.nodes, start.edges);
   const add = previous => insertIntoLayout(previous, nodes, all.edges, { fresh: fresh(nodes, all.edges) });
@@ -196,8 +211,13 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
   // 机器忙时首次载入 ELK 要好几秒。
   const { evaluate, waitFor, pressKey } = page, count = '__cg.view.nodes.length', slow = { timeoutMs: 60000 };
   const shape = async () => JSON.parse(await evaluate(`JSON.stringify([__cg.view.nodes.map(n => [n.id, n.x, n.y]).sort(), __cg.view.edges.map(e => [e.from, e.to, e.points]), __cg.view.groups.map(g => [g.id, g.x, g.y, g.w, g.h]).sort(), __cg.view.width, __cg.view.height])`));
-  await waitFor('__cg.view?.projectId');
-  await evaluate("import('/lib/hooks.js').then(({ hooks }) => { hooks.loadView(['main.c::main'], { up: 0, down: 2 }); })");
+  // 上一次画面还没换完时页面会忽略新的操作，因此每一步都等它自己结束。
+  const step = async (action) => {
+    await evaluate(`import('/lib/hooks.js').then(({ hooks }) => { window.stepDone = false; ${action}.finally(() => { window.stepDone = true; }); })`);
+    await waitFor('window.stepDone', slow);
+  };
+  await waitFor('__cg.view?.projectId', slow);
+  await step("hooks.loadView(['main.c::main'], { up: 0, down: 2 })");
   await waitFor(`${count} > 8`, slow);
   const hidden = await evaluate(`(async () => {
     const shown = new Set(__cg.view.nodes.map(n => n.id)), ids = [], walk = n => { for (const f of n.functions || []) if (!shown.has(f.id)) ids.push(f.id); for (const c of n.children || []) walk(c); };
@@ -208,7 +228,7 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
   const steps = [await shape()];
   for (const id of hidden) {
     const before = steps.at(-1)[0].length;
-    await evaluate(`import('/lib/hooks.js').then(({ hooks }) => { hooks.addFunction(${JSON.stringify(id)}); })`);
+    await step(`hooks.addFunction(${JSON.stringify(id)})`);
     await waitFor(`${count} === ${before + 1}`, slow);
     steps.push(await shape());
   }
