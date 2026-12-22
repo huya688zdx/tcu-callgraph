@@ -1002,11 +1002,11 @@ function pause(ms, signal) {
 function explainNetworkError(error, url, tr) {
   const code = networkCode(error);
   const { host } = new URL(url);
-  const key = code === 'ECONNREFUSED' ? 'api.refused'
+  const key = code === 'ECONNREFUSED' || error?.cause?.message === 'bad port' ? 'api.refused'
     : ['ENOTFOUND', 'EAI_AGAIN'].includes(code) ? 'api.unknownHost'
       : /TLS|SSL|CERT|SIGNED/.test(code) ? 'api.tls'
         : TRANSIENT_CODES.has(code) || ['EHOSTUNREACH', 'ENETUNREACH'].includes(code) || error?.message === 'fetch failed' ? 'api.unreachable' : '';
-  return key ? new Error(tr(key, { host, code: code || 'network' }), { cause: error }) : error;
+  return key ? new Error(tr(key, { host, code }), { cause: error }) : error;
 }
 
 function statusHint(status, tr) {
@@ -1569,7 +1569,9 @@ function fileReferences(text) {
 export async function compactConversation({ config, messages, language, fetchImpl = fetch, signal = null }) {
   const tr = aiTranslator(language);
   signal?.throwIfAborted();
-  const beforeTokens = estimateMessagesTokens(messages);
+  // 保存的消息用 text 字段，按实际会发送的内容计数，前后两个数字才可比。
+  const historyTokens = list => estimateMessagesTokens(list.map(message => ({ role: message.role, content: historyContent(message, Infinity, 12_000, { tr, includeDetails: false }) })));
+  const beforeTokens = historyTokens(messages);
   if (messages.length <= 4) {
     return { ok: true, compacted: false, messages, beforeTokens, afterTokens: beforeTokens, summary: '' };
   }
@@ -1634,7 +1636,35 @@ export async function compactConversation({ config, messages, language, fetchImp
   const notes = modelSummary || [...new Set(assistantNotes)].map(note => tr('assistantPrefix') + note).join('\n');
   const summary = [...kept, notes].filter(Boolean).join('\n') || tr('emptyHistory');
   const compacted = [{ role: 'assistant', text: tr('summaryHeader') + '\n' + summary, isSummary: true }, ...messages.slice(-4)];
-  return { ok: true, compacted: true, byModel: Boolean(modelSummary), summary, messages: compacted, beforeTokens, afterTokens: estimateMessagesTokens(compacted) };
+  return { ok: true, compacted: true, byModel: Boolean(modelSummary), summary, messages: compacted, beforeTokens, afterTokens: historyTokens(compacted) };
+}
+
+// 只问原因或含义的提问不应顺手改画布。三种语言各有一套问法和操作动词。
+const EXPLAIN = [
+  /为什么|为何|啥原因|什么原因|怎么(?:回事|没|不|会|连)|是不是|有没有|干嘛的|做什么|是什么|什么关系|含义|解释|说明一下|分析(?:一下|下)|看一下|帮我看|查一下|如何连接/u,
+  /なぜ|どうして|何で|とは何|何ですか|何をして|どういう|どのように|意味|説明して|教えて|解説|調べて|確認して/u,
+];
+const EXPLAIN_EN = /^(?:please\s+)?(?:why\b|what\s+(?:is|are|does|do)\b|how\s+(?:does|do|is|are)\b|explain\b|describe\b)/i;
+const EDIT = [
+  /(?:加入|加到|加上|添加到|放进|拉进|推上|画到|画出来|画一下|构图|组图|补齐|补全|补边|补上|连上|连起来|连线|连接|修复|修正|修改|修一下|改一下|改好|移除|删除|去掉|剔除|清理|清空|标注|打标|加标签|写标签|移动|挪到|对齐|排布|排版|排列|整理|重排|调整位置|重置|恢复布局|拆分|分组|替换|保存书签|存为书签|新建书签|加变量|加上游|加下游|展开|呈现|展示|导览|检查点)/u,
+  /(?:追加|削除|外して|消して|修正|直して|補完|つなげ|接続して|付けて|移動|揃えて|整列|並べ|整理|リセット|分割|グループ化|置き換え|保存|図に(?:して|表示)|配置して)/u,
+];
+const EDIT_EN = /^(?:(?:please|then|also|and|now|can you|could you)\s+)*(?:add|put|remove|delete|drop|fix|repair|connect|label|tag|annotate|move|align|arrange|tidy|lay\s?out|reset|split|group|replace|save|bookmark|expand|highlight)\b/i;
+const NEGATED = /不要|别|无需|不用|しないで|不要です|\b(?:don't|do not|without|no need)\b/iu;
+const CLAUSES = /[，,。！？!?；;、\n]|\.\s|(?:然后|顺便|顺手|并且|并(?=把|将|请|帮我))|(?:してから|その後)|\b(?:and|then)\b/iu;
+
+export function readIntent(userText) {
+  const asks = text => EXPLAIN.some(pattern => pattern.test(text));
+  const explaining = asks(userText) || EXPLAIN_EN.test(userText);
+  if (!explaining) return { explaining, hasEditIntent: EDIT.some(pattern => pattern.test(userText)) || EDIT_EN.test(userText) };
+  // 一句解释中也可能出现“连接、删除”等动词。混合请求只接受另一条明确的操作指令。
+  const hasEditIntent = userText.split(CLAUSES).some(part => {
+    const clause = part.trim();
+    if (!clause || asks(clause) || NEGATED.test(clause)) return false;
+    return (/^(?:请|帮我|给我|直接|把|将|补齐|补全|补上|修复|删除|添加到|呈现)/u.test(clause) && EDIT[0].test(clause)) ||
+      (EDIT[1].test(clause) && /(?:て|ください|お願い|たい|する)/u.test(clause)) || EDIT_EN.test(clause);
+  });
+  return { explaining, hasEditIntent };
 }
 
 const NARRATION_CHARS = 200;
@@ -1730,16 +1760,7 @@ async function runTurn({
   const cleanHistory = buildModelHistory(history, historyMessageChars(config.contextWindow), historyAttachmentChars, tr);
   trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget,
     cleanHistory.length - historyMessageLimit(config.contextWindow));
-  const asksForExplanation = /为什么|为何|啥原因|什么原因|怎么(?:回事|没|不|会|连)|是不是|有没有|干嘛的|做什么|是什么|什么关系|含义|解释|说明一下|分析(?:一下|下)|看一下|帮我看|查一下|如何连接/u;
-  const explaining = asksForExplanation.test(userText) ||
-    /^(?:why\b|what\s+(?:is|are|does|do)\b|how\s+(?:does|do)\b|explain\b|describe\b)/i.test(userText);
-  const editVerb = /(?:加入|加到|加上|添加到|放进|拉进|推上|画到|画出来|画一下|构图|组图|补齐|补全|补边|补上|连上|连起来|连线|连接|修复|修正|修改|修一下|改一下|改好|移除|删除|去掉|剔除|清理|清空|标注|打标|加标签|写标签|移动|挪到|对齐|排布|排版|排列|整理|重排|调整位置|重置|恢复布局|拆分|分组|替换|保存书签|存为书签|新建书签|加变量|加上游|加下游|展开|呈现|展示|导览|检查点)/u;
-  // 一句解释中也可能出现“连接、删除”等动词。混合请求只接受另一条明确的操作指令。
-  const hasEditIntent = explaining
-    ? userText.split(/[，,。！？!?；;\n]|(?:然后|顺便|顺手|并且|并(?=把|将|请|帮我))/u).some(clause =>
-      !asksForExplanation.test(clause) && /^(?:请|帮我|给我|直接|把|将|补齐|补全|补上|修复|删除|添加到|呈现)/u.test(clause.trim()) &&
-      editVerb.test(clause) && !/不要|别|无需|不用/u.test(clause))
-    : editVerb.test(userText);
+  const { explaining, hasEditIntent } = readIntent(userText);
   const hasProblemReport = /(?:有点问题|有问题|不对|错了|漏了|少了|缺了|没连上|没加上|乱了|重了|重叠|挤在一起)/u.test(userText);
   const readOnlyQuestion = context.readOnly === true || (explaining && !hasEditIntent);
   const hasSelectionContext = formatUiContextSelections(context.uiContext, tr).selections.length > 0;

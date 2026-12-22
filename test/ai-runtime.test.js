@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { compactConversation, estimateMessagesTokens, estimateTokens, promptOverhead, runAiAgent } from '../src/core/ai-agent.js';
+import { compactConversation, estimateMessagesTokens, estimateTokens, promptOverhead, readIntent, runAiAgent } from '../src/core/ai-agent.js';
 import { renderToolOutput } from '../src/core/ai-tool-view.js';
 import { aiTranslator } from '../src/core/ai-messages.js';
 import { historyMessageLimit } from '../web/lib/ai-tokens.js';
@@ -269,6 +269,18 @@ test('取消时立即结束等待中的查询，写入仍等它完成', async ()
   }
 });
 
+test('三种语言都能区分只问解释和明确要求改图', () => {
+  const cases = [
+    ['为什么 main 连接到 leaf？', true, false], ['解释一下这个函数，然后把它的上游加入画布', true, true], ['说明一下这条线是否应该删除，不要改图', true, false],
+    ['把 leaf 加入画布', false, true], ['这个函数为什么没有连上，请补全调用链', true, true],
+    ['この関数を説明して', true, false], ['この関数は何をしていますか？', true, false], ['この関数を説明して、呼び出し元を図に追加してください', true, true],
+    ['なぜ接続されているのか教えて。変更はしないで', true, false], ['leaf をキャンバスに追加してください', false, true],
+    ['What does Shift_Main do?', true, false], ['Explain Shift_Main and add its callers to the canvas', true, true], ['Why was this edge removed? Do not remove anything', true, false],
+    ['Please add leaf to the canvas', false, true], ['How does main connect to leaf', true, false],
+  ];
+  for (const [text, explaining, edit] of cases) assert.deepEqual(readIntent(text), { explaining, hasEditIntent: edit }, text);
+});
+
 test('较长的过程说明随回复保留，过渡短句和纯工具指令不保留', async () => {
   const long = '先说明结论：' + 'Shift_Main 由 10ms 任务触发，随后依次调用三个子函数。'.repeat(6);
   const say = (content, call) => Response.json({ choices: [{ message: { content, tool_calls: [{ id: 'c', type: 'function', function: { name: 'find_symbols', arguments: JSON.stringify({ query: call }) } }] } }] });
@@ -335,6 +347,7 @@ test('压缩对话：记录放得进模型窗口，摘要有上限并注明略�
   });
   assert.equal(result.byModel, true);
   assert.ok(estimateMessagesTokens(request.messages) + request.max_tokens <= 8192);
+  assert.ok(result.beforeTokens > 100_000, '按保存的正文计数');
   assert.ok(result.afterTokens < result.beforeTokens / 5, `${result.beforeTokens} -> ${result.afterTokens}`);
   assert.match(result.summary, /更早的 \d+ 条记录已略去/);
   assert.match(result.summary, /模型摘要/);
