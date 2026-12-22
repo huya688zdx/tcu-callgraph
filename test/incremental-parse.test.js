@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadModel, scanSources } from '../src/core/index.js';
+import { buildIndex, loadModel, scanSources } from '../src/core/index.js';
 import { builtinParser } from '../src/core/parsers/builtin-parser.js';
 import { FactsCache } from '../src/core/parsers/facts-cache.js';
 import { collectFacts } from '../src/core/parsers/builtin-facts.js';
@@ -240,6 +240,25 @@ test('枚举沿 include 可见，与头文件的扫描次序和互相包含无�
     const { model } = await space.load();
     assert.deepEqual(calls(model), [['Close', 'exact']], name);
     assertSame(model, loadModel(space.root), name);
+  }
+});
+
+test('比较用的快照沿用打开工程时的事实，次序和时间戳不同也不影响结果', async (t) => {
+  for (let seed = 201; seed <= 208; seed++) {
+    const r = random(seed), space = makeWorkspace(t, r);
+    await space.load();
+    // 快照放在别处、时间戳全新、清单次序打乱，另有几个文件内容不同。
+    const base = path.join(path.dirname(space.root), 'snapshot'), files = new Map();
+    for (const rel of [...space.files.keys()].sort(() => r.next() - 0.5)) {
+      fs.mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+      const bytes = fs.readFileSync(path.join(space.root, rel));
+      fs.writeFileSync(path.join(base, rel), r.chance(0.2) ? Buffer.concat([bytes, Buffer.from('\n#define M1 f2\n')]) : bytes);
+      files.set(rel, path.join(base, rel));
+    }
+    const { model, extracted } = await builtinParser.load(space.root, { sourceFiles: files, cache: space.cache });
+    assert.ok(extracted < files.size, '大部分文件没有变');
+    assertSame(model, buildIndex(space.root, files), `种子 ${seed}`);
+    assert.equal((await space.load()).extracted, 0, '比较不改写缓存');
   }
 });
 

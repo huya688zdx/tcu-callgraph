@@ -166,8 +166,8 @@ const parserOptionsFor = (id, scanRoot = scanRootFor(root)) => {
 };
 const parserInfo = () => ({ id: MODEL.parserId, name: MODEL.parserName });
 let parserFallback = null;
-async function compareProjects(...args) {
-  const comparison = await analysisJob('compare', () => args);
+async function compareProjects(projectPath, beforePath, afterPath, options) {
+  const comparison = await analysisJob('compare', () => [projectPath, beforePath, afterPath, { ...options, factsCache: factsCachePath(store.file) }]);
   for (const model of [comparison.model, comparison.beforeModel, comparison.afterModel]) rebuildIndex(model);
   return comparison;
 }

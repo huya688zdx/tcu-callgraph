@@ -5,14 +5,20 @@
  * 内容没变的文件是否失效由 factSteps 按它用过的宏和枚举判断。
  */
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { codeStamp } from '../code-stamp.js';
-import { readSource } from './builtin-extract.js';
+import { sourceHash } from './builtin-extract.js';
 import { SourceChanged, gatherFacts, localRunner } from './builtin-facts.js';
 import { chunked, decodeFacts, packChunk, packPart } from './builtin-facts-codec.js';
 import { extractPool, poolSize } from './extract-pool.js';
 
-const sameStat = (file, entry) => file.bytes === entry.bytes && file.mtimeMs === entry.mtimeMs && file.ctimeMs === entry.ctimeMs;
+/** 内容与缓存时相同。快照文件没有可比的时间戳，直接比内容。 */
+function unchanged(file, entry) {
+  if (file.bytes === entry.bytes && file.mtimeMs === entry.mtimeMs && file.ctimeMs === entry.ctimeMs) return true;
+  try { return sourceHash(fs.readFileSync(file.abs)) === entry.hash; }
+  catch { return false; }
+}
 
 const stampOf = () => codeStamp(new URL('./builtin-loader.js', import.meta.url));
 const scopeOf = (root, options) => createHash('sha1').update(JSON.stringify([path.resolve(root), options])).digest('base64url');
@@ -33,7 +39,7 @@ export async function restoreFacts(root, files, options, cache) {
   for (const file of files) {
     const entry = entries.get(file.rel);
     if (!entry) continue;
-    if (entry.isHeader === file.isHeader && (sameStat(file, entry) || readSource(file).hash === entry.hash)) {
+    if (entry.isHeader === file.isHeader && unchanged(file, entry)) {
       previous.set(file.rel, { rel: file.rel, hash: entry.hash, entry, facts: decodeFacts(load(entry)), get uses() { return load(entry, 'u'); } });
     } else if (entry.isHeader) retired.set(file.rel, decodeFacts(load(entry)));
   }
@@ -95,7 +101,7 @@ export async function loadFacts(root, files, options, { cache = null, prefetched
   for (let attempt = 1; ; attempt++) {
     const { chunks, previous, retired } = attempt === 1 && prefetched?.scope === scope ? prefetched : await restoreFacts(root, files, options, cache);
     const pending = files.filter(file => !previous.has(file.rel));
-    const count = threads ?? poolSize(pending.reduce((sum, file) => sum + file.bytes, 0));
+    const count = threads ?? poolSize(pending.reduce((sum, file) => sum + (file.bytes ?? 0), 0));
     let done = 0, reported = 0;
     const advance = (files) => {
       done += files;

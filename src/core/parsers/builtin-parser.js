@@ -6,7 +6,7 @@ import { plainMacro } from '../preproc.js';
 import { headerSymbols } from '../header-symbols.js';
 import { hasNestedCall } from '../detect-tasks.js';
 
-import { HDR_EXT, listSourceFiles } from '../source-files.js';
+import { HDR_EXT, compareSourcePaths, listSourceFiles } from '../source-files.js';
 import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { settleCalls, tokenEnums } from './builtin-extract.js';
@@ -57,7 +57,7 @@ function includedHeaders(paths, includes) {
 export function parsePlan(root, sourceFiles = null, scan = null, parserOptions = {}) {
   // 比较时仅替换文件来源，符号身份和层级仍相对于总代码目录。
   const rawFiles = scan?.files ?? (sourceFiles
-    ? [...sourceFiles].map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) }))
+    ? [...sourceFiles].map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) })).sort((a, b) => compareSourcePaths(a.rel, b.rel))
     : listSourceFiles(root).map((abs) => ({ rel: path.relative(root, abs).replace(/\\/g, '/'), abs, isHeader: HDR_EXT.test(abs) })));
   const activeSet = Array.isArray(parserOptions?.activeFiles)
     ? new Set(parserOptions.activeFiles.map((rel) => (process.platform === 'win32' ? rel.toLowerCase() : rel)))
@@ -1008,9 +1008,9 @@ export const builtinParser = {
    * 与 parse 结果相同，但复用缓存里没有失效的文件，其余按待处理的源码量决定是否分给多个线程。
    * save 把本次结果写回缓存，可以等模型交出去之后再调用。
    */
-  async load(root, { scan, parserOptions, cache = null, prefetched, threads, onProgress = () => {} }) {
+  async load(root, { scan, sourceFiles, parserOptions, cache = null, prefetched, threads, onProgress = () => {} }) {
     const startedAt = Date.now();
-    const plan = parsePlan(root, null, scan, parserOptions);
+    const plan = parsePlan(root, sourceFiles, scan, parserOptions);
     if (plan.options.pruneInactive) return { model: linkFacts(root, plan, collectAll(root, plan), { scan, startedAt }), extracted: plan.files.length, threads: 1, save() {} };
     const { facts, ...rest } = await loadFacts(root, plan.files, plan.options, { cache, prefetched, threads, onProgress });
     onProgress({ phase: 'link' });

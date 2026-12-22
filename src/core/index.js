@@ -74,8 +74,9 @@ function parseWith(parser, target, context) {
 /**
  * 打开工程用的入口，结果与 loadModel 相同。解析器自带 load 时可以复用缓存里没有失效的文件，
  * 返回的 save 把本次结果写回缓存，等模型交出去之后再调用。模型要交给别的线程，不含索引。
+ * sourceFiles（相对路径 → 实际文件）用于比较：源码来自快照，身份仍相对于 target。
  */
-export async function openModel(target, scan, { parserId, parserOptions = {}, cache = null, prefetched, threads, onProgress } = {}) {
+export async function openModel(target, scan, { parserId, parserOptions = {}, sourceFiles = null, cache = null, prefetched, threads, onProgress } = {}) {
   const isFile = fs.statSync(target).isFile();
   const parser = resolveParserForTarget(isFile ? target : target + path.sep, parserId);
   let opened = { save() {} };
@@ -83,7 +84,7 @@ export async function openModel(target, scan, { parserId, parserOptions = {}, ca
     opened = await parser.load(root, { ...context, cache, prefetched, threads, onProgress });
     return opened.model;
   } };
-  const context = { scan, parserOptions, bare: true, ...(isFile ? { focusFile: path.basename(target) } : {}) };
+  const context = { scan, parserOptions, sourceFiles, bare: true, ...(isFile ? { focusFile: path.basename(target) } : {}) };
   const model = await parseWith(adapter, isFile ? path.dirname(target) : target, context);
   return { ...opened, model };
 }

@@ -56,10 +56,14 @@ export function decodeSource(buf, options = {}) {
   return decoder.decode(buf.subarray(decoder.bomLength));
 }
 
-const byName = ({ name: a }, { name: b }) => {
-  const x = a.toUpperCase(), y = b.toUpperCase();
+/**
+ * 源文件的固定次序：逐级按名字的大写形式比较，NTFS 本来就这样排列。
+ * 同名宏以排在后面的头文件为准，逐文件缓存也据此认定头文件的先后不变，所以不能取决于文件系统或调用方。
+ */
+export function compareSourcePaths(a, b) {
+  const x = a.toUpperCase().replaceAll('/', '\0'), y = b.toUpperCase().replaceAll('/', '\0');
   return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
-};
+}
 
 export function listSourceFiles(root) {
   const out = [];
@@ -70,8 +74,7 @@ export function listSourceFiles(root) {
     } catch {
       return;
     }
-    // 同名宏以排在后面的头文件为准，次序须与文件系统无关。NTFS 本来就按大写字母排列，这里取同样的次序。
-    for (const e of entries.sort(byName)) {
+    for (const e of entries.sort((a, b) => compareSourcePaths(a.name, b.name))) {
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p);
