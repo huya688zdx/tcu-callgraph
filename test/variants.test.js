@@ -482,3 +482,23 @@ test('整个工程放在以某个车型命名的目录里：外层不是车型�
     assert.deepEqual(dimensions.map(({ values, entries }) => [values, entries]), [[['Z144', 'Z155'], [[`${top}/vehicle/Z144`, 0], [`${top}/vehicle/Z155`, 1]]]], top);
   }
 });
+
+test('公共代码只在一个车型里借用别处的函数时，选定其余车型看不到这处调用', async (t) => {
+  const files = { 'common/app.c': '#include "veh.h"\nint App(int x)\n{\n    Veh_Main(x);\n#if VEH_ID == 3\n    Veh_Extra(x);\n    Veh_Only(x);\n#endif\n    return x;\n}\n', 'os/task.c': 'int App(int x);\nvoid Task_10ms(void) { App(1); }\n' };
+  for (const [i, v] of ['Z144', 'Z155', 'A88T'].entries()) {
+    files[`vehicle/${v}/veh.h`] = `#define VEH_ID ${i + 1}\nint Veh_Main(int x);\nint Veh_Extra(int x);\nint Veh_Only(int x);\n`;
+    files[`vehicle/${v}/ctrl.c`] = `#include "veh.h"\nint Veh_Main(int x) { return x; }\n${i < 2 ? 'int Veh_Extra(int x) { return x; }\n' : ''}${i === 0 ? 'int Veh_Only(int x) { return x; }\n' : ''}`;
+  }
+  const dir = writeProject(project(files), t), ctrl = v => `vehicle/${v}/ctrl.c`;
+  for (const parserId of ['builtin', ...(clang.ok ? ['clang-ast'] : [])]) {
+    const model = await buildIndex(dir, null, null, { parserId }), space = variantIndex(model.variants);
+    const seen = value => projectModel(model, space.select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'common/app.c::App').map(e => e.to).sort();
+    assert.deepEqual(seen('Z144'), [`${ctrl('Z144')}::Veh_Main`], parserId);
+    assert.deepEqual(seen('Z155'), [`${ctrl('Z155')}::Veh_Main`], parserId);
+    assert.deepEqual(seen('A88T'), [`${ctrl('A88T')}::Veh_Main`, `${ctrl('Z144')}::Veh_Extra`, `${ctrl('Z144')}::Veh_Only`, `${ctrl('Z155')}::Veh_Extra`], parserId);
+    assert.deepEqual(model.edges.filter(e => e.foreign).map(e => [e.callee, e.borrowedBy]), [['Veh_Extra', ['A88T']], ['Veh_Extra', ['A88T']], ['Veh_Only', ['A88T']]], parserId);
+    // 不选车型时仍能从借来的实现追到公共任务，这条路径只属于借用它的车型。
+    const { upstreamChains: [chain] } = traceToTasks(model, `${ctrl('Z155')}::Veh_Extra`);
+    assert.deepEqual([chain.path, chain.variants], [['os/task.c::Task_10ms', 'common/app.c::App', `${ctrl('Z155')}::Veh_Extra`], ['A88T']], parserId);
+  }
+});

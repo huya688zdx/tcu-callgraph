@@ -538,14 +538,18 @@ export const nodeWorlds = (space, node) => (space.none || !node ? space.all
   : space.mask(node.file) & space.maskOf(node.variants));
 
 /**
- * 沿一条边走一步后仍然可能的世界；0n 表示这条边在当前构建里不存在。
+ * 沿一条边走一步后仍然可能的世界，node 是走到的那一端；0n 表示这条边在当前构建里不存在。
  * foreign 边的调用者所在车型没有这个定义，工程里只有别的车型有，多半是构建时借用了那份文件，按目标车型继续。
+ * 公共代码里的调用可能只在个别车型借用，borrowedBy 是这些车型；其余车型的构建里没有这条边。
  */
 export function stepWorlds(space, worlds, edge, node) {
   if (space.none) return 1n;
-  const target = nodeWorlds(space, node);
-  if (edge.foreign) return target;
-  return worlds & space.maskOf(edge.variants) & target;
+  const there = nodeWorlds(space, node);
+  if (!edge.foreign) return worlds & space.maskOf(edge.variants) & there;
+  const borrowers = space.maskOf(edge.borrowedBy);
+  // 往上走到调用者时，剩下的是借用它的车型。
+  if (node?.id === edge.from) return there & borrowers;
+  return worlds & borrowers ? there : 0n;
 }
 
 /** 图遍历用的已访问记录：同一节点只为新增的世界再走一次，返回 0n 表示不必或不能前往。 */
@@ -668,13 +672,14 @@ export function projectModel(model, worlds, rebuildIndex) {
   const cached = cache.get(worlds);
   if (cached && cached.index === model._index && cached.df === model._df) return cached.projected;
   const inside = node => (nodeWorlds(space, node) & worlds) !== 0n;
+  const applies = edge => (space.maskOf(edge.foreign ? edge.borrowedBy : edge.variants) & worlds) !== 0n;
   const borrowed = new Set();
-  for (const edge of model.edges) if (edge.foreign && inside(model._index.byId.get(edge.from))) borrowed.add(edge.to);
+  for (const edge of model.edges) if (edge.foreign && applies(edge) && inside(model._index.byId.get(edge.from))) borrowed.add(edge.to);
   const keep = node => inside(node) || borrowed.has(node.id);
   const functions = model.functions.filter(keep), headerSymbols = (model.headerSymbols || []).filter(keep);
   const variables = (model.variables || []).filter(keep);
   const ids = new Set([...functions, ...headerSymbols, ...variables, ...(model.externals || [])].map(node => node.id));
-  const live = edge => ids.has(edge.from) && ids.has(edge.to) && (edge.foreign || (space.maskOf(edge.variants) & worlds) !== 0n);
+  const live = edge => ids.has(edge.from) && ids.has(edge.to) && applies(edge);
   const projected = rebuildIndex({ ...model, functions, headerSymbols, variables,
     edges: model.edges.filter(live), headerEdges: (model.headerEdges || []).filter(live) });
   cache.set(worlds, { index: model._index, df: model._df, projected });

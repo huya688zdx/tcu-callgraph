@@ -118,7 +118,7 @@ export function assembleVariants(space, units, files, assemble) {
     if (definitions) {
       // 公共调用已连到其余车型就不再列；车型自己的调用则指向别处的定义，与内置引擎一致。
       if (resolvedSites.has(`${siteOf(edge)}\0${edge.callee}`)) return [];
-      return definitions.map(fn => ({ ...edge, to: fn.id, foreign: true,
+      return definitions.map(fn => ({ ...edge, to: fn.id, foreign: true, ...(worlds !== exists.get(edge.from) && { borrowedBy: space.keys(worlds) }),
         ...(definitions.length > 1 ? { siteId: siteOf(edge), variants: space.keys(space.mask(fn.file)) } : {}) }));
     }
     return [worlds === exists.get(edge.from) ? edge : { ...edge, siteId: siteOf(edge), variants: space.keys(worlds) }];

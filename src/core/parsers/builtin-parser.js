@@ -271,6 +271,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   /**
    * 一个名字在调用者可能处于的各个世界里链接到哪个定义。
    * 通常只有一个；公共代码调用各车型都有的函数时每个车型一个，没有构建配置就不替用户挑。
+   * foreign 是借用别的车型的定义时，调用者所在的世界。
    */
   const resolveCallees = (name, fromFile, sourceFile, worlds = space.mask(fromFile)) => {
     const all = byName.get(name);
@@ -279,7 +280,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     if (local) return [{ id: local.id, worlds }];
     const visibleStatic = f => f.isStatic && headerPaths.has(f.file) && includesHeader(fromFile, f.file);
     if (all.length === 1) return [{ id: !all[0].isStatic || visibleStatic(all[0]) ? all[0].id : `ext::${name}`, worlds,
-      ...(fnWorlds(all[0]) & worlds ? {} : { foreign: true }) }];
+      ...(fnWorlds(all[0]) & worlds ? {} : { foreign: worlds }) }];
     const key = space.none || isTestFile(fromFile) || isHostSimFile(fromFile) ? null : `${worlds}\0${name}`;
     if (key && exclusiveLinks.has(key)) return exclusiveLinks.get(key);
     const linkable = all.filter(f => !f.isStatic || visibleStatic(f));
@@ -298,7 +299,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       chosen ||= present.length > 1;
       const visible = present.filter(f => statics.has(f));
       return pickDefinition(visible.length ? visible : present, fromFile);
-    }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign } : {}) }));
+    }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign: worlds } : {}) }));
     if (key && !chosen && !all.some(f => f.isStatic)) exclusiveLinks.set(key, links);
     return links;
   };
@@ -785,8 +786,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const addTargets = (targets, name, file, slot, worlds, key = slot) => {
     for (const { id, worlds: at, foreign } of resolveCallees(name, file, undefined, worlds & space.mask(file) || worlds)) {
       const prior = targets.get(id + '\0' + key);
-      if (prior) prior.worlds |= at;
-      else targets.set(id + '\0' + key, { slot, name, id, worlds: at, foreign });
+      // 有自己的定义就不算借用。
+      if (!prior || (prior.foreign && !foreign)) targets.set(id + '\0' + key, { slot, name, id, worlds: at, foreign });
+      else if (!foreign) prior.worlds |= at;
+      else if (prior.foreign) { prior.worlds |= at; prior.foreign |= foreign; }
     }
   };
 
@@ -795,7 +798,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   // 只在部分变体里成立的边标出 variants，并共用一个调用点，不会被当成多次调用。
   const markVariants = (edge, siteId, { worlds, foreign }, callerWorlds) => {
     if (!space.none && worlds !== callerWorlds) Object.assign(edge, { siteId, variants: space.keys(worlds) });
-    if (foreign) edge.foreign = true;
+    if (foreign) {
+      edge.foreign = true;
+      if (foreign !== callerWorlds) edge.borrowedBy = space.keys(foreign);
+    }
     edges.push(edge);
   };
   const linkDirect = (fn, call, targets, callerWorlds) => {
@@ -810,10 +816,15 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const indirectSite = (fn, call, callerWorlds) => {
     const siteId = siteIdOf(fn, call), found = new Map();
     const add = (target, worlds, detail) => {
-      const key = `${target.id}\0${detail.resolution}`, at = target.foreign ? target.worlds : target.worlds & worlds;
-      if (found.has(key)) { found.get(key).worlds |= at; return true; }
+      const { foreign } = target, key = `${target.id}\0${detail.resolution}${foreign ? '\0借用' : ''}`, at = foreign ? target.worlds : target.worlds & worlds;
+      const prior = found.get(key);
+      if (prior) {
+        prior.worlds |= at;
+        if (foreign) prior.foreign |= foreign;
+        return true;
+      }
       if (detail.dynamicDispatch && totalExpandedFnptrEdges++ >= MAX_FNPTR_EDGES_PER_MODEL) return false;
-      found.set(key, { worlds: at, foreign: target.foreign, edge: {
+      found.set(key, { worlds: at, foreign, edge: {
         from: fn.id, to: target.id, callee: target.name, kind: 'fnptr', line: call.line, col: call.col, orderGroup: call.orderGroup,
         ...(call.onceWhenGatesMatch && { onceWhenGatesMatch: true }), cond: call.cond, siteId, ...detail,
         macroChain: call.macroChain, macroDefinitions: call.macroDefinitions } });
@@ -825,8 +836,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       expand(targets, worlds, via) {
         const unique = new Map();
         for (const target of targets) {
-          if (unique.has(target.id)) unique.get(target.id).worlds |= target.worlds;
-          else unique.set(target.id, { ...target });
+          const prior = unique.get(target.id);
+          if (!prior || (prior.foreign && !target.foreign)) unique.set(target.id, { ...target });
+          else if (!target.foreign) prior.worlds |= target.worlds;
+          else if (prior.foreign) { prior.worlds |= target.worlds; prior.foreign |= target.foreign; }
         }
         const slotOf = target => ((target.worlds & worlds) === worlds ? target.id : target.name);
         const names = new Set([...unique.values()].map(slotOf)), allowed = new Set([...names].slice(0, MAX_FNPTR_EDGES_PER_SITE));
