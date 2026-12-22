@@ -16,7 +16,8 @@ import { staticSchedule } from '../tcu-schedule.js';
 import { assignCallGroups } from '../call-sequence.js';
 import { taskDeclarations } from '../task-declarations.js';
 import { lex } from '../lexer.js';
-import { collectDispatchDeclarations, collectEnumValues, findDispatchWrites, findFunctions, findFnPtrTables, findTypedefs, scanCalls, statementEnd } from '../extract.js';
+import { collectDispatchDeclarations, collectEnumValues, findDispatchWrites, findFunctions, findFnPtrTables, findTypedefs, matchBrace, scanCalls, statementEnd } from '../extract.js';
+import { expandSeq } from '../preproc.js';
 import { callNestingTokens, hasNestedCall } from '../detect-tasks.js';
 import { decodeSource } from '../source-files.js';
 
@@ -244,6 +245,8 @@ function groupRecord(record, nesting) {
   if (!deferred && calls.length > 1 && hasNestedCall(nesting, calls)) fn.hasNestedCalls = true;
   record.nesting = deferred ? nesting : null;
   assignCallGroups(calls);
+  // 求值编号只用来分组，留着会让每个调用的缓存大一倍。
+  if (calls.some(call => call.steps)) record.calls = calls.map(({ steps, ...call }) => call);
 }
 
 /** 类型别名收齐后去掉其实是类型转换的调用。 */
@@ -263,6 +266,100 @@ export function settleCalls(record, isCast) {
     }
   }
   groupRecord(record, unsettled.nesting);
+}
+
+/**
+ * 随变体变化的文件，同一函数在各组世界里的调用分别提取，记在 record.parts 上；类型定案后合并成一份。
+ * 合并后的调用带 worlds，不带的在函数存在的所有世界里都成立。
+ */
+export function mergeParts(record, space) {
+  const { fn, parts } = record;
+  delete record.parts;
+  // 主记录含全部条件分支，用它的求值次序给各组调用统一编号，同一处调用在各车型下的写法共用一个次序。
+  const siteOf = call => `${call.line}:${call.col}`, groupAt = new Map();
+  for (const call of record.calls) groupAt.set(siteOf(call), Math.min(call.orderGroup, groupAt.get(siteOf(call)) ?? Infinity));
+  const merged = new Map();
+  let present = 0n;
+  for (const { worlds, calls } of parts) {
+    present |= worlds;
+    const ordered = [...calls].sort((a, b) => a.orderGroup - b.orderGroup), rankAt = new Map(), seen = new Map();
+    let before = 0;
+    for (const call of ordered) {
+      // 只在某个车型的宏体里才有的调用，主记录里没有位置，排在同组的前一个调用之后。
+      const site = siteOf(call), place = groupAt.get(site) ?? before + 0.5;
+      before = groupAt.get(site) ?? before;
+      if (!rankAt.has(site)) rankAt.set(site, new Map());
+      const ranks = rankAt.get(site);
+      if (!ranks.has(call.orderGroup)) ranks.set(call.orderGroup, ranks.size);
+      const { macroDefinitions, orderGroup, ...identity } = call;
+      const text = JSON.stringify(identity), nth = seen.get(text) ?? 0, key = `${nth}\0${text}`;
+      seen.set(text, nth + 1);
+      const prior = merged.get(key);
+      if (prior) {
+        prior.worlds |= worlds;
+        if (macroDefinitions.some(id => !prior.macroDefinitions.includes(id))) prior.macroDefinitions = [...new Set([...prior.macroDefinitions, ...macroDefinitions])];
+      } else merged.set(key, { ...call, worlds, orderGroup: place + ranks.get(orderGroup) / 4096 });
+    }
+  }
+  // 整个定义处在车型条件编译里的公共函数只存在于这些变体。
+  if (present && present !== space.mask(fn.file)) fn.variants = space.keys(present);
+  const places = [...new Set([...merged.values()].map(call => call.orderGroup))].sort((a, b) => a - b);
+  const groups = new Map(places.map((place, i) => [place, i + 1]));
+  record.calls = [...merged.values()].sort((a, b) => a.orderGroup - b.orderGroup).map(({ worlds, ...call }) =>
+    ({ ...call, orderGroup: groups.get(call.orderGroup), ...(worlds !== present && { worlds }) }));
+}
+
+/** 一组世界里展开出来的函数调用和文件作用域的分派表。 */
+export function extractPart({ worlds, tokens, scope }, rel, imports) {
+  const { enumValues } = collectEnumValues(tokens, scope, imports);
+  const functions = new Map(), pendingFields = [];
+  for (const fn of findFunctions(tokens, rel)) {
+    if (functions.has(fn.name)) continue;
+    const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd), record = { fn, calls: [] };
+    scanCalls(body, { macros: scope, enumValues, params: fn.params }, record.calls);
+    annotateCalls(record, body, scope);
+    functions.set(fn.name, record);
+  }
+  const tables = [...findFnPtrTables(tokens, rel, { macros: scope, pendingFields, enumValues })]
+    .map(([name, table]) => ({ name, table, text: tableText({ tokens, scope }, table) }));
+  return { worlds, functions, tables, initializers: pendingFields.map(pending => withEnums(pending, enumValues)) };
+}
+
+/** 初始化式里的宏也可能随变体指向不同函数，内容一致的表只保留一份。 */
+function tableText({ tokens, scope }, table) {
+  let open = tokens.indexOf(table.declaration);
+  while (tokens[open].v !== '{') open++;
+  return expandSeq(tokens.slice(open, matchBrace(tokens, open)), scope).map(token => token.v).join(' ');
+}
+
+/** 把各组世界的提取结果并入主记录。main 是主记录用的 token 和宏作用域。 */
+export function addVariantParts(facts, main, parts, space) {
+  for (const record of facts.functions) {
+    record.parts = parts.flatMap(({ worlds, functions }) => {
+      const part = functions.get(record.fn.name);
+      return part ? [{ worlds, ...part }] : [];
+    });
+    if (!record.unsettled && !record.parts.some(part => part.unsettled)) mergeParts(record, space);
+  }
+  const versions = new Map(), kept = new Set(facts.tables);
+  for (const { worlds, tables } of parts) for (const { name, table, text } of tables) {
+    if (!versions.has(name)) versions.set(name, new Map());
+    const byText = versions.get(name);
+    if (byText.has(text)) byText.get(text).worlds |= worlds;
+    else byText.set(text, Object.assign(table, { worlds }));
+  }
+  const extra = [];
+  facts.tables = facts.tables.map((table) => {
+    const found = !table.functionId && versions.get(table.name);
+    if (!found || (found.size === 1 && found.has(tableText(main, table)))) return table;
+    const [first, ...others] = found.values();
+    kept.delete(table);
+    for (const version of [first, ...others]) kept.add(version);
+    extra.push(...others);
+    return first;
+  });
+  facts.tables.push(...extra);
+  facts.initializers = [...facts.initializers, ...parts.flatMap(part => part.initializers)].filter(({ table }) => kept.has(table));
 }
 
 /**
@@ -352,11 +449,10 @@ export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, in
     declarations.push({ ...binding, file: rel });
   }, macros, enumValues);
   for (const v of findGlobalVars(tokens, rel)) {
-    // static 变量按文件区分；普通全局变量跨文件同名即同一个
-    v.id = v.isStatic ? `var::${rel}::${v.name}` : `var::${v.name}`;
+    // 变量的 id 取决于车型划分，划分可以在文件不变时改变，所以等链接时再定。
     if (v.tentative) {
       // 无初始化声明可绑定 tick；画布变量依旧等按需数据流索引确认。
-      facts.tentative.push(v.id);
+      facts.tentative.push({ name: v.name, isStatic: v.isStatic });
       continue;
     }
     delete v.tentative;

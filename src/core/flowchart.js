@@ -9,6 +9,7 @@ import { expandSeq, fileMacroScope, preprocess } from './preproc.js';
 import { decodeSource, HDR_EXT } from './source-files.js';
 import { fingerprint } from './source-fingerprint.js';
 import { taskDeclarations } from './task-declarations.js';
+import { distinguish, exclusive, variantsOf } from './variants.js';
 
 // ELK 有 1.5 MB，画第一张流程图时才加载。
 let elk;
@@ -35,37 +36,42 @@ function flowchartHeaders(model, fn) {
     const resolvedFiles = new Set((includes || []).map(include => include.resolved).filter(Boolean));
     const headers = model.files.filter(file => file.isHeader || HDR_EXT.test(file.rel) || resolvedFiles.has(file.rel))
       .map(file => file.rel);
-    const direct = new Map();
+    const direct = new Map(), space = variantsOf(model);
     if (includeCount) {
       const paths = new Set(model.files.map(file => file.rel));
       const suffixes = new Map();
       for (const rel of headers) {
         for (let i = rel.indexOf('/'); i !== -1; i = rel.indexOf('/', i + 1)) {
           const suffix = rel.slice(i + 1);
-          suffixes.set(suffix, suffixes.has(suffix) ? null : rel);
+          if (suffixes.has(suffix)) suffixes.get(suffix).push(rel);
+          else suffixes.set(suffix, [rel]);
         }
       }
       for (const { file, target, resolved: actual } of includes) {
-        let resolved = actual;
-        if (resolved === undefined) {
+        let targets = [actual];
+        if (actual === undefined) {
           const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
           const relative = path.posix.join(path.posix.dirname(file), normalized);
           // Clang 已给出项目相对路径。无构建配置时，内置解析器仅保留 include 原始路径。
-          resolved = model.parserId === 'clang-ast' && paths.has(normalized) ? normalized
-            : paths.has(relative) ? relative : paths.has(normalized) ? normalized : suffixes.get(normalized);
+          const exact = model.parserId === 'clang-ast' && paths.has(normalized) ? normalized
+            : paths.has(relative) ? relative : paths.has(normalized) ? normalized : null;
+          // 各车型都有同名头文件时取函数所在车型的那份；公共文件会用到每个车型的。
+          const matches = (suffixes.get(normalized) || []).filter(rel => space.mask(rel) & space.mask(file));
+          targets = exact ? [exact] : matches.length === 1 || exclusive(space, matches.map(rel => ({ file: rel }))) ? matches : [];
         }
-        if (!paths.has(resolved)) continue;
-        if (!direct.has(file)) direct.set(file, []);
-        direct.get(file).push(resolved);
+        for (const target of targets) if (paths.has(target)) {
+          if (!direct.has(file)) direct.set(file, []);
+          direct.get(file).push(target);
+        }
       }
     }
     index = { files: model.files, fileCount: model.files.length, includes, includeCount, headers, direct, bySource: new Map() };
     headerIndexes.set(model, index);
   }
   if (!index.bySource.has(fn.file)) {
-    const reachable = new Set([fn.file]);
+    const reachable = new Set([fn.file]), space = variantsOf(model);
     for (const file of reachable) {
-      for (const target of index.direct.get(file) || []) reachable.add(target);
+      for (const target of index.direct.get(file) || []) if (space.mask(target) & space.mask(fn.file)) reachable.add(target);
     }
     index.bySource.set(fn.file, index.headers.filter(file => file !== fn.file && (!includeCount || reachable.has(file))));
   }
@@ -409,7 +415,7 @@ function buildGraph(body, fn, model, signature, originalOf) {
     const callees = new Map();
     const add = id => {
       const target = model._index.byId.get(id);
-      if (isFlowchartFunction(target)) callees.set(id, { id, name: target.name });
+      if (isFlowchartFunction(target)) callees.set(id, { id, name: target.name, ...distinguish(model, target) });
     };
     const stack = [ast];
     while (stack.length) {
@@ -1036,7 +1042,7 @@ function addCallInputs(hash, index, fn) {
 export function flowchartCacheHash(model, fn, { version = 'after', expandMacros = false, fnChange = 'existing',
   otherModel = null, otherFn = null, otherSourceText, sourceRoot, otherSourceRoot } = {}) {
   const h = createHash('sha1');
-  h.update(`fc-v7\0${version}\0${expandMacros ? 1 : 0}\0${fnChange}\0`);
+  h.update(`fc-v8\0${version}\0${expandMacros ? 1 : 0}\0${fnChange}\0`);
   // 目录对照的两侧可映射到同一份工程文件，在本次调用内共用文件状态。
   const fileStats = otherModel ? new Map() : undefined;
   function fileInputs(graphModel, graphFn, graphRoot) {

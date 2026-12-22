@@ -3,7 +3,8 @@
  * 只读 state，不修改数据（updateGroups 例外：文件框跟随节点）
  */
 import { t } from '../i18n.js';
-import { els, state, cam, THEME, hexToRgba, FONT, shortFile, edgeKey } from './state.js';
+import { els, state, cam, THEME, hexToRgba, FONT, edgeKey } from './state.js';
+import { nodeSubtitle } from './variant-text.js';
 import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { edgePoints } from './geometry.js';
@@ -1157,8 +1158,8 @@ function drawNode(ctx, n, nb = null, focusedNodes = null, nodeRoles = null, trun
         ? (isVar ? n.typeText || t('node.manualVar') : t('node.manualFn'))
         : isVar
         ? n.typeText || t('node.variable')
-        : `${shortFile(n.file)}:${n.line}`;
-      ctx.fillText(period || sub, cx, y + h / 2 + 10, maxW);
+        : nodeSubtitle(n);
+      ctx.fillText(period ? nodeSubtitle(n, period) : sub, cx, y + h / 2 + 10, maxW);
     }
   }
 

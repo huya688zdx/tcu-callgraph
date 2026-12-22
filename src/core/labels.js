@@ -151,9 +151,12 @@ export function visibleCallOrderMap(view, callerId) {
       return oa - ob || (a.line || 0) - (b.line || 0);
     });
   let next = 1;
+  const bySite = new Map();
   for (const edge of calls) {
     if (map.has(edge.to)) continue;
-    const order = next++;
+    // 同一处调用在各车型的实现共用一个序号。
+    const order = edge.variants && bySite.get(edge.siteId) || next++;
+    if (edge.variants) bySite.set(edge.siteId, order);
     map.set(edge.to, { order, edge });
   }
   return map;
@@ -175,7 +178,7 @@ export function displayEdgeLabels(edge, labels = [], viewOrCaller) {
     orderNum = parseInt(edge.callNumbers[0], 10) || 1;
   } else if (viewOrCaller?.edges) {
     const orders = visibleCallOrderMap(viewOrCaller, edge.from);
-    if (orders.size < 2) return labels;
+    if (new Set([...orders.values()].map(({ order }) => order)).size < 2) return labels;
     const entry = orders.get(edge.to);
     if (!entry || entry.edge !== edge) return labels;
     orderNum = entry.order;

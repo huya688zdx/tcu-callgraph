@@ -134,7 +134,7 @@ export function parseMacroDefinition(text, file, line, cond) {
 }
 
 /** 仅用于构建配置裁剪模式的轻量 C 预处理器常量表达式求值（支持 defined、!、&&、||、==、!=、<、<=、>、>=、位/算术运算）。 */
-function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
+export function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
   const tokens = lex(exprText);
   const input = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -282,6 +282,30 @@ const COMPILER_MACROS = new Map([['__GNUC__', '12'], ['__STDC__', '1'], ['__STDC
   ['__ORDER_LITTLE_ENDIAN__', '1234'], ['__ORDER_BIG_ENDIAN__', '4321'], ['__BYTE_ORDER__', '1234']]
   .map(([name, value]) => [name, parseMacroDefinition(`${name} ${value}`, '<compiler>', 0)]));
 
+/**
+ * 识别 include guard：#ifndef X 紧跟 #define X，且一直包到文件末尾，不参与 condition 计算。
+ * #ifndef OPT / #define OPT 1 / #endif 只是默认值，后面还有内容。
+ */
+export function includeGuard(tokens) {
+  let guard = null;
+  for (let k = 0, depth = 0, second = null, closed = false; k < tokens.length; k++) {
+    const token = tokens[k];
+    if (closed) return null;
+    if (token.t !== 'preproc') { if (!guard) return null; continue; }
+    const [, dir, name] = /^#\s*(\w+)\s*([\w$]*)/.exec(token.v) || [];
+    if (!guard) {
+      if (dir !== 'ifndef' || !name) return null;
+      guard = { token, name };
+    } else if (!second) {
+      second = token;
+      if (dir !== 'define' || name !== guard.name) return null;
+    }
+    if (/^if/.test(dir)) depth++;
+    else if (dir === 'endif') closed = --depth === 0;
+  }
+  return guard;
+}
+
 const braceUse = new WeakMap();
 /** 宏体（含嵌套宏）里的花括号：是否出现、净增量和过程中的最低深度。 */
 function macroBraces(def, macros, line, seen = new Set()) {
@@ -313,9 +337,11 @@ function macroBraces(def, macros, line, seen = new Set()) {
  * @param {Array} tokens
  * @param {Map} macros  全局宏表（跨文件共享）
  * @param {string} file
+ * @param {(directive:string, expression:string, line:number) => boolean|undefined} [options.decide]
+ *   只裁决个别条件，裁决为假的分支不输出；返回 undefined 的条件照旧保留全部分支
  */
 export function preprocess(tokens, macros, file, {
-  expand = false, pruneInactive = false, onInclude, onPragmaOnce, hasUnresolvedIncludes, onUnresolvedInclude,
+  expand = false, pruneInactive = false, onInclude, onPragmaOnce, hasUnresolvedIncludes, onUnresolvedInclude, decide,
 } = {}) {
   const out = [];
   const balancer = createBalancer(out, expand ? {} : {
@@ -330,26 +356,7 @@ export function preprocess(tokens, macros, file, {
   const includes = [];
   const frames = []; // {expr, inactive, definitelyTaken}
 
-  // 识别 include guard：#ifndef X 紧跟 #define X，且一直包到文件末尾，不参与 condition 计算。
-  // #ifndef OPT / #define OPT 1 / #endif 只是默认值，后面还有内容。
-  let guardName = null;
-  let guard = null;
-  for (let k = 0, depth = 0, second = null, closed = false; k < tokens.length; k++) {
-    const tk = tokens[k];
-    if (closed) { guardName = null; break; }
-    if (tk.t !== 'preproc') { if (!guard) break; continue; }
-    const [, dir, name] = /^#\s*(\w+)\s*([\w$]*)/.exec(tk.v) || [];
-    if (!guard) {
-      if (dir !== 'ifndef') break;
-      guard = tk;
-      guardName = name;
-    } else if (!second) {
-      second = tk;
-      if (dir !== 'define' || name !== guardName) { guardName = null; break; }
-    }
-    if (/^if/.test(dir)) depth++;
-    else if (dir === 'endif') closed = --depth === 0;
-  }
+  const guard = includeGuard(tokens);
   const currentCond = () => {
     const parts = frames.map((f) => f.expr).filter(Boolean);
     return parts.length ? parts.join(' && ') : undefined;
@@ -383,12 +390,14 @@ export function preprocess(tokens, macros, file, {
     else balancer.nextBranch(frame.primary);
   };
   const define = (name, def, line) => {
-    const primary = frames.every(f => f.primary);
-    const prior = macros.get(name, line);
-    // 非主分支只补充没有别的定义的宏，不能盖掉主分支的结果。
-    const chosen = primary ? def : prior || def?.with({ tentative: true });
+    let chosen = def;
+    if (!frames.every(f => f.primary)) {
+      // 非主分支只补充没有别的定义的宏，不能盖掉主分支的结果。只有这时才需要知道原有的定义。
+      const prior = macros.get(name, line);
+      chosen = prior || def?.with({ tentative: true });
+      if (chosen === prior && !isUncertain()) return;
+    }
     if (isUncertain()) (macros.forget || macros.delete).call(macros, name, line, chosen);
-    else if (chosen === prior) return;
     else if (chosen) macros.set(name, chosen);
     else macros.delete(name, line);
   };
@@ -490,7 +499,7 @@ export function preprocess(tokens, macros, file, {
       const n = nm ? nm[0] : '?';
       const parentInactive = inactive;
       let condition = (dir === 'ifdef' ? '' : '!') + `defined(${n})`;
-      if (guardName && tk === guard) {
+      if (tk === guard?.token) {
         const taken = !parentInactive && (!pruneInactive || !macros.get(n));
         frames.push({ expr: null, inactive: !taken, definitelyTaken: taken });
         condition = null;
@@ -506,7 +515,8 @@ export function preprocess(tokens, macros, file, {
           uncertain,
         });
       } else {
-        frames.push({ expr: dir === 'ifdef' ? n : `!${n}` });
+        const truth = decide?.(dir, n, tk.line);
+        frames.push({ expr: dir === 'ifdef' ? n : `!${n}`, inactive: truth === false, definitelyTaken: truth === true });
       }
       enterBranch(frames.at(-1), condition, tk.line, true);
       cond = currentCond();
@@ -524,7 +534,7 @@ export function preprocess(tokens, macros, file, {
           uncertain: decision === undefined,
         });
       } else {
-        const truth = literalCondition(rest);
+        const truth = decide?.(dir, rest, tk.line) ?? literalCondition(rest);
         frames.push({ expr: rest.replace(/\s+/g, ' '), inactive: truth === false, definitelyTaken: truth === true });
       }
       enterBranch(frames.at(-1), rest, tk.line, true);
@@ -547,8 +557,8 @@ export function preprocess(tokens, macros, file, {
             frame.uncertain ||= decision === undefined;
           }
         } else {
-          const truth = literalCondition(rest);
-          frame.inactive = frame.definitelyTaken || truth === false;
+          const truth = frame.definitelyTaken ? false : decide?.(dir, rest, tk.line) ?? literalCondition(rest);
+          frame.inactive = truth === false;
           frame.definitelyTaken ||= truth === true;
         }
         enterBranch(frame, rest, tk.line);

@@ -1,22 +1,14 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { pack, unpack } from '../pack.js';
-import { HeaderMacros, extractGroup, headerResolver, outlineHeader } from './builtin-facts.js';
-import { decodeMacros, packChunk } from './builtin-facts-codec.js';
+import { extractGroup, openEnvironment, outlineHeader } from './builtin-facts.js';
+import { packChunk } from './builtin-facts-codec.js';
 
 const { options } = workerData;
 const exported = new Map();
 let context;
 
 const setup = {
-  macros(headers) {
-    const macros = new HeaderMacros(), orderOf = new Map();
-    for (const [order, header] of headers.entries()) {
-      orderOf.set(header.rel, order);
-      macros.add(order, decodeMacros(header));
-    }
-    context = { options, resolve: headerResolver(new Set(orderOf.keys())), exportsOf: rel => exported.get(rel),
-      macroAt: (rel, name) => macros.lookup(name, orderOf.get(rel)) };
-  },
+  environment(data) { context = { ...openEnvironment(data), options, exportsOf: rel => exported.get(rel) }; },
   enums(list) { for (const [rel, values] of list) exported.set(rel, values); },
 };
 

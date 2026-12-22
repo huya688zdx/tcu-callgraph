@@ -291,7 +291,7 @@ test('事实经紧凑编码往返后不变，未知字段也不会丢', (t) => {
   for (let seed = 1; seed <= 12; seed++) {
     const { root } = makeWorkspace(t, random(500 + seed));
     const scan = scanSources(root);
-    for (const facts of collectFacts([...scan.filter(f => f.isHeader), ...scan.filter(f => !f.isHeader)], { dispatchPolicy: 'expand' })) {
+    for (const facts of collectFacts([...scan.filter(f => f.isHeader), ...scan.filter(f => !f.isHeader)], { dispatchPolicy: 'expand' }).facts) {
       const record = facts.functions[0];
       if (record) {
         record.calls.push({ callee: 'x', kind: 'direct', line: 1, col: 1, cond: undefined, via: undefined, macroChain: [], macroDefinitions: [], orderGroup: 1, added: ['later'] });

@@ -1,39 +1,64 @@
 /**
- * 收集整个工程的事实：头文件宏表、枚举导入、逐文件提取。
+ * 收集整个工程的事实：车型划分、头文件宏表、枚举导入、逐文件提取。
  *
  * 普通扫描没有构建配置，头文件的宏合成一张表：头文件只看得到扫描顺序在它之前的定义，源文件看得到全部。
- * 先只读一遍预处理指令建表，之后每个文件都可以独立提取，次序和线程不影响结果。
+ * 工程里有互斥的车型目录时改用按车型分层的表（见 builtin-variants.js），随车型变化的文件分组提取。
+ * 先只取指令建表，之后每个文件都可以独立提取，次序和线程不影响结果。
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { collectEnumValues, findFunctions, scanCalls } from '../extract.js';
 import { lex } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
+import { detectVariants, exclusive, outlineSource, variantIndex } from '../variants.js';
 import { dependencyStamp } from './clang-config.js';
 import { preprocessProfile } from './builtin-includes.js';
-import { annotateCalls, extractFile, lexSource, readSource } from './builtin-extract.js';
+import { addVariantParts, annotateCalls, extractFile, extractPart, lexSource, readSource } from './builtin-extract.js';
+import { decodeMacros, encodeMacros } from './builtin-facts-codec.js';
+import { VariantMacros, definesMacros, settleMacros, usageOf, watchView } from './builtin-variants.js';
 
-export function headerResolver(paths) {
+/**
+ * include 目标 → 工程内头文件。后缀匹配到多份时，互斥变体按世界各取一份，其余歧义不猜。
+ * sources 给出结果所依据的全部头文件：互斥与否还要看其余几份，它们变了结果也可能变。
+ */
+export function headerResolver(paths, space) {
   const suffixes = new Map();
   for (const rel of paths) {
     for (let slash = rel.indexOf('/'); slash !== -1; slash = rel.indexOf('/', slash + 1)) {
       const suffix = rel.slice(slash + 1);
-      suffixes.set(suffix, suffixes.has(suffix) ? null : rel);
+      if (suffixes.has(suffix)) suffixes.get(suffix).push(rel);
+      else suffixes.set(suffix, [rel]);
     }
   }
-  return ({ file, target, resolved }) => {
+  const candidates = ({ file, target, resolved }, worlds) => {
+    if (resolved !== undefined) return resolved ? [resolved] : [];
     const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
     const relative = path.posix.join(path.posix.dirname(file), normalized);
-    return resolved !== undefined ? resolved : paths.has(relative) ? relative : paths.has(normalized) ? normalized : suffixes.get(normalized);
+    if (paths.has(relative)) return [relative];
+    if (paths.has(normalized)) return [normalized];
+    const matches = suffixes.get(normalized) || [];
+    return space.none || matches.length < 2 ? matches : matches.filter(rel => space.mask(rel) & worlds);
   };
+  const resolve = (entry, worlds = space.mask(entry.file)) => {
+    const found = candidates(entry, worlds);
+    return found.length < 2 || (!space.none && exclusive(space, found.map(file => ({ file })))) ? found : [];
+  };
+  resolve.sources = entry => (space.none ? resolve(entry) : candidates(entry, space.mask(entry.file)));
+  return resolve;
 }
 
-/** 头文件宏表。按扫描顺序登记，同名宏后定义的覆盖先定义的，null 表示 #undef。 */
+/** 头文件宏表。按扫描次序登记，同名宏后定义的覆盖先定义的，null 表示 #undef。 */
 export class HeaderMacros {
   #names = new Map();
+  #order;
 
-  /** 须按 order 从小到大登记。 */
-  add(order, changes) {
+  /** @param {string[]} headers 按扫描次序 */
+  constructor(headers) { this.#order = new Map(headers.map((rel, i) => [rel, i])); }
+
+  /** 须按扫描次序登记。 */
+  add(rel, changes) {
+    const order = this.#order.get(rel);
     for (const [name, def] of changes) {
       const entries = this.#names.get(name);
       if (entries) entries.push({ order, def: def || null });
@@ -41,18 +66,21 @@ export class HeaderMacros {
     }
   }
 
-  /** 某个次序的头文件（或全部头文件之后的源文件）看到的定义。 */
-  lookup(name, order = Infinity) {
-    const entries = this.#names.get(name);
-    if (!entries) return undefined;
-    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].order < order) return entries[i].def ?? undefined;
-    return undefined;
+  /** 某个文件查宏的函数：头文件只看得到排在它前面的，源文件看得到全部。 */
+  lookupFrom(rel) {
+    const order = this.#order.get(rel) ?? Infinity;
+    return (name) => {
+      const entries = this.#names.get(name);
+      if (!entries) return undefined;
+      for (let i = entries.length - 1; i >= 0; i--) if (entries[i].order < order) return entries[i].def ?? undefined;
+      return undefined;
+    };
   }
 }
 
 /**
  * 头文件的轮廓：只有预处理指令，其余代码每一段压成一个占位 token（包含保护的判断要知道那里有没有代码）。
- * 条件编译选哪条分支可能取决于排在前面的头文件，宏定义由 evaluateHeader 按次序求出。
+ * 条件编译选哪条分支可能取决于别的头文件，宏定义由 evaluateHeader 或 settleMacros 求出。
  */
 export function outlineHeader(file) {
   const { text, hash, warning } = readSource(file);
@@ -70,16 +98,28 @@ export function outlineHeader(file) {
   return { rel: file.rel, hash, skeleton, hasEnum };
 }
 
-/** 在给定的外部宏环境下执行轮廓，得出这个头文件自己的宏改动和 include。 */
-function evaluateHeader({ rel, hash, skeleton, hasEnum }, lookup) {
+function skeletonTokens({ skeleton }) {
   const tokens = [];
   for (let i = 0; i < skeleton.length; i += 2) {
     const v = skeleton[i], line = skeleton[i + 1];
     tokens.push(v === null ? { t: 'punct', v: ';', line, col: 1, s: 0, e: 0 } : { t: 'preproc', v, line, col: 1, s: 0, e: 0 });
   }
+  return tokens;
+}
+
+/** 在给定的外部宏环境下执行轮廓，得出这个头文件自己的宏改动和 include。 */
+function evaluateHeader(draft, lookup) {
+  const { rel, hash, hasEnum } = draft;
   const scope = fileMacroScope({ get: lookup }, new Map(), { trackPositions: true });
-  const { includes } = preprocess(tokens, scope, rel);
+  const { includes } = preprocess(skeletonTokens(draft), scope, rel);
   return { rel, hash, includes, macros: [...scope.changes], hasEnum };
+}
+
+/** 识别车型目录要用的轮廓，只留判断时会看的几项。 */
+export function outlineSymbols(file) {
+  const { text, hash, warning } = readSource(file);
+  const { defined, called, macros, includes } = outlineSource(warning ? '' : text);
+  return { rel: file.rel, hash, ...(file.isHeader ? { macros, includes } : { defined, called, includes }) };
 }
 
 /**
@@ -89,7 +129,7 @@ function evaluateHeader({ rel, hash, skeleton, hasEnum }, lookup) {
 export function headerGroups(outlines, resolve) {
   const byRel = new Map(outlines.map(outline => [outline.rel, outline]));
   const targets = new Map(outlines.map(({ rel, includes }) =>
-    [rel, [...new Set(includes.map(resolve))].filter(target => target !== rel && byRel.has(target))]));
+    [rel, [...new Set(includes.flatMap(resolve.sources))].filter(target => target !== rel && byRel.has(target))]));
   const index = new Map(), low = new Map(), open = new Set(), stack = [], groups = [], groupOf = new Map();
   for (const root of byRel.keys()) {
     if (index.has(root)) continue;
@@ -130,9 +170,11 @@ export function headerGroups(outlines, resolve) {
   return groups;
 }
 
-/** 各 include 带入的枚举值，空的不传。 */
-const enumImports = (includes, resolve, exportsOf) => includes.flatMap((entry) => {
-  const values = exportsOf(resolve(entry));
+/** 各 include 带入的枚举值，空的不传。公共文件包含到的各车型头文件只采用取值一致的枚举。 */
+const enumImports = (includes, resolve, exportsOf, worlds) => includes.flatMap((entry) => {
+  const [first, ...others] = resolve(entry, worlds).map(rel => exportsOf(rel));
+  const values = others.length && first
+    ? new Map([...first].filter(([name, value]) => others.every(other => other?.get(name) === value))) : first;
   return values?.size ? [{ line: entry.line, values }] : [];
 });
 
@@ -151,16 +193,21 @@ function watchMacros(lookup) {
   };
 }
 
+const joined = names => `\n${names.join('\n')}\n`;
+const listed = text => text.split('\n').filter(Boolean);
+
 /**
  * 提取一组互相包含的头文件，或单独一个文件。
  * 每项结果除事实外带有 uses：提取时用到的全部外部条件。条件不变，事实就不变。
+ * @param {object} context { space, table, resolve, exportsOf, options }，table 是 HeaderMacros 或 VariantMacros
  */
-export function extractGroup(files, { macroAt, resolve, exportsOf, options }) {
+export function extractGroup(files, { space, table, resolve, exportsOf, options }) {
+  const layered = table instanceof VariantMacros;
   const opened = files.map((file) => {
     const { text, hash, warning } = readSource(file);
     if (warning) return { file, warning };
     const input = lexSource(text, file.rel);
-    const macros = watchMacros(name => macroAt(file.rel, name));
+    const macros = layered ? watchView(table.base(space.mask(file.rel), file.rel)) : watchMacros(table.lookupFrom(file.rel));
     const scope = fileMacroScope(macros, new Map(), { trackPositions: true });
     return { file, hash, input, macros, scope, result: preprocess(input.tokens, scope, file.rel) };
   });
@@ -181,29 +228,59 @@ export function extractGroup(files, { macroAt, resolve, exportsOf, options }) {
     if (warning) return { rel: file.rel, facts: { rel: file.rel, isHeader: file.isHeader, warning } };
     const valuesOf = rel => (rel === file.rel ? null : inside.get(rel) ?? exportsOf(rel));
     const facts = extractFile(file, input, result, scope, enumImports(result.includes, resolve, valuesOf), options);
-    if (file.isHeader) facts.hasEnum = input.tokens.some(token => token.v === 'enum');
-    const missing = [], defined = [];
-    for (const [name, def] of macros.seen) {
-      if (def) defined.push(name, def.file);
-      else missing.push(name);
+    if (file.isHeader) {
+      facts.hasEnum = input.tokens.some(token => token.v === 'enum');
+      facts.defines = definesMacros(input.tokens);
     }
-    return { rel: file.rel, hash, facts, uses: { missing: `\n${missing.join('\n')}\n`, defined, enums: enumSources(facts.includes, resolve, valuesOf) } };
+    const enums = enumSources(facts.includes, resolve, valuesOf);
+    if (!layered) {
+      const missing = [], defined = [];
+      for (const [name, def] of macros.seen) {
+        if (def) defined.push(name, def.file);
+        else missing.push(name);
+      }
+      return { rel: file.rel, hash, facts, uses: { missing: joined(missing), defined, enums } };
+    }
+    // 没有问过的名字不影响提取，所以只需看问过的宏里有没有随变体变化的。
+    const { asked } = macros, { conditions, indices } = usageOf(input.tokens), worlds = space.mask(file.rel);
+    const splitNow = () => table.splitOf(worlds, { conditions, indices, code: asked });
+    let parts;
+    facts.split = splitNow();
+    // 分开展开时可能问到新的名字（由 ## 拼成），分组随之变细，再来一遍。
+    for (let split = null; facts.split && !isDeepStrictEqual(split, facts.split); facts.split = splitNow()) {
+      split = facts.split;
+      parts = split.map((worlds) => {
+        const part = fileMacroScope(watchView(table.base(worlds, file.rel), asked), new Map(), { trackPositions: true });
+        const { tokens, includes } = preprocess(input.tokens, part, file.rel, { decide: table.decide(part, asked) });
+        return extractPart({ worlds, tokens, scope: part }, file.rel, enumImports(includes, resolve, valuesOf, worlds));
+      });
+    }
+    if (parts) addVariantParts(facts, { tokens: result.tokens, scope }, parts, space);
+    return { rel: file.rel, hash, facts,
+      uses: { asked: joined(table.reachable([...asked, ...conditions, ...indices])), conditions, indices, enums } };
   });
 }
 
-/** 枚举导入的来源，形如 [行号, 头文件, ...]。值是否变过由导出它的头文件判断。 */
+/**
+ * 枚举导入的来源，每三项一组：行号、头文件（各车型都有的连在一起）、它们是否互斥而可以取用。
+ * 值是否变过由导出它的头文件判断。
+ */
 const enumSources = (includes, resolve, exportsOf) => includes.flatMap((entry) => {
-  const rel = resolve(entry);
-  return exportsOf(rel)?.size ? [entry.line, rel] : [];
+  const found = resolve.sources(entry);
+  return found.some(rel => exportsOf(rel)?.size) ? [entry.line, found.join('\0'), resolve(entry).length > 0] : [];
 });
 
-const macroText = def => (def ? JSON.stringify([def.params, def.variadicName ?? null, def.text, def.tentative ?? null]) : '');
+const sameEnums = (uses, sources, changed) => uses.enums.length === sources.length && sources.every((value, i) => value === uses.enums[i]) &&
+  !sources.some((value, i) => i % 3 === 1 && value.split('\0').some(rel => changed.has(rel)));
 
-/** 比较新旧头文件，得出取值变过的宏和导出值变过的枚举来源。 */
+const macroText = def => (def ? JSON.stringify([def.params, def.variadicName ?? null, def.text, def.tentative ?? null]) : '');
+/** 通常只改动几个宏，直接在名字串里找；整份头文件增删时反过来逐个核对用过的名字。 */
+const FEW = 16;
+
+/** 比较新旧头文件，得出取值变过的宏。 */
 class HeaderChanges {
   #macros = new Set();
   #changedDefs = new Set();
-  enums = new Set();
 
   /** changes 为 null 表示那一侧没有这个头文件。 */
   compare(rel, before, after) {
@@ -215,8 +292,6 @@ class HeaderChanges {
     }
   }
 
-  get any() { return this.#macros.size > 0; }
-
   /** 一个文件问过的宏，现在的答案是否还和当时一样。 */
   sameMacros(uses, lookup) {
     if (!this.#macros.size) return true;
@@ -226,16 +301,36 @@ class HeaderChanges {
       const def = lookup(name), file = defined.get(name);
       return def?.file === file && !(file !== undefined && this.#changedDefs.has(`${file}\0${name}`));
     };
-    // 通常只改动几个宏，直接在名字串里找；整份头文件增删时反过来逐个核对用过的名字。
-    if (this.#macros.size <= 16) {
+    if (this.#macros.size <= FEW) {
       return [...this.#macros].every(name => (defined.has(name) || uses.missing.includes(`\n${name}\n`) ? same(name) : true));
     }
-    return [...defined.keys(), ...uses.missing.split('\n')].every(name => !this.#macros.has(name) || same(name));
+    return [...defined.keys(), ...listed(uses.missing)].every(name => !this.#macros.has(name) || same(name));
+  }
+}
+
+/** 分层宏表的对应判断。before 是上次的表，车型划分可能与现在不同。 */
+class LayerChanges {
+  #before; #now; #names;
+  constructor(before, now) {
+    this.#before = before;
+    this.#now = now;
+    this.#names = before === now ? new Set() : now.changedFrom(before);
   }
 
-  sameEnums(uses, sources) {
-    return uses.enums.length === sources.length && sources.every((value, i) => value === uses.enums[i]) &&
-      !sources.some((value, i) => i % 2 && this.enums.has(value));
+  sameMacros(item) {
+    const now = this.#now, before = this.#before, names = this.#names;
+    if (names?.size === 0) return true;
+    const { rel, facts } = item;
+    // 分组用的是当时的世界编号，划分变过就不能沿用。
+    if (facts.split && now.space !== before.space) return false;
+    const { asked, conditions, indices } = item.uses;
+    const changed = names && names.size <= FEW ? [...names].filter(name => asked.includes(`\n${name}\n`))
+      : listed(asked).filter(name => !names || names.has(name));
+    if (!changed.length) return true;
+    const worlds = now.space.mask(rel), split = now.splitOf(worlds, { conditions, indices, code: listed(asked) });
+    if (!isDeepStrictEqual(split, facts.split)) return false;
+    const views = [[before.space.mask(rel), worlds], ...(split || []).map(part => [part, part])];
+    return changed.every(name => views.every(([then, here]) => before.answer(name, then, rel) === now.answer(name, here, rel)));
   }
 }
 
@@ -244,56 +339,141 @@ export class SourceChanged extends Error {
   constructor(rel) { super(`解析期间源码发生变化：${rel}`); }
 }
 
+const fileList = files => createHash('sha1').update(files.map(({ rel }) => rel).join('\n')).digest('base64');
+
+/**
+ * 识别互斥的车型目录。轮廓只取用得上的文件；连同内容散列留到下次，内容没变就不再读，
+ * 用过的轮廓都没变则直接沿用上次的划分。
+ */
+function* divide(files, runner, previous, project) {
+  const list = fileList(files), known = new Map(), stale = [];
+  const byRel = new Map(files.map(file => [file.rel, file]));
+  for (const [rel, symbols] of project?.symbols ?? []) {
+    if (symbols.hash && previous.get(rel)?.hash === symbols.hash) known.set(rel, symbols);
+    else if (byRel.has(rel)) stale.push(byRel.get(rel));
+  }
+  if (project && list === project.list) {
+    if (!stale.length) return project;
+    for (const symbols of yield runner.symbols(stale)) known.set(symbols.rel, symbols);
+    const same = stale.every(({ rel }) => isDeepStrictEqual({ ...project.symbols.get(rel), hash: '' }, { ...known.get(rel), hash: '' }));
+    if (same) return { ...project, symbols: known };
+  }
+  for (;;) {
+    const missing = new Map(), used = new Map();
+    const variants = detectVariants(files, (file) => {
+      const symbols = known.get(file.rel);
+      if (symbols) used.set(file.rel, symbols);
+      else missing.set(file.rel, file);
+      return symbols ?? null;
+    });
+    if (!missing.size) {
+      // 划分没有变化时沿用原来的对象，世界的编号随它而定。
+      return { ...project, list, symbols: used, variants: isDeepStrictEqual(variants, project?.variants) ? project.variants : variants };
+    }
+    for (const symbols of yield runner.symbols([...missing.values()])) known.set(symbols.rel, symbols);
+  }
+}
+
 /**
  * 逐步得出每个文件的事实。提取由 runner 执行，可以在本线程，也可以分给多个线程，结果相同。
  *
  * @param {Array} files 先头文件后源文件
  * @param {object} runner
  * @param {(files) => Array|Promise} runner.outline 返回 outlineHeader 的结果
- * @param {(macros:HeaderMacros, resolve, orderOf, outlines) => void} runner.prepare 宏表已齐
+ * @param {(files) => Array|Promise} runner.symbols 返回 outlineSymbols 的结果
+ * @param {(environment:object) => void} runner.prepare 宏表已齐，见 openEnvironment
  * @param {(groups, exportsOf, exported) => Array|Promise} runner.extract 返回 extractGroup 各项的平铺列表
  * @param {(groups, sources) => Promise} [runner.extractAll] 从头解析时一次交出全部头文件组和源文件，由它安排先后
- * @param {Map<string,{facts:object,uses:object}>} [previous] 内容没有变过的文件上次的结果
- * @param {Map<string,object>} [retired] 改动过或已删除的头文件上次的事实，用来比较宏和枚举
+ * @param {object} [settings]
+ * @param {Map<string,{facts:object,uses:object}>} [settings.previous] 内容没有变过的文件上次的结果
+ * @param {Map<string,object>} [settings.retired] 改动过或已删除的头文件上次的事实，用来比较宏和枚举
+ * @param {object} [settings.project] 上次的 project：车型划分的依据和各头文件的求值记录
+ * @param {object|null} [settings.variants] 调用方给定的车型划分，不给则自行识别
+ * @returns {{items:Array, space:object, table:object, project:object}}
  */
-export function* factSteps(files, runner, previous = new Map(), retired = new Map()) {
+export function* factSteps(files, runner, { previous = new Map(), retired = new Map(), project = null, variants } = {}) {
   const headers = files.filter(file => file.isHeader), sources = files.filter(file => !file.isHeader);
   const fileOf = new Map(files.map(file => [file.rel, file]));
-  const drafts = new Map((yield runner.outline(headers.filter(file => !previous.has(file.rel)))).map(outline => [outline.rel, outline]));
-  const macros = new HeaderMacros(), changes = new HeaderChanges();
-  const orderOf = new Map(headers.map((file, order) => [file.rel, order]));
-  const outlines = new Map(), fresh = new Map();
-  for (const [rel, facts] of retired) if (!orderOf.has(rel)) changes.compare(rel, facts.macros, null);
-  // 按次序逐个求宏。内容没变的头文件，前面的宏变了也可能走到别的条件分支，同样要重新执行一遍指令。
-  for (const [rel, order] of orderOf) {
-    const known = previous.get(rel), lookup = name => macros.lookup(name, order);
-    let outline = known?.facts;
-    if (!known || !changes.sameMacros(known.uses, lookup)) {
-      if (!drafts.has(rel)) for (const draft of yield runner.outline([fileOf.get(rel)])) drafts.set(rel, draft);
-      outline = evaluateHeader(drafts.get(rel), lookup);
-      fresh.set(rel, outline);
-      if (previous.size || retired.size) changes.compare(rel, (known?.facts ?? retired.get(rel))?.macros, outline.macros);
-    }
-    macros.add(order, outline.macros);
-    outlines.set(rel, outline);
+  // 多线程时轮廓先交出去做，同时在本线程识别车型。
+  const started = runner.outline(headers.filter(file => !previous.has(file.rel)));
+  if (typeof started.catch === 'function') started.catch(() => {});
+  let next = variants === undefined ? yield* divide(files, runner, previous, project)
+    : { variants: isDeepStrictEqual(variants, project?.variants) ? project.variants : variants, headers: project?.headers };
+  const drafts = new Map((yield started).map(draft => [draft.rel, draft]));
+  const draftOf = rel => drafts.get(rel) ?? drafts.set(rel, outlineHeader(fileOf.get(rel))).get(rel);
+  const need = function* (list) {
+    const missing = list.filter(file => !drafts.has(file.rel));
+    if (missing.length) for (const draft of yield runner.outline(missing)) drafts.set(draft.rel, draft);
+  };
+  const space = variantIndex(next.variants), sameSpace = next.variants === (project?.variants ?? null);
+  const listing = headers.map(file => file.rel);
+  // 车型自己的头文件里没有宏时，不必分层。
+  const definesIn = rel => previous.get(rel)?.facts.defines ?? definesMacros(skeletonTokens(draftOf(rel)));
+  const layered = !space.none && listing.some(rel => space.size(rel) && definesIn(rel));
+  if (project && Boolean(project.headers) !== layered) {
+    // 换了一种宏表，以前的结果是在另一套规则下得出的。
+    previous = new Map();
+    retired = new Map();
   }
+  if (layered ? !sameSpace : !previous.size) yield* need(headers);
   // 头文件一份没增、一份没改时，内容未变的文件必然有效，免去逐个核对。
-  const settled = !retired.size && headers.every(file => previous.has(file.rel));
-  const resolve = headerResolver(new Set(orderOf.keys()));
-  runner.prepare(macros, resolve, orderOf, outlines);
+  const settled = !retired.size && sameSpace && headers.every(file => previous.has(file.rel));
 
-  const exported = new Map(), results = new Map();
+  const resolve = headerResolver(new Set(listing), space);
+  const outlines = new Map();
+  let table, sameMacros;
+  if (layered) {
+    const before = project?.headers && tableOf(variantIndex(project.variants), project.headers);
+    if (settled) table = before;
+    else {
+      const described = listing.map((rel) => {
+        const known = previous.has(rel) ? project.headers.get(rel) : describeHeader(draftOf(rel));
+        // 划分变了，世界的编号随之改变，以前的求值记录不能再用。
+        return sameSpace ? known : { ...known, runs: [] };
+      });
+      const macros = settleMacros(space, described, rel => skeletonTokens(draftOf(rel)));
+      table = macros.table;
+      next = { ...next, headers: new Map(described.map((header) => {
+        const runs = macros.runs.get(header.rel);
+        return [header.rel, { ...header, runs, last: table.runsOf(header.rel).map(run => runs.indexOf(run)) }];
+      })) };
+    }
+    const changes = before && new LayerChanges(before, table);
+    sameMacros = item => changes.sameMacros(item);
+    for (const [rel, header] of next.headers) outlines.set(rel, header);
+  } else {
+    if (next.headers !== null) next = { ...next, headers: null };
+    const changes = new HeaderChanges(), present = new Set(listing);
+    table = new HeaderMacros(listing);
+    for (const [rel, facts] of retired) if (!present.has(rel)) changes.compare(rel, facts.macros, null);
+    // 按次序逐个求宏。内容没变的头文件，前面的宏变了也可能走到别的条件分支，同样要重新执行一遍指令。
+    for (const rel of listing) {
+      const known = previous.get(rel), lookup = table.lookupFrom(rel);
+      let outline = known?.facts;
+      if (!known || !changes.sameMacros(known.uses, lookup)) {
+        outline = evaluateHeader(draftOf(rel), lookup);
+        if (previous.size || retired.size) changes.compare(rel, (known?.facts ?? retired.get(rel))?.macros, outline.macros);
+      }
+      table.add(rel, outline.macros);
+      outlines.set(rel, outline);
+    }
+    sameMacros = ({ rel, uses }) => changes.sameMacros(uses, table.lookupFrom(rel));
+  }
+  runner.prepare({ headers: listing, variants: next.variants, space, table, resolve, outlines });
+
+  const exported = new Map(), results = new Map(), changedEnums = new Set();
   const exportsOf = rel => exported.get(rel);
-  for (const [rel, facts] of retired) if (facts.enums?.size && !orderOf.has(rel)) changes.enums.add(rel);
+  for (const [rel, facts] of retired) if (facts.enums?.size && !outlines.has(rel)) changedEnums.add(rel);
   const take = (items) => {
     for (const item of items) {
-      if (fresh.has(item.rel) && fresh.get(item.rel).hash !== item.hash) throw new SourceChanged(item.rel);
-      results.set(item.rel, item);
+      const { rel } = item, seen = drafts.get(rel)?.hash ?? next.symbols?.get(rel)?.hash;
+      if (seen !== undefined && item.hash !== seen) throw new SourceChanged(rel);
+      results.set(rel, item);
       const { enums, isHeader } = item.facts;
       if (!isHeader) continue;
-      const before = (previous.get(item.rel)?.facts ?? retired.get(item.rel))?.enums ?? new Map();
-      if (enums?.size) exported.set(item.rel, enums);
-      if (!sameValues(before, enums ?? new Map())) changes.enums.add(item.rel);
+      const before = (previous.get(rel)?.facts ?? retired.get(rel))?.enums ?? new Map();
+      if (enums?.size) exported.set(rel, enums);
+      if (!sameValues(before, enums ?? new Map())) changedEnums.add(rel);
     }
   };
   const reusable = (rel, group) => {
@@ -302,8 +482,7 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
     if (settled) return true;
     // 同组的头文件还没有轮到，按上次的导出值比较；其中任何一个失效，整组都会重新提取。
     const known = other => (other === rel ? null : group.includes(other) ? previous.get(other)?.facts.enums : exported.get(other));
-    return changes.sameMacros(item.uses, name => macros.lookup(name, orderOf.get(rel))) &&
-      changes.sameEnums(item.uses, enumSources(item.facts.includes, resolve, known));
+    return sameMacros(item) && sameEnums(item.uses, enumSources(item.facts.includes, resolve, known), changedEnums);
   };
   const run = function* (groups) {
     const stale = groups.filter(group => !group.every(rel => reusable(rel, group)));
@@ -315,12 +494,45 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
   if (!previous.size && runner.extractAll) {
     const withFiles = group => ({ ...group, key: group, files: group.members.map(rel => fileOf.get(rel)) });
     take(yield runner.extractAll(groups.map(withFiles), sources));
-    return files.map(file => results.get(file.rel));
+  } else {
+    const levels = Map.groupBy(groups, group => group.level);
+    for (const level of [...levels.keys()].sort((a, b) => a - b)) yield* run(levels.get(level).map(group => group.members));
+    yield* run(sources.map(file => [file.rel]));
   }
-  const levels = Map.groupBy(groups, group => group.level);
-  for (const level of [...levels.keys()].sort((a, b) => a - b)) yield* run(levels.get(level).map(group => group.members));
-  yield* run(sources.map(file => [file.rel]));
-  return files.map(file => results.get(file.rel));
+  return { items: files.map(file => results.get(file.rel)), space, table, project: next };
+}
+
+/** 分层求宏要知道的头文件概况，从轮廓得出。 */
+function describeHeader(draft) {
+  const { rel, skeleton, hasEnum } = draft, tokens = skeletonTokens(draft), includes = [];
+  for (let i = 0; i < skeleton.length; i += 2) {
+    const target = /^#\s*include\s*[<"]([^>"]+)[>"]/.exec(skeleton[i])?.[1];
+    if (target) includes.push({ file: rel, target, line: skeleton[i + 1] });
+  }
+  return { rel, conditions: usageOf(tokens).conditions, defines: definesMacros(tokens), includes, hasEnum, runs: [], last: [] };
+}
+
+/** 由保存下来的求值记录直接拼出上次的宏表。 */
+function tableOf(space, headers) {
+  const table = new VariantMacros(space, [...headers.values()]);
+  for (const { rel, runs, last } of headers.values()) table.put(rel, last.map(i => runs[i]));
+  return table;
+}
+
+/** 提取所需的环境，打包后可以交给别的线程。 */
+export const packEnvironment = ({ headers, variants, table, outlines }) => (table instanceof VariantMacros
+  ? { headers, variants, layers: table.snapshot(encodeMacros) }
+  : { headers, variants, macros: headers.map(rel => encodeMacros(outlines.get(rel))) });
+
+export function openEnvironment({ headers, variants, layers, macros }) {
+  const space = variantIndex(variants);
+  let table;
+  if (layers) table = VariantMacros.from(space, layers, decodeMacros);
+  else {
+    table = new HeaderMacros(headers);
+    for (const header of macros) table.add(header.rel, decodeMacros(header));
+  }
+  return { space, table, resolve: headerResolver(new Set(headers), space) };
 }
 
 /** 在本线程执行的 runner。每处理完一批文件调用 onDone(个数)。 */
@@ -328,9 +540,8 @@ export function localRunner(options, onDone = () => {}) {
   let context;
   return {
     outline: files => files.map(outlineHeader),
-    prepare(macros, resolve, orderOf) {
-      context = { resolve, options, macroAt: (rel, name) => macros.lookup(name, orderOf.get(rel)) };
-    },
+    symbols: files => files.map(outlineSymbols),
+    prepare({ space, table, resolve }) { context = { space, table, resolve, options }; },
     extract: (groups, exportsOf) => groups.flatMap((group) => {
       const items = extractGroup(group, { ...context, exportsOf });
       onDone(group.length);
@@ -339,21 +550,25 @@ export function localRunner(options, onDone = () => {}) {
   };
 }
 
-/** 单线程逐个提取，返回与 files 同序的事实。 */
-export function collectFacts(files, options) {
-  const steps = factSteps(files, localRunner(options));
+const collected = ({ items, space, table, project }) => ({ facts: items.map(item => item.facts), space, table, variants: project.variants });
+
+/** 单线程逐个提取，facts 与 files 同序。 */
+export function collectFacts(files, options, variants) {
+  const steps = factSteps(files, localRunner(options), { variants });
   let step = steps.next();
   while (!step.done) step = steps.next(step.value);
-  return step.value.map(item => item.facts);
+  return collected(step.value);
 }
 
 /** runner 可以返回 Promise。 */
-export async function gatherFacts(files, runner, previous, retired) {
-  const steps = factSteps(files, runner, previous, retired);
+export async function gatherFacts(files, runner, settings) {
+  const steps = factSteps(files, runner, settings);
   let step = steps.next();
   while (!step.done) step = steps.next(await step.value);
   return step.value;
 }
+
+const resolvedHeader = ({ resolved }) => (resolved ? [resolved] : []);
 
 /**
  * 有构建配置时按翻译单元执行 include，头文件的宏环境由包含它的源文件决定。
@@ -378,7 +593,7 @@ export function collectProfileFacts(root, files, availableFiles, parserOptions, 
   const recordHeaderContext = (file, input, tokens, macros, source, includes) => {
     if (!headerEnums.has(source)) headerEnums.set(source, new Map());
     const known = headerEnums.get(source);
-    const imports = enumImports(includes, entry => entry.resolved, header => known.get(header));
+    const imports = enumImports(includes, resolvedHeader, header => known.get(header));
     const { enumValues, fileValues } = collectEnumValues(tokens, macros, imports);
     known.set(file.rel, fileValues);
     // 大多数头文件只声明符号；只有包含函数定义的头才需要比对宏展开后的调用。
@@ -409,7 +624,7 @@ export function collectProfileFacts(root, files, availableFiles, parserOptions, 
     const exportsOf = known ? header => known.get(header) : exportedEnums;
     headerEnums.delete(file.rel);
     const extracted = extractFile(file, input, result, scope,
-      enumImports(result.includes, entry => entry.resolved, exportsOf), options);
+      enumImports(result.includes, resolvedHeader, exportsOf), options);
     if (file.isHeader) {
       extracted.profileScope = scope;
       exported.set(file.rel, extracted.enums);

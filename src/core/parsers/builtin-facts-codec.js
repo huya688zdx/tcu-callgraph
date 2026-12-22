@@ -154,6 +154,12 @@ const decodeIncludes = (rel, value) => unflat(value, 2, (v, i) => ({ file: rel, 
 export const encodeMacros = ({ rel, macros }) => ({ rel, macros: macros.flatMap(entry => encodeMacro(rel, entry)) });
 export const decodeMacros = ({ rel, macros }) => unflat(macros, 8, (v, i) => decodeMacro(rel, v, i));
 
+/** 上次的工程概况：车型划分的依据，以及分层宏表里各头文件的求值记录。 */
+export const encodeProject = project => ({ ...project, headers: project.headers && [...project.headers.values()].map(header =>
+  ({ ...header, runs: header.runs.map(({ macros, ...run }) => ({ ...run, macros: encodeMacros({ rel: header.rel, macros }).macros })) })) });
+export const decodeProject = packed => ({ ...packed, headers: packed.headers && new Map(packed.headers.map(header =>
+  [header.rel, { ...header, runs: header.runs.map(run => ({ ...run, macros: decodeMacros({ rel: header.rel, macros: run.macros }) })) }])) });
+
 export function encodeFacts(facts) {
   if (facts.warning) return facts;
   if (facts.profileScope) throw new Error('按翻译单元解析的事实不能单独保存');

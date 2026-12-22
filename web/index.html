@@ -299,6 +299,13 @@
   .chip.macro { background: #FAECE7; color: #993C1D; }
   .chip.fnptr { background: #EEEDFE; color: #534AB7; }
   .chip.manual { background: #EAF3DE; color: #3B6D11; }
+  .vtag { display: inline-block; flex: none; padding: 0 6px; margin-right: 5px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 1.6; white-space: nowrap; vertical-align: baseline; }
+  .vtag.common { background: #F1F0EB; color: #5F5E5A; font-weight: 500; }
+  .variant-picker { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  .variant-picker[hidden] { display: none; }
+  #results li.same-name { margin-left: 8px; padding: 3px 8px; border-left: 2px solid #E3E1D8; border-radius: 0 7px 7px 0; }
+  #results li.same-name .fn { overflow: hidden; color: #888780; font-size: 11.5px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+  #results li.outside .fn, #results li.outside .meta, .edge-item.outside > span { opacity: .66; }
 
   #results { list-style: none; margin: 0; padding: 0; }
   #results li { padding: 7px 8px; border-radius: 7px; cursor: pointer; margin-bottom: 2px; }
@@ -1961,6 +1968,7 @@
           <option value="flat" data-i18n="toolbar.layoutFlat">平铺</option>
         </select>
         <select id="parserSelect" class="toolbar-select" aria-label="解析引擎" data-i18n-aria-label="toolbar.parser" data-i18n-title="toolbar.parser" hidden></select>
+        <span id="variantPicker" class="variant-picker" hidden></span>
         <button id="buildConfigBtn" type="button" title="选择机种构建配置（.cproject / .mak / QAC）、设置便携版 Clang 路径或导出 compile_commands.json" data-i18n-title="build.hint" hidden data-i18n="build.button">⚙ 构建配置</button>
       </div>
       <div class="tool-group">
@@ -2365,6 +2373,7 @@
           <button type="button" data-scope-direction="up" aria-pressed="false" data-i18n="expand.onlyUp">↑ 仅查上游（谁调了它）</button>
           <button type="button" data-scope-direction="down" aria-pressed="false" data-i18n="expand.onlyDown">↓ 仅查下游（它调了谁）</button>
         </div>
+        <div id="addFunctionsVariants"></div>
         <div class="scope-row" role="group" aria-labelledby="addFunctionsDepthLabel">
           <span class="scope-label" id="addFunctionsDepthLabel" data-i18n="expand.depth">查找层数</span>
           <button type="button" data-scope-depth="1" aria-pressed="false" data-i18n="expand.layer1">1 层</button>

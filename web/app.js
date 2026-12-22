@@ -11,6 +11,7 @@ import { fit, holdCommon, revealAdded, stopCamAnim, constrainCam } from './lib/c
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, pushHistory, undo, redo } from './lib/history.js';
 import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
+import { loadVariants, variantCaption } from './lib/variants.js';
 import { renderLabelPanel, deleteSelectedLabel } from './lib/label-panel.js';
 import { buildSVG } from './lib/svg.js';
 import { buildPNG, saveExport } from './lib/export.js';
@@ -180,7 +181,7 @@ async function loadView(rootId, opts = {}) {
   state.trunkFocusNode = null;
   const rootNode = data.nodes.find((n) => n.id === state.root);
   els.rootName.textContent = rootNode
-    ? `· ${rootNode.name}${state.roots.length > 1 ? ` +${state.roots.length - 1}` : ''}`
+    ? `· ${[rootNode.name, variantCaption(rootNode)].filter(Boolean).join(' · ')}${state.roots.length > 1 ? ` +${state.roots.length - 1}` : ''}`
     : '';
   if (data.truncated && !data.comparison) els.rootName.textContent += ` · ${t('compare.truncated')}`;
   els.rootName.title = els.rootName.textContent;
@@ -260,6 +261,10 @@ hooks.renderDetail = renderDetail;
 hooks.syncComparison = syncComparison;
 // live.js 收到 AI 改动推送后用它刷新画面（保留视角）；函数声明有提升，这里可以先引用
 hooks.reloadKeepCam = reloadKeepCam;
+hooks.variantChanged = async () => {
+  if (state.view) await reloadKeepCam();
+  if (els.search.value.trim()) await runSearch();
+};
 let comparisonPage = null;
 hooks.applyComparison = async (roots) => {
   pendingVarChoices.clear();
@@ -280,7 +285,7 @@ hooks.applyComparison = async (roots) => {
   // 之后每次 reloadKeepCam 都会按原层数展开全部保留+选中的根，把未选中的调用者/被调用者拉回图里
   state.up = 0; state.down = 0;
   resetVars();
-  await Promise.all([loadStats(), loadTree()]);
+  await Promise.all([loadStats(), loadTree(), loadVariants()]);
 };
 hooks.restoreComparison = async () => {
   pendingVarChoices.clear();
@@ -300,7 +305,7 @@ hooks.restoreComparison = async () => {
   resetVars();
   await loadView(saved.roots, { nav: false, incremental: true, expansions: saved.expansions,
     empty: !!saved.view?.empty && !saved.roots.length && !saved.expansions.length });
-  await Promise.all([loadStats(), loadTree()]);
+  await Promise.all([loadStats(), loadTree(), loadVariants()]);
 };
 
 const bookmarkSplit = document.getElementById('bookmarkSplit');
@@ -483,6 +488,7 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   if (!preserveAiChat) document.dispatchEvent(new CustomEvent('cg:project-changed'));
   void loadParsers();
   void loadBuildConfigs();
+  void loadVariants();
   const [result] = await Promise.all([
     restorePage({ isCurrent: (started) => epoch === reloadEpoch && seq + Number(started) === viewSeq }),
     loadTree(),
@@ -1197,6 +1203,7 @@ function showLastCanvas({ canvas, page }) {
     /* 服务端没有该接口或暂时不可达：用默认值 */
   }
   if (myEpoch !== reloadEpoch) return;
+  void loadVariants();
   const pendingRestore = restorePage({
     root: new URLSearchParams(location.search).get('root'),
     isCurrent: (started) => myEpoch === reloadEpoch && seq + Number(started) === viewSeq,

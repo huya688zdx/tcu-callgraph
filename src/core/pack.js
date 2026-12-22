@@ -6,10 +6,10 @@
  * 这里把字符串和键表各存一份，数据只剩 32 位整数流，读回的相同字符串是同一个对象。
  * 与 v8 相同，重复引用的对象仍是同一个对象（作用域、声明 token 靠引用相等判断）。
  *
- * 支持普通对象、数组、Map、Set、字符串、数字、布尔、null、undefined，其他类型直接抛错。
+ * 支持普通对象、数组、Map、Set、字符串、数字、BigInt、布尔、null、undefined，其他类型直接抛错。
  */
 const INT = 0, STR = 1, OBJ = 2, ARR = 3, MISC = 4, REF = 5, NUM = 6, COLL = 7;
-const UNDEFINED = MISC, NULL = 1 << 3 | MISC, FALSE = 2 << 3 | MISC, TRUE = 3 << 3 | MISC;
+const UNDEFINED = MISC, NULL = 1 << 3 | MISC, FALSE = 2 << 3 | MISC, TRUE = 3 << 3 | MISC, BIGINT = 4 << 3 | MISC;
 const LIMIT = 1 << 28;
 const MAGIC = 0x4b503031; // "KP01"，改动格式时一起改
 
@@ -68,6 +68,9 @@ export function pack(value, { tree = false } = {}) {
         return;
       case 'undefined': return put(UNDEFINED);
       case 'boolean': return put(item ? TRUE : FALSE);
+      case 'bigint': // 车型集合的位掩码，数值不大、重复很多，按文本存一份
+        put(BIGINT);
+        return put(stringId(item.toString()));
       case 'object': break;
       default: throw new TypeError(`无法序列化：${typeof item}`);
     }
@@ -133,7 +136,7 @@ export function unpack(bytes) {
   const words = new Int32Array(aligned, numberCount * 8, wordCount);
   const [strings, shapes] = JSON.parse(buffer.toString('utf8', metaAt));
   for (const shape of shapes) for (let i = 0; i < shape.length; i++) shape[i] = strings[shape[i]];
-  const objects = new Array(objectCount);
+  const objects = new Array(objectCount), bigints = [];
   const uses = new Uint8Array(shapes.length), makers = new Array(shapes.length);
   let at = 0, count = 0;
   const read = () => {
@@ -160,7 +163,11 @@ export function unpack(bytes) {
         for (let i = 0; i < id; i++) array[i] = read();
         return array;
       }
-      case MISC: return word === TRUE ? true : word === FALSE ? false : word === NULL ? null : undefined;
+      case MISC: {
+        if (word !== BIGINT) return word === TRUE ? true : word === FALSE ? false : word === NULL ? null : undefined;
+        const text = words[at++];
+        return bigints[text] ??= BigInt(strings[text]);
+      }
       case REF: return objects[id];
       case NUM: return doubles[id];
       case COLL: {

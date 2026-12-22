@@ -8,7 +8,7 @@ export async function buildStandaloneHtml() {
   const snapshot = { view, cam: { ...cam }, width: els.cv.clientWidth, height: els.cv.clientHeight,
     selected: state.selected, ctxBox: state.ctxBox && { ...state.ctxBox },
     vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-    theme: structuredClone(THEME), language: getLang() };
+    theme: structuredClone(THEME), language: getLang(), variants: structuredClone(state.variants) };
   const right = document.getElementById('right').cloneNode(true);
   right.removeAttribute('data-mode');
   right.querySelectorAll('.fsel').forEach(wrap => wrap.replaceWith(wrap.querySelector('select')));

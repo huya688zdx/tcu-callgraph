@@ -13,6 +13,8 @@ export const hooks = {
   renderDetail: () => {},
   /** 勾选 / 取消勾选一个全局变量 */
   toggleVar: () => {},
+  /** 当前车型变化后刷新画布、搜索和详情 */
+  variantChanged: async () => {},
   /** 换工程后整体重载（统计 / 文件树 / 变量 / 视图） */
   reloadAll: async () => {},
   /** 在原图中加入明确选中的比较结果。 */

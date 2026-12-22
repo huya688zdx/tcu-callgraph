@@ -3,7 +3,8 @@ import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { gunzipSync } from 'node:zlib';
 import { pack, unpack } from '../pack.js';
-import { CHUNK_BYTES, chunked, decodeFacts, encodeMacros } from './builtin-facts-codec.js';
+import { outlineSymbols, packEnvironment } from './builtin-facts.js';
+import { CHUNK_BYTES, chunked, decodeFacts } from './builtin-facts-codec.js';
 
 const MAX_THREADS = 8;
 /** 每个线程都要重新加载和预热解析代码，约合两三兆源码的提取时间。源码不多时单线程更快。 */
@@ -76,9 +77,9 @@ export function extractPool(size, options, onDone = () => {}) {
       const jobs = chunked(files, file => file.bytes).map(group => run('outline', group));
       return (await Promise.all(jobs)).flatMap(bytes => unpack(bytes));
     },
-    prepare(_, __, orderOf, outlines) {
-      tellAll('macros', shared(pack([...orderOf.keys()].map(rel => encodeMacros(outlines.get(rel))), { tree: true })));
-    },
+    // 线程起来之前本线程反正闲着，扫一遍也比完整提取快得多。
+    symbols: files => files.map(outlineSymbols),
+    prepare(environment) { tellAll('environment', shared(pack(packEnvironment(environment), { tree: true }))); },
     async extract(groups, exportsOf, exported) {
       announce([...exported]);
       return (await Promise.all(chunked(groups, sizeOf).map(extractPart))).flat();

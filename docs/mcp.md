@@ -84,7 +84,8 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 | `cg_project` / `cg_projects` | 当前工程身份 / 最近工程列表 |
 | `cg_page` | 用户页面当前视图：入口、深度、模式、选中项、是否回看历史 |
 | `cg_tree` | 文件树（目录层级 + 每文件函数清单） |
-| `cg_search` | 按函数名搜索，拿函数 id |
+| `cg_variants` | 互斥的车型 / 硬件目录：维度、取值、函数数与当前选择，见 [车型变体](车型变体.md) |
+| `cg_search` | 按函数名搜索，拿函数 id。同名函数的各车型实现排在一起并带 `variant` |
 | `cg_detect_tasks` | 服务端扫源码找 TASK 周期 / コール順 建议（带证据，不落库） |
 | `cg_view` | 取视图：带坐标的节点 + 路由后的连线 + 分组框（与界面同一份数据） |
 | `cg_node` / `cg_source` | 查看函数详情或源码。按函数 ID 查询时附带上游 TASK / ISR 入口与调用链 |
@@ -99,6 +100,7 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 | 工具 | 说明 |
 | --- | --- |
 | `cg_switch` | 切换工程（按 id 或路径） |
+| `cg_set_variant` | 选定当前车型，展开、搜索排序和追踪随之切换；`value: null` 恢复全部 |
 | `cg_compose_view` | 精选入口、函数和全局变量，或用 `changedFunctionIds` 将修改函数及其入口路径加入当前画布 |
 | `cg_apply_task_labels` | 批量写 TASK、コール順 或 結合点 标签，默认保留其他类型的标签 |
 | `cg_annotate` | 用 `change` 标注节点四态或连线三态，用 `note` 说明依据。连线的 `labels` 整组替换，TASK、結合点与コール順使用各自预设的边框和文字色 |
