@@ -1,6 +1,10 @@
 /** 真实浏览器里的画布：点选规则、各状态的可辨认性、位图缓存失效、重绘工作量与空闲。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
@@ -210,7 +214,7 @@ test('各状态在灰度下仍能分开：选中框明显重于其它外框，�
 test('位图缓存：任意修改之后的画面与从零画出的画面相同', async (t) => {
   const ctx = await open(t);
   if (!ctx) return;
-  const { run } = ctx;
+  const { page, run } = ctx;
   // 分几段跑，每段都在 15 秒的单次求值上限之内；随机数与画面状态在段之间延续。
   const names = await run(`
     let s = 20261222; const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; }, int = n => Math.floor(rnd() * n), pick = l => l[int(l.length)];
@@ -272,7 +276,14 @@ test('位图缓存：任意修改之后的画面与从零画出的画面相同',
     return Object.keys(steps);`);
   assert.ok(names.length > 20);
   const bad = [];
-  for (let i = 0; i < 110; i += 10) bad.push(...await run(`return T.compare(${i}, ${i + 10})`));
+  for (let i = 0; i < 110; i += 10) {
+    // 后半程换成 1.5 倍屏幕：位图按设备像素对齐，非整数倍率最容易露出接缝。
+    if (i === 60) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 700, deviceScaleFactor: 1.5, mobile: false });
+      await run('T.resize()');
+    }
+    bad.push(...await run(`return T.compare(${i}, ${i + 10})`));
+  }
   t.diagnostic('最大通道差 ' + await run('return T.most'));
   assert.deepEqual(bad, [], '每项为 [步骤, 修改, 不同的通道数, 最大差, 所在像素 x, y]');
 });
@@ -362,4 +373,27 @@ test('放大后关系伸出画面时给出去向，点击移到对面，不改�
   const title = /<text[^>]*><title>very_long_module_file_name_for_shift_control_strategy\.c<\/title>([^<]+)<\/text>/.exec(svg);
   assert.ok(title?.[1].includes('…') && title[1].length < 34, title?.[1]);
   assert.ok(svg.lastIndexOf('data-ei=') < svg.indexOf(title[0]), '标题压在连线之上');
+});
+
+test('离线 HTML 使用同一套画布：打开后能绘制、点选，并与在线页面显示同样的状态', async (t) => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const server = await launchServer();
+  t.after(() => server.close());
+  const main = 'main.c::main';
+  await fetch(server.baseUrl + '/api/page', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roots: [main], up: 0, down: 1, groupMode: 'file' }) });
+  const page = await launchCdp({ url: server.baseUrl });
+  t.after(() => page.close());
+  await page.waitFor('window.__cg?.view?.nodes.length > 2');
+  const html = await page.evaluate(`(async () => (await import('/lib/html.js')).buildStandaloneHtml())()`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-offline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'graph.html');
+  fs.writeFileSync(file, html);
+  const offline = await launchCdp({ url: pathToFileURL(file).href });
+  t.after(() => offline.close());
+  await offline.waitFor('window.__cg?.view?.nodes.length > 2');
+  const [x, y] = await offline.evaluate(`(() => { const n = __cg.view.nodes.find(n => n.id === '${main}'), { x, y, k } = __cg.cam, r = document.getElementById('cv').getBoundingClientRect(); return [r.x + x + (n.x + n.w / 2) * k, r.y + y + (n.y + n.h / 2) * k]; })()`);
+  await offline.click(x, y);
+  const seen = await offline.evaluate(`(async () => { const { state } = await import('https://callgraph.invalid/lib/state.js'); const { data } = document.getElementById('cv').getContext('2d').getImageData(0, 0, 400, 400); return [state.selected, data.some(v => v > 0)]; })()`);
+  assert.deepEqual(seen, [main, true]);
 });
