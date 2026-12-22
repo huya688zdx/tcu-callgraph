@@ -658,7 +658,7 @@
     color: #888780; cursor: pointer; padding: 0 4px;
   }
   .modal-body { padding: 10px 12px; overflow: auto; flex: 1; min-height: 0; }
-  #flowchartModal { width: min(1240px, 96vw); height: 90vh; max-height: 90vh; }
+  #flowchartModal { width: min(1600px, 96vw); height: 94vh; max-height: 94vh; }
   #flowchartModal .modal-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; }
   .flowchart-crumbs { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; max-height: 20vh; gap: 4px 8px;
     align-items: center; justify-self: center; overflow: auto; overflow-wrap: anywhere; }
@@ -677,12 +677,38 @@
   .flowchart-macros summary { cursor: pointer; }
   #flowchartMacroList { max-height: 23vh; overflow: auto; }
   .flowchart-macros pre { margin: 4px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: #5b21b6; }
-  #flowchartViewport { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none;
+  /* clip：Tab 聚焦画面外的方框时，浏览器不能自己滚动这一层，位置只由视角决定。 */
+  #flowchartViewport { position: relative; flex: 1; min-height: 0; overflow: clip; touch-action: none;
     cursor: grab; background: #f8fafc radial-gradient(#d2dce8 1px, transparent 1px) 0 0 / 20px 20px; }
-  #flowchartViewport.panning { cursor: grabbing; }
-  #flowchartViewport svg { display: block; width: 100%; height: 100%; user-select: none; }
-  #flowchartViewport g[data-call] { cursor: pointer; }
-  #flowchartViewport g[data-call]:is(:hover, :focus-visible) rect { stroke-width: 3; stroke: #1d4ed8; }
+  #flowchartViewport:focus { outline: none; }
+  #flowchartViewport:focus-visible { box-shadow: inset 0 0 0 2px #378ADD; }
+  #flowchartCanvas { position: absolute; inset: 0; }
+  #flowchartCanvas svg { position: absolute; display: block; user-select: none; will-change: transform; }
+  #flowchartCanvas .flowchart-lines { stroke-width: var(--flowchart-line, 1.5); }
+  #flowchartCanvas .flowchart-tiny text { display: none; }
+  #flowchartCanvas .flowchart-hit { stroke-width: var(--flowchart-hit, 12); pointer-events: stroke; }
+  #flowchartCanvas .flowchart-strong { stroke-width: calc(var(--flowchart-line, 1.5) * 2px); pointer-events: none; }
+  #flowchartCanvas .flowchart-ring { stroke-width: calc(var(--flowchart-line, 1.5) * 2px); pointer-events: none; }
+  #flowchartCanvas :is([data-node], [data-edge]) { cursor: pointer; }
+  #flowchartCanvas g[data-call] { outline: none; }
+  #flowchartCanvas g[data-call]:is(:hover, :focus-visible) > g:not([data-open]) rect { stroke-width: 3; stroke: #1d4ed8; }
+  #flowchartCanvas [data-open]:hover text { font-size: 18px; font-weight: 700; }
+  #flowchartViewport.grabbing-ready, #flowchartViewport.grabbing-ready * { cursor: grab; }
+  #flowchartViewport.panning, #flowchartViewport.panning * { cursor: grabbing; }
+  .flowchart-tools output { min-width: 42px; text-align: center; color: #475569; font-variant-numeric: tabular-nums; }
+  .flowchart-info { display: flex; align-items: center; gap: 12px; height: 42px; box-sizing: border-box; padding: 0 16px;
+    border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; white-space: nowrap; overflow: hidden; }
+  #flowchartWhat { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+  #flowchartWhat button { flex: 0 1 auto; min-width: 44px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+  #flowchartWhat button.brief { flex: none; }
+  .flowchart-what { flex: 0 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; color: #2C2C2A; }
+  #flowchartMore { flex: none; white-space: pre; }
+  @media (max-width: 900px) { .flowchart-info:has(.flowchart-what[title]) #flowchartMore { display: none; } }
+  #flowchartMap { position: absolute; right: 12px; bottom: 12px; z-index: 1; padding: 4px; line-height: 0; cursor: pointer;
+    background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; touch-action: none; }
+  #flowchartMap[hidden] { display: none; }
+  #flowchartMap i { position: absolute; left: 4px; top: 4px; box-sizing: border-box; border: 1.5px solid; border-radius: 2px;
+    background: color-mix(in srgb, currentColor 12%, transparent); will-change: transform; }
   #flowchartStatus { position: absolute; z-index: 1; inset: 12px auto auto 12px; max-width: calc(100% - 24px);
     background: #fff; color: #334155; border: 1px solid #cbd5e1; padding: 8px 12px; border-radius: 8px; }
   #flowchartCalls { position: absolute; inset: auto 16px 16px auto; z-index: 1; max-width: calc(100% - 32px);
@@ -2128,8 +2154,10 @@
         </select>
       </label>
       <div class="flowchart-tools">
-        <button id="flowchartFit" type="button" data-i18n="flowchart.fit">适应窗口</button>
+        <button id="flowchartFit" type="button" data-i18n="flowchart.fit" data-i18n-title="flowchart.fitHint">看全图</button>
+        <button id="flowchartActual" type="button" data-i18n="flowchart.actual" data-i18n-title="flowchart.actualHint">实际大小</button>
         <button id="flowchartZoomOut" type="button" data-i18n-aria-label="flowchart.zoomOut" aria-label="缩小">−</button>
+        <output id="flowchartZoomValue">100%</output>
         <button id="flowchartZoomIn" type="button" data-i18n-aria-label="flowchart.zoomIn" aria-label="放大">+</button>
         <button id="flowchartExport" type="button" data-i18n="flowchart.export">导出 SVG</button>
       </div>
@@ -2138,10 +2166,15 @@
       <summary data-i18n="flowchart.macros">宏定义对照</summary>
       <div id="flowchartMacroList"></div>
     </details>
-    <div id="flowchartViewport">
+    <div id="flowchartViewport" tabindex="0" role="group" data-i18n-aria-label="flowchart.title" aria-label="函数流程图">
       <div id="flowchartStatus" role="status" hidden></div>
       <div id="flowchartCalls" hidden></div>
-      <div id="flowchartCanvas" style="width: 100%; height: 100%"></div>
+      <div id="flowchartCanvas"></div>
+      <div id="flowchartMap" data-i18n-title="flowchart.map" hidden></div>
+    </div>
+    <div class="flowchart-info">
+      <div id="flowchartWhat"></div>
+      <span id="flowchartMore"></span>
     </div>
   </div>
 

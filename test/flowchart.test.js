@@ -379,10 +379,10 @@ test('无头浏览器：右键和详情打开流程图，验证下钻、宏开�
   const zoom = `${canvas}.querySelector('svg').viewBox.baseVal.width`;
   const fitted = await evaluate(zoom);
   await click('#flowchartZoomIn');
-  assert.ok((await evaluate(zoom)) < fitted);
+  await waitFor(`${zoom} < ${fitted}`);
   await click('#flowchartExpand');
   await waitFor(`Array.from(${canvas}.querySelectorAll('text')).some(text => text.textContent.includes('->shift_up'))`);
-  await evaluate(`Array.from(${canvas}.querySelectorAll('g[data-call]')).find(node => node.querySelector('title').textContent.includes('Gear_ShiftUp')).dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+  await evaluate(`Array.from(${canvas}.querySelectorAll('g[data-call]')).find(node => node.querySelector('title').textContent.includes('Gear_ShiftUp')).querySelector('[data-open]').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
   await waitFor(`${canvas}.querySelector('svg > title')?.textContent.startsWith('Gear_ShiftUp')`);
   assert.match(await evaluate(`${q('#flowchartCrumbs')}.textContent`), /Task_Shift\(\).*Gear_ShiftUp\(\)/);
   await click('#flowchartBack');
