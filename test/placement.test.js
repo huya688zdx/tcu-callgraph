@@ -57,7 +57,8 @@ test('同一文件的函数一样宽、中线对齐，上下相邻的调用画�
 test('只往外调用的目录和文件排在它调用的兄弟前面', () => {
   let late = 0, all = 0;
   for (const functions of [60, 150, 300]) for (let seed = 1; seed <= 6; seed++) {
-    const { nodes, edges } = tcuGraph({ functions, seed }), view = placeCanvas(sized(nodes), edges);
+    // 任务也读写变量，变量关系不影响谁是入口。
+    const { nodes, edges } = tcuGraph({ functions, seed, variables: seed % 2 ? 0 : functions / 5 }), view = placeCanvas(sized(nodes), edges);
     const os = view.containers.find(c => c.id === 'common/os');
     for (const box of view.containers) {
       if (!/^common\/[^/]+$/.test(box.id) || box === os || !edges.some(e => e.from.startsWith('common/os/') && e.to.startsWith(box.id + '/'))) continue;

@@ -9,6 +9,8 @@ import { Placement, SPACE, TUNE, callRank, fileClearance, isDataEdge, isReverseF
 
 // 推动一个已有函数的代价（像素）：空位稍远也比挪动别人好，但不至于绕过大半张图。
 const PUSH = 60, PUSH_FAR = 0.4;
+// 既不与某一列也不与某一行对齐的位置：省下的一点线抵不上看着乱。
+const ASKEW = 100;
 // 就地放入的结果比重新摆放贵出三成以上，才放弃原画面。
 export const FRESH_RATIO = 1.3;
 // 按上次整图摆放的价格折算，明显没有贵到那个程度时直接采用，省去为比较而重新摆放。
@@ -207,6 +209,7 @@ function putUnit(box, unit, items, price, callers) {
     let sum = 0;
     // 先调用的不能落在后调用的右侧或下方。
     for (const { peer, before } of mates) if (before ? x <= peer.x && y <= peer.y : x >= peer.x && y >= peer.y) sum += TUNE.order;
+    if (!box.kids.some(k => Math.abs(k.x - x) < 0.5 || Math.abs(k.y - y) < 0.5)) sum += ASKEW;
     for (const { port, peer, out, data } of links) {
       const a = x + port.x, b = y + port.y;
       sum += out ? wire(a, b, port.w, port.h, peer.x, peer.y, peer.w, peer.h, data) : wire(peer.x, peer.y, peer.w, peer.h, a, b, port.w, port.h, data);

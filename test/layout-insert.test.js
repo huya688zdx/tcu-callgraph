@@ -96,6 +96,23 @@ test('新函数按调用顺序插进同伴之间', () => {
   assert.ok(same > 100 && wrong <= same * 0.12, `${wrong} / ${same} 对与调用顺序相反`);
 });
 
+test('新增项与某一行或某一列的同伴对齐', () => {
+  let all = 0, askew = 0;
+  for (let seed = 1; seed <= 16; seed++) {
+    const { nodes: raw, edges } = tcuGraph({ functions: 60, seed }), nodes = sized(raw), start = part({ nodes, edges }, (n, i) => i < 40);
+    const { view } = insertIntoLayout(placed(start.nodes, start.edges), nodes, edges, { fresh: fresh(nodes, edges) });
+    if (!view) continue;
+    const old = new Set(start.nodes.map(n => n.id));
+    for (const n of view.nodes) if (!old.has(n.id)) {
+      const mates = view.nodes.filter(k => k !== n && k.group === n.group);
+      if (!mates.length) continue;
+      all++;
+      if (!mates.some(k => Math.abs(k.x - n.x) < 0.5 || Math.abs(k.y - n.y) < 0.5)) askew++;
+    }
+  }
+  assert.ok(all > 100 && askew <= all * 0.03, `${askew} / ${all} 个新增函数没有对齐`);
+});
+
 test('一次加入许多函数时整个文件统一加宽；只加一个时不动别的函数', () => {
   const name = { a: 'Get', b: 'Set', c: 'Run' }, nodes = sized([...'abc'].map(id => ({ id, name: name[id], file: 'app/main.c' })).concat({ id: 'z', name: 'Mul', file: 'lib/math.c' }));
   const edges = [['a', 'b'], ['a', 'c'], ['c', 'z']].map(([from, to], i) => ({ from, to, kind: 'direct', line: i + 1 })), view = placed(nodes, edges);
@@ -176,11 +193,12 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
   t.after(() => srv.close());
   const page = await launchCdp({ url: `${srv.baseUrl}/` });
   t.after(() => page.close());
-  const { evaluate, waitFor, pressKey } = page, count = '__cg.view.nodes.length';
+  // 机器忙时首次载入 ELK 要好几秒。
+  const { evaluate, waitFor, pressKey } = page, count = '__cg.view.nodes.length', slow = { timeoutMs: 60000 };
   const shape = async () => JSON.parse(await evaluate(`JSON.stringify([__cg.view.nodes.map(n => [n.id, n.x, n.y]).sort(), __cg.view.edges.map(e => [e.from, e.to, e.points]), __cg.view.groups.map(g => [g.id, g.x, g.y, g.w, g.h]).sort(), __cg.view.width, __cg.view.height])`));
   await waitFor('__cg.view?.projectId');
   await evaluate("import('/lib/hooks.js').then(({ hooks }) => { hooks.loadView(['main.c::main'], { up: 0, down: 2 }); })");
-  await waitFor(`${count} > 8`);
+  await waitFor(`${count} > 8`, slow);
   const hidden = await evaluate(`(async () => {
     const shown = new Set(__cg.view.nodes.map(n => n.id)), ids = [], walk = n => { for (const f of n.functions || []) if (!shown.has(f.id)) ids.push(f.id); for (const c of n.children || []) walk(c); };
     walk(await (await fetch('/api/tree')).json());
@@ -191,7 +209,7 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
   for (const id of hidden) {
     const before = steps.at(-1)[0].length;
     await evaluate(`import('/lib/hooks.js').then(({ hooks }) => { hooks.addFunction(${JSON.stringify(id)}); })`);
-    await waitFor(`${count} === ${before + 1}`);
+    await waitFor(`${count} === ${before + 1}`, slow);
     steps.push(await shape());
   }
   // 已有函数至多整体让开，新增之后仍能认出原来的画面。
@@ -199,7 +217,7 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
   assert.ok(still.length * 2 >= first.size, `${still.length} / ${first.size} 个函数留在原位`);
   for (const step of [steps[1], steps[0]]) {
     await pressKey({ key: 'z', code: 'KeyZ', vk: 90, modifiers: 2 });
-    await waitFor(`${count} === ${step[0].length}`);
+    await waitFor(`${count} === ${step[0].length}`, slow);
     assert.deepEqual(await shape(), step);
   }
 });

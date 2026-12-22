@@ -123,23 +123,23 @@ export function canvasModel(nodes, edges, { group = true, paths = null } = {}) {
       last = f;
     }
   }
-  leadPairs({ n, boxes, touch, pairs, Q });
+  leadPairs({ n, boxes, touch, pairs, Q, C });
   return { nodes, n, boxes, B, owner, slot, S, T, Q, R, C, out, incoming, touch, pairs, group };
 }
 
 /** pairs 里一对子项的性质：跨文件、同文件的先后调用，以及带头的框与它调用的兄弟。 */
 const FAR = 0, NEAR = 1, LEAD = 2;
 
-/** 几乎只往外调用的框是这一层的入口。单看线长它常被挤到中间，先后关系就看不出来，因此另记一笔。 */
-function leadPairs({ n, boxes, touch, pairs, Q }) {
+/** 几乎只往外调用的框是这一层的入口。单看线长它常被挤到中间，先后关系就看不出来，因此另记一笔。读写变量不算。 */
+function leadPairs({ n, boxes, touch, pairs, Q, C }) {
   for (let b = 0; b < boxes.length; b++) {
     const { kids } = boxes[b], list = touch[b], k = kids.length;
     if (k < 2 || kids.every(id => id < n)) continue;
     const gives = new Float64Array(k), takes = new Float64Array(k), seen = new Set();
-    for (let i = 0; i < list.length; i += 3) if (list[i + 1] >= 0 && list[i + 2] >= 0) { gives[list[i + 1]] += Q[list[i]]; takes[list[i + 2]] += Q[list[i]]; }
+    for (let i = 0; i < list.length; i += 3) if (C[list[i]] && list[i + 1] >= 0 && list[i + 2] >= 0) { gives[list[i + 1]] += Q[list[i]]; takes[list[i + 2]] += Q[list[i]]; }
     for (let i = 0; i < list.length; i += 3) {
       const s = list[i + 1], t = list[i + 2];
-      if (s < 0 || t < 0 || kids[s] < n || takes[s] * 4 > gives[s] || seen.has(s * k + t)) continue;
+      if (s < 0 || t < 0 || !C[list[i]] || kids[s] < n || takes[s] * 4 > gives[s] || seen.has(s * k + t)) continue;
       seen.add(s * k + t);
       pairs[b].push(s, t, LEAD);
     }
