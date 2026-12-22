@@ -5,6 +5,7 @@ import { bindMethodCalls } from '../cpp-methods.js';
 import { fillTable } from '../extract.js';
 import { plainMacro } from '../preproc.js';
 import { headerSymbols } from '../header-symbols.js';
+import { definitionPicker } from '../link-choice.js';
 import { hasNestedCall } from '../detect-tasks.js';
 
 import { HDR_EXT, compareSourcePaths, listSourceFiles } from '../source-files.js';
@@ -15,13 +16,6 @@ import { mergeParts, settleCalls, tokenEnums } from './builtin-extract.js';
 import { collectFacts, collectProfileFacts, headerResolver } from './builtin-facts.js';
 import { loadFacts, restoreFacts } from './builtin-loader.js';
 import { VariantMacros } from './builtin-variants.js';
-
-function sharedDirectoryDepth(directory, file) {
-  const parts = file.split('/');
-  let depth = 0;
-  while (depth < directory.length && depth < parts.length - 1 && directory[depth] === parts[depth]) depth++;
-  return depth;
-}
 
 function includedHeaders(paths, includes, space) {
   const resolve = headerResolver(paths, space);
@@ -216,49 +210,22 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const variables = linkedVariables.list;
   for (const v of variables) byId.set(v.id, v);
 
-  const callCounts = new Map(functionRecords.filter(({ fn }) => byName.get(fn.name).length > 1)
-    .map(({ fn, calls }) => [fn.id, calls.length]));
   const fnWorlds = fn => nodeWorlds(space, fn);
-  /** 一次构建里仍有多份外部定义时的取舍：测试与主机仿真、车型自带、目录远近，最后按内容和路径定序。 */
-  const pickDefinition = (candidates, fromFile) => {
-    if (candidates.length === 1) return candidates[0];
-    const prefer = (predicate) => {
-      const preferred = candidates.filter(predicate);
-      if (preferred.length) candidates = preferred;
-    };
-    if (isTestFile(fromFile)) {
-      const directory = path.posix.dirname(fromFile);
-      const siblings = candidates.filter((f) => path.posix.dirname(f.file) === directory);
-      if (siblings.length) candidates = siblings;
-      else prefer((f) => isTestFile(f.file));
-    } else {
-      prefer((f) => !isTestFile(f.file));
-      if (candidates.length > 1 && !isHostSimFile(fromFile)) prefer((f) => !isHostSimFile(f.file));
-    }
-    if (!space.none) {
-      const depth = Math.max(...candidates.map(f => space.size(f.file)));
-      prefer(f => space.size(f.file) === depth);
-    }
-    const directory = fromFile.split('/').slice(0, -1);
-    return [...candidates].sort((a, b) => sharedDirectoryDepth(directory, b.file) - sharedDirectoryDepth(directory, a.file) ||
-      callCounts.get(b.id) - callCounts.get(a.id) || (b.bodyEnd - b.bodyStart) - (a.bodyEnd - a.bodyStart) ||
-      (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))[0];
-  };
-  /** 把世界按「哪些候选同时存在」分组，每组各选一个；候选都与变体无关时恰为一组。 */
+  const pickDefinitions = definitionPicker(space);
+  /** 把世界按「哪些候选同时存在」分组，每组各选出链接得到的；候选都与变体无关时恰为一组。 */
   const perWorld = (candidates, worldsOf, worlds, choose) => {
-    if (space.none) return [{ item: choose(candidates), worlds }];
+    if (space.none) return choose(candidates).map(item => ({ item, worlds }));
     const masks = candidates.map(item => worldsOf(item) & worlds);
     const groups = new Map();
     let taken = 0n, open = 0n, disjoint = true;
     for (const mask of masks) { if (taken & mask) disjoint = false; taken |= mask; }
     // 各车型一份、互不重叠是最常见的情形，不必逐组求交。
-    if (disjoint) return candidates.flatMap((item, i) => (masks[i] ? [{ item: choose([item]), worlds: masks[i] }] : []));
+    if (disjoint) return candidates.flatMap((item, i) => (masks[i] ? choose([item]).map(chosen => ({ item: chosen, worlds: masks[i] })) : []));
     for (open = taken; open;) {
       const world = open & -open;
       const present = candidates.filter((item, i) => masks[i] & world);
       const same = masks.reduce((mask, own) => mask & (own & world ? own : ~own), open);
-      const item = choose(present);
-      groups.set(item, (groups.get(item) || 0n) | same);
+      for (const item of choose(present)) groups.set(item, (groups.get(item) || 0n) | same);
       open &= ~same;
     }
     return [...groups].map(([item, mask]) => ({ item, worlds: mask }));
@@ -268,6 +235,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   /**
    * 一个名字在调用者可能处于的各个世界里链接到哪个定义。
    * 通常只有一个；公共代码调用各车型都有的函数时每个车型一个，没有构建配置就不替用户挑。
+   * 没有识别出车型、又看不出会链接哪一份时同样全部列出，标 ambiguous。
    */
   const resolveCallees = (name, fromFile, sourceFile, worlds = space.mask(fromFile)) => {
     const all = byName.get(name);
@@ -291,11 +259,13 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       if (real.length) candidates = real;
     }
     let chosen = false;
+    const rivals = new Set();
     const links = perWorld(candidates, fnWorlds, foreign ? space.all : worlds, (present) => {
       chosen ||= present.length > 1;
-      const visible = present.filter(f => statics.has(f));
-      return pickDefinition(visible.length ? visible : present, fromFile);
-    }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign } : {}) }));
+      const visible = present.filter(f => statics.has(f)), picked = pickDefinitions(visible.length ? visible : present, fromFile);
+      if (picked.length > 1) for (const f of picked) rivals.add(f);
+      return picked;
+    }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign } : {}), ...(rivals.has(item) ? { ambiguous: true } : {}) }));
     if (key && !chosen && !all.some(f => f.isStatic)) exclusiveLinks.set(key, links);
     return links;
   };
@@ -573,11 +543,11 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     if (!tables.length) return only(null);
     const found = perWorld(tables, worldsOfTable, worlds, (present) => {
       const mine = present.filter(table => own.includes(table));
-      if (mine.length) return mine.at(-1);
+      if (mine.length) return [mine.at(-1)];
       const seen = present.filter(table => visible.includes(table));
-      if (seen.length) return seen.length === 1 ? seen[0] : null;
+      if (seen.length) return seen.length === 1 ? seen : [null];
       const depth = Math.max(...present.map(table => space.size(table.file)));
-      return present.findLast(table => space.size(table.file) === depth);
+      return [present.findLast(table => space.size(table.file) === depth)];
     }).map(({ item, worlds: mask }) => ({ table: item, worlds: mask }));
     const missing = found.reduce((mask, entry) => mask & ~entry.worlds, worlds);
     return missing ? [...found, { table: null, worlds: missing }] : found;
@@ -751,7 +721,8 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
         if (skipTypeDependentCall(fn.file, call, fn.params)) continue;
         for (const source of sources) for (const target of resolveCallees(call.callee, fn.file, source, space.mask(source) & fnWorlds(fn))) {
           const key = JSON.stringify([call.line, call.col, call.kind, target.id]);
-          if (!direct.has(key)) direct.set(key, { ...call, resolvedTarget: target.id, sourceFiles: new Set(), worlds: 0n });
+          if (!direct.has(key)) direct.set(key, { ...call, resolvedTarget: target.id, sourceFiles: new Set(), worlds: 0n,
+            ...(target.ambiguous ? { ambiguous: true } : {}) });
           const entry = direct.get(key);
           entry.sourceFiles.add(source);
           entry.worlds |= target.worlds;
@@ -780,19 +751,20 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     return present.length ? present : parts;
   };
   const addTargets = (targets, name, file, slot, worlds, key = slot) => {
-    for (const { id, worlds: at, foreign } of resolveCallees(name, file, undefined, worlds & space.mask(file) || worlds)) {
+    for (const { id, worlds: at, foreign, ambiguous } of resolveCallees(name, file, undefined, worlds & space.mask(file) || worlds)) {
       const prior = targets.get(id + '\0' + key);
       if (prior) prior.worlds |= at;
-      else targets.set(id + '\0' + key, { slot, name, id, worlds: at, foreign });
+      else targets.set(id + '\0' + key, { slot, name, id, worlds: at, foreign, ...(ambiguous ? { ambiguous } : {}) });
     }
   };
 
   const indirectCalls = [];
   const siteIdOf = (fn, call) => `${fn.id}@${call.line}:${call.col ?? 0}`;
-  // 只在部分变体里成立的边标出 variants，并共用一个调用点，不会被当成多次调用。
-  const markVariants = (edge, siteId, { worlds, foreign }, callerWorlds) => {
+  // 只在部分变体里成立的边标出 variants，说不准是哪一份定义的标 ambiguous；都共用一个调用点，不会被当成多次调用。
+  const markVariants = (edge, siteId, { worlds, foreign, ambiguous }, callerWorlds) => {
     if (!space.none && worlds !== callerWorlds) Object.assign(edge, { siteId, variants: space.keys(worlds) });
     if (foreign) edge.foreign = true;
+    if (ambiguous) Object.assign(edge, { siteId, ambiguous: true });
     edges.push(edge);
   };
   const linkDirect = (fn, call, targets, callerWorlds) => {
@@ -810,7 +782,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       const key = `${target.id}\0${detail.resolution}`, at = target.foreign ? target.worlds : target.worlds & worlds;
       if (found.has(key)) { found.get(key).worlds |= at; return true; }
       if (detail.dynamicDispatch && totalExpandedFnptrEdges++ >= MAX_FNPTR_EDGES_PER_MODEL) return false;
-      found.set(key, { worlds: at, foreign: target.foreign, edge: {
+      found.set(key, { worlds: at, foreign: target.foreign, ambiguous: target.ambiguous, edge: {
         from: fn.id, to: target.id, callee: target.name, kind: 'fnptr', line: call.line, col: call.col, orderGroup: call.orderGroup,
         ...(call.onceWhenGatesMatch && { onceWhenGatesMatch: true }), cond: call.cond, siteId, ...detail,
         macroChain: call.macroChain, macroDefinitions: call.macroDefinitions } });
@@ -893,7 +865,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       const callWorlds = call.worlds ? call.worlds & callerWorlds : callerWorlds;
       if (call.callee) {
         if (dispatchPolicy === 'expand' && !byName.has(call.callee) && linkScalarPointer(fn, call, loops, callWorlds, callerWorlds)) continue;
-        linkDirect(fn, call, call.resolvedTarget ? [{ id: call.resolvedTarget, worlds: callWorlds }]
+        linkDirect(fn, call, call.resolvedTarget ? [{ id: call.resolvedTarget, worlds: callWorlds, ambiguous: call.ambiguous }]
           : resolveCallees(call.callee, fn.file, undefined, callWorlds), callerWorlds);
         continue;
       }

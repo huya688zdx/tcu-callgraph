@@ -359,6 +359,7 @@ export function subgraph(model, rootId, {
       if (e.variants) m.variants = [...new Set([...m.variants, ...e.variants])];
       else delete m.variants;
     }
+    if (!e.ambiguous) delete m.ambiguous;
     m.calls.push({
       line: e.line,
       col: e.col,
@@ -368,6 +369,7 @@ export function subgraph(model, rootId, {
       ...(e.resolution && { resolution: e.resolution }),
       ...(e.siteId && { siteId: e.siteId }),
       ...(e.variants && { variants: e.variants }),
+      ...(e.ambiguous && { ambiguous: true }),
     });
   };
 

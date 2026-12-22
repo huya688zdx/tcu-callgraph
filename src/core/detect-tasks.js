@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decodeSource } from './source-files.js';
 import { projectTasks } from './task-periods.js';
+import { isAlternative } from './variants.js';
 import { formatPeriod } from '../../web/lib/period-text.js';
 
 /** 名字里的周期：Task_10ms / 100ms_task / cyclic_5ms → { n: 10, unit: 'ms' } */
@@ -237,9 +238,9 @@ export function detectTasks(model, from = null, options = {}) {
     for (const e of calls) {
       let group = byTarget.get(e.to);
       if (!group) {
-        // 同一处调用在各车型下的候选共用一个序号。
-        const order = e.variants && bySite.get(e.siteId) || ++count;
-        if (e.variants) bySite.set(e.siteId, order);
+        // 同一处调用的几个候选共用一个序号。
+        const order = isAlternative(e) && bySite.get(e.siteId) || ++count;
+        if (isAlternative(e)) bySite.set(e.siteId, order);
         group = { edge: e, order, firstLine: e.line };
         byTarget.set(e.to, group);
       }

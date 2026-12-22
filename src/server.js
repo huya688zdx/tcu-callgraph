@@ -53,7 +53,7 @@ import { detectClang, fileKey, findCompileCommands } from './core/parsers/clang-
 import { readBuildConfigFile, resolveBuildFile, scanBuildConfig, summarizeCproject, summarizeDotProject } from './core/build-inspect.js';
 import { discoverBuildProfiles, materializeCompileCommands, selectProfileSourceFiles } from './core/build-config.js';
 import { resolveBuildProfileOptions } from './core/build-profile-options.js';
-import { countCalls, describeVariants, distinguish, exclusive, nodeWorlds, projectModel, variantWalk, variantsOf } from './core/variants.js';
+import { countCalls, describeVariants, distinguish, exclusive, isAlternative, nodeWorlds, projectModel, variantWalk, variantsOf } from './core/variants.js';
 import { hasStaleVariables, variableRemapper } from './core/remap-symbols.js';
 import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
@@ -1260,8 +1260,8 @@ function normalizeAiLabel(raw) {
   return { preset, text, ...style, ...(cleanNote === undefined ? {} : { note: cleanNote }), ...(num === undefined ? {} : { num }), id, dx, dy };
 }
 
-/** 同一处调用在各车型的实现，本来就是同一个顺序号。 */
-const sameCallSite = (a, b) => Boolean(a.variants && b.variants && a.siteId === b.siteId);
+/** 同一处调用的几个候选，本来就是同一个顺序号。 */
+const sameCallSite = (a, b) => isAlternative(a) && isAlternative(b) && a.siteId === b.siteId;
 
 function checkAiCallOrders(index, updates) {
   const pending = new Map();
@@ -1357,7 +1357,7 @@ function evidenceEdgeKey(edge, version, comparison) {
 }
 
 function possibleCall(edge) {
-  return edge.inferred || edge.dynamicDispatch || (edge.kind === 'fnptr' && edge.resolution !== 'exact');
+  return edge.inferred || edge.ambiguous || edge.dynamicDispatch || (edge.kind === 'fnptr' && edge.resolution !== 'exact');
 }
 
 function taskCallEvidence(model, id, limit) {

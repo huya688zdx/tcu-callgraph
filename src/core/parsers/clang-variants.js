@@ -3,6 +3,7 @@
  * AST 只解析一次；表、回调和数据流都在同一个程序内求值，不会从一个车型取到另一个车型的定义。
  */
 import path from 'node:path';
+import { definitionPicker } from '../link-choice.js';
 import { isHostSimFile, isTestFile, splitWorlds, variableId } from '../variants.js';
 
 /** 头文件搜索目录：文件自己的车型在前，互斥的车型不出现；公共文件先按第一个能找到的车型编译。 */
@@ -19,27 +20,15 @@ export function worldsOfUnit(space, worlds, includes) {
   return valid || worlds;
 }
 
-/**
- * 一个程序内按名字找外部函数定义。桩和仿真副本让位给产品代码，车型自带的实现顶替公共缺省实现；
- * 测试文件反过来优先用同目录或测试目录里的定义。
- */
+/** 一个程序内按名字找外部函数定义，规则与内置引擎相同；说不清是哪一份时返回几个，顺序与解析先后无关。 */
 export function exportedFunctions(space) {
-  const byName = new Map();
-  const rank = file => (isTestFile(file) ? 0 : isHostSimFile(file) ? 1 : 2 + space.size(file));
+  const byName = new Map(), pick = definitionPicker(space);
   return {
     add: ({ id, name, file }) => {
       const list = byName.get(name) || [];
-      byName.set(name, [...list.filter(item => item.id !== id), { id, file, rank: rank(file) }]);
+      byName.set(name, [...list.filter(item => item.id !== id), { id, file }].sort((a, b) => (a.file < b.file ? -1 : 1)));
     },
-    get: (name, from) => {
-      const list = byName.get(name);
-      if (!list) return undefined;
-      if (list.length === 1) return list[0].id;
-      const near = isTestFile(from) ? list.filter(item => path.posix.dirname(item.file) === path.posix.dirname(from)) : [];
-      const pool = near.length ? near : isTestFile(from) && list.some(item => item.rank === 0) ? list.filter(item => item.rank === 0) : list;
-      const best = Math.max(...pool.map(item => item.rank));
-      return pool.findLast(item => item.rank === best).id;
-    },
+    get: (name, from) => (byName.has(name) ? pick(byName.get(name), from).map(item => item.id) : []),
   };
 }
 

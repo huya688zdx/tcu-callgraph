@@ -154,9 +154,9 @@ export function visibleCallOrderMap(view, callerId) {
   const bySite = new Map();
   for (const edge of calls) {
     if (map.has(edge.to)) continue;
-    // 同一处调用在各车型的实现共用一个序号。
-    const order = edge.variants && bySite.get(edge.siteId) || next++;
-    if (edge.variants) bySite.set(edge.siteId, order);
+    // 同一处调用的几个候选共用一个序号。
+    const shared = edge.variants || edge.ambiguous, order = shared && bySite.get(edge.siteId) || next++;
+    if (shared) bySite.set(edge.siteId, order);
     map.set(edge.to, { order, edge });
   }
   return map;

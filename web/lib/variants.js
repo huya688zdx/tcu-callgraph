@@ -64,11 +64,11 @@ export function dominantVariant() {
   });
 }
 
-/** 同一处调用在各车型的实现算一次。 */
+/** 同一处调用的几个候选算一次：各车型各有实现，或看不出会链接哪一份同名定义。 */
 export function countCallSites(edges) {
   const sites = new Set();
   return edges.reduce((n, e) => {
-    if (!e.variants) return n + 1;
+    if (!e.variants && !e.ambiguous) return n + 1;
     if (sites.has(e.siteId)) return n;
     sites.add(e.siteId);
     return n + 1;

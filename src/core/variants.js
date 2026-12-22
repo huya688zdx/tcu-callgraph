@@ -505,12 +505,15 @@ export function splitWorlds(worlds, masks) {
   return parts;
 }
 
-/** 调用次数。同一处调用在各变体下的候选只算一次。 */
+/** 这条边是同一处调用的几个候选之一：各车型各有实现，或看不出会链接哪一份同名定义。 */
+export const isAlternative = edge => Boolean(edge.variants || edge.ambiguous);
+
+/** 调用次数。同一处调用的几个候选只算一次。 */
 export function countCalls(edges) {
   const sites = new Set();
   let count = 0;
   for (const edge of edges) {
-    if (!edge.variants) count++;
+    if (!isAlternative(edge)) count++;
     else if (!sites.has(edge.siteId)) { sites.add(edge.siteId); count++; }
   }
   return count;
