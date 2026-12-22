@@ -143,32 +143,42 @@ test('缩小后不同的函数名写法仍不同，放得下时写全名，两�
   assert.deepEqual(plan(['Shift_CalcOutputSpd23'], 8, 2), ['Shift_Calc|OutputSpd23']);
   assert.deepEqual(plan(['Lib_Fixmath_Mul'], 7, 2), ['Lib_|Fixmath_Mul']);
   const tasks = plan(['Task_1ms', 'Task_5ms', 'Task_10ms', 'Task_20ms', 'Task_100ms'], 3.4);
-  assert.equal(new Set(tasks).size, 5, tasks.join(' '));
-  assert.ok(tasks[4].endsWith('100ms') || tasks[4].endsWith('00ms'), tasks[4]);
+  assert.deepEqual(tasks, ['…1ms', '…5ms', '…10ms', '…20ms', '…100ms']);
+  assert.deepEqual(plan(['Task_1ms', 'Task_5ms', 'Task_10ms', 'Task_20ms', 'Task_100ms'], 1.65), ['1ms', '5ms', '', '', ''], '数字不切开，放不下就不写');
   // 差别只在中间时也要露出来
   const middle = plan(['Shift_Update_TargetGear_Fast', 'Shift_Filter_TargetGear_Fast', 'Shift_Limit_TargetGear_Fast'], 4.6);
   assert.equal(new Set(middle).size, 3, middle.join(' '));
 });
 
-test('随机函数名：写法不超宽，名称不同则写法不同，名称相同则写法相同', () => {
+test('随机函数名：写法不超宽，同一目录里名称不同则写法不同，放大时写出的部分只增不减，数字不切开', () => {
   const VERB = ['Update', 'Calc', 'Get', 'Set', 'Check', 'Init', 'Filter', 'Limit'], NOUN = ['TargetGear', 'LinePress', 'ClutchTq', 'SlipSpeed', 'OilTemp'];
-  let shortened = 0;
+  let shortened = 0, blank = 0, total = 0;
   for (let seed = 1; seed <= 60; seed++) {
-    const r = random(seed), n = namer(), lines = 1 + r.int(2), width = 4.6 + r.next() * 8;
-    const names = Array.from({ length: 10 + r.int(150) }, () => `${r.pick(['Shift', 'Clutch', 'Lib_Fixmath', 'Nvm'])}_${r.pick(VERB)}${r.pick(NOUN)}${r.pick(['', '_1ms', '_10ms', String(r.int(40))])}`);
-    const out = n.plan(names.map((name) => ({ name, suffix: '()', width, lines })));
-    const labels = new Map();
-    out.forEach((l, i) => {
-      for (const line of l) assert.ok(n.textWidth(line) <= width + 1e-9, `${names[i]} → ${line}`);
-      const label = l.join('\n');
-      if (label.includes('…')) shortened++;
-      if (!labels.has(label)) labels.set(label, new Set());
-      labels.get(label).add(names[i]);
-    });
-    for (const [label, set] of labels) assert.equal(set.size, 1, `种子 ${seed} 宽 ${width.toFixed(1)}：${[...set]} 都写成 ${label}`);
-    assert.equal(new Set(names).size, labels.size);
+    const r = random(seed), n = namer(), lines = 1 + r.int(2);
+    const items = Array.from({ length: 10 + r.int(150) }, () => { const mod = r.pick(['Shift', 'Clutch', 'Lib_Fixmath', 'Nvm']); return { scope: 'app/' + mod + r.int(3), name: `${mod}_${r.pick(VERB)}${r.pick(NOUN)}${r.pick(['', '_1ms', '_10ms', String(r.int(40))])}` }; });
+    const before = new Map();
+    for (let width = 2; width < 14; width *= 1.06) {
+      const out = n.plan(items.map((item) => ({ ...item, suffix: '()', width, lines })));
+      const labels = new Map();
+      out.forEach((l, i) => {
+        const { scope, name } = items[i], label = l.join('\n'), text = l.join('').replace(/…/g, '');
+        for (const line of l) assert.ok(n.textWidth(line) <= width + 1e-9, `${name} → ${line}`);
+        total++;
+        if (label.includes('…')) shortened++;
+        if (!label) { blank++; assert.ok(!before.get(scope + name), `${name} 放大后反而消失`); return; }
+        assert.ok(name.includes(text) || text === name + '()', `${name} → ${label} 是连续的一段`);
+        assert.ok(text.includes(before.get(scope + name) || ''), `${name}：${before.get(scope + name)} → ${text}`);
+        before.set(scope + name, text);
+        const at = name.indexOf(text);
+        if (at >= 0) assert.ok(!(/\d/.test(name[at - 1]) && /\d/.test(text[0])) && !(/\d$/.test(text) && /[\da-z]/.test(name[at + text.length] || '')), `${name} → ${label} 切开了数字`);
+        const key = scope + '\n' + label;
+        if (!labels.has(key)) labels.set(key, new Set());
+        labels.get(key).add(name);
+      });
+      for (const [label, set] of labels) assert.equal(set.size, 1, `种子 ${seed} 宽 ${width.toFixed(1)}：${[...set]} 都写成 ${label}`);
+    }
   }
-  assert.ok(shortened > 500, '用例应当真的触发缩写');
+  assert.ok(shortened > 5000 && blank < total * 0.35, `${shortened} ${blank} / ${total}`);
 });
 
 const base = () => ({ view: null, selected: null, selectedEdge: null, selectedLabel: null, multiSelection: null, pairFlow: null, ctxBox: null, hover: null, hoverEdges: null });

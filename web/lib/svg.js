@@ -9,7 +9,7 @@ import { labelLayout } from './edge-labels.js';
 import { sceneOf } from './scene-index.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
-import { fitText, textWidth } from './paint.js';
+import { fitText, namePlan, nodeName, textWidth } from './paint.js';
 import { nodeTag, nodeTagSvg } from './node-tag.js';
 
 /** 只接受 #RRGGBB：n.color 可经 /api/overlay 落库，导出的 SVG 会被浏览器直接打开 */
@@ -26,8 +26,7 @@ function softTintFill(hex) {
 
 function buildSVG() {
   const v = state.view;
-  sceneOf(v);
-  const labels = labelLayout(v);
+  const labels = labelLayout(v), names = namePlan(sceneOf(v), 1);
   const pad = 24;
 
   // 实际内容范围（含手动布线 / 侧边车道）
@@ -131,7 +130,7 @@ function buildSVG() {
       out.push(`<circle cx="${(n.x + 8).toFixed(1)}" cy="${(n.y + 8).toFixed(1)}" r="3.2" fill="#EF9F27"/>`);
     }
     // 副标题与画布一致，优先显示周期。
-    const label = isVar ? n.name || n.id : `${n.displayName || n.name || n.id}()`;
+    const label = names.get(n).lines.join(''), full = names.get(n).full;
     const period = periodSubtitle(n);
     const sub = n.external
       ? t('node.external')
@@ -141,7 +140,7 @@ function buildSVG() {
       ? n.typeText || t('node.variable')
       : `${shortFile(n.file)}:${n.line}`;
     out.push(
-      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 8).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(label)}</text>`
+      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 8).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${full ? '' : `<title>${esc(nodeName(n))}</title>`}${esc(label)}</text>`
     );
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period || sub)}</text>`

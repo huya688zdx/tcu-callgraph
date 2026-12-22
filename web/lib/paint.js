@@ -66,7 +66,7 @@ export function textWidth(text, size, weight = 500) {
 /** 单行文字放不下时省略中间。 */
 export function fitText(text, size, width, weight = 500) {
   if (textWidth(text, size, weight) <= width) return text;
-  return namer.plan([{ name: text, width: width / size / (weight > 500 ? 1.06 : 1) }])[0][0];
+  return namer.fit(text, width / size / (weight > 500 ? 1.06 : 1));
 }
 
 /** 文字的布局随缩放连续变化，按约 6% 一档向下取整（宽度只会算少），滚轮缩放时多数帧直接复用。 */
@@ -74,13 +74,13 @@ const zoomStep = (k) => Math.floor(Math.log2(k) * 12 + 1e-9);
 const stepZoom = (step) => 2 ** (step / 12);
 
 /** 与场景内容、缩放档位绑定的缓存。语言变化会改副标题但不影响名称。 */
-const plans = new WeakMap();
+const plans = { name: new WeakMap(), title: new WeakMap() };
 function planOf(scene, kind, k, build) {
-  let store = plans.get(scene);
+  let store = plans[kind].get(scene);
   syncLanguage();
-  const stamp = `${scene.geomRev}/${scene.lookRev}/${measuredLang}`;
-  if (!store || store.stamp !== stamp) plans.set(scene, store = { stamp, items: new Map() });
-  const key = kind + zoomStep(k);
+  const stamp = [scene.idRev, kind === 'name' ? scene.sizeRev : scene.boxRev, scene.lookRev, measuredLang].join('/');
+  if (!store || store.stamp !== stamp) plans[kind].set(scene, store = { stamp, items: new Map() });
+  const key = zoomStep(k);
   let value = store.items.get(key);
   if (!value) {
     if (store.items.size > 40) store.items.clear();
@@ -91,7 +91,9 @@ function planOf(scene, kind, k, build) {
 
 export const nodeName = (n) => (n.kind === 'var' ? n.name || n.id : n.displayName || n.name || n.id);
 
-/** 每个函数框在当前缩放下的名称写法：{ lines, size }。整张图一起定，保证不同的名称写出来仍不同。 */
+const dirOf = (group) => String(group || '').slice(0, Math.max(0, String(group || '').lastIndexOf('/')));
+
+/** 每个函数框在当前缩放下的名称写法：{ lines, size, full }。整张图一起定，保证同一目录里不同的名称写出来仍不同。 */
 export function namePlan(scene, k) {
   return planOf(scene, 'name', Math.min(k, 0.66), (at) => {
     const single = Math.max(12.5, 8 / at);
@@ -102,7 +104,7 @@ export function namePlan(scene, k) {
     });
     const lines = namer.plan(nodes.map((n, i) => {
       const size = two[i] || single;
-      return { name: nodeName(n), suffix: n.kind === 'var' ? '' : '()', width: (n.w - Math.min(18, 9 / at)) / size, lines: two[i] ? 2 : 1 };
+      return { name: nodeName(n), scope: dirOf(n.group), suffix: n.kind === 'var' ? '' : '()', width: (n.w - Math.min(18, 9 / at)) / size, tight: (n.w - 4) * 1.08 / size, lines: two[i] ? 2 : 1 };
     }));
     const out = new Map();
     nodes.forEach((n, i) => {

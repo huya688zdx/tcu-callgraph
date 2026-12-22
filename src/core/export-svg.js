@@ -103,7 +103,7 @@ const shortFile = (f) => {
 /** 标题不超出自己的框，规则与画布相同；服务端没有 canvas，宽度按字数估算。 */
 const namer = createNamer((c) => estimateTextWidth(c, 1));
 function boxTitle(label, width, attrs) {
-  const full = String(label), [[text]] = namer.plan([{ name: full, width: width / 13 }]);
+  const full = String(label), text = namer.fit(full, width / 13);
   return `<text ${attrs}>${text === full ? '' : `<title>${esc(full)}</title>`}${esc(text)}</text>`;
 }
 
@@ -209,15 +209,17 @@ export function exportSvg(view, { title = '' } = {}) {
   }
 
   out.push(...titles);
-  for (const n of v.nodes || []) {
-    const period = periodSubtitle(n);
+  // 与画布相同：函数名不超出自己的框，放不下时取一段认得出的词，完整名称留在悬停提示里。
+  const names = namer.plan((v.nodes || []).map((n) => ({ name: String(n.displayName || n.name || n.id), scope: String(n.group || '').split('/').slice(0, -1).join('/'), width: (n.w - 14) / 12.5 })));
+  for (const [index, n] of (v.nodes || []).entries()) {
+    const period = periodSubtitle(n), name = String(n.displayName || n.name || n.id);
     out.push(`<g data-id="${esc(n.id)}">`);
     const fill = exportNodeFill(n);
     out.push(
       `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${n.kind === 'var' ? 3 : 8}" fill="${esc(fill)}" stroke="#3A3A36" stroke-width="1"${n.kind === 'var' ? '' : ' stroke-dasharray="5 3"'}/>`
     );
     out.push(
-      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(n.displayName || n.name)}</text>`
+      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${name === names[index][0] ? '' : `<title>${esc(name)}</title>`}${esc(names[index][0])}</text>`
     );
     const subtitle = period || (n.external
       ? EXTERNAL_LABEL

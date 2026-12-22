@@ -4,7 +4,8 @@
  * 失效规则只有一条：每次用之前 sync() 把当前视图和上次的快照逐项比较，内容变了才重建。
  * 视图对象会被拖拽、标签面板、状态菜单、撤销、AI 等许多地方就地修改，靠调用方记得「通知我」一定会漏；
  * 2000 个节点全部比较一遍不到半毫秒，换来的是任何改法都不会留下旧画面。
- *   geomRev  位置 / 折线 / 框变了，或节点、连线对象本身被换掉
+ *   geomRev  位置 / 折线 / 框变了，或节点、连线对象本身被换掉；其中 idRev 是对象被换掉，sizeRev 是函数框大小，
+ *            boxRev 是文件框和目录：名称写法、标题位置只跟着自己依赖的那一项重算，拖动函数时不必每帧重来
  *   lookRev  颜色、名称、状态等外观字段变了
  *   labelRev 连线标签的内容或手动偏移变了
  */
@@ -91,10 +92,21 @@ function geometryValues(v, view) {
     changed |= put(v, i++, pts.length);
     for (let p = 0; p < pts.length; p++, i += 2) changed |= put(v, i, pts[p][0]) | put(v, i + 1, pts[p][1]);
   }
+  return [i, changed];
+}
+
+function boxValues(v, view) {
+  let i = 0, changed = 0;
   for (const list of [view.containers, view.groups]) for (const b of list || []) {
     changed |= put(v, i, b.x) | put(v, i + 1, b.y) | put(v, i + 2, b.w) | put(v, i + 3, b.h);
     i += 4;
   }
+  return [i, changed];
+}
+
+function sizeValues(v, view) {
+  let i = 0, changed = 0;
+  for (const n of view.nodes) { changed |= put(v, i, n.w) | put(v, i + 1, n.h); i += 2; }
   return [i, changed];
 }
 
@@ -144,9 +156,11 @@ export class Scene {
   constructor(view) {
     this.view = view;
     this.id = ++sceneCount;
-    this.geomRev = this.lookRev = this.labelRev = this.linkRev = 0;
+    this.geomRev = this.lookRev = this.labelRev = this.linkRev = this.idRev = this.sizeRev = this.boxRev = 0;
     this.identity = new Snapshot();
     this.geometry = new Snapshot();
+    this.boxes = new Snapshot();
+    this.sizes = new Snapshot();
     this.looks = new Snapshot();
     this.labels = new Snapshot();
     this.sync();
@@ -156,7 +170,11 @@ export class Scene {
   sync() {
     const { view } = this;
     const identity = this.identity.compare(identityValues, view);
-    const geometry = this.geometry.compare(geometryValues, view) || identity;
+    const boxes = this.boxes.compare(boxValues, view);
+    const geometry = this.geometry.compare(geometryValues, view) || boxes || identity;
+    if (identity) this.idRev++;
+    if (boxes) this.boxRev++;
+    if (this.sizes.compare(sizeValues, view)) this.sizeRev++;
     const look = this.looks.compare(lookValues, view);
     const label = this.labels.compare(labelValues, view);
     if (geometry) { this.geomRev++; this.spatial = null; }
