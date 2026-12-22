@@ -566,6 +566,8 @@ const emptyGuideCompare = document.getElementById('emptyGuideCompare');
 const selectBar = document.getElementById('multiSelectBar');
 const selectCount = document.getElementById('multiSelectCount');
 let canvasAction = false;
+/** 上一步还在存档时按下的撤销，等它做完再执行；记的是有没有按 Shift。 */
+let queuedUndo = null;
 
 function canEditCanvas() {
   return !state.at && state.view?.reviewSnapshot === undefined && !state.view?.comparison && !!state.view?.nodes.length;
@@ -583,6 +585,11 @@ function syncCanvasControls() {
   const count = state.multiSelection?.kind === 'nodes' ? state.multiSelection.nodes.size : 0;
   selectBar.hidden = !count || !canEditCanvas();
   if (!selectBar.hidden) selectCount.textContent = t('canvas.selectedCount', { n: count });
+  if (queuedUndo && !canvasAction) setTimeout(() => {
+    const next = queuedUndo;
+    queuedUndo = null;
+    if (next) undoStep(next.redoing);
+  });
 }
 
 document.addEventListener('cg:canvas-selection', syncCanvasControls);
@@ -593,6 +600,7 @@ document.addEventListener('cg:review-mode', () => {
 });
 
 function reportCanvasError(error) {
+  queuedUndo = null; // 那一步没做成，再撤销就会退掉更早的一步
   alert(error.message || t('common.removeFailed'));
 }
 
@@ -786,6 +794,26 @@ function canRestoreDelete() {
   return Date.now() - rec.at < 20000;
 }
 
+function undoStep(redoing) {
+  if (state.at) return;
+  if (canvasAction) { queuedUndo = { redoing }; return; }
+  if (state.view?.comparison) { navigateBack().catch(reportCanvasError); return; }
+  const prior = navStack.at(-1);
+  if (redoing) {
+    if (redo()) renderLabelPanel();
+  } else if (canRestoreDelete() && (!prior?.composition || prior.lastDelete !== deleteStack.at(-1))) {
+    // 优先恢复刚删掉的函数 / 连线（20 秒内有效，可逐次回退）
+    restoreLastDelete().catch(reportCanvasError);
+  } else if (history.idx > 0) {
+    if (undo()) renderLabelPanel();
+  } else if (navStack.length) {
+    // 当前视图内已无可撤销的操作，退回上一次跳转（双击下钻 / 勾选函数）
+    navigateBack().catch(reportCanvasError);
+  } else {
+    if (undo()) renderLabelPanel();
+  }
+}
+
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('.modal.show')) return;
   const tag = document.activeElement && document.activeElement.tagName;
@@ -797,22 +825,7 @@ window.addEventListener('keydown', (e) => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
-    if (state.at || canvasAction) return;
-    if (state.view?.comparison) { navigateBack().catch(reportCanvasError); return; }
-    const prior = navStack.at(-1);
-    if (e.shiftKey) {
-      if (redo()) renderLabelPanel();
-    } else if (canRestoreDelete() && (!prior?.composition || prior.lastDelete !== deleteStack.at(-1))) {
-      // 优先恢复刚删掉的函数 / 连线（20 秒内有效，可逐次回退）
-      restoreLastDelete().catch(reportCanvasError);
-    } else if (history.idx > 0) {
-      if (undo()) renderLabelPanel();
-    } else if (navStack.length) {
-      // 当前视图内已无可撤销的操作，退回上一次跳转（双击下钻 / 勾选函数）
-      navigateBack().catch(reportCanvasError);
-    } else {
-      if (undo()) renderLabelPanel();
-    }
+    undoStep(e.shiftKey);
     return;
   }
   if (e.key === 'Delete' || e.key === 'Backspace') {

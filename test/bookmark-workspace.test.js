@@ -196,3 +196,20 @@ test('进入比较的等待期间，原画布不会先被清空', async (t) => {
   await u.click('#compareExit');
   assert.equal(await u.canvas(), mine);
 });
+
+test('上一步还在存档时按撤销，等它做完就退回，不会没有反应', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.add('diag_clear');
+  const mine = '换挡 r1 * | shift_top / diag_clear / file';
+  await u.hold('/api/page');
+  await u.click('#clearCanvas');
+  await u.held();
+  assert.equal(await u.canvas(), '- |  /  / file');
+  await u.undo();
+  await u.release();
+  assert.equal(await u.canvas(), mine);
+  assert.equal(await ws.page(), '换挡 | shift_top / diag_clear / file');
+});
