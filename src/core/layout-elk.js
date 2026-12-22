@@ -2,9 +2,9 @@
 import { createRequire } from 'node:module';
 import { tarjan } from './index.js';
 import { periodLabels } from './task-periods.js';
-import { textWidth, routeScore, directoryWhitespace, improveEdgeRoutes, mergeSharedRoutes } from './layout-metrics.js';
-import { edgeStyleKey, routeEdges, collectSegments, pathBlockedByNodes, pathCrossesBody, routeOverlapConflicts,
-  incompatibleOverlap, straightConnection, shortPortDeficit, nearFacing, portAt } from './routing.js';
+import { textWidth, routeScore, directoryWhitespace, improveEdgeRoutes, mergeSharedRoutes, RouteBoard } from './layout-metrics.js';
+import { edgeStyleKey, routeEdges, routeOverlapConflicts, straightConnection, shortPortDeficit, nearFacing, pathCrossesBody, portAt } from './routing.js';
+import { ObstacleIndex, BoxIndex } from './route-index.js';
 import { callRank, fileClearance, flowSource, flowTarget, isReverseFlow, placeCanvas } from './placement.js';
 import { insertIntoLayout, priceOf } from './layout-insert.js';
 const require = createRequire(import.meta.url);
@@ -270,34 +270,25 @@ function quality(view, routed = true) {
     Math.sqrt(directoryWhitespace(view)) * 0.25;
 }
 
-// 两端所属框及其祖先可以通行。其余框只取最外层，一个障碍即可覆盖其所有子项。
-function siblingBarriers(view) {
-  const boxes = [...view.groups, ...view.containers].filter(b => !b.root);
-  const cache = new Map();
-  return (a, b) => {
-    const key = JSON.stringify(a < b ? [a, b] : [b, a]);
-    if (!cache.has(key)) {
-      const owns = id => [a, b].some(group => group === id || group?.startsWith(id + '/'));
-      cache.set(key, boxes.filter(box => {
-        const slash = box.id.lastIndexOf('/');
-        return !owns(box.id) && (slash < 0 || owns(box.id.slice(0, slash)));
-      }));
+/** 有没有两个矩形互相重叠；nested(i, j) 为真的一对允许包含。 */
+function anyOverlap(rects, nested = () => false) {
+  const order = rects.map((_, i) => i).sort((i, j) => rects[i].x - rects[j].x);
+  return order.some((i, k) => {
+    const a = rects[i];
+    for (let m = k + 1; m < order.length; m++) {
+      const b = rects[order[m]];
+      if (a.x + a.w - b.x <= 1e-6) break; // 之后的左边界只会更靠右
+      if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1e-6 &&
+          Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 1e-6 && !nested(a, b)) return true;
     }
-    return cache.get(key);
-  };
+    return false;
+  });
 }
 
 export function validLayout(view) {
-  const overlap = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1e-6 &&
-    Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 1e-6;
-  for (let i = 0; i < view.nodes.length; i++) for (let j = i + 1; j < view.nodes.length; j++) {
-    if (overlap(view.nodes[i], view.nodes[j])) return false;
-  }
-  const boxes = [...view.groups, ...view.containers];
-  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-    if (!boxes[i].root && !boxes[j].root && !boxes[i].id.startsWith(boxes[j].id + '/') && !boxes[j].id.startsWith(boxes[i].id + '/') &&
-        overlap(boxes[i], boxes[j])) return false;
-  }
+  const boxes = [...view.groups, ...view.containers].filter((b) => !b.root), all = [...view.groups, ...view.containers];
+  const under = (a, b) => a.id.startsWith(b.id + '/');
+  if (anyOverlap(view.nodes) || anyOverlap(boxes, (a, b) => under(a, b) || under(b, a))) return false;
   const inside = (child, parent) => child.x > parent.x && child.y > parent.y &&
     child.x + child.w < parent.x + parent.w && child.y + child.h < parent.y + parent.h;
   const groupById = new Map(view.groups.map((g) => [g.id, g]));
@@ -306,86 +297,74 @@ export function validLayout(view) {
     const g = groupById.get(n.group);
     if (!g || !inside(n, g)) return false;
   }
-  const boxById = new Map(boxes.map((b) => [b.id, b]));
+  const boxById = new Map(all.map((b) => [b.id, b]));
   for (const b of boxes) {
     const slash = b.id.lastIndexOf('/');
-    if (!b.root && (slash > 0 || boxById.has(''))) {
+    if (slash > 0 || boxById.has('')) {
       const parent = boxById.get(slash > 0 ? b.id.slice(0, slash) : '');
       if (!parent || !inside(b, parent)) return false;
     }
   }
-  const byId = new Map(view.nodes.map((n) => [n.id, n]));
-  const barriers = siblingBarriers(view);
-  const onPort = (n, p) => n && p && [[n.x + n.w / 2, n.y], [n.x + n.w / 2, n.y + n.h],
-    [n.x, n.y + n.h / 2], [n.x + n.w, n.y + n.h / 2]].some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-6);
+  const obstacles = new ObstacleIndex(view.nodes), barriers = new BoxIndex(boxes);
+  const onPort = (n, p) => n && p && ['top', 'bottom', 'left', 'right'].some((side) => {
+    const q = portAt(n, side);
+    return Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-6;
+  });
   return view.edges.every((e) => {
-    const pts = e.points;
+    const pts = e.points, a = obstacles.get(e.from), b = obstacles.get(e.to);
     if (!pts || pts.length < 2 || pts.some(([x, y], i) => !Number.isFinite(x) || !Number.isFinite(y) ||
         (i && Math.abs(x - pts[i-1][0]) > 1e-6 && Math.abs(y - pts[i-1][1]) > 1e-6))) return false;
-    if (!onPort(byId.get(e.from), pts[0]) || !onPort(byId.get(e.to), pts.at(-1))) return false;
+    if (!onPort(a, pts[0]) || !onPort(b, pts.at(-1))) return false;
     if (e.from === e.to) {
       if (Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) <= 0.5) return false;
       if (new Set(pts.map((p) => p[0])).size <= 1 || new Set(pts.map((p) => p[1])).size <= 1) return false;
     }
-    return !barriers(byId.get(e.from).group, byId.get(e.to).group).some(box => pathCrossesBody(pts, box)) &&
-      !pathBlockedByNodes(pts, view.nodes, new Set([e.from, e.to])) &&
-      !view.nodes.some((n) => pathCrossesBody(pts, n));
-  }) && !routeOverlapConflicts(view.edges, { differentStylesOnly: true }).length;
+    return !barriers.crossed(pts, a.group, b.group, true) && !obstacles.pathBlocked(pts, obstacles.number(e.from), obstacles.number(e.to)) &&
+      !obstacles.crossesBody(pts);
+  }) && !routeOverlapConflicts(view.edges).length;
 }
 
-// 端点所属框及其祖先允许进出。每对文件只构造一次兄弟框障碍，需绕行的同组边一起布线。
-function avoidSiblingBoxes(view, subset = view.edges) {
-  const boxes = [...view.groups, ...view.containers].filter(b => !b.root);
-  const conflicts = routeOverlapConflicts(view.edges, { differentStylesOnly: true }).byEdge;
-  if (!conflicts.size && !boxes.length) return;
-  const nodes = new Map(view.nodes.map(n => [n.id, n]));
-  const barriers = siblingBarriers(view);
-  const pairs = new Map();
+// 端点所属框及其祖先允许进出，其余框只取最外层作障碍。需绕行的同组边一起布线。
+function avoidSiblingBoxes(board, subset) {
+  const { view, boxes, routes, numbers, obstacles } = board, pairs = new Map();
   for (const edge of subset) {
     if (!edge.points?.length) continue;
-    const a = nodes.get(edge.from).group, b = nodes.get(edge.to).group;
-    const key = JSON.stringify(a < b ? [a,b] : [b,a]);
-    if (!pairs.has(key)) {
-      pairs.set(key, { a, b, obstacles: barriers(a, b), edges: [] });
-    }
-    const pair = pairs.get(key);
-    if ((!edge.custom && conflicts.has(edge)) || pair.obstacles.some(box => pathCrossesBody(edge.points, box))) pair.edges.push(edge);
+    const a = obstacles.get(edge.from).group, b = obstacles.get(edge.to).group, key = JSON.stringify(a < b ? [a, b] : [b, a]);
+    if (!pairs.has(key)) pairs.set(key, { a, b, edges: [] });
+    if ((!edge.custom && board.conflict(edge)) || boxes.crossed(edge.points, a, b, true)) pairs.get(key).edges.push(edge);
   }
-  const groupDirections = new Map(view.groups.map(g => [g.id, g.layoutDirection]));
-  for (const { a, b, obstacles, edges } of pairs.values()) {
+  for (const { a, b, edges } of pairs.values()) {
     if (!edges.length) continue;
-    const trials = edges.map(e => ({ ...e, points: e.points.map(p => [...p]) }));
-    const batch = new Set(edges);
-    const inside = view.nodes.filter(n => !boxes.length || n.group === a || n.group === b);
-    routeEdges([...inside, ...obstacles.map(box => ({ ...box, id: Symbol(box.id) }))], trials,
-      { layoutDirection: view.layoutDirection, groupDirections, optimizeFaces: true,
-        existing: collectSegments(view.edges.filter(e => !batch.has(e))) });
-    trials.forEach((trial, i) => { if (!trial.blocked) edges[i].points = trial.points; });
+    const trials = edges.map((e) => ({ ...e, points: e.points.map((p) => [...p]) }));
+    const inside = view.nodes.filter((n) => !boxes.boxes.length || n.group === a || n.group === b);
+    for (const e of edges) routes.replace(numbers.get(e), []);
+    routeEdges([...inside, ...boxes.outerBoxes(a, b).map((box) => ({ ...box, id: Symbol(box.id) }))], trials,
+      { layoutDirection: view.layoutDirection, groupDirections: board.directions, optimizeFaces: true, routes });
+    trials.forEach((trial, i) => board.move(edges[i], trial.blocked ? edges[i].points : trial.points));
   }
 }
 
-function finishRoutes(view, subset = view.edges) {
+function finishRoutes(board, subset) {
   if (!subset.length) return;
-  avoidSiblingBoxes(view, subset);
-  mergeSharedRoutes(view, subset);
-  const conflicts = () => routeOverlapConflicts(view.edges, { differentStylesOnly: true }).byEdge;
-  let remaining = conflicts();
-  if (!remaining.size) return;
+  avoidSiblingBoxes(board, subset);
+  mergeSharedRoutes(board.view, subset, board);
   // 当不同文件对争用同一端口时，固定其余边单独重试，只接受异色重合长度下降的路线。
-  for (const e of subset.filter(e => remaining.has(e)).sort((a, b) => remaining.get(b) - remaining.get(a))) {
-    if (!remaining.has(e)) continue;
-    const before = e.points;
-    avoidSiblingBoxes(view, [e]);
-    const next = conflicts();
-    if ((next.get(e) || 0) < remaining.get(e)) remaining = next;
-    else e.points = before;
+  for (const { e } of subset.map((e) => ({ e, conflict: board.conflict(e) })).filter(({ conflict }) => conflict)
+    .sort((a, b) => b.conflict - a.conflict)) {
+    const before = e.points, conflict = board.conflict(e);
+    if (!conflict) continue;
+    avoidSiblingBoxes(board, [e]);
+    if (board.conflict(e) >= conflict) board.move(e, before);
   }
 }
+
+/** 跨文件的线才值得为减少拐点换面 */
+const acrossFiles = (board) => (e) => board.obstacles.get(e.from)?.file !== board.obstacles.get(e.to)?.file;
 
 function finalizeCandidate(view) {
-  const byId = new Map(view.nodes.map((n) => [n.id, n]));
-  improveEdgeRoutes(view, view.edges, (e) => byId.get(e.from)?.file !== byId.get(e.to)?.file);
-  finishRoutes(view);
+  const board = new RouteBoard(view);
+  improveEdgeRoutes(view, view.edges, acrossFiles(board), false, board);
+  finishRoutes(board, view.edges);
   return fitRoutedBounds(view);
 }
 
@@ -1069,17 +1048,16 @@ function routeCandidate(view) {
   const edges = view.edges;
   // 克隆边送入路由器，避免写入临时属性破坏输出契约。
   const routed = edges.map(e => e.custom && e.points ? { ...e, points: e.points.map(p => [...p]) } : { ...e });
-  const byId = new Map(view.nodes.map((n) => [n.id, n]));
   view.edges = routed;
-  const groupDirections = new Map(view.groups.map(g => [g.id, g.layoutDirection]));
-  routeEdges(view.nodes, routed, { layoutDirection: view.layoutDirection, groupDirections,
-    optimizeFaces: true });
-  improveEdgeRoutes(view, routed, (e) => byId.get(e.from)?.file !== byId.get(e.to)?.file);
-  const bad = routed.filter((e) => e.blocked ||
-    pathBlockedByNodes(e.points, view.nodes, new Set([e.from, e.to])) ||
-    pathCrossesBody(e.points, byId.get(e.from)) || pathCrossesBody(e.points, byId.get(e.to)));
-  if (bad.length) improveEdgeRoutes(view, bad, () => true);
-  finishRoutes(view);
+  const obstacles = new ObstacleIndex(view.nodes);
+  routeEdges(view.nodes, routed, { obstacles, layoutDirection: view.layoutDirection,
+    groupDirections: new Map(view.groups.map(g => [g.id, g.layoutDirection])), optimizeFaces: true });
+  const board = new RouteBoard(view, obstacles);
+  improveEdgeRoutes(view, routed, acrossFiles(board), false, board);
+  const bad = routed.filter((e) => e.blocked || obstacles.pathBlocked(e.points, obstacles.number(e.from), obstacles.number(e.to)) ||
+    pathCrossesBody(e.points, obstacles.get(e.from)) || pathCrossesBody(e.points, obstacles.get(e.to)));
+  if (bad.length) improveEdgeRoutes(view, bad, () => true, false, board);
+  finishRoutes(board, routed);
   view.edges = edges.map((e, i) => ({ ...e, points: routed[i].points }));
 
   return fitRoutedBounds(view);
@@ -1115,29 +1093,28 @@ function withRoot(view, rootLabel) {
 
 /** 画面里的矩形已经定下，只修连线：旧路径能用就留着，被挡住、互相遮盖或没有路径的重新布线。 */
 function repairRoutes(view, bent = []) {
-  const groupDirections = new Map(view.groups?.map(g => [g.id, g.layoutDirection]));
-  const layoutDirection = view.layoutDirection, byId = new Map(view.nodes.map(n => [n.id, n]));
-  if (bent.length) {
-    // 只有一端挪了位置的线先保留原来的走廊，只调整端部；撞上东西再重新寻路。
-    const moving = new Set(bent);
-    routeEdges(view.nodes, bent, { existing: collectSegments(view.edges.filter(e => e.points && !moving.has(e))),
-      preservePaths: true, layoutDirection, groupDirections });
-  }
-  const saved = view.edges.filter(e => e.points);
-  const conflicts = routeOverlapConflicts(saved, { differentStylesOnly: true }).byEdge;
-  const barriers = siblingBarriers(view);
+  const board = new RouteBoard(view), { obstacles, boxes, routes, numbers, directions: groupDirections } = board, { layoutDirection } = view;
+  // 先撤下要改的线，布完再登记，其余折线始终在索引里。
+  const route = (edges, options) => {
+    if (!edges.length) return;
+    for (const e of edges) routes.replace(numbers.get(e), []);
+    routeEdges(view.nodes, edges, { obstacles, routes, layoutDirection, groupDirections, ...options });
+    for (const e of edges) board.move(e, e.points);
+  };
+  // 只有一端挪了位置的线先保留原来的走廊，只调整端部；撞上东西再重新寻路。
+  route(bent, { preservePaths: true });
+  const conflicts = new Set(view.edges.filter(e => e.points && board.conflict(e)));
   const reroute = [], polish = [...bent];
   for (const e of view.edges) {
     if (!e.points) { reroute.push(e); continue; }
-    const a = byId.get(e.from), b = byId.get(e.to), boxes = barriers(a.group, b.group);
-    if ((!e.custom && conflicts.has(e)) || boxes.some(box => pathCrossesBody(e.points, box)) ||
-        view.nodes.some(n => pathCrossesBody(e.points, n))) { reroute.push(e); continue; }
+    const a = obstacles.get(e.from), b = obstacles.get(e.to);
+    if ((!e.custom && conflicts.has(e)) || boxes.crossed(e.points, a.group, b.group, true) ||
+        obstacles.crossesBody(e.points)) { reroute.push(e); continue; }
     if (e.custom || e.from === e.to || e.points.length < 3) continue;
     const direct = straightConnection(e, a, b);
-    if (direct && !pathBlockedByNodes(direct.points, view.nodes, new Set([a.id, b.id])) &&
-        !boxes.some(box => pathCrossesBody(direct.points, box)) &&
-        !saved.some(other => other !== e && incompatibleOverlap({ ...e, points: direct.points }, other))) {
-      e.points = direct.points;
+    if (direct && !obstacles.pathBlocked(direct.points, obstacles.number(a.id), obstacles.number(b.id)) &&
+        !boxes.crossed(direct.points, a.group, b.group, true) && !board.conflict(e, direct.points)) {
+      board.move(e, direct.points);
     } else if (!e.fromSide && !e.toSide && shortPortDeficit(e.points)) {
       const faces = nearFacing(a, b);
       if (faces && [portAt(a, faces[0]), portAt(b, faces[1])].some((port, i) => {
@@ -1146,14 +1123,10 @@ function repairRoutes(view, bent = []) {
       })) polish.push(e);
     }
   }
-  if (reroute.length) {
-    const moving = new Set(reroute);
-    routeEdges(view.nodes, reroute, { existing: collectSegments(saved.filter(e => !moving.has(e))),
-      layoutDirection, groupDirections });
-  }
+  route(reroute);
   const changed = [...new Set([...reroute, ...polish])], loose = new Set(bent);
-  improveEdgeRoutes(view, changed, e => loose.has(e));
-  finishRoutes(view, changed);
+  improveEdgeRoutes(view, changed, e => loose.has(e), false, board);
+  finishRoutes(board, changed);
   for (const e of changed) for (const [x, y] of e.points) {
     view.width = Math.max(view.width, x + ROOT_PAD);
     view.height = Math.max(view.height, y + ROOT_PAD);
