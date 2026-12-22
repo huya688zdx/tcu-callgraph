@@ -2,13 +2,93 @@ import { projectTasks } from './task-periods.js';
 
 const callKinds = new Set(['direct', 'macro', 'fnptr']);
 
+const isTraced = edge => callKinds.has(edge.kind);
+const graphs = new WeakMap();
+/** 反向调用边的整数邻接表，按边的取舍规则各存一份。索引重建会换新的 inAdj，旧表随之失效。 */
+function reverseCalls(inAdj, accepts = isTraced) {
+  if (!graphs.has(inAdj)) graphs.set(inAdj, new Map());
+  const saved = graphs.get(inAdj).get(accepts);
+  if (saved) return saved;
+  const ids = new Map(), names = [], edges = [], callers = [], from = [], to = [];
+  const numberOf = id => {
+    let at = ids.get(id);
+    if (at === undefined) { at = names.length; ids.set(id, at); names.push(id); }
+    return at;
+  };
+  for (const [callee, list] of inAdj) {
+    const at = numberOf(callee);
+    from[at] = edges.length;
+    for (const edge of list) if (accepts(edge)) { edges.push(edge); callers.push(numberOf(edge.from)); }
+    to[at] = edges.length;
+  }
+  const starts = new Int32Array(names.length), ends = new Int32Array(names.length);
+  for (let i = 0; i < names.length; i++) { starts[i] = from[i] ?? 0; ends[i] = to[i] ?? 0; }
+  const graph = { ids, names, edges, callers: Int32Array.from(callers), starts, ends };
+  graphs.get(inAdj).set(accepts, graph);
+  return graph;
+}
+
+const isCall = edge => edge.kind !== 'var' && !edge.headerReference;
+/** 目标函数上方 depth 层以内的调用者，以及通向各任务入口的最短链路上的函数。一次反向搜索覆盖全部目标。 */
+export function nearbyCallers(model, targets, depth) {
+  const { ids, names, callers, starts, ends } = reverseCalls(model._index.inAdj, isCall);
+  // next 记录下一跳；目标自身指向自己，-1 表示走不到。
+  const next = new Int32Array(ids.size).fill(-1), level = new Int32Array(ids.size), queue = new Int32Array(ids.size);
+  const found = new Set();
+  let length = 0;
+  for (const id of targets) {
+    const at = ids.get(id);
+    if (at !== undefined && next[at] === -1) { next[at] = at; queue[length++] = at; }
+  }
+  for (let i = 0; i < length; i++) {
+    const node = queue[i];
+    for (let k = starts[node]; k < ends[node]; k++) {
+      const caller = callers[k];
+      if (next[caller] !== -1) continue;
+      next[caller] = node;
+      level[caller] = level[node] + 1;
+      if (level[caller] <= depth) found.add(names[caller]);
+      queue[length++] = caller;
+    }
+  }
+  const taskIds = new Set();
+  for (const { id } of projectTasks(model)) {
+    let node = ids.get(id) ?? -1;
+    if (node < 0 || next[node] === -1 || next[node] === node) continue;
+    taskIds.add(id);
+    for (; next[node] !== node; node = next[node]) found.add(names[node]);
+  }
+  return { callers: found, taskIds };
+}
+
+/** 公共库函数的上游常有几万个函数。用整数数组记录最短下一跳，比逐个字符串查 Map 快几十倍。 */
+function nextHops(inAdj, id) {
+  const { ids, edges, callers, starts, ends } = reverseCalls(inAdj);
+  const start = ids.get(id), hop = new Int32Array(ids.size).fill(-1);
+  if (start === undefined) return { has: other => other === id, get: () => null };
+  const TARGET = edges.length, queue = new Int32Array(ids.size);
+  hop[start] = TARGET;
+  queue[0] = start;
+  for (let i = 0, length = 1; i < length; i++) {
+    for (let k = starts[queue[i]], end = ends[queue[i]]; k < end; k++) {
+      const caller = callers[k];
+      if (hop[caller] !== -1) continue;
+      hop[caller] = k;
+      queue[length++] = caller;
+    }
+  }
+  const at = other => { const n = ids.get(other); return n === undefined ? -1 : hop[n]; };
+  return { has: other => at(other) !== -1, get: other => edges[at(other)] ?? null };
+}
+
 /** 所有入口共享一次反向广搜；每个调用者仅保留通向目标的一个最短下一跳。 */
 export function traceToTasks(model, id, { offset = 0, limit = 32 } = {}) {
   const { byId, inAdj } = model._index;
   const target = byId.get(id);
   const callable = target && target.kind !== 'var';
-  const next = new Map();
-  if (callable) {
+  let next = new Map();
+  if (callable && !target.headerSymbol) next = nextHops(inAdj, id);
+  else if (callable) {
     next.set(id, null);
     const queue = [id];
     for (let i = 0; i < queue.length; i++) {

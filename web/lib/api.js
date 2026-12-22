@@ -22,6 +22,14 @@ function request(url, init, parse, timeout = REQUEST_TIMEOUT) {
 const get = (url, { parse = parseJson, timeout, signal } = {}) => request(url, { signal }, parse, timeout);
 let layoutWrites = Promise.resolve();
 const chatWrites = new Map();
+// 本窗口保存后得到的新版本号。界面手里的对话可能还带着旧号，发送时换成最新的；
+// 别的窗口改出来的版本不在这里，服务端才能发现两边都改过。
+const ownChatRevs = new Map();
+const chatRevKey = (projectId, id, rev) => [projectId, id, rev ?? 0].join('/');
+function latestChatRev(projectId, { id, rev }) {
+  for (let next; (next = ownChatRevs.get(chatRevKey(projectId, id, rev))) !== undefined;) rev = next;
+  return rev;
+}
 
 async function parseJson(response) {
   if (response.ok) return response.json();
@@ -198,13 +206,24 @@ export const api = {
   /** 内置直连 OpenAI 兼容模型配置、拉取模型、连通性测试、按工程隔离的对话管理与对话 */
   aiConfig: () => get('/api/ai/config'),
   saveAiConfig: (body) => post('/api/ai/config', body),
+  aiDescribe: (ids) => post('/api/ai/describe', { ids }),
   aiChats: () => Promise.resolve(chatWrites.get(state.view?.projectId)).catch(() => {}).then(() => get('/api/ai/chats')),
   saveAiChats(body) {
     const id = body.projectId;
     const snapshot = structuredClone(body);
     const write = Promise.resolve(chatWrites.get(id)).catch(() => {}).then(async () => {
+      for (const thread of snapshot.threads || []) {
+        const rev = latestChatRev(id, thread);
+        if (rev !== undefined) thread.rev = rev;
+      }
       const result = await post('/api/ai/chats', snapshot);
       if (!result?.ok) throw new Error(result?.error || '保存对话失败');
+      // 合并过的对话由界面换上合并结果后才算最新，在那之前继续按旧号保存，不会盖掉另一个窗口的内容。
+      const merged = new Set((result.merged || []).map(thread => thread.id));
+      for (const { id: threadId, rev } of snapshot.threads || []) {
+        const next = result.revs?.[threadId];
+        if (next !== undefined && next !== rev && !merged.has(threadId)) ownChatRevs.set(chatRevKey(id, threadId, rev), next);
+      }
       return result;
     }).finally(() => {
       if (chatWrites.get(id) === write) chatWrites.delete(id);

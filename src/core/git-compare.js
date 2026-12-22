@@ -254,6 +254,61 @@ export async function quickGitDirtySummary(projectPath) {
   return { isRepo: false, dirtyFiles: [] };
 }
 
+/**
+ * 工作区相对 HEAD 的改动文件和新版行范围，只读 diff，不解析源码。
+ * 完整比较要解析两个版本，大工程需要很久；这份摘要先说明改了哪里。
+ */
+export async function quickGitHunks(projectPath) {
+  const repo = await locateRepo(projectPath);
+  if (!repo.isRepo) return null;
+  const [porcelain, diff] = await Promise.all([
+    git(repo.root, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...sourcePathspecs]),
+    git(repo.root, ['diff', '--unified=0', '--no-ext-diff', '--no-color', '--no-renames', 'HEAD', '--', ...sourcePathspecs]).catch(() => ''),
+  ]);
+  const hunks = new Map();
+  let current = null;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      const file = line.startsWith('+++ b/') ? projectSource(repo, line.slice(6).replace(/\t$/, '')) : null;
+      current = file ? [] : null;
+      if (file) hunks.set(file, current);
+    } else if (current && line.startsWith('@@')) {
+      const [, start, count = '1'] = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line) || [];
+      // 纯删除的行数为 0，位置落在删除点前一行。
+      if (start) current.push({ start: Number(start), end: Number(start) + Math.max(1, Number(count)) - 1 });
+    }
+  }
+  return workingStatus(repo, porcelain).files.map(({ file, status }) => ({ file, status, hunks: hunks.get(file) || [] }));
+}
+
+const maxQuickSources = 300;
+/** 改动文件的两版内容：HEAD 里的和磁盘上的。读不到的一侧为 null，两侧都为 null 表示没有读取。 */
+export async function quickGitSources(projectPath) {
+  const files = await quickGitHunks(projectPath);
+  if (!files) return null;
+  const repo = await locateRepo(projectPath);
+  const listed = files.filter(({ file }) => sourceExtension.test(file)).slice(0, maxQuickSources);
+  const known = listed.filter(({ status }) => !['added', 'untracked'].includes(status));
+  const before = new Map();
+  if (known.length) {
+    const reply = await git(repo.repoRoot, ['cat-file', '--batch'], {
+      binary: true, input: known.map(({ file }) => `HEAD:${repo.projectPrefix}${file}\n`).join(''),
+    }).catch(() => Buffer.alloc(0));
+    for (let i = 0, offset = 0; i < known.length; i++) {
+      const newline = reply.indexOf(10, offset);
+      if (newline < 0) break;
+      const size = /^[0-9a-f]+ blob (\d+)$/.exec(reply.toString('utf8', offset, newline))?.[1];
+      offset = newline + 1;
+      if (size === undefined) continue;
+      before.set(known[i].file, reply.subarray(offset, offset + Number(size)));
+      offset += Number(size) + 1;
+    }
+  }
+  const after = new Map(await mapLimit(listed.filter(({ status }) => status !== 'deleted'), ioConcurrency,
+    async ({ file }) => [file, await diskSource(repo, file).catch(() => null)]));
+  return files.map(({ file, status }) => ({ file, status, before: before.get(file) ?? null, after: after.get(file) ?? null }));
+}
+
 export async function inspectGitRepo(projectPath) {
   const repo = await locateRepo(projectPath);
   if (!repo.isRepo) return repo;

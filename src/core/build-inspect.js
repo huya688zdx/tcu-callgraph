@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sourceDecoder } from './source-files.js';
+import { excerpt } from './ai-source-search.js';
 
 const SKIP_DIRS = new Set([
   '.git', '.svn', '.hg', 'node_modules', '__pycache__', '.vs', '.idea', '.metadata',
@@ -14,6 +15,7 @@ const SKIP_DIRS = new Set([
 const MAX_SCAN_ENTRIES = 25_000;
 const MAX_SCAN_DEPTH = 12;
 const MAX_FILE_READ_BYTES = 8 * 1024 * 1024;
+const MAX_CONTENT_CHARS = 12_000;
 
 const ALLOWED_BUILD_BASENAMES = new Set([
   '.cproject', '.project', 'makefile', 'gnumakefile', 'compile_commands.json',
@@ -39,6 +41,25 @@ const TOOLCHAIN_PATTERNS = [
   ['iar', /\b(?:iccarm|iccrh850|iar)\b/i],
   ['clang', /\b(?:clang|clang\+\+)\b/i],
 ];
+
+// 工程目录里也会放部署脚本和编辑器的账号配置。读出的内容会发给模型服务商，这些文件不提供。
+const SECRET_NAME = /(?:^|[^a-z])(?:tokens?|auth|id_(?:rsa|dsa|ecdsa|ed25519))(?:[^a-z]|$)|secret|credential|passw|passwd|sftp|netrc|(?:private|api|access|ssh)[_-]?key/i;
+const HIDDEN_BUILD_DIRS = new Set(['.settings']);
+
+function mayHoldSecrets(rel) {
+  const segments = rel.split('/'), base = segments.pop();
+  return SECRET_NAME.test(base) || (segments.some(dir => dir.startsWith('.') && !HIDDEN_BUILD_DIRS.has(dir.toLowerCase())) && base !== 'c_cpp_properties.json');
+}
+
+const SECRET_KEY = '(?:[\\w-]*(?:passw(?:or)?d|passphrase|secret|credential|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token)[\\w-]*|(?:[\\w-]*[_-])?token|[\\w-]+[_-]pwd)';
+const SECRET_VALUE = new RegExp(`(\\b${SECRET_KEY}["']?\\s*(?:[:?+]?=|:)\\s*)("[^"]*"|'[^']*'|[^\\s"',;)}]+)`, 'gi');
+
+/** 构建脚本里直接写着的密码和密钥换成 ***；$(VAR)、%VAR% 之类的引用与构建有关，保留。 */
+function maskSecrets(line) {
+  return line.replace(SECRET_VALUE, (whole, key, value) => /^["']?(?:\$|%|["']$)/.test(value) ? whole : key + '***')
+    .replace(/(\b[a-z][\w+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi, '$1***@')
+    .replace(/\b(?:sk-[\w-]{16,}|AKIA[A-Z0-9]{16}|gh[pousr]_\w{20,})\b/g, '***');
+}
 
 function isAllowedBuildFile(rel) {
   const base = path.posix.basename(rel).toLowerCase();
@@ -331,31 +352,38 @@ export function readBuildConfigFile(rootDir, { file, startLine = 1, endLine, que
   if (!isAllowedBuildFile(resolved.rel)) {
     return { ok: false, error: `仅允许只读检查构建与配置文件（.cproject/.project/.mak/.mk/Makefile/QAC/.pl/.rsp/.cfg/.xml 等）：${resolved.rel}` };
   }
+  if (mayHoldSecrets(resolved.rel)) return { ok: false, error: `该文件可能存有密码或密钥，不提供给模型：${resolved.rel}` };
   let text;
   try { text = readTextSafe(resolved.abs, encoding); } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
-  const lines = text.split(/\r\n|\r|\n/);
+  const original = text.split(/\r\n|\r|\n/);
+  if (original.length > 1 && original.at(-1) === '') original.pop();
+  const lines = original.map(maskSecrets);
+  const masked = lines.reduce((count, line, i) => count + Number(line !== original[i]), 0);
+  const notes = masked ? { maskedLines: masked } : {};
   const needle = String(query || '').trim().toLowerCase();
   if (needle) {
     const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit) || 30)));
     const matches = [];
+    let total = 0;
     for (let i = 0; i < lines.length; i++) {
-      if (!lines[i].toLowerCase().includes(needle)) continue;
+      if (!lines[i].toLowerCase().includes(needle) || ++total > cap) continue;
       const from = Math.max(0, i - 1);
       const to = Math.min(lines.length, i + 2);
       matches.push({
         line: i + 1,
-        text: lines[i].slice(0, 260),
-        context: lines.slice(from, to).map((l, k) => `${from + k + 1}: ${l.slice(0, 220)}`).join('\n'),
+        text: excerpt(lines[i], 260, needle),
+        context: lines.slice(from, to).map((l, k) => `${from + k + 1}: ${excerpt(l, 220, from + k === i ? needle : '')}`).join('\n'),
       });
-      if (matches.length >= cap) break;
     }
-    return { ok: true, file: resolved.rel, totalLines: lines.length, query, matches };
+    return { ok: true, file: resolved.rel, totalLines: lines.length, query, matches, total, ...(total > cap && { truncated: true }), ...notes };
   }
   const start = Math.max(1, Math.min(lines.length || 1, Math.trunc(Number(startLine) || 1)));
-  const end = Math.max(start, Math.min(lines.length, start + 199, Math.trunc(Number(endLine) || (start + 119))));
-  const content = lines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`).join('\n');
+  const requestedEnd = Math.max(start, Math.min(lines.length, start + 199, Math.trunc(Number(endLine) || (start + 119))));
+  // 长度也有上限。只给完整的行，endLine 是实际给到的最后一行，续读从下一行开始。
+  let content = `${start}: ${excerpt(lines[start - 1], MAX_CONTENT_CHARS - 10)}`, end = start;
+  while (end < requestedEnd && content.length + String(end + 1).length + 3 + lines[end].length <= MAX_CONTENT_CHARS) content += `\n${end + 1}: ${lines[end++]}`;
   return {
     ok: true,
     file: resolved.rel,
@@ -363,6 +391,7 @@ export function readBuildConfigFile(rootDir, { file, startLine = 1, endLine, que
     endLine: end,
     totalLines: lines.length,
     truncated: end < lines.length,
-    content: content.slice(0, 12_000),
+    content,
+    ...notes,
   };
 }

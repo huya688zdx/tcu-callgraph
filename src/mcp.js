@@ -175,14 +175,18 @@ const TOOLS = [
   },
   {
     name: 'cg_search',
-    description: '按函数名搜索，返回函数 id、所在文件行号、入度出度。后续工具都吃这里的 id。',
+    description: '按函数名搜索，返回 results（函数 id、所在文件行号、入度出度）和 total。truncated 为 true 时用 nextOffset 续查；hidden 表示该函数在画布上已隐藏。后续工具都吃这里的 id。',
     access: 'read',
     inputSchema: {
       type: 'object',
-      properties: { q: { type: 'string', description: '搜索词（函数名子串）' } },
+      properties: {
+        q: { type: 'string', description: '搜索词（函数名子串）' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 40, description: '本页条数' },
+        offset: { type: 'integer', minimum: 0, default: 0, description: '从第几条开始，用上一页的 nextOffset' },
+      },
       required: ['q'],
     },
-    run: (a, ctx) => get(ctx, '/api/search?q=' + encodeURIComponent(String(a.q || ''))),
+    run: (a, ctx) => get(ctx, '/api/search?' + new URLSearchParams({ q: String(a.q || ''), limit: String(a.limit ?? 40), offset: String(a.offset ?? 0) })),
   },
   {
     name: 'cg_view',
