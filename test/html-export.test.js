@@ -10,6 +10,7 @@ import { displayEdgeLabels, normalizeLabels } from '../src/core/labels.js';
 import { edgeDirection, isDataEdge } from '../web/lib/edge-flow.js';
 import { EDGE_FIELDS, NODE_FIELDS, outsideCounts, packView, unpackView } from '../web/lib/light-view.js';
 import { nodeTag } from '../web/lib/node-tag.js';
+import { tellApart } from '../web/lib/same-name.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = (url) => fs.readFileSync(path.join(root, url.startsWith('/core/') ? 'src' : 'web', url), 'utf8');
@@ -75,6 +76,21 @@ test('图外的数量按函数和变量分别去重，同一对函数多处调�
   const more = outsideCounts(view, [['a.c::f', { inEdges: [call('b.c::x', 'a.c::f'), call('b.c::x', 'a.c::f'), call('b.c::y', 'a.c::f')], outEdges: [call('a.c::f', 'var::g', 'var'), call('a.c::f', 'c.c::z')] }]],
     [{ id: 'var::g', writers: ['a.c::f', { id: 'b.c::x' }], readers: ['b.c::x', 'b.c::y'] }, { id: 'var::h', writers: ['a.c::f'], readers: ['a.c::f'] }]);
   assert.deepEqual([...more], [['a.c::f', [2, 1, 1, 1]], ['var::g', [0, 0, 1, 2]]]);
+});
+
+test('同名对象的位置：平时末两级，撞了才往上写，直到分得开', () => {
+  assert.equal(tellApart('a/b/c.c', []), 'b/c.c');
+  assert.equal(tellApart('a/b/c.c', ['a/x/c.c']), 'b/c.c');
+  const files = ['FS/X3-6/app/ctrl.c', 'FS/X2-8-1/app/ctrl.c', 'app/ctrl.c'];
+  assert.deepEqual(files.map((f) => tellApart(f, files)), ['X3-6/app/ctrl.c', 'X2-8-1/app/ctrl.c', 'app/ctrl.c']);
+  assert.equal(tellApart('FS/X3-6/src/app/ctrl.c', ['FS/X5-1/src/app/ctrl.c']), 'X3-6/…/ctrl.c');
+  assert.equal(tellApart('A/x/y/c.c', ['B/x/y/c.c', 'A/z/y/c.c']), 'A/x/y/c.c'); // 写成 A/…/c.c 会对上两个文件
+  assert.equal(tellApart('FS\\X3\\app\\c.c', ['FS\\X2\\app\\c.c']), 'X3/app/c.c');
+  const rnd = random(11), pick = (list) => list[Math.floor(rnd() * list.length)];
+  for (let i = 0; i < 300; i++) {
+    const all = [...new Set(Array.from({ length: 6 }, () => [...Array.from({ length: Math.floor(rnd() * 5) }, () => pick(['a', 'b', 'c'])), 'f.c'].join('/')))];
+    assert.equal(new Set(all.map((f) => tellApart(f, all))).size, all.length, all.join(' '));
+  }
 });
 
 // ---------------- 浏览器 ----------------
@@ -186,6 +202,31 @@ test('跨文件的数据流：在离线页里从写入端点到变量，再点�
   assert.ok(await p.offline.evaluate(`document.querySelectorAll('#detail button').length>0`));
   await p.offline.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
   assert.equal(await p.offline.evaluate('__cg.state.selected'), null);
+});
+
+test('不同车型目录下的同名函数：右侧的清单、连线两端和共线清单都分得开', async (t) => {
+  const vehicles = ['X3-6', 'X2-8-1', 'X5-1'], body = (v) => `extern int g_mode; int Get(int);\nvoid Ctrl(void){ g_mode = ${v.length}; Get(1); }\n`;
+  const p = await pages(t, project(t, { ...Object.fromEntries(vehicles.map((v) => [`FS/${v}/app/ctrl.c`, body(v)])),
+    'FS/common/sig.c': 'int g_mode;\nint Get(int x){ return x; }\nvoid Read_Mode(void){ int m = g_mode; Get(m); }\n' }));
+  if (!p) return;
+  const ctrl = vehicles.map((v) => `FS/${v}/app/ctrl.c::Ctrl`), get = 'FS/common/sig.c::Get';
+  await p.run(`await hooks.loadView(['${ctrl[0]}'],{up:0,down:0,expansions:${JSON.stringify([...ctrl.slice(1), get, 'FS/common/sig.c::Read_Mode'])}.map(root=>({root,up:0,down:0})),vars:['var::g_mode']});`);
+  await p.open();
+  await p.offline.evaluate(`document.getElementById('offlineFit').click()`);
+  for (const id of ['var::g_mode', get]) {
+    await p.click(id);
+    const rows = (await p.detail()).filter((text) => text.includes('Ctrl'));
+    assert.equal(rows.length, 3);
+    for (const v of vehicles) assert.equal(rows.filter((text) => text.includes(`${v}/`)).length, 1, `${id} ${v}: ${rows}`);
+  }
+  // 单独一条线：两端写得出是哪个车型；几条线合在一起时，清单逐条分得开。
+  const at = await p.offline.evaluate(`__cg.view.edges.findIndex(e=>e.from===${JSON.stringify(ctrl[1])}&&e.to===${JSON.stringify(get)})`);
+  await p.offline.evaluate(`__cg.select({edge:__cg.view.edges[${at}]})`);
+  assert.ok((await p.detail()).some((text) => text.includes('Ctrl') && text.includes('X2-8-1/')));
+  await p.offline.evaluate(`__cg.select({edge:__cg.view.edges[${at}],trunkHits:__cg.view.edges})`);
+  const branches = await p.offline.evaluate(`[...document.querySelectorAll('[data-branch]')].map(b=>[b.textContent,b.title])`);
+  assert.equal(new Set(branches.map(([text]) => text)).size, branches.length, JSON.stringify(branches));
+  assert.ok(branches.every(([, title]) => title.includes('FS/')));
 });
 
 test('任何窗口大小都够得着右侧，画布也留得下', async (t) => {

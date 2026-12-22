@@ -3,7 +3,7 @@
  * 绘制、命中和点选规则都用应用自己的模块；右侧的关系从图中的连线现算，不另带一份。
  * 导出时由 bundle.js 只收进这里用得到的代码，所以新增导入前先想想值不值它的体积。
  */
-import { state, cam, els, applyTheme, edgeKey, esc, shortFile } from './state.js';
+import { state, cam, els, applyTheme, edgeKey, esc } from './state.js';
 import { t } from '../i18n.js';
 import { hooks } from './hooks.js';
 import { draw, resize, panCanvas, finishPan } from './render.js';
@@ -17,6 +17,7 @@ import { visibleEdgeLabels } from './edge-labels.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
 import { nodeName } from './paint.js';
 import { nodeTag } from './node-tag.js';
+import { tellApart } from './same-name.js';
 import { unpackView } from './light-view.js';
 
 const saved = window.__VIEW, $ = (id) => document.getElementById(id);
@@ -34,10 +35,18 @@ const line = (text) => (text ? `<p>${esc(text)}</p>` : '');
 const status = (item) => (STATUS[item.change] ? chip(t(STATUS[item.change]), item.change) : '');
 const place = (n) => n.external ? t('node.external') : n.manual ? t(n.kind === 'var' ? 'node.manualVar' : 'node.manualFn') : `${n.file}:${n.line}`;
 
+const sameName = new Map();
+for (const n of view.nodes) sameName.set(nodeName(n), [...sameName.get(nodeName(n)) || [], n]);
+const twins = (n) => sameName.get(nodeName(n)).filter((x) => x !== n);
+/** 清单里写的位置：图中有同名的，写到分得开为止；同一文件里也有同名的，再加行号。 */
+const where = (n) => (n.external ? t('node.external') : tellApart(n.file, twins(n).map((x) => x.file)) + (twins(n).some((x) => x.file === n.file) ? `:${n.line}` : ''));
+/** 只写名字的地方，图中有同名的就带上位置。 */
+const caption = (e) => edgeCaption(e, (id) => { const n = node(id); return nodeName(n) + (twins(n).length ? ` (${where(n)})` : ''); });
+
 const SIGN = { in: '←', out: '→', both: '↔', neutral: '—' };
 /** 一行一个对象，箭头和颜色与画布上选中后的一致。同名的靠车型标签和文件区分，文件总是写出来。 */
 const row = (n, { edge = null, role = '', before = '', after = '' } = {}) =>
-  `<button data-id="${esc(n.id)}"${edge ? ` data-edge="${view.edges.indexOf(edge)}"` : ''} title="${esc(place(n))}">${role && `<u style="color:${roleColor(role)}">${SIGN[role]}</u>`}${before}<b>${esc(nodeName(n))}</b>${chip(nodeTag(n), 'tag')}${status(edge || n)}${after}<small>${esc(n.external ? t('node.external') : shortFile(n.file))}</small></button>`;
+  `<button data-id="${esc(n.id)}"${edge ? ` data-edge="${view.edges.indexOf(edge)}"` : ''} title="${esc(place(n))}">${role && `<u style="color:${roleColor(role)}">${SIGN[role]}</u>`}${before}<b>${esc(nodeName(n))}</b>${chip(nodeTag(n), 'tag')}${status(edge || n)}${after}<small>${esc(where(n))}</small></button>`;
 
 const access = (e) => ({ forward: t('offline.write'), reverse: t('offline.read'), both: t('offline.readWrite'), unknown: e.via || '' })[edgeDirection(e)];
 /** 调用方式和把握：宏、指针、手动、推断都和直接调用区分开。 */
@@ -80,7 +89,11 @@ function periods(n) {
   }
   const runs = n.taskPeriods?.length ? n.taskPeriods : n.previousTaskPeriods || [];
   if (!runs.length || n.kind === 'var') return '';
-  const names = runs.map((r) => `${r.task.split('::').at(-1)} ${r.kind === 'isr' ? 'ISR ' : ''}${formatPeriod(r.us) || (r.kind === 'isr' ? '' : t('period.unknown'))}${r.source ? ` · ${r.source}` : ''}`);
+  const taskName = ({ task }) => {
+    const [name, file] = task.split('::').reverse(), others = runs.map((r) => r.task).filter((id) => id !== task && id.endsWith('::' + name));
+    return others.length ? `${name} (${tellApart(file, others.map((id) => id.split('::')[0]))})` : name;
+  };
+  const names = runs.map((r) => `${taskName(r)} ${r.kind === 'isr' ? 'ISR ' : ''}${formatPeriod(r.us) || (r.kind === 'isr' ? '' : t('period.unknown'))}${r.source ? ` · ${r.source}` : ''}`);
   return `<details${names.length < 3 ? ' open' : ''}><summary>${t('period.triggers')} (${names.length})${chip(periodCaption(n))}</summary>${names.map(line).join('')}</details>`;
 }
 
@@ -109,13 +122,13 @@ function edgeDetail(e) {
     (!data && e.via ? line(e.via) : '') + (e.reason ? line(e.reason) : '') + sites.map(([at, cond]) => line(`${from.file}:${at}${cond ? ` · ${cond}` : ''}`)).join('');
 }
 
-const branch = (e) => `<button data-branch="${view.edges.indexOf(e)}">${esc(edgeCaption(e, (id) => nodeName(node(id))))}${isDataEdge(e) ? chip(access(e)) : callKind(e)}${status(e)}</button>`;
+const branch = (e) => `<button data-branch="${view.edges.indexOf(e)}" title="${esc(edgeCaption(e, (id) => `${nodeName(node(id))} ${place(node(id))}`))}">${esc(caption(e))}${isDataEdge(e) ? chip(access(e)) : callKind(e)}${chip(e.cond)}${status(e)}</button>`;
 
 /** 没有点选或正在查找时列出图中的函数和变量，按文件归在一起。 */
 function nodeList(list) {
   const files = new Map();
   for (const n of list) files.set(n.external ? t('node.external') : n.file, [...files.get(n.external ? t('node.external') : n.file) || [], n]);
-  return [...files].map(([file, items]) => `<h3>${esc(file)}</h3>${items.map((n) => `<button data-id="${esc(n.id)}"><b>${esc(nodeName(n))}</b>${chip(nodeTag(n), 'tag')}${status(n)}${n.kind === 'var' ? chip(t('node.variable')) : ''}</button>`).join('')}`).join('');
+  return [...files].map(([file, items]) => `<h3>${esc(file)}</h3>${items.map((n) => `<button data-id="${esc(n.id)}"><b>${esc(nodeName(n))}</b>${chip(nodeTag(n), 'tag')}${status(n)}${n.kind === 'var' ? chip(t('node.variable')) : ''}${!n.external && twins(n).some((x) => x.file === n.file) ? `<small>:${n.line}</small>` : ''}</button>`).join('')}`).join('');
 }
 
 function render() {
@@ -180,7 +193,7 @@ function tooltip(hit) {
   const n = hit.node, e = hit.edges?.[0] || hit.label?.edge, bold = (text) => `<b>${esc(text)}</b>`;
   if (n) return `${bold(nodeName(n))}<br>${esc(place(n))}${nodePeriodBadge(n) ? `<br>${esc(nodePeriodBadge(n).text)}` : ''}${n.note ? `<br>${esc(n.note)}` : ''}`;
   if (hit.edges?.length > 1) return bold(t('trunk.title', { n: hit.edges.length }));
-  if (e) return bold(edgeCaption(e, (id) => nodeName(node(id)))) + (isDataEdge(e) ? `<br>${esc(access(e))}` : '') + (hit.label?.label.note ? `<br>${esc(hit.label.label.note)}` : '');
+  if (e) return bold(caption(e)) + (isDataEdge(e) ? `<br>${esc(access(e))}` : '') + (hit.label?.label.note ? `<br>${esc(hit.label.label.note)}` : '');
   if (hit.title) return bold(hit.title.box.label || hit.title.box.id);
   return hit.hint ? hit.hint.names.slice(0, 8).map(bold).join('<br>') : '';
 }
