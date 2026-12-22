@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ObstacleIndex, BoxIndex, RouteIndex, SPACING } from '../src/core/route-index.js';
+import { ObstacleIndex, BoxIndex, RouteIndex, SPACING, crossingVertices } from '../src/core/route-index.js';
 import { routeEdges, collectSegments, incompatibleOverlap, routeOverlapConflicts, pathBlockedByNodes, pathCrossesBody,
-  portAt, shortPortDeficit } from '../src/core/routing.js';
+  portAt, shortPortDeficit, edgeStyleKey } from '../src/core/routing.js';
+import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
 
 /** 固定种子的随机数，失败时可按种子重现。 */
 function random(seed) {
@@ -58,34 +59,60 @@ test('文件框障碍按路径归属放行两端的各级父目录，其余框�
 const nearby = (segments, axis, at, lo, hi) => (axis ? segments.v : segments.h).some((s) =>
   Math.abs((axis ? s.x : s.y) - at) < SPACING * 0.8 && lo < (axis ? s.y2 : s.x2) + 4 && hi > (axis ? s.y1 : s.x1) - 4);
 
+const KINDS = [{ kind: 'direct' }, { kind: 'var' }, { kind: 'direct', change: 'added' }];
+
+/** 随机正交折线，常与别的线共线、折返或首尾重合；偶尔带亚像素偏差 */
+function randomPath(r) {
+  const points = [[r.int(0, 40) * 10, r.int(0, 40) * 10]];
+  for (let i = r.int(1, 5), axis = r.int(0, 1); i > 0; i--, axis = 1 - axis) {
+    const next = points.at(-1).slice();
+    next[axis] += r.int(-20, 20) * 10 + r.pick([0, 0, 0.3, 0.6]);
+    points.push(next);
+  }
+  return points;
+}
+
 test('折线索引的平行通道、异样式共线与换线后的结果同逐条比较一致', () => {
-  const kinds = [{ kind: 'direct' }, { kind: 'var' }, { kind: 'direct', change: 'added' }];
-  const path = (r) => {
-    const points = [[r.int(0, 40) * 10, r.int(0, 40) * 10]];
-    for (let i = r.int(1, 5), axis = r.int(0, 1); i > 0; i--, axis = 1 - axis) {
-      const next = points.at(-1).slice();
-      next[axis] += r.int(-20, 20) * 10 + r.pick([0, 0, 0.3, 0.6]);
-      points.push(next);
-    }
-    return points;
-  };
   for (let seed = 1; seed <= 40; seed++) {
     const r = random(seed), index = new RouteIndex({ minX: 0, maxX: 300, minY: 0, maxY: 300 });
-    const edges = Array.from({ length: r.int(2, 25) }, (_, i) => ({ ...r.pick(kinds), from: 'n' + r.int(0, 5), to: 'n' + r.int(0, 5), line: i, points: path(r) }));
+    const edges = Array.from({ length: r.int(2, 25) }, (_, i) => ({ ...r.pick(KINDS), from: 'n' + r.int(0, 5), to: 'n' + r.int(0, 5), line: i, points: randomPath(r) }));
     edges.forEach((e) => index.add(e));
     for (let step = 0; step < 12; step++) {
       const i = r.int(0, edges.length - 1);
-      edges[i].points = path(r);
+      edges[i].points = randomPath(r);
       index.replace(i, edges[i].points);
       const others = edges.filter((_, k) => k !== i), segments = collectSegments(others);
       const axis = r.int(0, 1), at = r.int(0, 40) * 10 + r.pick([0, 10.3, 10.4]), lo = r.int(0, 300), hi = lo + r.int(0, 200);
       assert.equal(index.near(axis, at, lo, hi, i), nearby(segments, axis, at, lo, hi), `seed=${seed}`);
-      const probe = { ...edges[i], points: path(r) }, found = index.foreign(probe.points, index.styleOf(probe), i);
+      const probe = { ...edges[i], points: randomPath(r) }, found = index.foreign(probe.points, index.styleOf(probe), i);
       edges.forEach((e, k) => { if (k !== i && incompatibleOverlap(probe, e, 0) > 0) assert.ok(found.includes(k), `seed=${seed}`); });
     }
     let total = 0;
     for (let i = 0; i < edges.length; i++) for (let k = i + 1; k < edges.length; k++) total += incompatibleOverlap(edges[i], edges[k]);
     assert.ok(Math.abs(routeOverlapConflicts(edges).length - total) < 1e-6, `seed=${seed}`);
+  }
+});
+
+test('换一条线的增量计分等于整组重新统计之差', () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = random(seed), index = new RouteIndex({ minX: 0, maxX: 400, minY: 0, maxY: 400 }, { scored: true });
+    const edges = Array.from({ length: r.int(2, 25) }, (_, i) => ({ ...r.pick(KINDS), from: 'n' + r.int(0, 9), to: 'n' + r.int(0, 9), line: i, points: randomPath(r) }));
+    // 重复调用和反向调用会整条重叠
+    if (r() < 0.5) edges.push({ ...edges[0], line: 99 }, { ...edges[0], from: edges[0].to, to: edges[0].from, points: edges[0].points.toReversed() });
+    edges.forEach((e) => index.add(e));
+    for (let step = 0; step < 10; step++) {
+      const i = r.int(0, edges.length - 1), others = edges.filter((_, k) => k !== i), base = routeLengthAndCrossings(others);
+      const points = r() < 0.3 ? r.pick(edges).points.map((p) => [...p]) : randomPath(r), track = crossingVertices(points);
+      const full = routeLengthAndCrossings([...others, { ...edges[i], points }]), style = index.styleOf(edges[i]);
+      assert.equal(index.newJunctions(track, i), full.crossings - base.crossings, `交点 seed=${seed}`);
+      const spread = index.spread(track, style, i, RouteIndex.JUNCTION);
+      assert.ok(Math.abs(spread - (full.length - base.length)) < 1e-6, `占线 seed=${seed} ${spread} / ${full.length - base.length}`);
+      const twin = others.some((e) => edgeStyleKey(e) === edgeStyleKey(edges[i]) && e.points.map((p) => p.map(Math.round)).join() === points.map((p) => p.map(Math.round)).join());
+      assert.equal(index.repeats(points, style, i), twin, `重复 seed=${seed}`);
+      assert.equal(full.bends - base.bends, twin ? 0 : points.length - 2);
+      index.replace(i, points);
+      edges[i].points = points;
+    }
   }
 });
 

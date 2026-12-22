@@ -22,7 +22,6 @@ export { SPACING, STUB, CLEAR, edgeStyleKey };
 export const LANE_BASE = 30; // 侧边车道离最外节点的起始距离
 export const LOOP_THRESHOLD = 200; // 跨度超过该值的长边走走廊/车道
 
-const DIR = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
 const SIDES = new Set(['top', 'bottom', 'left', 'right']);
 /** 从该面出线时，首段是横线（0）还是竖线（1） */
 const AXIS = { left: 0, right: 0, top: 1, bottom: 1 };
@@ -81,29 +80,41 @@ export function routeBounds(points) {
 export const boundsMeet = (a, b, margin = 0.5) => a.minX < b.maxX + margin && b.minX < a.maxX + margin &&
   a.minY < b.maxY + margin && b.minY < a.maxY + margin;
 
-/** 折线与已登记的其他样式折线的共线总长。 */
-function foreignOverlap(routes, edge, points, portAllowance = STUB, self = -2, style = routes.styleOf(edge)) {
+/** it 若走 points，与已登记的其他样式折线的共线总长。 */
+function foreignOverlap(ctx, it, points, portAllowance = STUB) {
+  const { routes } = ctx;
   let length = 0;
-  for (const o of routes.foreign(points, style, self)) {
+  for (const o of routes.foreign(points, it.style, ctx.self)) {
     const other = routes.routes[o];
-    length += collinearLength(edge, points, other.edge, other.points, portAllowance);
+    length += collinearLength(it.e, points, other.edge, other.points, portAllowance);
   }
   return length;
 }
 
-/** 逐对统计不同样式边的共线遮盖。 */
-export function routeOverlapConflicts(edges) {
-  let length = 0;
-  const hits = new Map(), byEdge = new Map(), pairs = [];
-  const bounds = edges.map((e) => routeBounds(e.points));
-  const extent = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
-  for (const b of bounds) if (b.minX <= b.maxX) {
-    extent.minX = Math.min(extent.minX, b.minX); extent.maxX = Math.max(extent.maxX, b.maxX);
-    extent.minY = Math.min(extent.minY, b.minY); extent.maxY = Math.max(extent.maxY, b.maxY);
+/** 全部折线的外接矩形 */
+export function routesExtent(edges) {
+  const all = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  for (const e of edges) {
+    const b = routeBounds(e.points);
+    all.minX = Math.min(all.minX, b.minX); all.maxX = Math.max(all.maxX, b.maxX);
+    all.minY = Math.min(all.minY, b.minY); all.maxY = Math.max(all.maxY, b.maxY);
   }
-  const routes = new RouteIndex(extent);
-  for (const e of edges) routes.add(e, e.points, RouteIndex.OVERLAP);
+  return all;
+}
+
+/**
+ * 逐对统计不同样式边的共线遮盖。routes 是按 edges 顺序登记的索引，缺省时现建。
+ * pairs 为重合的边在 edges 里的下标，按累计次序排列。
+ */
+export function routeOverlapConflicts(edges, { routes = null } = {}) {
+  let length = 0;
+  const hits = new Map(), byEdge = new Map(), pairs = [], overlapping = [];
+  if (!routes) {
+    routes = new RouteIndex(routesExtent(edges));
+    for (const e of edges) routes.add(e, e.points, RouteIndex.OVERLAP);
+  }
   if (routes.styles.size > 1) {
+    const bounds = edges.map((e) => routeBounds(e.points));
     const rank = [];
     edges.map((_, i) => i).sort((a, b) => bounds[a].minX - bounds[b].minX).forEach((i, k) => { rank[i] = k; });
     routes.routes.forEach(({ points, style }, i) => {
@@ -115,12 +126,13 @@ export function routeOverlapConflicts(edges) {
     const overlap = incompatibleOverlap(edges[i], edges[j]);
     if (!overlap) continue;
     length += overlap;
+    overlapping.push([i, j]);
     for (const e of [edges[i], edges[j]]) {
       byEdge.set(e, (byEdge.get(e) || 0) + overlap);
       for (const id of [e.from, e.to]) hits.set(id, (hits.get(id) || 0) + overlap);
     }
   }
-  return { length, styleLength: length, hits, byEdge };
+  return { length, styleLength: length, hits, byEdge, pairs: overlapping };
 }
 
 // ---------------- 基础几何 ----------------
@@ -301,15 +313,15 @@ const draftPoints = (n) => Array.from({ length: n }, (_, i) => [draft[2 * i], dr
 /**
  * 找一条避开所有节点、且不穿过两端节点本体的正交外绕路径。
  * 车道按端口法向过滤：朝右出线的端口不允许选左侧车道，否则横段会从节点里穿过去。
- * @param {object} [edge] 给出时还要尽量不压住已布的其他样式的线
+ * @param {boolean} [apart] 还要尽量不压住已布的其他样式的线
  */
-function routeAroundNodes(it, sa0, sb0, ctx, edge = null, fixedFrom = null, fixedTo = null) {
+function routeAroundNodes(it, sa0, sb0, ctx, { apart = false, fixedFrom = null, fixedTo = null } = {}) {
   const { a, b, ka, kb } = it, { obstacles } = ctx;
   let fallback = null;
   const better = (trial, best) => !best || trial.conflicts < best.conflicts ||
     (trial.conflicts === best.conflicts && (trial.shared < best.shared ||
       (trial.shared === best.shared && trial.score < best.score)));
-  const compete = edge && ctx.routes.hasForeign(ctx.routes.styleOf(edge));
+  const compete = apart && ctx.routes.hasForeign(it.style);
   const outer = (min, max) => [min - CLEAR - SPACING, min - CLEAR - SPACING - SPACING * 2,
     max + CLEAR + SPACING, max + CLEAR + SPACING + SPACING * 2];
   // 图外车道之外，再补几条节点包络内部的行间/列间空隙（拥挤文件框里图外车道常被挡死）
@@ -341,8 +353,8 @@ function routeAroundNodes(it, sa0, sb0, ctx, edge = null, fixedFrom = null, fixe
         }
         const points = draftPoints(n);
         if (crossesEndpoints(points, a, b)) return;
-        const candidate = { points, score, conflicts: compete ? foreignOverlap(ctx.routes, edge, points, STUB, ctx.self) : 0,
-          shared: compete ? foreignOverlap(ctx.routes, edge, points, 0, ctx.self) : 0 };
+        const candidate = { points, score, conflicts: compete ? foreignOverlap(ctx, it, points) : 0,
+          shared: compete ? foreignOverlap(ctx, it, points, 0) : 0 };
         if (better(candidate, best)) best = candidate;
       };
       // 两种单弯和两种中间通道优先于外侧车道，尤其是跨不同方向文件框的边。
@@ -494,10 +506,10 @@ function tickAt(ticks, v) {
   return lo;
 }
 
-/** 多层障碍可能需要连续绕过几个拐角。沿障碍外缘的坐标网格搜索可达通道。 */
-function routeThroughGaps(it, sources, targets, ctx, edge = null) {
+/** 多层障碍可能需要连续绕过几个拐角。沿障碍外缘的坐标网格搜索可达通道；apart 时其他样式占用的走廊也算障碍。 */
+function routeThroughGaps(it, sources, targets, ctx, apart) {
   const { a, b } = it, { obstacles, routes } = ctx;
-  const foreign = edge ? routes.foreignRoutes(routes.styleOf(edge), ctx.self) : [];
+  const foreign = apart ? routes.foreignRoutes(it.style, ctx.self) : [];
   // 多种样式被钉在同一中点时，在短引线上选不同分叉点；一个固定的分叉点
   // 只容得下向两侧各转出一条独立通道。
   const leads = foreign.length ? Array.from({ length: STUB - CLEAR }, (_, i) => STUB - i) : [STUB, CLEAR + 1];
@@ -508,7 +520,7 @@ function routeThroughGaps(it, sources, targets, ctx, edge = null) {
       for (const lead of leads) {
         const tip = outside(port, side, lead);
         if (lineBlocked(ctx, axis, port[1 - axis], port[axis], tip[axis], number) ||
-            (foreign.length && foreignOverlap(routes, edge, node === a ? [port, tip] : [tip, port], STUB, ctx.self))) continue;
+            (foreign.length && foreignOverlap(ctx, it, node === a ? [port, tip] : [tip, port]))) continue;
         out.push({ port, tip, axis, cost: lead + 2 * (STUB - lead) });
       }
     }
@@ -704,12 +716,14 @@ function classify(e, a, b, hint, roles) {
   const facing = roles || nearFacing(a, b);
   sa = sa || facing?.[0] || (SIDES.has(hint?.from) ? hint.from : g0);
   sb = sb || facing?.[1] || (SIDES.has(hint?.to) ? hint.to : g1);
-  if (DIR[sa][1] !== 0 && DIR[sb][1] !== 0) {
-    const span = DIR[sa][1] > 0 ? b.y - (a.y + a.h) : a.y - (b.y + b.h);
-    return { sa, sb, type: span > LOOP_THRESHOLD ? 'long' : 'direct' };
-  }
-  if (DIR[sa][0] !== 0 && DIR[sb][0] !== 0) return { sa, sb, type: 'direct' };
-  return { sa, sb, type: 'mixed' };
+  return { sa, sb, type: channelType(a, b, sa, sb) };
+}
+
+/** 两端出线方向决定通道形状；上下出线跨度过大时按长边走走廊。 */
+function channelType(a, b, sa, sb) {
+  if (AXIS[sa] !== AXIS[sb]) return 'mixed';
+  const span = SIGN[sa] > 0 ? b.y - (a.y + a.h) : a.y - (b.y + b.h);
+  return AXIS[sa] && span > LOOP_THRESHOLD ? 'long' : 'direct';
 }
 
 // ---------------- 路由：直连 ----------------
@@ -833,7 +847,7 @@ function routeFanoutBus(list, ctx) {
 }
 
 /** 四面汇流：只调整到达目标前的末段，保留源端已有的分叉干线和手工走线。 */
-function routeFaninBus(list, ctx, collides) {
+function routeFaninBus(list, ctx, covers) {
   const side = list[0].side, axis = AXIS[side];
   const p1 = portAt(list[0].it.b, side);
   for (let k = Math.ceil(STUB / SPACING); k <= 32; k++) {
@@ -857,7 +871,7 @@ function routeFaninBus(list, ctx, collides) {
       }
       branch[axis] = bus;
       const points = collapse([...prefix, branch, hub, p1]);
-      if (ctx.obstacles.pathBlocked(points, it.ka, it.kb) || crossesEndpoints(points, it.a, it.b) || collides(it, points)) break;
+      if (collides({ ...it, points }, ctx) || covers(it, points)) break;
       paths.push(points);
     }
     if (paths.length !== list.length) continue;
@@ -966,7 +980,7 @@ function routeLong(it, ctx) {
 
 const LOOP_REACH = [STUB, CLEAR + 1, STUB + SPACING, ...Array.from({ length: STUB - CLEAR - 2 }, (_, i) => STUB - i - 1)];
 
-function routeSelf(e, it, ctx) {
+function routeSelf(it, ctx) {
   const { a, ka } = it;
   let best = null, bestCost = Infinity;
   for (const distance of LOOP_REACH) {
@@ -975,12 +989,12 @@ function routeSelf(e, it, ctx) {
       const x = p[0] + SIGN[from] * distance, y = q[1] + SIGN[to] * distance;
       const points = [p, [x, p[1]], [x, y], [q[0], y], q];
       if (ctx.obstacles.pathBlocked(points, ka)) continue;
-      const cost = foreignOverlap(ctx.routes, e, points, STUB, ctx.self);
+      const cost = foreignOverlap(ctx, it, points);
       if (cost < bestCost) { best = points; bestCost = cost; }
       if (!cost) return points;
     }
   }
-  return best || routeAroundNodes(it, 'right', 'bottom', ctx, null, 'right', 'bottom') ||
+  return best || routeAroundNodes(it, 'right', 'bottom', ctx, { fixedFrom: 'right', fixedTo: 'bottom' }) ||
     [portAt(a, 'right'), [a.x + a.w + STUB, a.y + a.h / 2], [a.x + a.w + STUB, a.y + a.h + STUB],
       [a.x + a.w / 2, a.y + a.h + STUB], portAt(a, 'bottom')];
 }
@@ -1006,10 +1020,10 @@ function retargetCustom(e, a, b, keepBends = false) {
   if (keepBends && pts.length >= 3) {
     // 端部平移会撞框时，接回原来的拐点，保留远处母线和走廊。
     const join = (p, q, side) => {
-      const horizontal = DIR[side][0] !== 0;
+      const horizontal = !AXIS[side];
       const axis = horizontal ? 0 : 1;
       if (Math.abs(p[1 - axis] - q[1 - axis]) < 0.01) return [p];
-      const k = p[axis] + DIR[side][axis] * Math.min(STUB, Math.abs(q[axis] - p[axis]) / 2);
+      const k = p[axis] + SIGN[side] * Math.min(STUB, Math.abs(q[axis] - p[axis]) / 2);
       return horizontal ? [p, [k, p[1]], [k, q[1]]] : [p, [p[0], k], [q[0], k]];
     };
     e.points = [...join(np0, q0, sa), ...pts.slice(1, -1), ...join(np1, q1, sb).reverse()];
@@ -1020,24 +1034,24 @@ function retargetCustom(e, a, b, keepBends = false) {
 
   if (pts.length === 2) {
     // 原来是直线时，两端错位只在中间补 Z 形，仍沿端口法向出入。
-    if (DIR[sa][1] === 0 && DIR[sb][1] === 0) {
+    if (!AXIS[sa] && !AXIS[sb]) {
       const x = (np0[0] + np1[0]) / 2;
       pts.splice(1, 0, [x, np0[1]], [x, np1[1]]);
-    } else if (DIR[sa][0] === 0 && DIR[sb][0] === 0) {
+    } else if (AXIS[sa] && AXIS[sb]) {
       const y = (np0[1] + np1[1]) / 2;
       pts.splice(1, 0, [np0[0], y], [np1[0], y]);
     } else {
-      pts.splice(1, 0, DIR[sa][1] ? [np0[0], np1[1]] : [np1[0], np0[1]]);
+      pts.splice(1, 0, AXIS[sa] ? [np0[0], np1[1]] : [np1[0], np0[1]]);
     }
     return { sa, sb };
   }
   if (pts[1]) {
-    if (DIR[sa][1] !== 0) pts[1][0] = np0[0];
+    if (AXIS[sa]) pts[1][0] = np0[0];
     else pts[1][1] = np0[1];
   }
   if (pts.length >= 3) {
     const n1 = pts.length - 2;
-    if (DIR[sb][1] !== 0) pts[n1][0] = np1[0];
+    if (AXIS[sb]) pts[n1][0] = np1[0];
     else pts[n1][1] = np1[1];
   }
   return { sa, sb };
@@ -1153,31 +1167,72 @@ function routeDraft(it, ctx) {
   return it.type === 'long' ? routeLong(it, ctx) : routeDirectV(it, ctx);
 }
 
-/** 初始折线撞到别的节点、或从两端节点本体里穿过去时换路；找不到合法路径时保留原折线并打 blocked 标记。 */
+/** 折线撞到别的节点、或从两端节点本体里穿过去。 */
+const collides = ({ points, a, b, ka, kb }, ctx) => ctx.obstacles.pathBlocked(points, ka, kb) || crossesEndpoints(points, a, b);
+
+/** 外绕；钉住的面不换 */
+const detour = (it, ctx, apart = false) =>
+  routeAroundNodes(it, it.sa, it.sb, ctx, { apart, fixedFrom: it.e.fromSide, fixedTo: it.e.toSide });
+
+const search = (it, ctx, apart = false) =>
+  routeThroughGaps(it, sideChoices(it.sa, it.e.fromSide), sideChoices(it.sb, it.e.toSide), ctx, apart);
+
+/** 初始折线不可用时换路；找不到合法路径时保留原折线并打 blocked 标记。 */
 function routeClear(it, ctx) {
-  const { e, a, b, ka, kb, sa, sb } = it;
-  if (!ctx.obstacles.pathBlocked(it.points, ka, kb) && !crossesEndpoints(it.points, a, b)) return;
-  const path = routeAroundNodes(it, sa, sb, ctx, null, e.fromSide, e.toSide) ||
-    routeThroughGaps(it, sideChoices(sa, e.fromSide), sideChoices(sb, e.toSide), ctx);
+  if (!collides(it, ctx)) return;
+  const path = detour(it, ctx) || search(it, ctx);
   if (path) it.points = path;
-  else e.blocked = true;
+  else it.e.blocked = true;
 }
 
 /** 与已定稿的其他样式的线重合时让开；四个边中点始终不变。 */
 function separateStyles(it, ctx) {
-  const { e, sa, sb, style } = it, { routes, self } = ctx;
-  const overlap = (points, allowance = STUB) => foreignOverlap(routes, e, points, allowance, self, style);
+  const overlap = (points, allowance = STUB) => foreignOverlap(ctx, it, points, allowance);
   const shared = overlap(it.points, 0);
   if (!(shared > 0)) return;
-  const before = overlap(it.points), alt = routeAroundNodes(it, sa, sb, ctx, e, e.fromSide, e.toSide);
+  const before = overlap(it.points), alt = detour(it, ctx, true);
   let remaining = alt ? overlap(alt) : Infinity;
   if (remaining < before || (alt && remaining === before && overlap(alt, 0) < shared)) it.points = alt;
   else remaining = before;
   if (!(remaining > 0)) return;
   // 简单通道仍与异色边重合时，在同一障碍网格里把那些占用段也排除。
-  const path = routeThroughGaps(it, sideChoices(sa, e.fromSide), sideChoices(sb, e.toSide), ctx, e);
+  const path = search(it, ctx, true);
   if (path && !overlap(path)) it.points = path;
-  else e.blocked = true;
+  else it.e.blocked = true;
+}
+
+/**
+ * 在现有画面上反复试布同一条边：节点不动，routes 里的其余折线是避让约束，试完不留痕迹。
+ * draft 只用简单通道和外绕，都不通时 points 为 null，由调用方决定值不值得 search。
+ */
+export function trialRouter(obstacles, routes) {
+  const ctx = { obstacles, routes, self: -2, bounds: obstacles, lanes: { left: [], right: [] } };
+  return {
+    /** self 是这条边在 routes 里的编号；两端都钉在给定的面上。 */
+    draft({ from, to }, self, sa, sb) {
+      const a = obstacles.get(from), b = obstacles.get(to), e = { from, to, fromSide: sa, toSide: sb, blocked: false };
+      const it = { e, a, b, ka: obstacles.number(from), kb: obstacles.number(to), sa, sb, type: channelType(a, b, sa, sb),
+        style: routes.routes[self].style, self, p0: portAt(a, sa), p1: portAt(b, sb), points: null };
+      ctx.self = self;
+      ctx.lanes.left.length = ctx.lanes.right.length = 0;
+      if (straightConnection(e, a, b) && !obstacles.pathBlocked([it.p0, it.p1], it.ka, it.kb)) it.points = [it.p0, it.p1];
+      else {
+        const before = routes.at.length;
+        it.points = routeDraft(it, ctx);
+        routes.rollback(before);
+      }
+      if (collides(it, ctx)) it.points = detour(it, ctx);
+      if (it.points) separateStyles(it, ctx);
+      return it;
+    },
+    search(it) {
+      ctx.self = it.self;
+      it.points = search(it, ctx);
+      if (it.points) separateStyles(it, ctx);
+      else it.e.blocked = true;
+      return it;
+    },
+  };
 }
 
 /**
@@ -1198,10 +1253,10 @@ export function routeEdges(nodes, edges, opts = {}) {
     const a = obstacles.get(e.from);
     const b = obstacles.get(e.to);
     if (!a || !b) continue;
-    const it = { e, a, b, ka: obstacles.number(e.from), kb: obstacles.number(e.to) };
+    const it = { e, a, b, ka: obstacles.number(e.from), kb: obstacles.number(e.to), style: routes.styleOf(e) };
     e.blocked = false;
     if (a === b) {
-      e.points = routeSelf(e, it, ctx);
+      e.points = routeSelf(it, ctx);
       if (obstacles.pathBlocked(e.points, it.ka) || pathCrossesBody(e.points, a)) {
         const alt = routeAroundNodes(it, 'bottom', 'top', ctx);
         if (alt) e.points = alt;
@@ -1226,7 +1281,7 @@ export function routeEdges(nodes, edges, opts = {}) {
         e.points = collapse(e.points);
         blocked = obstacles.crossesBody(e.points);
       }
-      if (!blocked && !foreignOverlap(routes, e, e.points)) {
+      if (!blocked && !foreignOverlap(ctx, it, e.points)) {
         routes.add(e, e.points, RouteIndex.OVERLAP | RouteIndex.PLACED);
         continue;
       }
@@ -1257,7 +1312,6 @@ export function routeEdges(nodes, edges, opts = {}) {
   }
   const items = [...pairFirst.values()];
   for (const it of items) {
-    it.style = routes.styleOf(it.e);
     const direct = straightConnection(it.e, it.a, it.b);
     if (direct && !obstacles.pathBlocked(direct.points, it.ka, it.kb)) {
       [it.sa, it.sb] = direct.sides;
@@ -1323,14 +1377,14 @@ export function routeEdges(nodes, edges, opts = {}) {
     if (!fanins.has(key)) fanins.set(key, []);
     fanins.get(key).push({ it, side });
   }
-  let drawn = null; // 其他样式的线此刻的位置；后面的汇流必须看到已经迁移的通道
+  let drawn = null; // 本轮各线此刻的位置；后面的汇流必须看到已经迁移的通道
   if (routes.styles.size > 1) {
-    drawn = new RouteIndex(obstacles);
-    for (const it of items) it.drawn = drawn.add(it.e, it.points, RouteIndex.OVERLAP);
+    drawn = { ...ctx, routes: new RouteIndex(obstacles, { styles: routes.styles }) };
+    for (const it of items) it.drawn = drawn.routes.add(it.e, it.points, RouteIndex.OVERLAP);
   }
-  const collides = (it, points) => drawn && (foreignOverlap(routes, it.e, points) || foreignOverlap(drawn, it.e, points));
+  const covers = (it, points) => drawn && (foreignOverlap(ctx, it, points) || foreignOverlap(drawn, it, points));
   for (const list of fanins.values()) {
-    if (list.length > 1 && routeFaninBus(list, ctx, collides)) for (const { it } of list) drawn?.replace(it.drawn, it.points);
+    if (list.length > 1 && routeFaninBus(list, ctx, covers)) for (const { it } of list) drawn?.routes.replace(it.drawn, it.points);
   }
 
   // 先保留手工线和可直连的线，再把冲突的长线分开。
