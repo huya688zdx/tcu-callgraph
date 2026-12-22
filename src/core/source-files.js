@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isUtf8 } from 'node:buffer';
+import { isAscii, isUtf8 } from 'node:buffer';
 
 export const SRC_EXT = /\.(c|cc|cpp)$/i;
 export const HDR_EXT = /\.(h|hh|hpp)$/i;
@@ -9,7 +9,7 @@ const CJK_KANA = /[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]/g;
 const MOJIBAKE_HINT = /[\u0080-\u009f\ufffd]/;
 
 function preferCp932OverUtf8(buf, hint) {
-  if (!buf.some((b) => b >= 0x80)) return false;
+  if (isAscii(buf)) return false;
   let sjis;
   try {
     sjis = new TextDecoder('shift_jis', { fatal: true, ignoreBOM: true }).decode(buf);
