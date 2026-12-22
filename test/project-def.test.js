@@ -113,6 +113,7 @@ test('打开工程时按缓存的轮廓识别，与直接读源码识别的结�
     assert.deepEqual(warnings, []);
     assert.equal(variants.table.file, 'cfg/Project.def');
     assert.deepEqual(variants, detectProjectVariants(files, { defs }), `seed=${seed}`);
+    assert.deepEqual([...variants.dimensions[0].values].sort(), [...tree.dirs, ...tree.unlisted].sort(), `seed=${seed}`);
   }
 });
 

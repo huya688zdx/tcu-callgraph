@@ -206,6 +206,12 @@ test('静态库里个别重名函数、彼此直接调用的目录仍是普通�
   assert.equal(detect(project({ 'shift/a.c': shift, 'clutch/b.c': clutch, 'shift/util.c': util, 'clutch/util.c': util })), null);
 });
 
+test('调用本文件的静态函数或宏不算调用别的车型的同名函数', () => {
+  const files = own => project({ 'v/Z144/cal.c': `${own}int Cal_Get(int x) { return Cal_Near(x); }`, 'v/Z155/cal.c': 'int Cal_Near(int x) { return x; }\nint Cal_Get(int x) { return x; }' });
+  assert.equal(detect(files('int Cal_Near(int x);\n')), null, '真的调用对方，会一起链接');
+  for (const own of ['static int Cal_Near(int x) { return x + 1; }\n', '#define Cal_Near(x) ((x) + 1)\n']) assert.deepEqual(detect(files(own))?.dimensions.map(d => d.values), [['Z144', 'Z155']], own);
+});
+
 test('只放头文件的车型目录靠同名宏的不同取值识别，各模块自己的配置头不算', () => {
   const header = (id, fn) => `#ifndef VEH_CFG_H\n#define VEH_CFG_H\n#define VEH_ID ${id}\n#define VEH_GEARS ${id + 5}\n#define SHIFT_FN ${fn}\n#endif`;
   const app = '#include "veh_cfg.h"\nvoid Run(void) { SHIFT_FN(); }';

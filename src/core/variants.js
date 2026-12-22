@@ -254,7 +254,12 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
   const collect = (cache, dir, field) => {
     if (!cache.has(dir)) {
       const names = new Set();
-      for (const file of filesUnder(dir)) if (!file.isHeader) for (const name of facts(file)?.[field] || []) if (!ENTRY.has(name)) names.add(name);
+      for (const file of filesUnder(dir)) {
+        const own = file.isHeader ? null : facts(file);
+        // 本文件的静态函数和宏不会链接到别处的同名函数。
+        const local = field === 'called' ? name => own.locals.has(name) || own.macros.has(name) : () => false;
+        for (const name of own?.[field] || []) if (!ENTRY.has(name) && !local(name)) names.add(name);
+      }
       cache.set(dir, names);
     }
     return cache.get(dir);
