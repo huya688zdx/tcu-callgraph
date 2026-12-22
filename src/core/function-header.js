@@ -91,7 +91,8 @@ function initListStart(tokens, idx) {
     if (['>', '>>'].includes(tokens[k]?.v)) k = templateStart(tokens, k) - 1;
     if (tokens[k]?.t !== 'id') return -1;
     k = qualifierBefore(tokens, k).from - 1;
-    if (tokens[k]?.v === ':') return k - 1;
+    // public: X(int) {} 的冒号前是访问说明符，不是构造函数的形参表。
+    if (tokens[k]?.v === ':') return tokens[k - 1]?.v === ')' || tokens[k - 1]?.v === 'noexcept' ? k - 1 : -1;
     if (tokens[k]?.v !== ',') return -1;
     p = k - 1;
   }

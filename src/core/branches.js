@@ -119,8 +119,10 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
       if (header) {
         const asm = out.slice(header.start, out.indexOf(header.nameTok, header.start)).some(t => ASM.has(t.v));
         const col = headerColumn(header);
-        out.push(tok);
-        return open(tok, { fn: true, col, scope: header.scope, asm });
+        // 供提取阶段在同名的几份定义里挑选。
+        const brace = outer < 0 ? tok : { ...tok, unlikely: true };
+        out.push(brace);
+        return open(brace, { fn: true, col, asm });
       }
     } else if (top.fn && prev?.v === ')') {
       resync();

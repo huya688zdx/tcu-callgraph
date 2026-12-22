@@ -52,15 +52,17 @@ function spliceEnd(src, i) {
 /**
  * @param {string} src
  * @param {string} file
+ * @param {number} maxTokens
+ * @param {boolean} directives 为假时行首的 # 只是运算符，用于宏体：#define STR(x) #x
  * @returns {Array<{t:string,v:string,s:number,e:number,line:number,col:number,cond?:string}>}
  */
-export function lex(src, file = '', maxTokens = Infinity) {
+export function lex(src, file = '', maxTokens = Infinity, directives = true) {
   const tokens = [];
   const n = src.length;
   let i = 0;
   let line = 1;
   let lineStart = 0; // 当前行首偏移；列号 = 偏移差 + 1
-  let atLineStart = true;
+  let atLineStart = directives;
 
   const newLine = at => { line++; lineStart = at; };
   const countLines = (from, to) => {
@@ -141,7 +143,7 @@ export function lex(src, file = '', maxTokens = Infinity) {
     if (code === LF || code === CR) {
       i += newlineAt(src, i);
       newLine(i);
-      atLineStart = true;
+      atLineStart = directives;
       continue;
     }
 

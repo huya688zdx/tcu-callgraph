@@ -339,7 +339,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
         const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd);
         for (const token of body) variant.functionLines.add(token.line);
         const calls = [];
-        scanCalls(body, { macros, enumValues }, calls);
+        scanCalls(body, { macros, enumValues, params: fn.params }, calls);
         recordFunctionCalls({ fn, calls }, body, macros);
         if (!variant.callsByName.has(fn.name)) variant.callsByName.set(fn.name, calls.filter(call => call.callee));
       }
@@ -419,7 +419,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
       const localTables = findFnPtrTables(body, rel, { functionId: fn.id, macros: fileMacros, pendingFields: pendingFieldInitializers, enumValues: visibleEnums });
       for (const table of localTables.values()) fnptrTablesList.push(table);
       const calls = [];
-      scanCalls(body, { macros: fileMacros, enumValues: visibleEnums }, calls);
+      scanCalls(body, { macros: fileMacros, enumValues: visibleEnums, params: fn.params }, calls);
       const writes = findDispatchWrites(body, fileMacros, aliasUses, visibleEnums);
       if (localTables.size || writes.length || calls.length || fn.params.length) dispatchScopes.add(tokens[fn.bodyStart]);
       const record = { fn, calls, writes, mentions: variableMentions(body) };
@@ -428,7 +428,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
       }
       functionRecords.push(record);
       // 只延后有歧义的调用，等待头文件类型别名和包含关系收齐。
-      if (calls.some(call => call.parenthesized || call.requiresTypes)) deferredTypedefCalls.push({ record, body, fileMacros });
+      if (calls.some(call => call.parenthesized || call.requiresTypes || call.ifDeclared || call.unlessDeclared)) deferredTypedefCalls.push({ record, body, fileMacros });
       else recordFunctionCalls(record, body, fileMacros);
       functions.push(fn);
     }
@@ -506,8 +506,14 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     typedefsByFile.get(file)?.get(name)?.some(({ declaration, scope }) =>
       compareLocation(location, declaration) > 0 && (!scope.end || compareLocation(location, scope.end) < 0)) ||
     typedefHeadersByName.get(name)?.some(header => header !== file && includesHeader(file, header));
+  const functionNames = new Set(functions.map(fn => fn.name));
+  const declared = name => functionNames.has(name) || dispatchDeclarations.has(name);
   const skipTypeDependentCall = (file, call, params = []) => {
-    if (call.parenthesized && !params.includes(call.callee) && isTypedefAt(file, call.callee, call)) return true;
+    // 同一处宏调用的两种读法：工程里声明过同名函数或对象时不展开，否则取宏展开。
+    if (call.unlessDeclared ? declared(call.unlessDeclared) : call.ifDeclared && !declared(call.ifDeclared)) return true;
+    // (T)(x)：工程里既没有这个函数也没有这个对象时只能是类型转换。
+    if (call.parenthesized && !params.includes(call.callee) &&
+        (isTypedefAt(file, call.callee, call) || !declared(call.callee))) return true;
     return call.requiresTypes?.some(type => params.includes(type.v) || !isTypedefAt(file, type.v, type));
   };
   for (const { record, body, fileMacros } of deferredTypedefCalls) {
