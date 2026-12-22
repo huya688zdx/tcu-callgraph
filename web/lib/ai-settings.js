@@ -15,7 +15,7 @@ import { outsideActive } from './variants.js';
 import { refreshAfterAiUndo } from './live.js';
 import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
-import { runSearch } from './panels.js';
+import { openNamedFunction, runSearch } from './panels.js';
 import { captureBoxImage, compositeEffects, draw } from './render.js';
 import { edgeKey, els, state } from './state.js';
 
@@ -687,13 +687,14 @@ function isClickableSymbolToken(raw) {
   return false;
 }
 
-function locateSymbolFromChat(rawSym) {
+/** 名字只对应一份定义才直接定位；工程里有几份同名函数时请用户选，带路径的完整写法一直用它自己。 */
+async function locateSymbolFromChat(rawSym, anchor) {
   const clean = String(rawSym || '').trim().replace(/\(\s*\)$/, '');
   if (!clean) return;
   revealCanvas();
   const matches = canvasNodesBySymbol(clean);
-  // 没有车型的同名静态函数沿用第一个；几个车型都在画布上时交给搜索列表选择。
-  const node = matches.length > 1 && matches.some((n) => n.variant !== undefined) ? null : matches[0];
+  const node = matches.length === 1 && (matches[0].id === clean || !(matches[0].namesakes > 1)) ? matches[0] : null;
+  if (!node && !clean.startsWith('var::') && await openNamedFunction(clean, anchor).catch(() => false)) return;
   if (node) {
     selectNode(node.id);
     focusBox(node, 110, { keepZoom: true });
@@ -2003,7 +2004,7 @@ function renderChainCards(box, chains) {
       nodeBtn.title = `${step.id}${step.file ? ` (${step.file}${step.line ? `:${step.line}` : ''})` : ''}`;
       nodeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        locateSymbolFromChat(step.id || step.name);
+        void locateSymbolFromChat(step.id || step.name, nodeBtn);
       });
       nodeBtn.addEventListener('mouseenter', () => {
         if (!step.id) return;
@@ -3664,7 +3665,7 @@ messagesEl.addEventListener('click', (event) => {
   }
   const symBtn = event.target?.closest?.('.ai-sym-link[data-ai-sym]');
   if (!symBtn) return;
-  locateSymbolFromChat(symBtn.dataset.aiSym);
+  void locateSymbolFromChat(symBtn.dataset.aiSym, symBtn);
 });
 // 画布拖拽松手后立刻补刷被暂缓的 AI 流式 DOM 更新，保证拖动零卡顿且松手即时同步。
 window.addEventListener('pointerup', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });

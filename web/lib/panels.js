@@ -19,7 +19,8 @@ import { statusControl, bindStatusControl, statusLabel } from './change-status.j
 import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
 import { nodePlace } from './variant-text.js';
-import { activeValues, countCallSites, locationHtml, nameHtml, outsideActive, variantCaption, variantTag } from './variants.js';
+import { countCallSites, locationHtml, nameHtml, namesakePlace, outsideActive, variantCaption, variantTag } from './variants.js';
+import { chooseDefinition, outsideHtml } from './definitions.js';
 
 export function nodeAiDetail(node) {
   return {
@@ -314,6 +315,8 @@ export function renderVars() {
 // ---------------- 文件树 ----------------
 
 let treeData = null;
+/** 当前构建配置没有编译的源文件；没有选配置时为 null。 */
+let outsideBuild = null;
 let treeSeq = 0;
 let showEmptyFiles = false;
 const emptyTreeFiles = new Set();
@@ -351,6 +354,10 @@ async function loadTree() {
     };
     visit(treeData);
     renderTree();
+    const outside = window.__EXPORT ? null : await api.definitionsOutside().catch(() => null);
+    if (seq !== treeSeq || !(outside?.files || outsideBuild)) return;
+    outsideBuild = outside?.active ? outside : null;
+    renderTree(true);
   } catch {
     if (seq !== treeSeq) return;
     document.getElementById('tree').innerHTML = `<div class="empty">${t('tree.loadFail')}</div>`;
@@ -380,6 +387,15 @@ function renderTree(preserveExpansion = false) {
     for (const child of visibleTreeChildren(treeData)) frag.appendChild(buildTreeNode(child, 0, expanded));
   }
   const hiddenEmptyCount = showEmptyFiles ? 0 : emptyTreeFiles.size;
+  if (outsideBuild?.files) {
+    // 没有编译的文件不在树里，不说明的话会以为工程里没有这份代码。
+    const note = document.createElement('details');
+    note.className = 'tree-outside';
+    note.innerHTML = `<summary>${esc(t('definition.outsideFiles', { n: outsideBuild.files, config: outsideBuild.config }))}</summary>
+      <button type="button" data-open-build-config>${esc(t('definition.openConfig'))}</button>
+      <ul>${outsideBuild.paths.map(file => `<li>${esc(file)}</li>`).join('')}${outsideBuild.files > outsideBuild.paths.length ? '<li>…</li>' : ''}</ul>`;
+    frag.appendChild(note);
+  }
   if (emptyTreeFiles.size) {
     const toggle = document.createElement('button');
     toggle.type = 'button';
@@ -431,7 +447,7 @@ function addFunctionButton(id, node) {
   const inView = inCanvas(id);
   const label = inView ? t('tree.locateManage') : t('tree.addOrOpen');
   const key = esc(id);
-  return `<button type="button" class="add-function" data-add-function="${key}"${node?.variant === undefined ? '' : ` data-variant="${esc(variantCaption(node))}"`} title="${label}" aria-label="${label}" aria-haspopup="menu" aria-expanded="false" ${window.__EXPORT ? 'hidden' : ''}>${inView ? t('tree.manage') : t('tree.add')}</button>`;
+  return `<button type="button" class="add-function" data-add-function="${key}"${node?.line ? ` data-line="${esc(node.line)}"` : ''}${node?.variant === undefined ? '' : ` data-variant="${esc(variantCaption(node))}"`} title="${label}" aria-label="${label}" aria-haspopup="menu" aria-expanded="false" ${window.__EXPORT ? 'hidden' : ''}>${inView ? t('tree.manage') : t('tree.add')}</button>`;
 }
 
 async function removeShownFunction(id) {
@@ -441,8 +457,9 @@ async function removeShownFunction(id) {
 
 async function addSingleFunction(id) {
   try {
-    const view = await hooks.addFunction(id);
-    if (!view?.nodes.some((node) => node.id === id)) throw new Error(t('tree.addRetry'));
+    await hooks.addFunction(id);
+    // 紧接着又加入别的函数时这次请求没有返回值，但函数可能已经在画布上，以画布为准。
+    if (!inCanvas(id)) throw new Error(t('tree.addRetry'));
   } catch (error) { alert(error.message || t('tree.addFailed')); }
 }
 
@@ -477,13 +494,36 @@ function handleFunctionViewAction(value, id, fromRelation = false) {
 
 function openFunctionAddMenu(button) {
   if (button.getAttribute('aria-expanded') === 'true') { hideMenu(); return; }
-  const id = button.dataset.addFunction;
-  const fromRelation = !!button.closest('#edges, #detail');
-  const items = functionViewActions(id);
-  const rect = button.getBoundingClientRect();
-  const title = [id.split('::').pop(), button.dataset.variant].filter(Boolean).join(' · ');
-  showMenuSections(rect.left, rect.bottom + 4, title, [{ items }],
-    (value) => handleFunctionViewAction(value, id, fromRelation), button);
+  const { addFunction: id, variant, line } = button.dataset;
+  // 源码只给出了名字：先由用户指明是哪一份定义，再问怎么加入。
+  if (id.startsWith('ext::')) return void chooseDefinition(id.slice(5), { pick: chosen => openFunctionMenu(chosen, button) });
+  openFunctionMenu(id, button, { variant, line });
+}
+
+/** 标题写明是哪个文件里的函数：加入之前最后一次核对。 */
+function openFunctionMenu(id, anchor, { variant, line } = {}) {
+  const at = id.lastIndexOf('::'), file = id.slice(0, at).replace(/^header::/, '');
+  const title = [id.slice(at + 2), variant, file && `${file}${line ? ':' + line : ''}`].filter(Boolean).join(' · ');
+  // 窄窗口里打开画布会收起助手，原来的位置已不可见，改挂在搜索框下。
+  if (!anchor?.getClientRects().length) anchor = els.search;
+  const rect = anchor.getBoundingClientRect();
+  showMenuSections(rect.left, rect.bottom + 4, title, [{ items: functionViewActions(id) }],
+    (value) => handleFunctionViewAction(value, id, !!anchor.closest('#edges, #detail')), anchor);
+}
+
+/**
+ * 从别处带着名字或 id 来到画布（助手里的名字、搜索回车）。已在画布上就定位；只有一份定义时直接问怎么加入，
+ * 有几份时先请用户选。返回 false 表示工程里没有这个函数。
+ */
+export async function openNamedFunction(name, anchor) {
+  const open = (id, node) => (inCanvas(id) ? locateNode(id) : openFunctionMenu(id, anchor, { variant: variantCaption(node), line: node?.line }));
+  const result = await api.definitions(name);
+  const found = result?.definitions || [], own = found.filter(item => !outsideActive(item.file));
+  // 选定了当前车型就是一次明确的选择：只有一份属于它时不再追问。
+  const [only] = found.length === 1 ? found : own.length === 1 ? own : [];
+  if (only) await open(only.id, only);
+  else if (found.length) await chooseDefinition(name, { pick: id => open(id, found.find(item => item.id === id)) });
+  return found.length > 0;
 }
 
 document.addEventListener('click', (event) => {
@@ -673,7 +713,7 @@ function buildTreeNode(node, depth, expanded = new Map()) {
       lab.textContent = f.name;
       lab.title = f.manual ? `${node.path} · ${t('node.manualFn')}` : `${node.path}:${f.line}`;
       fr.appendChild(lab);
-      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id));
+      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id, { line: f.line }));
       fr.classList.toggle('shown', shown.has(f.id));
       const treeFn = { ...f, file: node.path };
       fr.addEventListener('click', () => {
@@ -717,7 +757,7 @@ function buildTreeNode(node, depth, expanded = new Map()) {
 }
 
 let searchTimer;
-/** 当前列出的结果，回车时据此判断第一组是否有几个车型 */
+/** 当前列出的结果，回车时据此判断第一个名字是否有几份定义 */
 let resultList = [];
 els.search.addEventListener('input', () => {
   clearTimeout(searchTimer);
@@ -740,9 +780,9 @@ shownFilter?.addEventListener('click', () => {
 });
 
 /** 同名函数的各车型实现合成一组：名字只写一次，下面每个车型一行。 */
-function renderFunctionResults(list, batch = false) {
+function renderFunctionResults(list, { batch = false, total = list.length } = {}) {
   resultList = list;
-  els.results.innerHTML = list.length ? list.map((f, i) => {
+  els.results.innerHTML = (list.length ? list.map((f, i) => {
     const same = i > 0 && f.variant !== undefined && list[i - 1].variant !== undefined && list[i - 1].name === f.name;
     const name = esc(f.displayName || f.name);
     // 同一份文件在下一个车型里只差目录名，车型标签和行号就够了。
@@ -755,7 +795,24 @@ function renderFunctionResults(list, batch = false) {
       <div class="fn"${same ? ` aria-label="${name}"` : ''}>${same ? place : name}</div>${addFunctionButton(f.id, f)}</div>
     ${same ? '' : `<div class="meta">${place}</div>`}
     </li>`;
-  }).join('') : `<li class="empty">${shownOnly ? t('tree.noShownMatch') : t('empty.noMatch')}</li>`;
+  }).join('') : `<li class="empty">${shownOnly ? t('tree.noShownMatch') : t('empty.noMatch')}</li>`) + searchNotes(list, total);
+}
+
+/** 结果之外还有什么、为什么没列出、怎样看到：条数上限、「仅看已加入」和构建配置都不能悄悄藏掉函数。 */
+function searchNotes(list, total) {
+  const query = els.search.value.trim();
+  if (shownOnly) return query ? `<li class="search-note"><button type="button" data-search-all>${esc(t('search.wholeProject'))}</button></li>` : '';
+  return (total > list.length ? `<li class="search-note">${esc(t('search.more', { n: list.length, total }))} <button type="button" data-search-rest>${esc(t('search.showRest'))}</button></li>` : '') +
+    (query && outsideBuild?.files ? `<li class="search-note" data-outside>${esc(t('definition.outsideFiles', { n: outsideBuild.files, config: outsideBuild.config }))}
+      <button type="button" data-search-outside>${esc(t('search.outside', { name: query }))}</button></li>` : '');
+}
+
+async function searchOutside(note) {
+  const query = els.search.value.trim(), my = searchSeq;
+  note.textContent = t('expand.loading');
+  const found = await api.definitionsOutside(query).catch(error => ({ error: error.message }));
+  if (my !== searchSeq || !note.isConnected) return;
+  note.innerHTML = found.total ? outsideHtml(found) : esc(found.error || t('definition.outsideNone', { name: query, config: found.config || '' }));
 }
 
 function syncBatchControls() {
@@ -778,7 +835,7 @@ function renderShownFunctions() {
   const ids = new Set(nodes.map((n) => n.id));
   for (const id of checkedFunctions) if (!ids.has(id)) checkedFunctions.delete(id);
   if (batchBar) batchBar.hidden = !batch;
-  renderFunctionResults(nodes.filter((n) => !q || `${n.name} ${n.displayName || ''} ${n.file || ''}`.toLowerCase().includes(q)), batch);
+  renderFunctionResults(nodes.filter((n) => !q || `${n.name} ${n.displayName || ''} ${n.file || ''}`.toLowerCase().includes(q)), { batch });
   syncBatchControls();
 }
 
@@ -819,7 +876,7 @@ function syncSearchMode() {
   }
 }
 
-async function runSearch() {
+async function runSearch({ all = false } = {}) {
   const my = ++searchSeq;
   const q = els.search.value.trim();
   syncSearchMode();
@@ -828,9 +885,9 @@ async function runSearch() {
     els.results.innerHTML = '';
     return;
   }
-  const list = await api.search(q);
+  const { list, total } = await api.search(q, { all });
   if (my !== searchSeq) return; // 已经有更新的搜索，丢弃这次的结果
-  renderFunctionResults(list);
+  renderFunctionResults(list, { total });
 }
 
 /** 点击名称只定位或选择添加方式，不隐式展开和替换画布。 */
@@ -841,27 +898,23 @@ function searchPick(id, button) {
 
 els.results.addEventListener('click', (e) => {
   if (e.target.matches('[data-batch-function]')) return;
+  if (e.target.closest('[data-search-rest]')) return void runSearch({ all: true });
+  if (e.target.closest('[data-search-all]')) return void shownFilter.click();
+  if (e.target.closest('[data-search-outside]')) return void searchOutside(e.target.closest('li'));
   const li = e.target.closest('li[data-id]');
   if (!li) return;
   searchPick(li.dataset.id, li.querySelector('[data-add-function]'));
 });
 
-/** 回车不替用户在几个车型里挑：没有选定车型时先列出第一组的各个实现。 */
-function chooseVariant(row) {
-  const group = resultList.filter((f) => f.name === resultList[0].name && f.variant !== undefined);
-  if (group.length < 2 || activeValues().length) return false;
-  const rect = row.getBoundingClientRect();
-  showMenuSections(rect.left, rect.bottom + 4, t('variant.choose', { name: group[0].name }),
-    [{ items: group.map((f) => ({ value: f.id, label: `${variantCaption(f)} · ${nodePlace(f)}` })) }],
-    (id) => searchPick(id, els.results.querySelector(`li[data-id="${CSS.escape(id)}"] [data-add-function]`)), els.search);
-  return true;
-}
-
 els.search.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    const first = els.results.querySelector('li[data-id]');
-    if (first && !chooseVariant(first)) searchPick(first.dataset.id, first.querySelector('[data-add-function]'));
-  }
+  if (e.key !== 'Enter') return;
+  // 菜单一打开焦点就在第一项上，不拦下的话同一次回车会接着按下它，还没看到选项就已经加入。
+  e.preventDefault();
+  const first = els.results.querySelector('li[data-id]');
+  if (!first) return;
+  // 第一个名字有几份定义时，回车不替用户挑排在最前的那一份，不论有没有识别出车型。
+  if (!shownOnly && resultList[0].namesakes > 1) void openNamedFunction(resultList[0].name, els.search);
+  else searchPick(first.dataset.id, first.querySelector('[data-add-function]'));
 });
 
 /**
@@ -1094,6 +1147,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   els.detail.innerHTML = `
     <div class="detail-title">${nameHtml(target.displayName || n.name, target.variant === undefined ? n : target)}</div>
     <div class="detail-meta">${esc(n.file)}${n.manual ? ' · ' + t('node.manualFn') : `:${n.line}`}${n.isStatic ? ' · ' + t('node.static') : ''}${n.external ? ' · ' + t('node.externalTag') : ''}</div>
+    ${d.node.namesakes > 1 && !window.__EXPORT ? `<button class="flowchart-detail" type="button" data-node-namesakes>${esc(t('definition.others', { n: d.node.namesakes - 1 }))}</button>` : ''}
     ${comparison?.git && !n.external && !n.manual && !n.headerSymbol && !window.__EXPORT ? `<button class="flowchart-detail" type="button" data-node-dataflow>${t('df.openAccesses')}</button>` : ''}
     ${canOpenFlowchart(n) ? `<button class="flowchart-detail" type="button" data-node-flowchart>${t('flowchart.menu')}</button>` : ''}
     ${askAiButton}
@@ -1111,6 +1165,10 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   els.detail.querySelector('[data-node-name]')?.addEventListener('change', (ev) => setNodeName(target, ev.target.value));
   els.detail.querySelector('[data-node-dataflow]')?.addEventListener('click', (ev) => analyseDataflow(id, ev.currentTarget));
   els.detail.querySelector('[data-node-flowchart]')?.addEventListener('click', () => openFlowchart(id));
+  els.detail.querySelector('[data-node-namesakes]')?.addEventListener('click', (ev) => {
+    const anchor = ev.currentTarget;
+    void chooseDefinition(n.name, { pick: chosen => (inCanvas(chosen) ? locateNode(chosen) : openFunctionMenu(chosen, anchor)) });
+  });
   bindStatusControl(els.detail, target);
 
   const inE = (d.inEdges || []).filter(e => !isDataEdge(e));
@@ -1137,7 +1195,10 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const file = dir === 'out' ? n.file : nodeById(other)?.file;
     const location = file && e.line > 0 ? ` title="${esc(file)}:${esc(e.line)}${e.col > 0 ? ':' + esc(e.col) : ''}"` : '';
     const outside = outsideActive(e.peer?.file || other.split('::')[0]) ? ' outside' : '';
-    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}${outside}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${variantTag(e.peer)}<span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other, e.peer)}</div>`;
+    if (e.ambiguous) chip += `<span class="chip" title="${esc(t('definition.ambiguousHint'))}">${esc(t('definition.ambiguous'))}</span>`;
+    else if (other.startsWith('ext::') && e.peer?.namesakes) chip += `<span class="chip">${esc(t('definition.count', { n: e.peer.namesakes }))}</span>`;
+    const place = namesakePlace(e.peer);
+    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}${outside}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${variantTag(e.peer)}${place ? `<span class="peer-place">${esc(place)}</span> ` : ''}<span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other, e.peer)}</div>`;
   };
 
   els.edges.innerHTML =

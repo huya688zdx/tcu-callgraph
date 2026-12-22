@@ -359,6 +359,7 @@ export function subgraph(model, rootId, {
       if (e.variants) m.variants = [...new Set([...m.variants, ...e.variants])];
       else delete m.variants;
     }
+    if (!e.ambiguous) delete m.ambiguous;
     m.calls.push({
       line: e.line,
       col: e.col,
@@ -368,6 +369,7 @@ export function subgraph(model, rootId, {
       ...(e.resolution && { resolution: e.resolution }),
       ...(e.siteId && { siteId: e.siteId }),
       ...(e.variants && { variants: e.variants }),
+      ...(e.ambiguous && { ambiguous: true }),
     });
   };
 
@@ -447,10 +449,13 @@ function* ranked(scored) {
  * 车型再多也不会把别的名字挤出去。
  */
 export function search(model, q, limit = 30, { worlds } = {}) {
-  const query = q.trim().toLowerCase();
-  if (!query || !(limit > 0)) return [];
+  return limit > 0 ? listMatches(model, matchNames(model, q), limit, worlds) : [];
+}
+
+function matchNames(model, q) {
+  const query = q.trim().toLowerCase(), scored = [];
+  if (!query) return scored;
   const terms = query.split(/\s+/);
-  const scored = [];
   for (const { fn, name, file, targets } of searchFields(model)) {
     let score = Infinity;
     for (const term of terms) score = Math.min(score, name === term ? 100 : name.startsWith(term) ? 80 : name.includes(term) ? 60
@@ -459,6 +464,10 @@ export function search(model, q, limit = 30, { worlds } = {}) {
     if (terms.length > 1 && score === 100 && !terms.some(term => name.includes(term))) score = 20;
     if (score) scored.push({ fn, score });
   }
+  return scored;
+}
+
+function listMatches(model, scored, limit, worlds) {
   const space = variantsOf(model);
   if (space.none) {
     const top = [];
@@ -481,6 +490,15 @@ export function search(model, q, limit = 30, { worlds } = {}) {
   const groups = [...byName.values()].flatMap(families => [...families.values()]
     .map(group => group.sort((a, b) => rank(a) - rank(b))).sort(([a], [b]) => rank(a) - rank(b)));
   return groups.slice(0, limit).flat();
+}
+
+/** 前 limit 个结果和总数。截断处的那个名字补齐其余定义：同名函数比上限还多时，不会只列出其中一部分。 */
+export function searchPage(model, q, limit, { worlds } = {}) {
+  const scored = matchNames(model, q), list = listMatches(model, scored, limit, worlds);
+  if (list.length === scored.length) return { list, total: scored.length };
+  const shown = new Set(list), { name } = list.at(-1);
+  const rest = listMatches(model, scored.filter(({ fn }) => fn.name === name && !shown.has(fn)), Infinity, worlds);
+  return { list: [...list, ...rest], total: scored.length };
 }
 
 /** 两点之间的所有路径（用于高亮调用链） */

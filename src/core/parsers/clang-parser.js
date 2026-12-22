@@ -28,11 +28,14 @@ function hasConstSlots(node) {
   return pointer ? /\bconst\b/.test(pointer[1]) : /^const\b/.test(type);
 }
 
-function resolveDecl(ref, context, byDecl, exported) {
+/** 声明对应的定义。通常只有一个；几份同名外部定义分不清时全部返回，由调用边注明。 */
+function resolveDecls(ref, context, byDecl, exported) {
+  const own = byDecl.get(context)?.get(ref?.id);
+  if (own) return [own];
   const declaration = context.declarations.get(ref?.id);
-  return byDecl.get(context)?.get(ref?.id)
-    || (declaration && declaration.node.storageClass !== 'static' ? exported.get(ref.name, context.unit.rel) : undefined);
+  return declaration && declaration.node.storageClass !== 'static' ? exported.get(ref.name, context.unit.rel) : [];
 }
+const resolveDecl = (...args) => resolveDecls(...args)[0];
 
 function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispatchPolicy = 'expand', space = variantIndex(null)) {
   const functions = new Map(), defs = new Map(), externals = new Map();
@@ -396,9 +399,12 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
     const { context, fn } = record;
     const pos = context.loc.begin(node);
     const line = pos?.line ?? fn.line;
-    let candidates, kind, via, siteId, resolution, dynamicDispatch = false;
+    let candidates, kind, via, siteId, resolution, dynamicDispatch = false, ambiguous = false;
     if (ref) {
-      candidates = [resolveFunction(ref.referencedDecl, context)];
+      candidates = resolveDecls(ref.referencedDecl, context, fnDecls, publicFns);
+      ambiguous = candidates.length > 1;
+      if (ambiguous) siteId = sourceSite(fn, pos);
+      if (!candidates.length) candidates = [resolveFunction(ref.referencedDecl, context)];
       const macro = [pos, context.loc.end(node), context.loc.begin(ref)].find((p) => p?.macro && !p.macroArgument);
       kind = macro ? 'macro' : 'direct';
       if (macro) via = context.loc.token(macro) || ref.referencedDecl.name;
@@ -524,7 +530,7 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
     for (const to of candidates) {
       const edge = {
         from: fn.id, to, callee: (functions.get(to) || externals.get(to)).name, kind, line, col: pos?.col, via,
-        ...(siteId ? { siteId, resolution, ...(dynamicDispatch ? { dynamicDispatch: true } : {}) } : {}),
+        ...(ambiguous ? { siteId, ambiguous } : siteId ? { siteId, resolution, ...(dynamicDispatch ? { dynamicDispatch: true } : {}) } : {}),
       };
       edges.set(JSON.stringify([edge.from, to, line, kind, via, pos?.offset]), edge);
     }

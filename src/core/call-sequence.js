@@ -1,3 +1,5 @@
+import { isAlternative } from './variants.js';
+
 // 同一调用者的调用按求值次序分组：嵌套实参先于外层调用，次序未定的同级实参在同一组。
 const cache = new WeakMap();
 const callKinds = new Set(['direct', 'macro', 'fnptr']);
@@ -129,7 +131,7 @@ export function callSequence(model, id) {
     if (!call.orderGroup || !callKinds.has(call.kind)) continue;
     const index = call.orderGroup - 1;
     (groups[index] ||= []).push({ to: call.to, name: call.callee, line: call.line, cond: call.cond,
-      ...(call.variants && { variants: call.variants, siteId: call.siteId }) });
+      ...(call.variants && { variants: call.variants }), ...(isAlternative(call) && { siteId: call.siteId }) });
   }
   sequences.set(id, groups);
   return groups;
@@ -138,7 +140,7 @@ export function callSequence(model, id) {
 /**
  * 按同一调用者内各被调函数首次出现的位置连续编号（1..K）。
  * - 重复调用只记录第一次出现，不额外占号，也不追加重复序号；
- * - 同一处调用在各车型下的候选共用一个序号，后面的调用不因车型多而跳号；
+ * - 同一处调用的几个候选共用一个序号，后面的调用不因候选多而跳号；
  * - 若传入 visibleTargets（当前画布中的节点集合），只对画布中可见的被调函数编号。
  */
 export function callNumbers(groups, visibleTargets = null) {
@@ -148,12 +150,12 @@ export function callNumbers(groups, visibleTargets = null) {
   let count = 0;
   for (const calls of groups) {
     if (!calls) continue;
-    for (const { to, siteId, variants } of calls) {
+    for (const { to, siteId } of calls) {
       if (visibleTargets && !visibleTargets.has(to)) continue;
       if (!byTarget.has(to)) {
-        const number = variants && bySite.get(siteId) || String(++count);
+        const number = siteId && bySite.get(siteId) || String(++count);
         byTarget.set(to, [number]);
-        if (variants) bySite.set(siteId, number);
+        if (siteId) bySite.set(siteId, number);
       }
     }
   }

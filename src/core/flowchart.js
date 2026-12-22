@@ -415,7 +415,7 @@ function buildGraph(body, fn, model, signature, originalOf) {
     const callees = new Map();
     const add = id => {
       const target = model._index.byId.get(id);
-      if (isFlowchartFunction(target)) callees.set(id, { id, name: target.name, ...distinguish(model, target) });
+      if (isFlowchartFunction(target)) callees.set(id, { id, name: target.name, file: target.file, line: target.line, ...distinguish(model, target) });
     };
     const stack = [ast];
     while (stack.length) {

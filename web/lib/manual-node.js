@@ -7,7 +7,7 @@ import { state } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, confirmDialog } from './modal.js';
-import { loadStats, loadTree, resetVars, renderVars } from './panels.js';
+import { loadStats, loadTree, openNamedFunction, resetVars, renderVars } from './panels.js';
 
 let wired = false;
 let dialog = null;
@@ -23,6 +23,7 @@ function refs() {
     typeRow: document.getElementById('manualNodeTypeRow'),
     typeText: document.getElementById('manualNodeType'),
     change: document.getElementById('manualNodeChange'),
+    known: document.getElementById('manualNodeKnown'),
     error: document.getElementById('manualNodeError'),
     submit: document.getElementById('manualNodeSubmit'),
     cancel: document.getElementById('manualNodeCancel'),
@@ -50,15 +51,35 @@ function setError(msg) {
   error.hidden = !msg;
 }
 
+let knownSeq = 0;
+/**
+ * 手工函数是源码里没有的新函数。名字在工程里已有定义时，用户多半是想加入那一个：
+ * 说明两者无关，并给出按车型、路径和行号挑选现有定义的入口。
+ */
+async function showKnown() {
+  const ui = refs(), seq = ++knownSeq, name = ui.name.value.trim();
+  ui.known.hidden = true;
+  if (currentKind !== 'fn' || !name || name.includes('::')) return;
+  const found = (await api.definitions(name).catch(() => null))?.definitions?.filter(item => !item.manual) || [];
+  if (seq !== knownSeq || !found.length || !ui.modal.classList.contains('show')) return;
+  ui.known.querySelector('span').textContent = t('manual.known', { n: found.length, name });
+  ui.known.hidden = false;
+}
+
 function wireDialog() {
   if (wired) return;
   const ui = refs();
   if (!ui.modal || !ui.form) return;
   wired = true;
-  ui.kindFn?.addEventListener('click', () => { setKind('fn'); ui.name?.focus(); });
-  ui.kindVar?.addEventListener('click', () => { setKind('var'); ui.name?.focus(); });
+  ui.kindFn?.addEventListener('click', () => { setKind('fn'); void showKnown(); ui.name?.focus(); });
+  ui.kindVar?.addEventListener('click', () => { setKind('var'); void showKnown(); ui.name?.focus(); });
+  ui.known.querySelector('button').addEventListener('click', () => {
+    const name = ui.name.value.trim();
+    closeModal();
+    void openNamedFunction(name, document.getElementById('search')).catch((error) => alert(error.message));
+  });
   ui.cancel?.addEventListener('click', () => closeModal());
-  ui.name?.addEventListener('input', () => setError(''));
+  ui.name?.addEventListener('input', () => { setError(''); void showKnown(); });
   ui.form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const attempt = dialog;
@@ -134,6 +155,7 @@ export function openManualNodeDialog({ file, kind = 'fn' } = {}) {
   if (ui.change) ui.change.value = 'existing';
   setError('');
   setKind(kind);
+  ui.known.hidden = true;
   openModal('manualNodeModal');
   requestAnimationFrame(() => ui.name?.focus());
 }

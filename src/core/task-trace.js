@@ -51,6 +51,7 @@ export function traceToTasks(model, id, { offset = 0, limit = 32, worlds } = {})
       const { edge } = hop, { from, to, line, kind, via, macroDefinitions, cond, variants } = edge;
       edges.push({ from, to, line, kind, via, macroDefinitions, cond, ...(variants ? { variants } : {}),
         ...(edge.resolution ? { resolution: edge.resolution } : {}), ...(edge.inferred ? { inferred: true } : {}),
+        ...(edge.ambiguous ? { ambiguous: true } : {}),
         edgeKey: `${from}->${to}:${line}` });
       path.push(to);
       if (edge.foreign) at = hop.below;
