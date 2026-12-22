@@ -487,16 +487,23 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
 
 let toastEl = null;
 let toastTimer = null;
+let toastCanvasOnly = false;
 
 function hideToast() {
   if (toastEl) Object.assign(toastEl.style, { opacity: '0', pointerEvents: 'none' });
 }
 const notifyDeleted = ({ name }) => toast(t('bookmark.deletedElsewhere', { name }), { duration: 6000 });
-window.addEventListener('cg:bookmark-changed', ({ detail }) => { if (detail.remote && detail.prev && !detail.bookmark) notifyDeleted(detail.prev); });
+window.addEventListener('cg:bookmark-changed', ({ detail }) => {
+  if (toastCanvasOnly) hideToast();
+  if (detail.remote && detail.prev && !detail.bookmark) notifyDeleted(detail.prev);
+});
+document.addEventListener('cg:project-changed', () => { if (toastCanvasOnly) hideToast(); });
 // 提示里的操作针对的是最新画布，进入回看后就点不得了。
 document.addEventListener('cg:review-mode', () => { if (state.at) hideToast(); });
 
-export function toast(text, { duration = 2600, actionLabel = '', onAction = null } = {}) {
+/** canvasOnly：操作只对当时的画布有效，画布一换（或改了归属）就收起来，免得按到别的画布上。 */
+export function toast(text, { duration = 2600, actionLabel = '', onAction = null, canvasOnly = false } = {}) {
+  toastCanvasOnly = canvasOnly;
   if (!toastEl) {
     toastEl = document.createElement('div');
     toastEl.setAttribute('role', 'status');

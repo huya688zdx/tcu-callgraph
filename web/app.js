@@ -499,9 +499,11 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
   const bookmark = list?.find((b) => b.id === id);
   if (!bookmark) throw new Error(error || t('bookmark.missing'));
   const draft = discard ? null : drafts.find((d) => d.bookmarkId === id);
-  const view = await openCanvas(draft?.scope ?? bookmark, { draft, discard, binding: bookmarkBindingAt(bookmark, draft) });
-  if (view && draft && isBookmarkDirty()) {
-    toast(t('bookmark.draftOpened', { name: bookmark.name }), { duration: 6000,
+  // 放弃的只能是这个书签的改动。等列表期间画布可能已经换成别的，那一份仍要留下。
+  const view = await openCanvas(draft?.scope ?? bookmark, { draft, discard: discard && state.activeBookmark?.id === id,
+    binding: bookmarkBindingAt(bookmark, draft) });
+  if (view && draft && state.activeBookmark?.id === id && isBookmarkDirty()) {
+    toast(t('bookmark.draftOpened', { name: bookmark.name }), { duration: 6000, canvasOnly: true,
       actionLabel: t('bookmark.discard'), onAction: () => hooks.applyBookmark(bookmark, { discard: true }).catch(reportCanvasError) });
   }
 };

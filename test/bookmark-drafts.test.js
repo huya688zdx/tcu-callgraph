@@ -256,3 +256,34 @@ test('AI 在回看期间替换画布，回到最新后撤销仍能取回原画�
   await u.open('油压');
   assert.equal((await ws.drafts()).换挡, 'shift_top /  / period');
 });
+
+test('「放弃改动」的提示只管它说的那份画布，换了画布就收起来', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  const button = "[...document.querySelectorAll('body > [role=status] button')].find((el) => el.textContent === '放弃改动' && el.parentElement.style.opacity === '1')";
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.open('油压');
+  await u.open('换挡');
+  assert.ok(await u.evaluate(`!!${button}`));
+  await u.open('油压');
+  assert.equal(await u.evaluate(`!!${button}`), false);
+  await u.open('换挡');
+  await u.click(`(${button})`);
+  assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
+  assert.equal(await u.evaluate(`!!${button}`), false, '用过之后也收起来');
+
+  // 点下去之后、列表回来之前换了画布：不能把新画布上的改动当成要放弃的。
+  await u.undo();
+  await u.panel();
+  await u.hold('/api/bookmarks');
+  await u.evaluate(`void import('/lib/hooks.js').then(({ hooks }) => hooks.applyBookmark({ id: ${ws.换挡.id} }, { discard: true }))`);
+  await u.held();
+  await u.closePanel();
+  await u.alone('oil_top');
+  await u.add('adc_poll');
+  await u.release();
+  assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
+  assert.equal((await ws.drafts())[''], 'oil_top / adc_poll / file');
+});
