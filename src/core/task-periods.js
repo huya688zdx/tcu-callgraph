@@ -474,13 +474,22 @@ export function taskPeriods(model) {
   }
 
   function propagate(id, source) {
-    const queue = [{ id, source, once: !!source && !incomingCalls.has(id) && byEntry.get(id)?.length === 1 }];
-    const seen = new Set();
+    const queue = [], trails = new Map();
+    // 公共函数从每个任务都要走一遍。来源不变时沿用它的记录，不必为每条边拼一个键。
+    const trailOf = (source) => {
+      const key = `${source?.us}:${source?.kind}:${!!source?.dividers}`;
+      if (!trails.has(key)) trails.set(key, { once: new Set(), any: new Set() });
+      return trails.get(key);
+    };
+    const visit = (id, source, trail, once) => {
+      const seen = once ? trail.once : trail.any;
+      if (seen.has(id)) return;
+      seen.add(id);
+      queue.push({ id, source, trail, once });
+    };
+    visit(id, source, trailOf(source), !!source && !incomingCalls.has(id) && byEntry.get(id)?.length === 1);
     for (let i = 0; i < queue.length; i++) {
-      const { id, source, once } = queue[i];
-      const key = JSON.stringify([id, source?.us, source?.kind, !!source?.dividers, once]);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const { id, source, trail, once } = queue[i];
       if (source) {
         if (!collected.has(id)) collected.set(id, []);
         collected.get(id).push(source);
@@ -507,7 +516,7 @@ export function taskPeriods(model) {
         const nextOnce = once && edge.onceWhenGatesMatch === true && evidence.length === gates.length &&
           incomingCalls.get(edge.to) === 1 && !byEntry.has(edge.to);
         if (!evidence.length) {
-          if (source) queue.push({ id: edge.to, source, once: nextOnce });
+          if (source) visit(edge.to, source, trail, nextOnce);
           continue;
         }
         // 已有独立入口提供同一周期时，避免把主循环的 tick 再当成一个任务。
@@ -515,7 +524,8 @@ export function taskPeriods(model) {
         const base = source ?? { task: tick.id, kind: tick.kind, source: tick.source };
         const prior = base.dividers || [];
         if (prior.some(item => item.file === fn.file && item.line === edge.line && item.col === edge.col)) continue;
-        queue.push({ id: edge.to, once: nextOnce, source: { ...base, us, dividers: [...prior, ...evidence] } });
+        const divided = { ...base, us, dividers: [...prior, ...evidence] };
+        visit(edge.to, divided, trailOf(divided), nextOnce);
       }
     }
   }
