@@ -2946,7 +2946,9 @@ export const server = http.createServer(async (req, res) => {
         nextPage = restorePage ? { ...(canvas.before.page ?? { ...viewSnapshot({ empty: true }), projectId: PROJECT.id }),
           reviewing: false, at: 0, ts: Date.now() } : currentPage;
         if (restorePage && nextPage && currentPage) {
-          for (const key of ['cam', 'ctxBox', 'selected', 'selectedEdge', 'activeBookmark']) {
+          // AI 另起过画布的话，之后给那份画布起的书签名不属于换回来的这一份
+          const same = canvas.before.page?.canvas === canvas.after.page?.canvas;
+          for (const key of ['cam', 'ctxBox', 'selected', 'selectedEdge', ...(same ? ['activeBookmark'] : [])]) {
             if (!isDeepStrictEqual(currentPage[key], canvas.after.page?.[key])) nextPage[key] = currentPage[key];
           }
         }
