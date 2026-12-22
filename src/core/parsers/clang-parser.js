@@ -18,6 +18,7 @@ import { applyTaskEvidence, collectTaskEvidence } from '../task-periods.js';
 import { applyStaticSchedule, staticSchedule } from '../tcu-schedule.js';
 import { detectProjectVariants, variantIndex } from '../variants.js';
 import { assembleVariants, exportedFunctions, variantIncludeArgs, worldsOfUnit } from './clang-variants.js';
+import { removeTempDir } from '../temp-dir.js';
 
 export { detectClang, findCompileCommands, readCompileCommands };
 const execute = promisify(execFile);
@@ -688,14 +689,14 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     }
     const parsed = [];
     if (!execClang) dependenciesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callgraph-deps-'));
-    const dependencyFile = dependenciesDir && path.join(dependenciesDir, 'headers.d');
     let failedFiles = warnings.length;
-    for (const unit of units) {
+    for (const [i, unit] of units.entries()) {
+      // 每个编译单元各写一份：共用一份就得先删旧的，删除被拒时会把整个单元算成解析失败。
+      const dependencyFile = dependenciesDir && path.join(dependenciesDir, `${i}.d`);
       const dependencyArgs = dependencyFile ? ['-MD', '-MF', dependencyFile, '-MT', 'callgraph'] : [];
       const args = ['-fsyntax-only', '-Xclang', '-ast-dump=json', ...unit.args, ...dependencyArgs, '--', unit.file];
       try {
         if (sourceFiles && relativeFile(workRoot, unit.cwd) !== null) fs.mkdirSync(unit.cwd, { recursive: true });
-        if (dependencyFile) fs.rmSync(dependencyFile, { force: true });
         const result = execClang ? await execClang(unit.file, args, { cwd: unit.cwd })
           : await execute(bin, args, { cwd: unit.cwd, maxBuffer: 128 * 1024 * 1024, timeout: 120000, windowsHide: true });
         const output = result?.stdout ?? result;
@@ -729,8 +730,8 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     return { ...model,
       ...(responseFiles.size && { responseFiles: [...responseFiles] }), elapsedMs: Date.now() - started };
   } finally {
-    if (dependenciesDir) fs.rmSync(dependenciesDir, { recursive: true, force: true });
-    if (workRoot !== root) fs.rmSync(workRoot, { recursive: true, force: true });
+    if (dependenciesDir) await removeTempDir(dependenciesDir);
+    if (workRoot !== root) await removeTempDir(workRoot);
   }
 }
 

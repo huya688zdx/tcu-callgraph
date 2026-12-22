@@ -13,6 +13,7 @@ import { getParser } from './parsers/registry.js';
 import { fingerprint } from './parsers/builtin-comparison.js';
 import { nodeTaskPeriods, periodLabels, taskPeriods, withTaskPeriods } from './task-periods.js';
 import { detectProjectVariants, nodeWorlds, variantsOf } from './variants.js';
+import { removeTempDir } from './temp-dir.js';
 
 export { fingerprint };
 
@@ -215,7 +216,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
           ? rebuildIndex((await openModel(projectPath, null, { parserId, parserOptions, sourceFiles: sources, cache: factsCache })).model)
           : await buildIndex(projectPath, sources, null, { parserId, parserOptions });
       } finally {
-        if (cacheDir) fs.rmSync(cacheDir, { recursive: true, force: true });
+        if (cacheDir) await removeTempDir(cacheDir);
       }
     }
     model.scheduleConfig = readScheduleFiles(schedules);
