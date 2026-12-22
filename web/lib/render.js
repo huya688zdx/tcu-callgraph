@@ -95,31 +95,41 @@ function sceneBatches(scene, edges) {
   return saved.batches;
 }
 
-function paintUnder(ctx, scene, area, k) {
+/** 拖动途中不动的那些线：位置沿用拖动前的，框跟着变大而整张重画时不必每帧重新收集。 */
+let still = { key: '', batches: null };
+function stillBatches(scene, area, skip) {
+  const [dragged] = skip, key = [scene.id, stillRev, scene.lookRev, dragged.id, THEME.edge.call, THEME.edge.var, THEME.edge.added, area.left, area.top, area.right, area.bottom].join('/');
+  if (still.key !== key) still = { key, batches: batchEdges(scene.view.edges.filter((e) => !skip.has(e) && pathVisible(edgePoints(e), area))) };
+  return still.batches;
+}
+
+/** skip：正在拖动的函数和它的连线。它们每帧都在变，只画在最上层，底图才能一直用同一张。 */
+function paintUnder(ctx, scene, area, k, skip) {
   const { view } = scene;
   for (const c of view.containers || []) if (boxVisible(c, area)) drawBoxBody(ctx, c, true, k);
   for (const g of view.groups || []) if (boxVisible(g, area)) drawBoxBody(ctx, g, false, k);
+  if (skip) { drawPlainEdges(ctx, stillBatches(scene, area, skip), k, area); return; }
   const edges = scene.edgesIn(area);
   // 看得到大半张图时直接用整图路径，画布自己会裁掉外面的部分。
   drawPlainEdges(ctx, sceneBatches(scene, edges.length * 3 > view.edges.length ? view.edges : edges), k, area);
 }
 
-function paintOver(ctx, scene, area, k) {
+function paintOver(ctx, scene, area, k, skip) {
   const { view } = scene, titles = titlePlan(scene, k), names = k >= LOD.name ? namePlan(scene, k) : null;
   const comparing = Boolean(view.comparison);
   for (const g of view.groups || []) if (boxVisible(g, area)) drawBoxTitle(ctx, g, false, titles.get(g));
   for (const c of view.containers || []) if (titles.has(c) && boxVisible(c, area)) drawBoxTitle(ctx, c, true, titles.get(c));
-  for (const n of scene.nodesIn(area)) drawNodeBody(ctx, n, k, { names, comparing });
+  for (const n of scene.nodesIn(area)) if (!skip?.has(n)) drawNodeBody(ctx, n, k, { names, comparing });
 }
 
 const paintLabels = (ctx, boxes, area, k) => drawEdgeLabels(ctx, boxes.filter(({ rect }) => boxVisible(rect, area)), k);
 
 /** 按需更新位图：返回 update(name)，只有真正要合成的那几张才会去画。 */
-function layerUpdater(scene, labels, content, { x, y, width, height, dpr }) {
+function layerUpdater(scene, labels, content, skip, { x, y, width, height, dpr }) {
   const { k } = cam, scale = k * dpr;
   const need = { l: -x, t: -y, r: width - x, b: height - y };
   if (labels !== lastLabels) { lastLabels = labels; labelsStamp++; }
-  const paints = { under: (ctx, area) => paintUnder(ctx, scene, area, k), over: (ctx, area) => paintOver(ctx, scene, area, k),
+  const paints = { under: (ctx, area) => paintUnder(ctx, scene, area, k, skip), over: (ctx, area) => paintOver(ctx, scene, area, k, skip),
     labels: (ctx, area) => paintLabels(ctx, labels, area, k) };
   // 角标、箭头和外溢的标题会伸出对象自身，取图范围相应放宽。
   const pad = 24 / k + 24;
@@ -132,6 +142,7 @@ function layerUpdater(scene, labels, content, { x, y, width, height, dpr }) {
 
 const SETTLE_MS = 140;
 let lastContent = null;
+let stillRev = 0; // 拖动开始前的位置版本：拖动途中其余对象都没有动
 let settleTimer = 0;
 function settle() {
   clearTimeout(settleTimer);
@@ -463,8 +474,14 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const area = viewport(W, H);
   const inFocus = (b) => (b.root || focus.boxes.has(b.id)) && boxVisible(b, area);
   const lit = focus.dim ? { dirs: (v.containers || []).filter(inFocus), files: (v.groups || []).filter(inFocus) } : { dirs: [], files: [] };
-  const content = [scene.id, scene.geomRev, scene.lookRev, k, dpr, cv.width, cv.height, appearanceStamp()].join('/');
-  const update = layerUpdater(scene, labels, content, { ...origin, width: cv.width, height: cv.height, dpr });
+  // 双击解锁后底图就不含这个函数和它的线：真正拖起来时位图已经备好，途中也只有它们在变。
+  const movable = state.dragNode?.view === v ? state.dragNode.node : state.moveTarget?.view === v && state.moveTarget.kind === 'node' ? state.moveTarget.item : null;
+  const dragged = movable && focus.selected === movable ? movable : null;
+  const skip = dragged && new Set([dragged, ...focus.relations.edgeRoles.keys()]);
+  if (!dragged || !state.dragNode) stillRev = scene.geomRev;
+  const geometry = dragged ? `${dragged.id}/${stillRev}/${scene.boxRev}` : scene.geomRev;
+  const content = [scene.id, geometry, scene.lookRev, k, dpr, cv.width, cv.height, appearanceStamp()].join('/');
+  const update = layerUpdater(scene, labels, content, skip, { ...origin, width: cv.width, height: cv.height, dpr });
   const layer = (name, alpha) => {
     update(name);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -482,12 +499,12 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   if (direct) settle();
   world();
   if (direct && !focus.dim) {
-    paintUnder(ctx, scene, area, k);
-    paintOver(ctx, scene, area, k);
+    paintUnder(ctx, scene, area, k, skip);
+    paintOver(ctx, scene, area, k, skip);
     if (labelsOn) paintLabels(ctx, labels, area, k);
   } else if (direct) {
     // 退淡是按层整体算的：上层直接画好再统一降透明度，其余依次垫到后面，结果与两张位图合成相同，只多用一张位图。
-    paintOver(ctx, scene, area, k);
+    paintOver(ctx, scene, area, k, skip);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'destination-in';
     ctx.fillStyle = `rgba(0, 0, 0, ${DIM.over})`;
@@ -911,11 +928,11 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
   ctx.restore();
 }
 
-/** 当前点选下名牌、文件标签、连线标签各在哪里。只读，供核对它们有没有互相遮挡。 */
-function captionPlan() {
+/** 当前点选下名牌、文件标签、连线标签各在哪里。只读，供核对它们有没有互相遮挡。reuse 同 labelLayout。 */
+function captionPlan(reuse = false) {
   const v = state.view, scene = sceneOf(v), focus = focusModel(scene, state), { k } = cam, dpr = window.devicePixelRatio || 1;
   const W = els.cv.width / dpr, H = els.cv.height / dpr, area = viewport(W, H), titles = titlePlan(scene, k);
-  const labels = labelBoxes(scene, labelLayout(v), k, focus.labelEdges, titles.values()).filter(({ rect }) => boxVisible(rect, area));
+  const labels = labelBoxes(scene, labelLayout(v, reuse), k, focus.labelEdges, titles.values()).filter(({ rect }) => boxVisible(rect, area));
   const files = (v.groups || []).filter((g) => focus.boxes?.has(g.id) && boxVisible(g, area));
   return { focus, titles, labels, ...captions(scene, focus, files, labels, titles, viewport(W, H, -8), k) };
 }

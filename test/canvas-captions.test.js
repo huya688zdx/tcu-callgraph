@@ -104,3 +104,49 @@ test('两种 SVG 导出里的函数名不超出自己的框，完整名称留在
     assert.match(text, />Fn_b(\(\))?<\/text>/);
   }
 });
+
+test('大图上拖动函数：松手不等精修，后台换上的折线与当场精修完全相同，撤销后作废', async (t) => {
+  const ctx = await open(t);
+  if (!ctx) return;
+  const { page, run } = ctx;
+  const setup = `const H = await import('/lib/history.js'); T.show(T.makeView(300, 5), { x: 0, y: 0, k: 0.8 }); H.history.stack = []; H.history.idx = -1; H.pushHistory();
+    const degree = new Map(); for (const e of T.state.view.edges) for (const id of [e.from, e.to]) degree.set(id, (degree.get(id) || 0) + 1);
+    const hub = T.state.view.nodes.filter(n => n.kind !== 'var').sort((a, b) => degree.get(b.id) - degree.get(a.id))[0];
+    Object.assign(T.cam, { x: T.els.cv.clientWidth / 2 - (hub.x + hub.w / 2) * 0.8, y: T.els.cv.clientHeight / 2 - (hub.y + hub.h / 2) * 0.8 });
+    T.selectNode(hub.id); T.state.moveTarget = { kind: 'node', item: hub, view: T.state.view }; T.draw();`;
+  await run(setup);
+  const [x, y] = await run('return T.at(T.state.selected)');
+  const drag = () => page.drag(x, y, x + 30, y + 14, { steps: 5 });
+  await drag();
+  assert.equal(await run(`const L = await import('/lib/refine-later.js'); window.L = L; window.step = (await import('/lib/history.js')).history.idx; return Boolean(L.pendingRefine(T.state.view))`), true, '精修在后台');
+  // 用同一时刻的数据当场算一遍
+  await run(`const v = structuredClone(T.state.view), { affected, movedIds } = L.pendingRefine(T.state.view), { refineRoutes } = await import('/lib/refine-routes.js');
+    window.compute = () => { refineRoutes(v, movedIds, affected.map(i => v.edges[i])); return JSON.stringify(v.edges.map(e => e.points)); };`);
+  await page.waitFor('!L.pendingRefine(T.state.view)', { timeoutMs: 60000 });
+  assert.equal(await run('return JSON.stringify(T.state.view.edges.map(e => e.points)) === compute()'), true);
+  assert.equal(await run(`const H = await import('/lib/history.js'); return H.history.idx === step && H.history.stack[step] === H.snapshotView()`), true, '记录的是精修后的画面');
+  // 精修期间撤销：结果不能套到旧位置上
+  await run(setup);
+  await drag();
+  const before = await run(`const H = await import('/lib/history.js'); const pending = Boolean(L.pendingRefine(T.state.view)); H.undo(); return [pending, JSON.stringify(T.state.view.edges.map(e => e.points))]`);
+  await page.waitFor('!L.pendingRefine(T.state.view)', { timeoutMs: 60000 });
+  assert.deepEqual(before, [true, await run('return JSON.stringify(T.state.view.edges.map(e => e.points))')]);
+});
+
+test('双击解锁后底图就备好，拖动中每帧只画被拖的函数和它的线；其余画面与整张重画相同', async (t) => {
+  const ctx = await open(t);
+  if (!ctx) return;
+  const { run } = ctx;
+  const seen = await run(`T.show(T.makeView(120, 3), { x: -200, y: -300, k: 0.6 }); const v = T.state.view, n = v.nodes[20]; Object.assign(T.cam, { x: 500 - n.x * 0.6, y: 400 - n.y * 0.6 }); T.draw(); T.state.selected = n.id; T.state.moveTarget = { kind: 'node', item: n, view: v }; T.draw(); await new Promise(r => setTimeout(r, 1200)); T.state.dragNode = { node: n, view: v }; T.state.dragNodeGuides = [];
+    let texts = 0; const P = CanvasRenderingContext2D.prototype, f = P.fillText; P.fillText = function (...a) { texts++; return f.apply(this, a); };
+    const counts = []; for (let i = 0; i < 6; i++) { n.x += 5; n.y += 2; texts = 0; T.draw({ geometryUnchanged: true }); counts.push(texts); } P.fillText = f;
+    const captions = () => { const { plate, tags } = T.captionPlan(true); return [plate.at, ...[...tags].flatMap(([g, tag]) => [tag, { x: g.x, y: g.y, w: g.w, h: 26 }])]; }, texts2 = captions();
+    const moving = T.pixels(); T.state.dragNode = T.state.moveTarget = null; T.draw({ geometryUnchanged: true }); T.draw({ geometryUnchanged: true }); const full = T.pixels(); texts2.push(...captions());
+    // 名牌和文件标签在拖动时少避让几个对象，位置可能不同；被拖的函数和它的线底下少垫一层退淡的旧画面；屏外小签在拖动时不画。只比较其余部分。
+    const own = v.edges.filter(e => e.from === n.id || e.to === n.id).flatMap(e => e.points.slice(1).map(([x, y], i) => ({ x: Math.min(x, e.points[i][0]), y: Math.min(y, e.points[i][1]), w: Math.abs(x - e.points[i][0]), h: Math.abs(y - e.points[i][1]) })));
+    const d = devicePixelRatio, W = T.els.cv.width, { x, y, k } = T.cam;
+    const masks = [...texts2, n, ...own].map(b => [(b.x * k + x - 14) * d, ((b.x + b.w) * k + x + 14) * d, (b.y * k + y - 14) * d, ((b.y + b.h) * k + y + 14) * d]);
+    let different = 0; for (let i = 0; i < full.length; i++) if (Math.abs(full[i] - moving[i]) > 12) { const px = (i >> 2) % W, py = Math.floor((i >> 2) / W); if (!T.hintAt(px / d, py / d) && !masks.some(([l, r, t, b]) => px > l && px < r && py > t && py < b)) different++; } return { counts, different, total: v.nodes.length };`);
+  assert.ok(seen.counts.every((c) => c < 25), JSON.stringify(seen.counts)); // 整张画要六十次左右
+  assert.ok(seen.different < 300, `${seen.different} 个通道不同`);
+});

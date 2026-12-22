@@ -7,6 +7,7 @@ import { createNamer } from '../web/lib/short-name.js';
 import { NODE_STATES, EDGE_STATES } from '../web/lib/visual-states.js';
 import { classifySelectionRelations, focusModel, sharedRoles } from '../web/lib/relation-focus.js';
 import { placePlate } from '../web/lib/plate.js';
+import { stretchPath } from '../web/lib/hierarchy.js';
 import { nodeTagBox } from '../web/lib/node-tag.js';
 import { applySelection, escapeLayer, nextTrunkPick, nextEndpointPick } from '../web/lib/selection-state.js';
 import { offscreenHints, placeHints, exitPoint } from '../web/lib/offscreen-hints.js';
@@ -346,13 +347,19 @@ test('名牌总在看得见的范围里，有空位时不压任何障碍', () =>
   }
 });
 
-test('共用干线的角色和车型标签的位置', () => {
+test('共用干线的角色、车型标签的位置和拉伸接头', () => {
   const line = (...points) => ({ points });
   assert.deepEqual(sharedRoles([[line([0, 0], [0, 90]), 'in'], [line([0, 40], [0, 200]), 'out']]), ['in', 'out']);
   assert.deepEqual(sharedRoles([[line([0, 0], [0, 40]), 'in'], [line([0, 40], [0, 200]), 'out'], [line([5, 0], [5, 90]), 'both']]), [], '只是首尾相接或平行的不算');
   assert.deepEqual(sharedRoles([[line([0, 0], [0, 90]), 'in'], [line([0, 0], [0, 90]), 'in']]), [], '同一种颜色叠在一起没有关系');
   const node = { x: 0, y: 0, w: 140, h: 44 }, tag = nodeTagBox(node, 30, 16);
   assert.ok(tag.y >= node.h - 2 && tag.x + tag.w <= node.w, '车型标签挂在框外，不压第二行名称');
+  for (const src of [[[0, 0], [100, 0]], [[0, 0], [0, 80]], [[0, 0], [50, 0], [50, 80]], [[0, 0], [30, 0], [30, 60], [90, 60]]]) for (const from of [true, false]) {
+    const out = stretchPath(src, from, 13, 7), [kept, moved] = from ? [src.at(-1), src[0]] : [src[0], src.at(-1)];
+    assert.deepEqual(from ? out.at(-1) : out[0], kept);
+    assert.deepEqual(from ? out[0] : out.at(-1), [moved[0] + 13, moved[1] + 7]);
+    out.slice(1).forEach((p, i) => assert.ok(p[0] === out[i][0] || p[1] === out[i][1], JSON.stringify([src, out])));
+  }
 });
 
 test('不同关系的屏外小签分别计数，只有同一个函数既调用又被调用才写成互相', () => {

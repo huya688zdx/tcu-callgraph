@@ -109,27 +109,28 @@ export function updateCrossingEdgePreview(drag) {
   const dx = drag.dx, dy = drag.dy;
   for (const entry of drag.paths) {
     if (entry.internal) continue;
-    const src = entry.points;
-    if (src.length < 2) continue;
-    const pts = src.map((p) => [p[0], p[1]]);
-    if (entry.fromMoves) {
-      pts[0][0] += dx;
-      pts[0][1] += dy;
-      if (pts.length >= 3) {
-        if (Math.abs(src[0][0] - src[1][0]) < 0.5) pts[1][0] += dx;
-        else if (Math.abs(src[0][1] - src[1][1]) < 0.5) pts[1][1] += dy;
-      }
-    } else {
-      const last = pts.length - 1;
-      pts[last][0] += dx;
-      pts[last][1] += dy;
-      if (pts.length >= 3) {
-        if (Math.abs(src[last][0] - src[last - 1][0]) < 0.5) pts[last - 1][0] += dx;
-        else if (Math.abs(src[last][1] - src[last - 1][1]) < 0.5) pts[last - 1][1] += dy;
-      }
-    }
-    entry.edge.points = pts;
+    entry.edge.points = stretchPath(entry.points, entry.fromMoves, dx, dy);
   }
+}
+
+/** 折线的一端移动后，只挪动这一端和紧挨着的拐角，横平竖直不变。直线先在中间补一个折。 */
+export function stretchPath(src, fromMoves, dx, dy) {
+  const pts = src.map((p) => [p[0], p[1]]);
+  if (pts.length < 2) return pts;
+  const axis = Math.abs(src[0][0] - src[1][0]) < 0.5 ? 1 : 0; // 1 为竖线
+  if (pts.length === 2 && (axis ? dx : dy)) {
+    const mid = (src[0][axis] + src[1][axis]) / 2;
+    pts.splice(1, 0, [...src[0]], [...src[1]]);
+    pts[1][axis] = pts[2][axis] = mid;
+  }
+  const end = fromMoves ? 0 : pts.length - 1, next = fromMoves ? 1 : pts.length - 2;
+  if (pts.length > 2) {
+    if (Math.abs(pts[end][0] - pts[next][0]) < 0.5) pts[next][0] += dx;
+    else if (Math.abs(pts[end][1] - pts[next][1]) < 0.5) pts[next][1] += dy;
+  }
+  pts[end][0] += dx;
+  pts[end][1] += dy;
+  return pts;
 }
 
 export function moveHierarchy(drag, dx, dy, tolerance = 0) {

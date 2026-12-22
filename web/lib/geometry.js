@@ -4,7 +4,9 @@
  */
 import { state } from './state.js';
 import { routeEdges, collectSegments, canShareTrunk, pathBlockedByNodes, pathCrossesBody } from '/core/routing.js';
-import { improveEdgeRoutes, mergeSharedRoutes } from '/core/layout-metrics.js';
+import { mergeSharedRoutes } from '/core/layout-metrics.js';
+import { refineRoutes } from './refine-routes.js';
+import { REFINE_LATER, canRefineLater } from './refine-later.js';
 import { placeNodeInHierarchy } from './hierarchy.js';
 
 /** 节点是否与其它节点相撞（留一点视觉间隙，避免边框贴死） */
@@ -189,22 +191,26 @@ function liveReroute(nodeId) {
   rerouteScope(v.edges.filter((e) => e.from === nodeId || e.to === nodeId));
 }
 
-/** 移动时仅重布受影响的线；颜色等全局变化时重布全部，并扩展画布尺寸。 */
-function fullReroute(movedIds = null) {
+/**
+ * 移动时仅重布受影响的线；颜色等全局变化时重布全部，并扩展画布尺寸。
+ * later：大图允许把精修留到后台，此时返回受影响的线，由调用方交给 refineLater；已经全部做完时返回 null。
+ */
+function fullReroute(movedIds = null, { later = false } = {}) {
   const v = state.view;
-  if (!v) return;
+  if (!v) return null;
+  let postponed = null;
   let affected = v.edges;
   if (movedIds) {
     const moved = v.nodes.filter((n) => movedIds.has(n.id));
     affected = v.edges.filter((e) => movedIds.has(e.from) || movedIds.has(e.to) ||
       pathBlockedByNodes(e.points, moved, new Set([e.from, e.to])));
     rerouteScope(affected, true);
-    // 松手后尝试重新选面，只替换确实更好的边界连线；手工折线和指定端口不改。
-    improveEdgeRoutes(v, affected, (e) => movedIds.has(e.from) !== movedIds.has(e.to));
+    if (later && affected.length * v.edges.length > REFINE_LATER && canRefineLater()) postponed = affected;
+    else refineRoutes(v, movedIds, affected);
   } else {
     routeEdges(v.nodes, v.edges, { bounds: { minX: 40, maxX: Math.max(v.width, 600) } });
+    mergeSharedRoutes(v, affected);
   }
-  mergeSharedRoutes(v, affected);
   let maxX = 0;
   let maxY = 0;
   for (const n of v.nodes) {
@@ -223,6 +229,7 @@ function fullReroute(movedIds = null) {
     c.w = Math.max(c.w, v.width);
     c.h = Math.max(c.h, v.height);
   }
+  return postponed;
 }
 
 export {

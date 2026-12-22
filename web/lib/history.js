@@ -82,6 +82,13 @@ function pushHistory() {
   history.idx = history.stack.length - 1;
 }
 
+/** 后台精修换上更好的折线后，更新这次操作的记录，不另算一步。current 为操作完成时的 history 位置和内容。 */
+function amendHistory(current) {
+  if (history.stack[history.idx] !== current) return;
+  history.stack[history.idx] = snapshotView();
+}
+const latestHistory = () => history.stack[history.idx];
+
 function applySnapshot(str) {
   if (state.view?.comparison) return;
   const s = JSON.parse(str);
@@ -212,6 +219,8 @@ export {
   history,
   snapshotView,
   pushHistory,
+  amendHistory,
+  latestHistory,
   applySnapshot,
   undo,
   redo,
