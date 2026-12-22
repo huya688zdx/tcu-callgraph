@@ -5,11 +5,11 @@ function luminance(hex) {
     .reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
 }
 
-/** 选中线可自定义颜色，动态选取对比最强的脉冲色，另配双描边。 */
+/** 选中线可自定义颜色：取与线色对比最强的作亮点的芯色，深色线上是白点，浅色线上是深点。 */
 export function flowPulseColor(lineColor) {
   const l = luminance(lineColor);
   const contrast = color => { const n = luminance(color); return (Math.max(l, n) + 0.05) / (Math.min(l, n) + 0.05); };
-  return ['#0284C7', '#00E5FF', '#FF8A00', '#7C2D12'].sort((a, b) => contrast(b) - contrast(a))[0];
+  return ['#FFFFFF', '#00E5FF', '#0B2E6B', '#7C2D12'].sort((a, b) => contrast(b) - contrast(a))[0];
 }
 
 /** 静态重绘时缓存线段长度，动画按实际距离取点。 */

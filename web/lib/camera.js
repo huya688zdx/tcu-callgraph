@@ -3,21 +3,18 @@
  */
 import { els, state, cam } from './state.js';
 import { draw } from './render.js';
+import { sceneOf } from './scene-index.js';
 
-/** 取当前内容的实际边界，包含拖出原布局范围的节点、折线和标签。 */
-function contentBounds() {
+/** 取当前内容的实际边界，包含拖出原布局范围的节点、折线和标签。fresh=false 沿用上次绘制时的结果。 */
+function contentBounds(fresh = true) {
   const v = state.view;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  const include = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
-  for (const b of [...(v?.nodes || []), ...(v?.groups || []), ...(v?.containers || [])]) {
-    include(b.x, b.y); include(b.x + b.w, b.y + b.h);
+  const bounds = v && sceneOf(v, fresh).bounds;
+  if (!bounds) return { x: 0, y: 0, w: 1, h: 1 };
+  let { x: x0, y: y0 } = bounds, x1 = x0 + bounds.w, y1 = y0 + bounds.h;
+  for (const e of v.edges) for (const { rect: r } of e._lbs || []) {
+    x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h);
   }
-  for (const e of v?.edges || []) {
-    for (const p of e.points || []) include(p[0], p[1]);
-    for (const { rect: r } of e._lbs || []) { include(r.x, r.y); include(r.x + r.w, r.y + r.h); }
-  }
-  return Number.isFinite(x0) ? { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) }
-    : { x: 0, y: 0, w: 1, h: 1 };
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
 function getSafeViewport(pad = 0) {
@@ -38,8 +35,8 @@ const fittedZoom = (b) => {
   return Math.min(2, vp.width / b.w, vp.height / b.h);
 };
 /** 通常 50%–200%；大图允许缩至整图适配比例，再往下就停止。 */
-function zoomLimits() { return { min: Math.min(0.5, fittedZoom(contentBounds())), max: 2 }; }
-function clampZoom(k) { const { min, max } = zoomLimits(); return Math.min(max, Math.max(min, k)); }
+function zoomLimits(fresh = true) { return { min: Math.min(0.5, fittedZoom(contentBounds(fresh))), max: 2 }; }
+function clampZoom(k, fresh = true) { const { min, max } = zoomLimits(fresh); return Math.min(max, Math.max(min, k)); }
 
 /** 恢复旧视角或改变画布尺寸后，保持画布中心并纠正越界比例。 */
 function constrainCam() {
@@ -63,7 +60,7 @@ function fit({ paint = true } = {}) {
   cam.k = fittedZoom(b);
   cam.x = cx - (b.x + b.w / 2) * cam.k;
   cam.y = cy - (b.y + b.h / 2) * cam.k;
-  if (paint) draw();
+  if (paint) draw({ repaint: true });
 }
 
 // ---------------- 视角动画 ----------------
@@ -109,7 +106,7 @@ function stepCam(now) {
     cam.k = f.k + (to.k - f.k) * e;
     camAnim.on = t < 1;
   }
-  draw({ geometryUnchanged: true });
+  draw({ cameraOnly: true });
   if (camAnim.on) camAnim.raf = requestAnimationFrame(stepCam);
 }
 
@@ -148,7 +145,7 @@ function zoomCam(x, y, delta) {
   let base = camAnim.on && camAnim.mode === 'zoom' ? camAnim.to.k : cam.k;
   // 反向滚动直接从当前比例起步，不必先抵消尚未完成的缩放。
   if ((base - cam.k) * delta > 0) base = cam.k;
-  const k = clampZoom(base * Math.exp(-Math.max(-160, Math.min(160, delta)) * 0.0008));
+  const k = clampZoom(base * Math.exp(-Math.max(-160, Math.min(160, delta)) * 0.0008), false);
   if (camAnim.on && camAnim.mode === 'zoom' && k === camAnim.to.k || !camAnim.on && k === cam.k) return;
   beginWheel('zoom');
   const a = { x, y, wx: (x - cam.x) / cam.k, wy: (y - cam.y) / cam.k };

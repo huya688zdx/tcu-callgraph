@@ -1,0 +1,634 @@
+/**
+ * 画布笔法：框、连线、函数框、状态外框怎么画。只认传进来的 ctx 和缩放比 k，不读镜头和选中状态。
+ * 状态对应的样式在 visual-states.js，谁处于什么状态由 relation-focus.js 决定，图层与重绘时机在 render.js。
+ */
+import { t, getLang } from '../i18n.js';
+import { els, THEME, FONT, hexToRgba, shortFile } from './state.js';
+import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
+import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
+import { midAnchor } from '/core/labels.js';
+import { mixHex } from './relation-focus.js';
+import { createNamer } from './short-name.js';
+import { nodeTag, nodeTagBox, TAG_COLORS } from './node-tag.js';
+import {
+  NODE_STATES, LOD, pixel, baseLineWidth, baseArrow, markRadius, CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, RECENT_COLOR,
+} from './visual-states.js';
+
+export function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2)));
+}
+
+// ---------------- 文字测量 ----------------
+
+/**
+ * 离屏画布要挂在文档里（不显示）：游离的画布拿不到页面语言，中日文界面下会选到另一种备用字体，
+ * 同一个函数名在位图里和直接画出来的字形、宽度就会不同。
+ */
+const shelf = document.createElement('div');
+shelf.hidden = true;
+shelf.setAttribute('aria-hidden', 'true');
+els.cv.after(shelf);
+export function offscreenCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 0;
+  shelf.append(canvas);
+  return canvas;
+}
+
+const measureCtx = offscreenCanvas().getContext('2d');
+const widthCache = new Map();
+let measuredLang = null, namer = null;
+/** 界面语言决定备用字体，切换后宽度全部重测。 */
+export function syncLanguage() {
+  const { lang } = document.documentElement;
+  if (lang === measuredLang) return lang;
+  measuredLang = lang;
+  measureCtx.font = '1px serif'; // 字体字符串不变时画布沿用旧语言解析出的字体，先换掉再设回来
+  widthCache.clear();
+  namer = createNamer((c) => textWidth(c, 1));
+  return lang;
+}
+
+/** 文字宽度，按 100px 测一次后按比例换算；同一段文字不重复测量。 */
+export function textWidth(text, size, weight = 500) {
+  syncLanguage();
+  const key = weight + text;
+  let w = widthCache.get(key);
+  if (w === undefined) {
+    if (widthCache.size > 20000) widthCache.clear();
+    measureCtx.font = `${weight} 100px ${FONT}`;
+    widthCache.set(key, w = measureCtx.measureText(text).width / 100);
+  }
+  return w * size;
+}
+
+/** 单行文字放不下时省略中间。 */
+export function fitText(text, size, width, weight = 500) {
+  if (textWidth(text, size, weight) <= width) return text;
+  return namer.plan([{ name: text, width: width / size / (weight > 500 ? 1.06 : 1) }])[0][0];
+}
+
+/** 文字的布局随缩放连续变化，按约 6% 一档向下取整（宽度只会算少），滚轮缩放时多数帧直接复用。 */
+const zoomStep = (k) => Math.floor(Math.log2(k) * 12 + 1e-9);
+const stepZoom = (step) => 2 ** (step / 12);
+
+/** 与场景内容、缩放档位绑定的缓存。语言变化会改副标题但不影响名称。 */
+const plans = new WeakMap();
+function planOf(scene, kind, k, build) {
+  let store = plans.get(scene);
+  syncLanguage();
+  const stamp = `${scene.geomRev}/${scene.lookRev}/${measuredLang}`;
+  if (!store || store.stamp !== stamp) plans.set(scene, store = { stamp, items: new Map() });
+  const key = kind + zoomStep(k);
+  let value = store.items.get(key);
+  if (!value) {
+    if (store.items.size > 40) store.items.clear();
+    store.items.set(key, value = build(stepZoom(zoomStep(k))));
+  }
+  return value;
+}
+
+export const nodeName = (n) => (n.kind === 'var' ? n.name || n.id : n.displayName || n.name || n.id);
+
+/** 每个函数框在当前缩放下的名称写法：{ lines, size }。整张图一起定，保证不同的名称写出来仍不同。 */
+export function namePlan(scene, k) {
+  return planOf(scene, 'name', Math.min(k, 0.66), (at) => {
+    const single = Math.max(12.5, 8 / at);
+    const { nodes } = scene.view;
+    const two = nodes.map((n) => {
+      const size = Math.min(single, (n.h - 3) / 2.06);
+      return at < LOD.subtitle && size * at >= 6.9 ? size : 0;
+    });
+    const lines = namer.plan(nodes.map((n, i) => {
+      const size = two[i] || single;
+      return { name: nodeName(n), suffix: n.kind === 'var' ? '' : '()', width: (n.w - Math.min(18, 9 / at)) / size, lines: two[i] ? 2 : 1 };
+    }));
+    const out = new Map();
+    nodes.forEach((n, i) => {
+      // 一行就放得下时用正常字号，不必迁就两行。
+      const wide = lines[i].length === 1 && textWidth(lines[i][0], single) <= n.w - Math.min(18, 9 / at);
+      out.set(n, { lines: lines[i], size: wide || !two[i] ? single : two[i], full: lines[i].join('').replace(/\(\)$/, '') === nodeName(n) });
+    });
+    return out;
+  });
+}
+
+// ---------------- 文件框与目录容器 ----------------
+
+/**
+ * 标题的位置和文字。标题只能用框自己留出的空间：宽不超过框，高不压到里面的第一层内容。
+ * 缩得很小时目录名改为骑在上边框上的小标签，外层优先，互相重叠的不画。绘制和点击共用这一份。
+ */
+export function titlePlan(scene, k) {
+  return planOf(scene, 'title', k, (at) => {
+    const out = new Map(), { view } = scene;
+    const overview = 20 * at < 6.5;
+    if (!overview) for (const g of view.groups || []) {
+      const size = Math.min(20, Math.max(12, 11 / at));
+      out.set(g, { text: fitText(String(g.label), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
+    }
+    const room = headRoom(view), placed = [];
+    for (const c of [...(view.containers || [])].sort((a, b) => a.depth - b.depth)) {
+      const wanted = overview && !c.root ? 10 / at : Math.min(22, Math.max(12, 11 / at), Math.max(12, ((room.get(c) ?? 32) - 6) / 1.4));
+      const size = Math.min(wanted, (c.w - 16) / 3);
+      const text = fitText(String(c.label), size, c.w - 12 - size, 600);
+      const w = textWidth(text, size, 600) + size, h = size * 1.4;
+      const box = { text, size, x: c.x + 6, y: overview && !c.root ? c.y - h / 2 : c.y + 4, w, h };
+      if (overview) {
+        if (c.w * at < 40 || placed.some((p) => box.x < p.x + p.w && p.x < box.x + box.w && box.y < p.y + p.h && p.y < box.y + box.h)) continue;
+        placed.push(box);
+      }
+      out.set(c, box);
+    }
+    return out;
+  });
+}
+
+/** 容器顶边到里面第一层内容的距离。 */
+function headRoom(view) {
+  const byId = new Map((view.containers || []).map((c) => [c.id, c])), room = new Map();
+  const root = (view.containers || []).find((c) => c.root);
+  for (const b of [...(view.groups || []), ...(view.containers || [])]) {
+    if (b.root) continue;
+    let parent = null;
+    const id = String(b.id);
+    for (let at = id.lastIndexOf('/'); at > 0 && !parent; at = id.lastIndexOf('/', at - 1)) parent = byId.get(id.slice(0, at));
+    parent ||= root;
+    if (!parent || b.y < parent.y) continue;
+    room.set(parent, Math.min(room.get(parent) ?? Infinity, b.y - parent.y));
+  }
+  return room;
+}
+
+/** behind：正在往已有画面的后面垫，先描边后填色，叠出来的上下关系才和正常画时一样。 */
+export function drawBoxBody(ctx, box, container, k, behind = false) {
+  const style = container && periodContainerStyle(box.kind);
+  roundRect(ctx, box.x, box.y, box.w, box.h, container ? 14 : 12);
+  ctx.fillStyle = style?.body || hexToRgba(THEME.container.fill, container ? 0.16 + Math.min(0.1, (box.depth || 0) * 0.04) : 0.45);
+  if (!behind) ctx.fill();
+  ctx.strokeStyle = style?.border || hexToRgba(THEME.container.stroke, container ? 0.55 + Math.min(0.25, (box.depth || 0) * 0.08) : 0.6);
+  ctx.lineWidth = Math.max(container ? 1.4 : 1.2, Math.min(0.7 / k, 5));
+  if (style?.dashed) ctx.setLineDash([7, 5]);
+  ctx.stroke();
+  if (style?.dashed) ctx.setLineDash([]);
+  if (behind) ctx.fill();
+}
+
+/** 文件框的标题栏或目录（container）的标题胶囊。active：该框被点选，标题反白。 */
+export function drawBoxTitle(ctx, box, container, title, active = false) {
+  const style = container && periodContainerStyle(box.kind);
+  const accent = THEME.node.selected;
+  if (!container) {
+    ctx.beginPath();
+    ctx.roundRect(box.x, box.y, box.w, Math.min(26, box.h), [12, 12, 0, 0]);
+    ctx.fillStyle = active ? accent : hexToRgba(THEME.container.stroke, 0.5);
+    ctx.fill();
+  }
+  if (!title) return;
+  if (container) {
+    roundRect(ctx, title.x, title.y, title.w, title.h, title.h / 2);
+    // 先垫画布底色：标题下面有连线穿过时文字仍然干净。
+    ctx.fillStyle = active ? accent : THEME.bg;
+    ctx.fill();
+    if (!active) {
+      ctx.fillStyle = style?.fill || hexToRgba(THEME.container.stroke, 0.32);
+      ctx.fill();
+      ctx.strokeStyle = style?.border || hexToRgba(THEME.container.stroke, 0.55);
+      ctx.lineWidth = title.size / 12;
+      ctx.stroke();
+    }
+  }
+  ctx.fillStyle = active ? '#FFFFFF' : style?.ink || '#0C447C';
+  ctx.font = `${container ? 600 : 500} ${title.size}px ${FONT}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title.text, title.x + (container ? title.size / 2 : 12), title.y + title.h / 2 + title.size * 0.05);
+}
+
+// ---------------- 连线 ----------------
+
+/** 线的本色：新增红、其余黑。强调时角色色只替换黑色，「新增」始终是红的。 */
+export const edgeInk = (e, focus = null) => (e.change === 'added' ? THEME.edge.added : focus || (isDataEdge(e) ? THEME.edge.var : THEME.edge.call));
+
+export function tracePath(path, pts) {
+  let started = false, px = 0, py = 0;
+  for (const [x, y] of pts || []) {
+    if (started && Math.hypot(x - px, y - py) < 0.01) continue;
+    if (started) path.lineTo(x, y);
+    else path.moveTo(x, y);
+    started = true;
+    px = x; py = y;
+  }
+}
+
+/** 同一样式的线合成一批，一次描边：共用干线上叠了多少条，看到的都是一条均匀的线。 */
+export class EdgeBatch {
+  constructor() {
+    this.solid = null;
+    this.dashes = []; // 虚线段：起点、终点（坐标递增）
+    this.ends = []; // 箭头：尖端 x, y 与方向 dx, dy
+    this.deleted = [];
+    this.arrows = new Map();
+  }
+
+  /** back：两端函数框外框的厚度，箭头相应后退，不被外框盖住尖端。 */
+  add(e, back = { from: 0, to: 0 }) {
+    const pts = e.points;
+    if (!pts || pts.length < 2) return;
+    if (isDataEdge(e)) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
+    else tracePath(this.solid ||= new Path2D(), pts);
+    const direction = edgeDirection(e);
+    if (direction === 'forward' || direction === 'both') this.end(pts.at(-2), pts.at(-1), back.to);
+    if (direction === 'reverse' || direction === 'both') this.end(pts[1], pts[0], back.from);
+    if (e.change === 'deleted') this.deleted.push(pts);
+  }
+
+  end(a, b, back) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+    this.ends.push(b[0] - dx / len * back, b[1] - dy / len * back, dx / len, dy / len);
+  }
+
+  stroke(ctx, area, k) {
+    if (this.solid) ctx.stroke(this.solid);
+    const { dashes } = this;
+    if (!dashes.length) return;
+    // 缩得很小时成倍放大虚线图案，仍看得出是虚线，也不会切出几万个不足一像素的小段。
+    const scale = k >= 0.25 ? 1 : 2 ** Math.ceil(Math.log2(0.25 / k));
+    const pattern = EDGE_DASH.map((v) => v * scale), period = pattern[0] + pattern[1];
+    // 相位按世界坐标对齐，重叠的虚线间隔才对得上；半像素以内的差别合为一档，一次描边。
+    const phases = new Map();
+    for (let i = 0; i < dashes.length; i += 4) {
+      let x0 = dashes[i], y0 = dashes[i + 1], x1 = dashes[i + 2], y1 = dashes[i + 3];
+      if (Math.max(x0, x1) < area.left || Math.min(x0, x1) > area.right || y1 < area.top && y0 < area.top || y0 > area.bottom && y1 > area.bottom) continue;
+      // 长线只切视口内的一段：画布会为看不见的部分也逐段计算虚线，一条上万像素的线就能拖慢整帧。
+      // 从起点跳过整数个周期，无论切在哪里，虚线的位置都不变。
+      if (y0 === y1) { x0 += Math.max(0, Math.floor((area.left - x0) / period)) * period || 0; x1 = Math.min(x1, area.right); }
+      else if (x0 === x1) { y0 += Math.max(0, Math.floor((area.top - y0) / period)) * period || 0; y1 = Math.min(y1, area.bottom); }
+      const at = x0 === x1 ? y0 : x0;
+      const phase = Math.round((((at % period) + period) % period) * 2) / 2;
+      let path = phases.get(phase);
+      if (!path) phases.set(phase, path = new Path2D());
+      path.moveTo(x0, y0);
+      path.lineTo(x1, y1);
+    }
+    ctx.setLineDash(pattern);
+    for (const [phase, path] of phases) { ctx.lineDashOffset = phase; ctx.stroke(path); }
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+  }
+
+  heads(ctx, size) {
+    const key = Math.round(size * 2) / 2;
+    let path = this.arrows.get(key);
+    if (!path) {
+      if (this.arrows.size > 8) this.arrows.clear();
+      this.arrows.set(key, path = new Path2D());
+      const half = key * 0.5, { ends } = this;
+      for (let i = 0; i < ends.length; i += 4) {
+        const x = ends[i], y = ends[i + 1], dx = ends[i + 2], dy = ends[i + 3];
+        path.moveTo(x, y);
+        path.lineTo(x - key * dx - half * dy, y - key * dy + half * dx);
+        path.lineTo(x - key * dx + half * dy, y - key * dy - half * dx);
+        path.closePath();
+      }
+    }
+    ctx.fill(path);
+  }
+
+  crosses(ctx, k) {
+    if (!this.deleted.length) return;
+    const s = 5 / k;
+    ctx.beginPath();
+    for (const pts of this.deleted) {
+      const { x, y } = midAnchor(pts);
+      ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s);
+      ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s);
+    }
+    ctx.lineWidth = 2.2 / k;
+    ctx.stroke();
+  }
+}
+
+/** 按颜色分批。新增线放最后，保持红色在最上面。 */
+export function batchEdges(edges, inkOf = edgeInk) {
+  const batches = new Map();
+  for (const e of edges) {
+    const ink = inkOf(e);
+    let batch = batches.get(ink);
+    if (!batch) batches.set(ink, batch = new EdgeBatch());
+    batch.add(e);
+  }
+  return [...batches].sort(([a], [b]) => Number(a === THEME.edge.added) - Number(b === THEME.edge.added));
+}
+
+export function strokeBatch(ctx, ink, batch, { width, arrow, casing = 0, band = null, k, area }) {
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+  if (band) {
+    ctx.strokeStyle = hexToRgba(band, 0.45);
+    ctx.lineWidth = Math.max(6 * pixel(k), width + 3 * pixel(k));
+    batch.stroke(ctx, area, k);
+  }
+  if (casing) {
+    ctx.strokeStyle = THEME.bg;
+    ctx.lineWidth = width + casing * 2;
+    batch.stroke(ctx, area, k);
+  }
+  ctx.strokeStyle = ctx.fillStyle = ink;
+  ctx.lineWidth = width;
+  batch.stroke(ctx, area, k);
+  batch.heads(ctx, arrow);
+  batch.crosses(ctx, k);
+}
+
+/** 底图的普通连线。 */
+export function drawPlainEdges(ctx, batches, k, area) {
+  for (const [ink, batch] of batches) strokeBatch(ctx, ink, batch, { width: baseLineWidth(k), arrow: baseArrow(k), k, area });
+}
+
+// ---------------- 函数框 ----------------
+
+function drawTag(ctx, n, text, k) {
+  const size = Math.max(9.5, Math.min(7.5 / k, 16));
+  const { x, y, w, h } = nodeTagBox(n, textWidth(text, size, 600), size);
+  roundRect(ctx, x, y, w, h, h / 3);
+  ctx.fillStyle = TAG_COLORS.fill;
+  ctx.fill();
+  ctx.strokeStyle = TAG_COLORS.border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = TAG_COLORS.ink;
+  ctx.font = `600 ${size}px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + w / 2, y + h / 2 + size * 0.05, w - size * 0.5);
+}
+
+export function nodeFill(n) {
+  if (n.color) return n.color;
+  if (n.external) return THEME.node.external;
+  const fill = THEME.fill[n.change] || THEME.fill.existing;
+  return THEME.node.tintFill ? mixHex('#FFFFFF', fill, 0.42) : fill;
+}
+
+/** 副标题：比较时优先周期变化，其余为来源位置。 */
+export function nodeSubtitle(n) {
+  if (n.external) return t('node.external');
+  if (n.manual) return n.kind === 'var' ? n.typeText || t('node.manualVar') : t('node.manualFn');
+  if (n.kind === 'var') return n.typeText || t('node.variable');
+  return `${shortFile(n.file)}:${n.line}`;
+}
+
+export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = false, framed = false } = {}) {
+  const { x, y, w, h } = n;
+  const isVar = n.kind === 'var', radius = isVar ? 3 : 8, thin = pixel(k);
+  const period = periodSubtitle(n, comparing);
+  const changed = comparing && n.change && n.change !== 'existing';
+  const impacted = comparing && !changed && (n.macroImpact || n.impactRole === 'macro_lsb_impact' || n.periodImpact || period.includes('→') ||
+    n.impact || n.impactRole === 'dataflow_impact' || n.impactRole === 'caller_impact');
+  roundRect(ctx, x, y, w, h, radius);
+  ctx.fillStyle = nodeFill(n);
+  ctx.fill();
+  ctx.strokeStyle = changed ? '#8A490E' : n.external ? THEME.node.externalBorder : isVar ? THEME.node.varBorder : THEME.node.border;
+  ctx.lineWidth = changed ? Math.min(10, 2.3 * thin) : Math.max(1, Math.min(0.7 / k, 2.5));
+  const dash = impacted ? [7 * thin, 4 * thin] : !changed && k >= 0.3 && (isVar ? THEME.node.varDash : THEME.node.fnDash) ? [5, 3] : null;
+  // 有状态外框时不再画自己的普通描边，避免两道框叠在一起；比较结果的描边是事实，始终保留。
+  if (!framed || changed || impacted) {
+    if (dash) ctx.setLineDash(dash);
+    ctx.stroke();
+    if (dash) ctx.setLineDash([]);
+  }
+
+  if (changed || (!isVar && (n.isTaskEntry || n.taskEntry))) {
+    const thickness = changed ? Math.min(10, 3.4 * thin) : Math.min(6, 2.6 * thin);
+    ctx.fillStyle = changed ? '#8A490E' : '#0E7490';
+    roundRect(ctx, x + 4, y + (changed ? 6 : 7), thickness, h - (changed ? 12 : 14), thickness / 2);
+    ctx.fill();
+  }
+  if (n.note) {
+    // 旧数据里还留着备注的节点：只保留一个小圆点做提示（备注面板已下线）
+    ctx.beginPath();
+    ctx.arc(x + 8, y + 8, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#EF9F27';
+    ctx.fill();
+  }
+  if (k < LOD.name) return;
+
+  const name = names?.get(n) || { lines: [nodeName(n)], size: 12.5 };
+  const subtitle = k >= LOD.subtitle || (period && k >= 0.4 && h * k >= 18 && name.lines.length === 1);
+  const cx = x + w / 2;
+  ctx.fillStyle = '#2C2C2A';
+  ctx.font = `500 ${name.size}px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const top = y + (subtitle ? h / 2 - 8 : h / 2) - (name.lines.length - 1) * name.size * 0.51;
+  name.lines.forEach((line, i) => ctx.fillText(line, cx, top + i * name.size * 1.02, w - 4));
+  if (subtitle) {
+    ctx.font = period ? `600 ${Math.max(11, 7 / k)}px ${FONT}` : `10.5px ${FONT}`;
+    ctx.fillStyle = period ? '#124B71' : '#888780';
+    ctx.fillText(period || nodeSubtitle(n), cx, y + h / 2 + 10, w - 18);
+  }
+
+  const badge = !comparing && k >= 0.4 && canvasPeriodBadge(n);
+  if (badge) {
+    const size = Math.max(10.5, 7.5 / k);
+    const box = periodBadgeBox(n, textWidth(badge.text, size, 600), size, recent);
+    if (box) {
+      const { fill, ink } = PERIOD_COLORS[badge.tier];
+      roundRect(ctx, box.x, box.y, box.w, box.h, box.h / 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = ink;
+      ctx.font = `600 ${size}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badge.text, box.x + box.w / 2, y, box.w - 10);
+    }
+  }
+  const tag = nodeTag(n);
+  if (tag && k >= 0.35) drawTag(ctx, n, tag, k);
+}
+
+// ---------------- 状态外框与标记 ----------------
+
+const inkOf = (ink) => (ink === 'selected' ? THEME.node.selected : ink === 'hover' ? THEME.node.hover : ink === 'manual' ? THEME.edge.manual : ink);
+
+/** 外框的尺寸（世界单位）：gap 留缝、ring 线宽、halo 晕、reach 总外扩量。 */
+export function frameSize(box, item, k) {
+  const style = NODE_STATES[item.state], p = pixel(k);
+  const ring = (item.quiet ? 1.2 : item.hover && style.rank > 1 ? style.ring + 0.8 : style.ring) * p;
+  // 缩到几像素时仍给选中框留一个看得见的最小尺寸。
+  const grow = style.plate ? Math.max(0, 14 * p - box.w, 9 * p - box.h) / 2 : 0;
+  const gap = grow + (style.gap || 0) * p;
+  return { gap, ring, halo: (style.halo || (item.hover ? 5 : 0)) * p, reach: gap + ring };
+}
+
+const outline = (ctx, box, offset, radius) =>
+  roundRect(ctx, box.x - offset, box.y - offset, box.w + offset * 2, box.h + offset * 2, radius + offset);
+
+/** 晕单独先画，不会罩到旁边已经画好的函数框上。 */
+export function drawHalo(ctx, box, item, k, radius) {
+  const { halo, reach } = frameSize(box, item, k);
+  if (!halo) return;
+  outline(ctx, box, reach + halo / 2, radius);
+  ctx.strokeStyle = hexToRgba(inkOf(NODE_STATES[item.state].ink), 0.2);
+  ctx.lineWidth = halo;
+  ctx.stroke();
+}
+
+export function drawFrame(ctx, box, item, k, radius) {
+  const style = NODE_STATES[item.state], { gap, ring, reach } = frameSize(box, item, k);
+  outline(ctx, box, gap + ring / 2, radius);
+  if (style.gap) { ctx.fillStyle = '#FFFFFF'; ctx.fill(); }
+  ctx.strokeStyle = inkOf(style.ink);
+  ctx.lineWidth = ring;
+  ctx.stroke();
+  return reach;
+}
+
+/** 标记里的图形用路径画，不依赖字体，缩小后也不发虚。r 为圆半径。 */
+function glyph(ctx, mark, x, y, r) {
+  const s = r * 0.62;
+  ctx.beginPath();
+  const tip = (dir) => {
+    ctx.moveTo(x, y + dir * s);
+    ctx.lineTo(x - s * 0.85, y - dir * s * 0.1);
+    ctx.lineTo(x - s * 0.3, y - dir * s * 0.1);
+    ctx.lineTo(x - s * 0.3, y - dir * s);
+    ctx.lineTo(x + s * 0.3, y - dir * s);
+    ctx.lineTo(x + s * 0.3, y - dir * s * 0.1);
+    ctx.lineTo(x + s * 0.85, y - dir * s * 0.1);
+    ctx.closePath();
+  };
+  if (mark === 'up') tip(-1);
+  else if (mark === 'down') tip(1);
+  else if (mark === 'updown') {
+    for (const dir of [-1, 1]) {
+      ctx.moveTo(x, y + dir * s * 1.1);
+      ctx.lineTo(x - s * 0.8, y + dir * s * 0.18);
+      ctx.lineTo(x + s * 0.8, y + dir * s * 0.18);
+      ctx.closePath();
+    }
+  } else if (mark === 'dot') ctx.arc(x, y, s * 0.5, 0, Math.PI * 2);
+  else if (mark === 'play') { ctx.moveTo(x + s, y); ctx.lineTo(x - s * 0.7, y - s * 0.9); ctx.lineTo(x - s * 0.7, y + s * 0.9); ctx.closePath(); }
+  else {
+    // 描边类：勾、加号、空心圆
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = r * 0.3;
+    ctx.lineJoin = 'round';
+    if (mark === 'check') { ctx.moveTo(x - s * 0.8, y); ctx.lineTo(x - s * 0.15, y + s * 0.65); ctx.lineTo(x + s * 0.85, y - s * 0.65); }
+    else if (mark === 'plus') { ctx.moveTo(x - s, y); ctx.lineTo(x + s, y); ctx.moveTo(x, y - s); ctx.lineTo(x, y + s); }
+    else ctx.arc(x, y, s * 0.7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineJoin = 'miter';
+    return;
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+}
+
+function drawDisc(ctx, x, y, r, ink, mark, text = '') {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = ink;
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = r * 0.2;
+  ctx.stroke();
+  if (!text) { glyph(ctx, mark, x, y, r); return; }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 ${r * (text.length > 1 ? 1.05 : 1.4)}px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y + r * 0.08);
+}
+
+/** 左上角标记；AI 分步的序号排在关系标记右边，两者可以并存。 */
+export function drawMarks(ctx, n, item, k) {
+  const style = NODE_STATES[item.state], r = markRadius(n, k);
+  let x = n.x + r * 0.15;
+  const y = n.y + r * 0.1;
+  const own = item.state === 'ai' && item.step;
+  if (style.mark && !own && !item.quiet) {
+    drawDisc(ctx, x, y, r, inkOf(style.ink), style.mark, style.mark === 'text' ? item.text || style.text : '');
+    x += r * 2.1;
+  }
+  if (item.step) drawDisc(ctx, x, y, r, NODE_STATES.ai.ink, 'text', String(item.step));
+  if (item.recent && k >= 0.35) {
+    const size = Math.max(9, 7 / k), w = size * 2.7, h = size * 1.5;
+    roundRect(ctx, n.x + n.w - w - 2, n.y - h / 2, w, h, h / 2);
+    ctx.fillStyle = RECENT_COLOR;
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${size}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('NEW', n.x + n.w - w / 2 - 2, n.y + size * 0.05);
+  }
+}
+
+/** 选中名牌的各段文字：框里的名称写不全时补全名，再加调用方 / 被调用的个数。 */
+export function plateSegments(n, counts, k, name) {
+  const out = [];
+  if (k < LOD.name || (name && !name.full) || k < 0.4) out.push({ text: nodeName(n) + (n.kind === 'var' ? '' : '()'), ink: THEME.node.selected });
+  for (const [role, sign, ink] of [['in', '↑', CALLER_COLOR], ['out', '↓', CALLEE_COLOR], ['both', '↕', BIDIR_COLOR], ['neutral', '•', NEUTRAL_COLOR]]) {
+    if (counts?.[role]) out.push({ text: sign + counts[role], ink });
+  }
+  return out;
+}
+
+/**
+ * 名牌贴在选中框上沿：带全名时在框外，只有计数时压住右上角。avoid 为其它强调对象，
+ * 依次试上左、上右、下左、下右，取压住对象最少的一处。outside：外圈还有动态虚线，整块让到外面。
+ */
+export function plateBox(n, segments, k, offset, area, avoid = [], outside = false) {
+  const p = pixel(k), size = 11 * p, h = 16 * p, pad = 5 * p;
+  const widths = segments.map((s) => textWidth(s.text, size, 600) + pad * 2);
+  const w = widths.reduce((a, b) => a + b, 0), named = segments[0]?.ink === THEME.node.selected, clear = named || outside;
+  const top = n.y - offset - (clear ? h + p : h * 0.62), bottom = n.y + n.h + offset + (clear ? p : -h * 0.38);
+  const left = n.x - offset, right = n.x + n.w + offset - w;
+  const spots = named ? [[left, top], [right, top], [left, bottom], [right, bottom]] : [[right, top], [right, bottom]];
+  let best = null, bestCost = Infinity;
+  for (const [i, [sx, y]] of spots.entries()) {
+    const x = Math.max(area.left + 8 * p, Math.min(sx, area.right - w - 8 * p));
+    const cost = avoid.reduce((sum, b) => sum + Number(x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h), 0) + i * 0.1 +
+      Number(y < area.top + 4 * p || y + h > area.bottom - 4 * p) * 100 + Number(!clear && y === top && Boolean(canvasPeriodBadge(n)));
+    if (cost < bestCost) { bestCost = cost; best = { x, y, w, h, size, widths }; }
+  }
+  return best;
+}
+
+export function drawPlate(ctx, segments, box) {
+  let { x } = box;
+  const { y, h, size, widths } = box, r = h * 0.28;
+  ctx.font = `600 ${size}px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  roundRect(ctx, x - size * 0.12, y - size * 0.12, box.w + size * 0.24, h + size * 0.24, r * 1.3);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  segments.forEach((s, i) => {
+    const first = i === 0, last = i === segments.length - 1;
+    ctx.beginPath();
+    ctx.roundRect(x, y, widths[i], h, [first ? r : 0, last ? r : 0, last ? r : 0, first ? r : 0]);
+    ctx.fillStyle = s.ink;
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(s.text, x + widths[i] / 2, y + h / 2 + size * 0.06);
+    x += widths[i];
+  });
+}
+
+/** 主题与语言会改变底图内容，但不在视图数据里，单独作为重绘依据。 */
+export function appearanceStamp() {
+  let stamp = getLang();
+  for (const section of Object.values(THEME)) {
+    if (typeof section !== 'object') stamp += '|' + section;
+    else for (const value of Object.values(section)) stamp += '|' + value;
+  }
+  return stamp;
+}

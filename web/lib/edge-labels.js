@@ -2,7 +2,7 @@
  * 连线标签：浏览器侧的胶水层（测量 / 命中 / 绘制 / 落库）
  *
  * 依赖方向刻意保持单向：
- *   render.js → edge-labels.js → state.js / api.js / core/labels.js
+ *   render.js → edge-labels.js → paint.js / scene-index.js → state.js / core/labels.js
  * 所以这里不 import draw()，需要重绘由调用方负责，避免和 render 形成环。
  *
  * 一条连线可以挂多条标签（overlay.edges[edgeKey].labels 数组，旧数据单条 label
@@ -10,7 +10,10 @@
  * state.selectedLabel 的编码是 `${edgeKey}#${id}`。
  * 连线被删 / 被过滤掉时标签自然一起消失，不需要单独清理。
  */
-import { els, state, edgeKey, FONT, THEME, hexToRgba } from './state.js';
+import { state, edgeKey, FONT, THEME, hexToRgba } from './state.js';
+import { Grid, sceneOf } from './scene-index.js';
+import { syncLanguage, textWidth } from './paint.js';
+import { LOD, pixel } from './visual-states.js';
 import { api } from './api.js';
 import { t } from '../i18n.js';
 import { boundsMeet, routeBounds } from '/core/routing.js';
@@ -37,33 +40,24 @@ import {
 const FONT_SPEC = (size) => `600 ${size}px ${FONT}`;
 const labelSizes = new WeakMap();
 const layouts = new WeakMap();
+/** 标签中心离折线最远这么多（避让时允许的上限），再加半个标签宽就是可能相碰的范围。 */
+const LABEL_REACH = 104;
+
+/** 当前画面上真正画出来的标签：看不见的标签不能抢走点击。由 render.js 每次重绘时更新。 */
+let shown = { edges: null, hidden: false };
+export function setShownLabels(edges, hidden) { shown = { edges, hidden }; }
+const isShown = (edge) => !shown.hidden && (!shown.edges || shown.edges.has(edge));
 
 /** 文字宽度：用画布测量，和真正绘制时的字体保持一致 */
-function measure(text, font = LABEL_FONT) {
-  const ctx = els.ctx;
-  ctx.save();
-  ctx.font = FONT_SPEC(font);
-  const w = ctx.measureText(String(text || '')).width;
-  ctx.restore();
-  return w;
-}
-
-function roundRectPath(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
+const measure = (text, font = LABEL_FONT) => textWidth(String(text || ''), font, 600);
 
 export function labelSizeOf(label) {
   const text = labelText(label);
+  const lang = syncLanguage();
   const saved = labelSizes.get(label);
-  if (saved && saved.text === text) return saved.size;
+  if (saved && saved.text === text && saved.lang === lang) return saved.size;
   const size = labelBoxSize(label, measure);
-  labelSizes.set(label, { text, size });
+  labelSizes.set(label, { text, lang, size });
   return size;
 }
 
@@ -108,120 +102,150 @@ export function promoteAutoLabel(edge, autoLabel = null, view = state.view) {
   return edge.labels.find((l) => l.id === promoted.id) || edge.labels.at(-1);
 }
 
+function rectGrid(rects) {
+  const grid = new Grid();
+  rects.forEach((r, i) => grid.insert(i, r.x, r.y, r.x + r.w, r.y + r.h));
+  return grid;
+}
+
+/** 只把折线附近的对象交给摆放算法；范围只多不少，结果与检查整张图完全一致。 */
+function placeOne(ctx, e, labels) {
+  const items = labels.map((label) => ({ label, size: labelSizeOf(label) }));
+  const points = e.points || [];
+  const reach = LABEL_REACH + Math.max(0, ...items.map(({ size }) => Math.max(size.w, size.h))) / 2;
+  const bounds = routeBounds(points);
+  const { scene, headers, headerGrid, placed, placedGrid, paths } = ctx;
+  const { nodes, segments, owners, starts } = scene.grids();
+  const otherPaths = [];
+  for (const s of segments.near(points, reach)) {
+    const { edge: other, bounds: box } = paths[owners[s]];
+    // 与服务端导出相同的取舍：外接矩形相距 120 以上的线不参与避让。
+    if (other !== e && boundsMeet(bounds, box, 120)) otherPaths.push([other.points[starts[s]], other.points[starts[s] + 1]]);
+  }
+  return placeEdgeLabels({
+    items,
+    pts: points,
+    nodes: nodes.near(points, reach).map((i) => scene.view.nodes[i]),
+    headers: headerGrid.near(points, reach).map((i) => headers[i]),
+    others: placedGrid.near(points, reach).map((i) => placed[i]),
+    otherPaths,
+  });
+}
+
+/** 编号只和调用方自己的几条线有关，按调用方查一次即可。 */
+function callerView(scene) {
+  const cache = new Map();
+  return (e) => {
+    let own = cache.get(e.from);
+    if (!own) cache.set(e.from, own = { edges: scene.callsFrom(e.from).filter((call) => scene.node(call.to)) });
+    return own;
+  };
+}
+
 /**
  * 算出当前视图里所有标签的矩形，写回 edge._lbs 供命中测试复用。
- * 同一条线的多条标签优先分放两侧，并避开节点与已放标签；
- * 不同线之间先放的矩形参与后者的避让。
+ * 同一条线的多条标签优先分放两侧，并避开节点与已放标签；不同线之间先放的矩形参与后者的避让。
+ * 视图内容没变就直接复用。reuse：拖动过程中即使位置变了也沿用旧结果，松手后再重算。
+ * only：只重新摆放这一条线（拖标签时每帧用），其余标签保持不动。
  */
-export function labelLayout(view = state.view, reuse = false) {
+export function labelLayout(view = state.view, reuse = false, only = null) {
   if (!view) return [];
+  const scene = sceneOf(view, false);
   const cached = layouts.get(view);
-  if (reuse && cached?.edges === view.edges && cached.nodes === view.nodes) return cached.items;
+  const stamp = `${scene.geomRev}/${scene.lookRev}/${scene.labelRev}/${syncLanguage()}`;
+  if (cached && !only && (cached.stamp === stamp || reuse)) return cached.items;
 
-  const placed = [];
-  const out = [];
+  const viewOf = callerView(scene);
+  const headers = viewHeaderObstacles(view);
+  const kept = only && cached ? cached.items.filter((item) => item.edge !== only) : [];
+  const ctx = { scene, headers, headerGrid: rectGrid(headers), placed: kept.map((item) => item.rect), placedGrid: null,
+    paths: view.edges.map((edge) => ({ edge, bounds: routeBounds(edge.points) })) };
+  ctx.placedGrid = rectGrid(ctx.placed);
+  const out = [...kept];
   const labeled = [];
-  for (const e of view.edges) {
+  for (const e of only ? [only] : view.edges) {
     e._lbs = null;
-    const labels = visibleEdgeLabels(e, view);
+    const labels = visibleEdgeLabels(e, viewOf(e));
     if (labels.length) labeled.push({ e, labels });
   }
-  const headers = viewHeaderObstacles(view);
-  const paths = labeled.length ? view.edges.map((edge) => ({ edge, bounds: routeBounds(edge.points) })) : [];
   for (const { e, labels } of orderLabeledEdges(labeled)) {
-    const items = labels.map((label) => ({ label, size: labelSizeOf(label) }));
-    const bounds = routeBounds(e.points);
-    const rects = placeEdgeLabels({
-      items,
-      pts: e.points || [],
-      nodes: view.nodes,
-      headers,
-      others: placed,
-      otherPaths: paths.filter((other) => other.edge !== e && boundsMeet(bounds, other.bounds, 120))
-        .map(({ edge }) => edge.points || []),
-    });
+    const rects = placeOne(ctx, e, labels);
     const own = [];
     labels.forEach((label, i) => {
-      if (!rects[i]) return;
-      own.push({ id: label.id, rect: rects[i] });
-      placed.push(rects[i]);
-      out.push({ edge: e, label, rect: rects[i] });
+      const rect = rects[i];
+      if (!rect) return;
+      own.push({ id: label.id, rect });
+      ctx.placedGrid.insert(ctx.placed.length, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+      ctx.placed.push(rect);
+      out.push({ edge: e, label, rect });
     });
     if (own.length) e._lbs = own;
   }
-  layouts.set(view, { nodes: view.nodes, edges: view.edges, items: out });
+  layouts.set(view, { stamp: only ? null : stamp, items: out });
   return out;
 }
 
-/** 命中最上层的标签（标签画在节点之上，所以倒序找）；优先命中当前已选连线的标签，防止被淡化背景边的标签抢走点击。 */
+/** 命中最上层的标签（标签画在节点之上，所以倒序找）；优先命中当前已选连线的标签，防止共线处被别的标签抢走点击。 */
 export function hitLabel(p, view = state.view) {
-  const items = labelLayout(view, true);
-  const hitAt = (item) => {
+  let best = null;
+  for (const item of layouts.get(view)?.items || labelLayout(view)) {
     const { rect: r } = item;
-    return p.x >= r.x - 2 && p.x <= r.x + r.w + 2 && p.y >= r.y - 2 && p.y <= r.y + r.h + 2;
-  };
-  if (state.selectedEdge) {
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].edge === state.selectedEdge && hitAt(items[i])) return items[i];
-    }
+    // 不向外放宽：标签常常离线只有两像素，放宽后会点不到旁边的线。
+    if (p.x < r.x || p.x > r.x + r.w || p.y < r.y || p.y > r.y + r.h || !isShown(item.edge)) continue;
+    if (!best || best.edge !== state.selectedEdge || item.edge === state.selectedEdge) best = item;
   }
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (hitAt(items[i])) return items[i];
-  }
-  return null;
+  return best;
 }
 
-/** 画布上绘制全部标签（由 render.js 在节点之后调用，保证标签在最上层） */
-export function drawEdgeLabels(ctx, view, { onAnimatedBox, focusedEdges, visible, reuse } = {}) {
-  const items = labelLayout(view, reuse);
-  if (!items.length) return;
-  for (const { edge, label, rect } of items) {
-    if (visible && !visible(rect)) continue;
-    const key = `${edgeKey(edge)}#${label.id}`;
-    const selected = state.multiSelection?.labels
-      ? state.multiSelection.labels.has(key)
-      : state.selectedLabel === key;
-    ctx.save();
-    if (focusedEdges && !focusedEdges.has(edge)) ctx.globalAlpha = 0.22;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const cx = rect.x + rect.w / 2;
-    const mainCy = rect.y + rect.h / 2;
+/** 缩小后放不下整段文字：调用顺序只留序号。 */
+function compactText(label) {
+  if (label.preset !== 'call') return labelText(label);
+  return /(\d+)\s*$/.exec(labelText(label))?.[1] || labelText(label);
+}
 
-    if (label.border) {
-      roundRectPath(ctx, rect.x, rect.y, rect.w, rect.h, 4);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
+/** 画出给定的标签。k 为缩放比，selectedKeys 判断哪些标签处于选中状态。 */
+export function drawEdgeLabels(ctx, items, k, isSelected = null) {
+  if (k < LOD.name) return;
+  const compact = k < LOD.label;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  for (const { edge, label, rect: placed } of items) {
+    const text = compact ? compactText(label) : labelText(label);
+    const size = compact ? Math.max(LABEL_FONT, Math.min(placed.h * 1.15, 9 / k)) : LABEL_FONT;
+    // 缩小时保住能读的字号，底框以原中心为准相应放大。
+    const w = compact ? textWidth(text, size, 600) + size : placed.w, h = compact ? size * 1.5 : placed.h;
+    const rect = compact ? { x: placed.x + (placed.w - w) / 2, y: placed.y + (placed.h - h) / 2, w, h } : placed;
+    const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2 + size * 0.04;
+    const selected = isSelected?.(`${edgeKey(edge)}#${label.id}`);
+    if (label.border || selected) {
+      ctx.beginPath();
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 4);
+      ctx.fillStyle = label.border ? '#FFFFFF' : THEME.bg;
       ctx.fill();
-      ctx.strokeStyle = label.border;
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = label.border || THEME.node.selected;
+      ctx.lineWidth = label.border ? 1.5 : 1;
       ctx.stroke();
-    } else {
+    }
+    ctx.font = FONT_SPEC(size);
+    if (!label.border && !selected) {
       // 无边框预设：只给文字垫一圈画布底色，保证压在线条上也看得清，但不画框
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = size / 4;
       ctx.strokeStyle = hexToRgba(THEME.bg, 0.95);
-      ctx.font = FONT_SPEC(LABEL_FONT);
-      ctx.strokeText(labelText(label), cx, mainCy + 0.5);
+      ctx.strokeText(text, cx, cy);
     }
-
-    ctx.font = FONT_SPEC(LABEL_FONT);
     ctx.fillStyle = label.color || '#2C2C2A';
-    ctx.fillText(labelText(label), cx, mainCy + 0.5);
-
+    ctx.fillText(text, cx, cy);
     if (selected) {
-      const box = { x: rect.x - 2.5, y: rect.y - 2.5, w: rect.w + 5, h: rect.h + 5 };
-      if (onAnimatedBox && state.multiSelection?.kind === 'label' && state.selectedLabel === key) {
-        onAnimatedBox(box, [4, 3], 1.4, 6, '#185FA5');
-      } else {
-        roundRectPath(ctx, box.x, box.y, box.w, box.h, 6);
-        ctx.setLineDash([4, 3]);
-        ctx.lineWidth = 1.4;
-        ctx.strokeStyle = '#185FA5';
-        ctx.stroke();
-      }
+      const gap = 2.5 * Math.max(1, 0.5 / k);
+      ctx.beginPath();
+      ctx.roundRect(rect.x - gap, rect.y - gap, rect.w + gap * 2, rect.h + gap * 2, 6);
+      ctx.lineWidth = 2.2 * pixel(k);
+      ctx.strokeStyle = THEME.node.selected;
+      ctx.stroke();
     }
-    ctx.restore();
   }
+  ctx.lineJoin = 'miter';
 }
 
 /** 给新标签分配一个组内不冲突的 id */
@@ -322,7 +346,6 @@ export function applyLabels(edge, labels) {
   edge.labels = normalizeLabels(labels);
   edge.label = edge.labels[0] || null;
   edge._lbs = null;
-  if (state.view) layouts.delete(state.view);
   return edge.labels;
 }
 
