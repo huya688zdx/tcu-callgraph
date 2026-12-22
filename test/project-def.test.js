@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildIndex, decodeSource, listSourceFiles, rebuildIndex, scanSources } from '../src/core/index.js';
 import { compareProjects } from '../src/core/compare.js';
@@ -248,4 +250,39 @@ test('比较和 Clang 引擎采用同一份机种表', async (t) => {
   const clang = await buildIndex(writeProject(project(files), t), null, null, { parserId: 'clang-ast' });
   assert.deepEqual(clang.warnings, []);
   assert.deepEqual(clang.variants, model.variants);
+});
+
+test('统计脚本只输出数字：没有任何文件、目录、函数或车型的名字，也不改动工程目录', async (t) => {
+  const script = fileURLToPath(new URL('../scripts/project-stats.mjs', import.meta.url));
+  const secret = { gearbox: 'Zqgearbox', a: 'Zq701', b: 'Zq702', c: 'Zq703' };
+  const cal = (name, n) => `#define ZQ_LIMIT ${n}\nint Zqfill_Time(int zqarg) { return zqarg + ZQ_LIMIT; }\nint ${name}_Only(void) { return Zqfill_Time(${n}); }\n`;
+  const dir = writeProject(project({
+    [`${secret.gearbox}/veh/${secret.a}/zqcal.c`]: cal('Zqfirst', 1), [`${secret.gearbox}/veh/${secret.b}/zqcal.c`]: cal('Zqsecond', 2), [`${secret.gearbox}/veh/Zq709/zqcal.c`]: cal('Zqninth', 9),
+    [`${secret.gearbox}/veh/${secret.c}/zqother.c`]: 'int Zqthird_Only(void) { return 3; }\n',
+    [`${secret.gearbox}/zqtask.c`]: 'int Zqfill_Time(int zqarg);\nvoid Zqtask_10ms(void) { Zqfill_Time(1); Zqfill_Time(2); Zqleaf(); }\nvoid Zqleaf(void) {}\n',
+    [`${secret.gearbox}/zqcfg/Project.def`]: `[general data]\n#soft\n\n  ${secret.a.toUpperCase()}  ZQF21_1  701  ZQAB\n  ${secret.b}  ZQF21_2  702  ZQAC\n  ${secret.b}  ZQF21_9  702  ZQAC\n  ${secret.c}  ZQF21_3  703  ZQAD\n  Zq799  ZQF21_4  799  ZQAE  ZQX\n[zqother]\nzqword 1\n`,
+  }), t);
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stats-test-'));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const listing = () => fs.readdirSync(dir, { recursive: true }).sort().map((rel) => { const st = fs.statSync(path.join(dir, rel)); return [rel, st.size, st.mtimeMs, st.ctimeMs]; });
+  const run = target => spawnSync(process.execPath, [script, target], { encoding: 'utf8', env: { ...process.env, TMPDIR: temporary, TEMP: temporary, TMP: temporary } });
+  const before = listing(), { stdout, stderr, status } = run(dir), result = JSON.parse(stdout);
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(listing(), before, '工程目录原样不动');
+  assert.deepEqual(fs.readdirSync(temporary), [], '临时数据库已删除');
+
+  const { openMs, ...counts } = result;
+  assert.deepEqual(counts, { files: 5, functions: 9, duplicateFunctionNames: 1, unreadFiles: 0, vehicleDimensions: 1, vehiclesByDirectory: [4],
+    projectDef: { files: 1, sections: 2, rowsInFile: 6, vehicleRows: 5, rowsWithDirectory: 4, keyColumn: 0, columns: 5, dimension: 0, directoriesNotListed: 1 }, callsWithTargetPerVehicle: 2 });
+  assert.ok(openMs.cold > 0 && openMs.cached >= 0, '第二次命中缓存');
+  const leaves = value => (value && typeof value === 'object' ? Object.values(value).flatMap(leaves) : [value]);
+  assert.ok(leaves(result).every(Number.isFinite), '值全部是数字');
+  for (const name of ['zq', path.basename(dir), 'soft', 'general', 'F21']) assert.ok(!(stdout + stderr).toLowerCase().includes(name.toLowerCase()), name);
+
+  // 出错时也不能带出路径。
+  const missing = run(path.join(dir, 'Zqmissing'));
+  assert.equal(missing.status, 1);
+  assert.deepEqual(JSON.parse(missing.stdout), { error: 1 });
+  assert.ok(!(missing.stdout + missing.stderr).toLowerCase().includes('zq'));
+  assert.deepEqual(JSON.parse(run('').stdout), { error: 1 });
 });
