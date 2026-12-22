@@ -323,12 +323,9 @@ test('悬停和切换选中的绘制量与整图大小无关，标签摆放与�
 
   const labels = await run(`const L = await import('/core/labels.js'), R = await import('/core/routing.js');
     const out = [];
-    for (const seed of [1, 2, 3]) {
-      const view = T.makeView(48, seed);
-      view.edges.forEach((e, i) => { if (i % 4 === 0) e.labels = L.normalizeLabels([{ preset: ['task', 'free', 'conn'][i % 3], text: 'TASK:' + i + 'ms', num: i + 1, dx: i % 8 ? 0 : 20, dy: i % 8 ? 0 : -14 }]); });
-      T.show(view);
-      const fast = new Map(T.labels.labelLayout(T.state.view).map(item => [T.edgeKey(item.edge) + '#' + item.label.id, item.rect]));
-      const v = T.state.view, placed = [], headers = L.viewHeaderObstacles(v), paths = v.edges.map(edge => ({ edge, bounds: R.routeBounds(edge.points) }));
+    const compare = () => {
+      const v = T.state.view, fast = new Map(T.labels.labelLayout(v).map(item => [T.edgeKey(item.edge) + '#' + item.label.id, item.rect]));
+      const placed = [], headers = L.viewHeaderObstacles(v), paths = v.edges.map(edge => ({ edge, bounds: R.routeBounds(edge.points) }));
       const labeled = v.edges.map(e => ({ e, labels: L.displayEdgeLabels(e, e.labels || [], v) })).filter(x => x.labels.length);
       let same = 0, total = 0;
       for (const { e, labels } of L.orderLabeledEdges(labeled)) {
@@ -338,6 +335,19 @@ test('悬停和切换选中的绘制量与整图大小无关，标签摆放与�
         labels.forEach((label, i) => { if (!rects[i]) return; placed.push(rects[i]); total++; same += JSON.stringify(rects[i]) === JSON.stringify(fast.get(T.edgeKey(e) + '#' + label.id)); });
       }
       out.push([same, total, fast.size]);
+    };
+    for (const seed of [1, 2, 3]) {
+      const view = T.makeView(48, seed);
+      view.edges.forEach((e, i) => { if (i % 4 === 0) e.labels = L.normalizeLabels([{ preset: ['task', 'free', 'conn'][i % 3], text: 'TASK:' + i + 'ms', num: i + 1, dx: i % 8 ? 0 : 20, dy: i % 8 ? 0 : -14 }]); });
+      T.show(view);
+      compare();
+      // 之后每次只改一处：附近没变的标签沿用旧位置，结果仍须与从头摆放相同
+      const v = T.state.view;
+      for (const change of [() => { v.nodes[seed * 7].x += 40; }, () => { v.edges[seed * 5].points[2][1] += 12; v.edges[seed * 5].points[3][1] += 12; }, () => { v.edges[4].labels[0].text = 'longer text ' + seed; }, () => { v.groups[2].y -= 18; }, () => { v.edges.splice(seed * 3, 1); }]) {
+        change();
+        T.draw();
+        compare();
+      }
     }
     return out;`);
   for (const [same, total, size] of labels) { assert.ok(total > 20); assert.deepEqual([same, size], [total, total]); }

@@ -108,6 +108,10 @@ function rectGrid(rects) {
   return grid;
 }
 
+/** 上一次摆放时用到的全部数值和结果。附近什么都没变的线直接沿用，移动一个函数不必重排整张图。 */
+const placements = new WeakMap();
+const sameNumbers = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 /** 只把折线附近的对象交给摆放算法；范围只多不少，结果与检查整张图完全一致。 */
 function placeOne(ctx, e, labels) {
   const items = labels.map((label) => ({ label, size: labelSizeOf(label) }));
@@ -122,14 +126,17 @@ function placeOne(ctx, e, labels) {
     // 与服务端导出相同的取舍：外接矩形相距 120 以上的线不参与避让。
     if (other !== e && boundsMeet(bounds, box, 120)) otherPaths.push([other.points[starts[s]], other.points[starts[s] + 1]]);
   }
-  return placeEdgeLabels({
-    items,
-    pts: points,
-    nodes: nodes.near(points, reach).map((i) => scene.view.nodes[i]),
-    headers: headerGrid.near(points, reach).map((i) => headers[i]),
-    others: placedGrid.near(points, reach).map((i) => placed[i]),
-    otherPaths,
-  });
+  const boxes = [nodes.near(points, reach).map((i) => scene.view.nodes[i]), headerGrid.near(points, reach).map((i) => headers[i]),
+    placedGrid.near(points, reach).map((i) => placed[i])];
+  const inputs = [points.length, ...points.flat(), items.length];
+  for (const { label, size } of items) inputs.push(size.w, size.h, label.dx || 0, label.dy || 0, Number(label.preset === 'task'));
+  for (const list of boxes) { inputs.push(list.length); for (const r of list) inputs.push(r.x, r.y, r.w, r.h); }
+  for (const [p, q] of otherPaths) inputs.push(p[0], p[1], q[0], q[1]);
+  const saved = placements.get(e);
+  if (saved && sameNumbers(saved.inputs, inputs)) return saved.rects;
+  const rects = placeEdgeLabels({ items, pts: points, nodes: boxes[0], headers: boxes[1], others: boxes[2], otherPaths });
+  placements.set(e, { inputs, rects });
+  return rects;
 }
 
 /** 编号只和调用方自己的几条线有关，按调用方查一次即可。 */
