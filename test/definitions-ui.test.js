@@ -152,6 +152,14 @@ for (const kind of ['directories', 'noHint']) test(`两个车型先后加入，�
   const labels = await ev(`const {nodeSubtitle}=await import('/lib/variant-text.js');return state.view.nodes.filter(n=>n.name==='Shift_Main').map(n=>nodeSubtitle(n))`);
   assert.equal(new Set(labels).size, 2, labels.join(' | '));
   assert.deepEqual((await ev(`return state.view.edges.filter(e=>e.from===${J(project.run)}).map(e=>e.to)`)).sort(), [project[363], project[281]].sort());
+  // 名字唯一时回车只打开菜单：同一次按键不会顺带按下第一项「直接加入」。
+  await start([project.run]);
+  await type('Only_363');
+  await key('Enter', 13);
+  assert.match(await title(), /^Only_363 · /);
+  await br.waitFor(`new Promise(done => setTimeout(() => done(true), 400))`);
+  assert.deepEqual(await shown(), [project.run]);
+  assert.match(await title(), /^Only_363 · /, '菜单仍开着');
 });
 
 test('书签、刷新、只看这个函数、撤销都带着完整 id', async (t) => {

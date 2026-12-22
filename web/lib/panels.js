@@ -908,6 +908,8 @@ els.results.addEventListener('click', (e) => {
 
 els.search.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
+  // 菜单一打开焦点就在第一项上，不拦下的话同一次回车会接着按下它，还没看到选项就已经加入。
+  e.preventDefault();
   const first = els.results.querySelector('li[data-id]');
   if (!first) return;
   // 第一个名字有几份定义时，回车不替用户挑排在最前的那一份，不论有没有识别出车型。
