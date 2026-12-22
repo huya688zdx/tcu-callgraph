@@ -201,6 +201,59 @@ test('会一起链接的模块写成代号也不是车型', () => {
   assert.deepEqual(valuesOf(detect(many, tableOf(...names.map((name, i) => `${name} F${i} ${i} AB`)))), [names]);
 });
 
+const withoutTable = variants => { const { table, ...rest } = variants ?? {}; return variants && rest; };
+
+test('源码已认出车型时，同一列里的硬件和模块不并进去，取值也不改名', () => {
+  const cars = { 'v/X222/a.c': fn('Cal'), 'v/X333/a.c': fn('Cal') };
+  const unchanged = (label, files, ...rows) => assert.deepEqual(withoutTable(detect(files, tableOf(...rows))), detect(files), label);
+  unchanged('公共代码无条件调用', treeOf({ ...cars, 'can1/c.c': fn('Can1'), 'can2/d.c': fn('Can2') }, 'Cal', 'Can1', 'Can2'), ...pair, 'CAN1  ver1.0  10  x  y', 'CAN2  ver1.1  10  x  y');
+  unchanged('并列在车型旁边、互相调用', treeOf({ ...cars, 'v/k1/k1.c': fn('K1', 'K2'), 'v/k2/k2.c': fn('K2', 'B1'), 'v/b1/b1.c': fn('B1', 'K1'), 'v/b2/b2.c': fn('B2', 'K1') }, 'Cal', 'K1'), 'K1 1 2 3 4', 'K2 1 2 3 4', 'B1 1 2 3 4', 'B2 1 2 3 4', ...pair);
+  const chips = { 'drv/drv8871/a.c': fn('Drv'), 'drv/tja1043/b.c': fn('Tja') };
+  unchanged('每个车型写一种芯片，公共代码两种都调用', treeOf({ ...cars, ...chips }, 'Cal', 'Drv', 'Tja'), `${pair[0]}  DRV8871`, `${pair[1]}  TJA1043`);
+  // R1、R2 是版本，不是 gear1、gear2；v/222_soft 与表里的 222 也不会让它们变成车型。
+  const numbers = treeOf({ 'v/222_soft/a.c': fn('Cal'), 'v/333_soft/a.c': fn('Cal'), 'app/gear1/a.c': fn('G1'), 'app/gear2/b.c': fn('G2') }, 'Cal', 'G1', 'G2');
+  unchanged('版本号', numbers, '222  F21_555  R1  AB', '333  F21_556  R2  AC');
+  unchanged('芯片列', new Map([...numbers, ...project(chips)]), '222  F21_555  DRV8871', '333  F21_556  TJA1043');
+  // 工程放在车型目录里，名字是数字或单词。
+  for (const [a, b] of [['691', '948'], ['falcon', 'otter']]) {
+    const inner = { [`${a}/cal/${a}/s.c`]: fn('Cal'), [`${a}/cal/${b}/s.c`]: fn('Cal'), [`${a}/ctrl/${a}/x.c`]: fn('Xa'), [`${a}/ctrl/${b}/y.c`]: fn('Yb'), [`${a}/app/line/${b}/z.c`]: fn('Zb') };
+    unchanged(`${a} 工程`, project({ ...inner, [`${a}/app/main.c`]: 'int main(void) { return Cal(1); }' }), `${a}  F21_500  200`, `${b}  F21_501  203`);
+  }
+  // 表另外认出 X222_clutch 时，取值仍叫源码里的 X222_shift。
+  unchanged('取值名', treeOf({ 'app/X222_shift/s.c': fn('Sh'), 'app/X333_shift/s.c': fn('Sh'), 'app/X222_clutch/a.c': fn('Cl2'), 'app/X333_clutch/b.c': fn('Cl3') }, 'Sh'), ...pair);
+});
+
+test('车型没有任何重复时，经函数指针表或公共代码一起链接的模块不是车型', () => {
+  const cars = { 'v/X222/a.c': fn('A2'), 'v/X333/b.c': fn('B3') }, chips = { 'v/drv8871/d.c': fn('Drv'), 'v/tja1043/e.c': fn('Tja'), 'v/tja1044/f.c': fn('Tjb') };
+  const rows = [...pair, 'DRV8871  1  2  3  4', 'TJA1043  1  2  3  4', 'TJA1044  1  2  3  4'];
+  const table = project({ ...cars, ...chips, 'os/t.c': 'int (*const Task[])(int) = { Drv, Tja, Tjb };\nvoid Os_Run(void) { Task[0](1); }\n' });
+  assert.deepEqual(valuesOf(detect(table, tableOf(...rows))), [['X222', 'X333']]);
+  assert.deepEqual(valuesOf(detect(treeOf({ ...cars, ...chips }, 'Drv', 'Tja', 'Tjb'), tableOf(...rows))), [['X222', 'X333']]);
+  // 车型没有目录，另一列的硬件不能顶替。
+  const units = { 'drv/can1/c.c': fn('Can1'), 'drv/can2/d.c': fn('Can2'), 'drv/ic9781/e.c': fn('Ic1'), 'drv/ic9951/f.c': fn('Ic2') };
+  for (const [a, b] of [['CAN1', 'CAN2'], ['IC9781', 'IC9951']]) {
+    assert.equal(detect(treeOf(units, 'Can1', 'Can2', 'Ic1', 'Ic2'), tableOf(...pair.map((row, i) => `${row}  ${[a, b][i]}`), `X444  F21_557  444  AD  16M  ${a}`)), null, a);
+  }
+  // 单词命名的车型调用了模块，不因此成为模块。
+  const words = treeOf({ 'v/falcon/a.c': fn('Fa', 'Can1'), 'v/otter/b.c': fn('Ob'), 'v/heron/c.c': fn('Hc'), ...units }, 'Can1');
+  assert.deepEqual(valuesOf(detect(words, tableOf('CAN1 500k x y', 'CAN2 500k x y', 'Falcon F1 1 A', 'Otter F2 2 B', 'Heron F3 3 C'))), [['falcon', 'heron', 'otter']]);
+});
+
+test('随机：表里混写一起链接的模块时，源码得出的划分不变，模块不成为车型', () => {
+  const pools = [['can1', 'can2', 'can3'], ['k1', 'k2', 'b1', 'b2'], ['uart0', 'uart1'], ['drv8871', 'tja1043', 'tle9012'], ['pwm_ch1', 'pwm_ch2']];
+  for (let seed = 1; seed <= Number(process.env.SEEDS || 120); seed++) {
+    const rnd = random(seed), { names, files } = variantProject({ seed, layout: LAYOUTS[seed % LAYOUTS.length], vehicles: 2 + seed % 6 });
+    const pool = rnd.pick(pools), at = rnd.pick(['drv/', 'app/', 'vehicle/', '']), how = rnd.pick(['chain', 'ring', 'common', 'table']);
+    const run = name => `${name}_Run`, plain = new Map(files);
+    pool.forEach((name, i) => plain.set(`${at}${name}/${name}.c`, fn(run(name), ...(how === 'ring' || (how === 'chain' && i + 1 < pool.length) ? [run(pool[(i + 1) % pool.length])] : []))));
+    plain.set('os/sched.c', how === 'table' ? `int (*const List[])(int) = { ${pool.map(run).join(', ')} };\n` : `void Sched(void) { ${(how === 'common' ? pool : pool.slice(0, 1)).map(name => `${run(name)}(1);`).join(' ')} }\n`);
+    const column = rnd.chance(0.5), rows = names.map((name, i) => `${name}  F21_${500 + i}  ${column ? pool[i % pool.length].toUpperCase() : 'R' + i % 4}  AB${i % 3}`);
+    const extra = rnd.pick([[], pool.map(name => `${name}  1.0`), pool.map((name, i) => `${name}  ver${i}  10  on`)]);
+    const found = detect(plain, tableOf(...(rnd.chance(0.5) ? [...extra, ...rows] : [...rows, ...extra])));
+    assert.deepEqual(withoutTable(found), detect(plain), `seed=${seed} ${how} ${at}${pool[0]}`);
+  }
+});
+
 test('只差分隔符的两个名字各有目录时是两个车型；对不准的写法不猜', () => {
   const rows = tableOf('A1-1 F1 1', 'A11 F2 2', 'A20 F3 3');
   const found = detect(treeOf({ 'v/A1-1/a.c': fn('Aa'), 'v/A11/b.c': fn('Bb'), 'v/A20/c.c': fn('Cc') }, 'Aa', 'Bb', 'Cc'), rows);

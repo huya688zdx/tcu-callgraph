@@ -43,7 +43,7 @@ const OUTLINE = /\/\/(?:\\\r?\n|[^\n])*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\
 const NOT_CALLEE = new Set(['if', 'for', 'while', 'switch', 'return', 'sizeof', 'do', 'else', 'case', 'defined',
   '__attribute__', '__attribute', '__declspec', 'asm', '__asm', '__asm__']);
 
-/** 只取识别变体要用的事实：函数定义（locals 是静态的）、调用过的名字（always 是不在条件编译里的）、宏与 include。比完整词法分析快一个量级。 */
+/** 只取识别变体要用的事实：函数定义（locals 是静态的）、调用过的名字（always 是不在条件编译里的，连同函数指针表里列出的）、宏与 include。比完整词法分析快一个量级。 */
 export function outlineSource(text) {
   const defined = new Set(), locals = new Set(), called = new Set(), always = new Set(), macros = new Map(), includes = new Set();
   let conditions = 0, depth = 0, parens = 0, candidate = '', previous = '', isStatic = false, assigned = false;
@@ -88,6 +88,8 @@ export function outlineSource(text) {
       if (depth === 0 && parens === 0) assigned = true;
     } else {
       if (depth === 0 && parens === 0 && token === 'static') isStatic = true;
+      // 文件作用域的初始化列表：任务表、分派表里的函数必然一起链接。
+      if (depth > 0 && assigned && !conditions) always.add(token);
       previous = token;
       continue;
     }
@@ -351,9 +353,10 @@ function dimensionsOf(sites, files, listed = null) {
   const ordered = directoriesOf(files);
   const usedIds = new Set(), usedLabels = new Set();
   const dimensions = groups.map((group) => {
-    const labels = new Map(); // 归一化名 → 显示名，优先没有前后缀的原目录名
-    for (const follows of [false, true]) for (const plain of [true, false]) for (const site of group) if (site.follows === follows) site.names.forEach((name, i) => {
-      if ((site.values[i].toLowerCase() === name) === plain && !labels.has(name)) labels.set(name, site.values[i]);
+    const labels = new Map(); // 归一化名 → 显示名，优先没有前后缀的原目录名；源码自己认出的在先，加上机种表后取值不改名
+    const bySource = (site, i) => !listed || listed.detected.has(site.parent + site.values[i]);
+    for (const known of [true, false]) for (const follows of [false, true]) for (const plain of [true, false]) for (const site of group) if (site.follows === follows) site.names.forEach((name, i) => {
+      if (bySource(site, i) === known && (site.values[i].toLowerCase() === name) === plain && !labels.has(name)) labels.set(name, site.values[i]);
     });
     const names = [...labels.keys()].sort((a, b) => byText(labels.get(a), labels.get(b)) || byText(a, b));
     const index = new Map(names.map((name, i) => [name, i]));
@@ -373,8 +376,9 @@ function dimensionsOf(sites, files, listed = null) {
     const found = [...entries], holdsSeveral = dir => new Set(found.filter(([inner]) => inner.startsWith(dir + '/')).map(([, i]) => i)).size > 1;
     const seen = Map.groupBy(group.flatMap(site => site.names), name => name);
     const lone = Map.groupBy([...elsewhere.values()].filter(list => list.length === 1).flat(), ([, name]) => name);
-    // 机种表里的纯数字名字在别处多半另有含义（lib/fir/333），不算独特。
-    const distinctive = name => (/\D/.test(name) || !group.some(({ listed }) => listed)) &&
+    // 只写在机种表里的纯数字名字在别处多半另有含义（lib/fir/333），不算独特；源码自己认出的照没有表时处理。
+    const confirmed = new Set(group.flatMap(({ parent, values, names: own }) => own.filter((_, i) => bySource({ parent, values }, i))));
+    const distinctive = name => (/\D/.test(name) || confirmed.has(name)) &&
       (/\d/.test(name) || lone.get(name).length <= (seen.get(name)?.length || 0));
     for (const list of elsewhere.values()) for (const [dir, name] of list) {
       if (list.length > 1 || (distinctive(name) && !holdsSeveral(dir))) entries.set(dir, index.get(name));
@@ -382,7 +386,9 @@ function dimensionsOf(sites, files, listed = null) {
     for (const dir of [...entries.keys()]) {
       for (let end = dir.indexOf('/'); end !== -1; end = dir.indexOf('/', end + 1)) if (entries.has(dir.slice(0, end))) { entries.delete(dir); break; }
     }
-    const parents = new Set(group.filter(({ follows }) => !follows).map(({ parent }) => parent.slice(0, -1).split('/').at(-1)));
+    // 维度 id 是存档里的键，源码自己给得出名字时不因机种表补充的目录而改变。
+    const own = group.filter(({ follows }) => !follows), known = own.filter(site => site.values.some((_, i) => bySource(site, i)));
+    const parents = new Set((known.length ? known : own).map(({ parent }) => parent.slice(0, -1).split('/').at(-1)));
     const name = parents.size === 1 ? [...parents][0] : '';
     return { name, values: names.map(n => labels.get(n)), entries: [...entries].sort(([a], [b]) => byText(a, b)) };
   });
