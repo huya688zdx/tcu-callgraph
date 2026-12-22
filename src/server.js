@@ -3394,8 +3394,9 @@ export const server = http.createServer(async (req, res) => {
         return own.length ? own : live.length ? live : nodes;
       };
       const ambiguity = (model, query, nodes) => {
-        const candidates = nodes.slice(0, 24), tags = candidates.map(n => distinguish(model, n).variant);
+        const candidates = nodes.slice(0, 24), tags = candidates.map(n => distinguish(model, n).variant), removed = candidates.filter(n => overlay.deleted.nodes[n.id]);
         return { query, candidates: candidates.map(n => n.id), ...(tags.some(Boolean) ? { variants: tags.map(tag => tag || '') } : {}),
+          ...(removed.length ? { removedFromCanvas: removed.map(n => n.id) } : {}),
           ...(nodes.length > candidates.length ? { total: nodes.length } : {}) };
       };
       const resolveSymbols = (model, rawList, kind, matchPath) => {
@@ -3409,7 +3410,8 @@ export const server = http.createServer(async (req, res) => {
           if (!text) continue;
           const clean = kind === 'fn' ? text.replace(/\(\s*\)$/, '').trim() : text;
           const exact = model._index.byId.get(clean);
-          const validExact = exact && !exact.external && !overlay.deleted.nodes[exact.id] &&
+          // 从画布移出过不改变名字指的是谁：裸名字照样有歧义，完整 id 照样读得到。
+          const validExact = exact && !exact.external &&
             (kind === 'var' ? exact.kind === 'var' : exact.kind !== 'var' && !exact.headerSymbol);
           if (validExact) {
             if (!seen.has(exact.id)) { seen.add(exact.id); resolved.push(exact.id); }
@@ -3419,12 +3421,11 @@ export const server = http.createServer(async (req, res) => {
             const prefixed = model._index.byId.get('var::' + clean);
             // 公共定义与各车型定义并存时，裸名字不能直接当成公共的那个。
             const alone = !model._index.varsByName?.get(clean)?.some(v => v.id !== prefixed?.id && !v.isStatic);
-            if (alone && prefixed && prefixed.kind === 'var' && !overlay.deleted.nodes[prefixed.id]) {
+            if (alone && prefixed && prefixed.kind === 'var') {
               if (!seen.has(prefixed.id)) { seen.add(prefixed.id); resolved.push(prefixed.id); }
               continue;
             }
-            let byName = (model.variables || []).filter(v => !overlay.deleted.nodes[v.id] &&
-              (v.name === clean || v.name.toLowerCase() === clean.toLowerCase()));
+            let byName = (model.variables || []).filter(v => v.name === clean || v.name.toLowerCase() === clean.toLowerCase());
             if (byName.length > 1 && matchPath) byName = byName.filter(matchPath);
             byName = narrowToActive(model, byName);
             if (byName.length === 1) {
@@ -3433,10 +3434,10 @@ export const server = http.createServer(async (req, res) => {
               ambiguous.push(ambiguity(model, text, byName));
             } else notFound.push(text);
           } else {
-            let matches = (model._index.byName.get(clean) || []).filter(n => !n.external && !overlay.deleted.nodes[n.id]);
+            let matches = (model._index.byName.get(clean) || []).filter(n => !n.external);
             if (!matches.length) {
               const lower = clean.toLowerCase();
-              matches = (model.functions || []).filter(n => !n.external && !overlay.deleted.nodes[n.id] && n.name.toLowerCase() === lower);
+              matches = (model.functions || []).filter(n => !n.external && n.name.toLowerCase() === lower);
             }
             if (matches.length > 1 && matchPath) matches = matches.filter(matchPath);
             matches = narrowToActive(model, matches);
@@ -4520,11 +4521,11 @@ export const server = http.createServer(async (req, res) => {
             const directCallers = (side._index?.inAdj?.get(id) || [])
               .filter((e) => isCallEvidence(e) && !overlay.deleted.nodes[e.from])
               .slice(0, 20)
-              .map((e) => ({ from: e.from, kind: e.kind, line: e.line, ...(e.via ? { via: e.via } : {}), ...(e.inferred ? { inferred: true } : {}), ...(e.resolution ? { resolution: e.resolution } : {}) }));
+              .map((e) => ({ from: e.from, kind: e.kind, line: e.line, ...(e.via ? { via: e.via } : {}), ...(e.inferred ? { inferred: true } : {}), ...(e.resolution ? { resolution: e.resolution } : {}), ...(e.ambiguous ? { ambiguous: true } : {}), ...(e.variants ? { variants: e.variants } : {}) }));
             const directCallees = direction === 'up' ? [] : (side._index?.outAdj?.get(id) || [])
               .filter((e) => isCallEvidence(e) && !overlay.deleted.nodes[e.to])
               .slice(0, 20)
-              .map((e) => ({ to: e.to, kind: e.kind, line: e.line, ...(e.via ? { via: e.via } : {}), ...(e.inferred ? { inferred: true } : {}), ...(e.resolution ? { resolution: e.resolution } : {}) }));
+              .map((e) => ({ to: e.to, kind: e.kind, line: e.line, ...(e.via ? { via: e.via } : {}), ...(e.inferred ? { inferred: true } : {}), ...(e.resolution ? { resolution: e.resolution } : {}), ...(e.ambiguous ? { ambiguous: true } : {}), ...(e.absent ? { absent: true } : {}), ...(e.variants ? { variants: e.variants } : {}) }));
             const downstreamPaths = [];
             if (direction === 'down' || direction === 'both') {
               const walk = variantWalk(side);
@@ -4732,12 +4733,14 @@ export const server = http.createServer(async (req, res) => {
               ...labelCtx,
             };
           }
-          const matches = [];
+          const matches = [], removed = id => (overlay.deleted.nodes[id] ? { removedFromCanvas: true } : {});
+          let left = 0;
           if (kind !== 'var') {
             // limit 按名字计：同一函数的各车型实现一起返回，不占掉别的名字的位置。
-            for (const fn of search(activeModel, query, limit, { worlds: activeWorlds(activeModel) })) {
-              if (overlay.deleted.nodes[fn.id]) continue;
-              matches.push({ id: fn.id, name: fn.name, kind: 'fn', file: fn.file, line: fn.line, ...distinguish(activeModel, fn), fanIn: fn.fanIn, fanOut: fn.fanOut });
+            const worlds = activeWorlds(activeModel), list = search(activeModel, query, limit, { worlds });
+            left = searchPage(activeModel, query, limit, { worlds }).total - list.length;
+            for (const fn of list) {
+              matches.push({ id: fn.id, name: fn.name, kind: 'fn', file: fn.file, line: fn.line, ...distinguish(activeModel, fn), ...removed(fn.id), fanIn: fn.fanIn, fanOut: fn.fanOut });
             }
           }
           const found = new Set(matches.map(match => match.name));
@@ -4750,15 +4753,18 @@ export const server = http.createServer(async (req, res) => {
             assertActive();
             const lower = query.toLowerCase();
             for (const v of vars) {
-              if (overlay.deleted.nodes[v.id]) continue;
               if (!v.name.toLowerCase().includes(lower) && !v.id.toLowerCase().includes(lower)) continue;
-              if (!found.has(v.name) && found.size >= limit) continue;
+              if (!found.has(v.name) && found.size >= limit) { left++; continue; }
               found.add(v.name);
-              matches.push({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, ...distinguish(activeModel, { ...v, kind: 'var' }), writers: v.writers?.length || 0, readers: v.readers?.length || 0 });
+              matches.push({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, ...removed(v.id), ...distinguish(activeModel, { ...v, kind: 'var' }), writers: v.writers?.length || 0, readers: v.readers?.length || 0 });
             }
           }
-          return { ok: true, query, matches, total: matches.length };
+          return { ok: true, query, matches, total: matches.length + left,
+            ...(left ? { truncated: true, note: `还有 ${left} 个没有列出，其中可能有同名的定义：加大 limit（最多 50），或在 query 里加上路径` } : {}) };
         }
+        /** 调用边交给助手时不能丢掉的几项：说不清是哪一份、只在哪些车型成立、这里没有定义。 */
+        const callMarks = ({ ambiguous, variants, absent, setAside, callee }) => ({ ...(ambiguous && { ambiguous: true }), ...(variants && { variants }), ...(setAside && { setAside }),
+          ...(absent && { absent: true, definedIn: (MODEL._index.byName.get(callee) || []).map(fn => fn.id).slice(0, 12) }) });
         if (name === 'read_function') {
           const readSingleFunction = async (fnId, encoding) => {
             const q = new URLSearchParams({ id: fnId });
@@ -4792,7 +4798,8 @@ export const server = http.createServer(async (req, res) => {
               source: clipped ? kept.join('\n') + '\n/* ... */' : kept.join('\n'),
               taskPeriods: src.taskPeriods,
               upstreamTasks: src.upstreamTasks?.slice(0, 12) || [],
-              calls: (src.calls || []).slice(0, 25).map(c => ({ to: c.to, callee: c.callee, line: c.line })),
+              calls: (src.calls || []).slice(0, 25).map(c => ({ to: c.to, callee: c.callee, line: c.line, ...callMarks(c) })),
+              ...((src.calls || []).some(c => c.ambiguous) ? { callsNote: 'ambiguous：同一处调用的几个候选，源码说明不了会链接哪一份，不能说成都会调用' } : {}),
               indirectCalls: (MODEL.indirectCalls || []).filter(ic => ic.caller === src.id).slice(0, 15),
               varAccess: (src.varAccess || []).slice(0, 25),
             };
@@ -5232,6 +5239,9 @@ export const server = http.createServer(async (req, res) => {
           const grouped = splitGroups.length > 1;
           const scopes = grouped ? splitGroups : [{ name: '', fnIds: actualFnIds, varIds }];
           const pathFilter = { includePaths, excludePaths };
+          // 点名要加入的函数以前移出过：先恢复，否则加入以后仍然看不见。
+          const removedEarlier = COMPARISON || snapshotId ? [] : [...new Set([...actualFnIds, ...varIds])].filter(id => overlay.deleted.nodes[id]);
+          if (removedEarlier.length) write(() => setRemoved({ nodes: removedEarlier }, true, 'ai'));
           const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
           const isNode = id => targetModel._index.byId.has(id) && !hidden[id] && !targetModel._index.byId.get(id).external;
           const assignedFns = new Set(actualFnIds);
@@ -5487,7 +5497,7 @@ export const server = http.createServer(async (req, res) => {
           const text = String(raw || '').trim();
           if (!text) return { resolved: [], ambiguous: [], notFound: [] };
           const exact = MODEL._index?.byId?.get(text);
-          if (exact && !exact.external && !overlay.deleted.nodes[exact.id]) {
+          if (exact && !exact.external) {
             return { resolved: [exact.id], ambiguous: [], notFound: [] };
           }
           const fnRes = resolveSymbols(MODEL, [text], 'fn');
@@ -8492,26 +8502,7 @@ export const server = http.createServer(async (req, res) => {
             edgeKeys = edgeKeys.filter((key) => Object.hasOwn(overlay.deleted.edges, key));
             if (!nodeIds.length && !edgeKeys.length) return json(res, { ok: true, nodes: 0, edges: 0 });
           }
-          const counts = store.transaction(() => {
-            const counts = store.setDeleted(PROJECT.id, { nodes: nodeIds, edges: edgeKeys }, restore);
-            store.appendEvent(PROJECT.id, {
-              op: restore ? 'delete.restore' : 'delete',
-              target: nodeIds.length === 1 && !edgeKeys.length ? nodeIds[0] : null,
-              // 回放要区分节点和边，不能只留一个拼接字符串
-              after: { nodes: nodeIds, edges: edgeKeys, view: currentViewSnapshot() },
-              actor: p.actor === 'ai' ? 'ai' : 'user',
-            });
-            return counts;
-          });
-          for (const id of nodeIds) {
-            if (restore) delete overlay.deleted.nodes[id];
-            else overlay.deleted.nodes[id] = 1;
-          }
-          for (const k of edgeKeys) {
-            if (restore) delete overlay.deleted.edges[k];
-            else overlay.deleted.edges[k] = 1;
-          }
-          broadcastChange(restore ? 'delete.restore' : 'delete', p.actor === 'ai' ? 'ai' : 'user');
+          const counts = setRemoved({ nodes: nodeIds, edges: edgeKeys }, restore, p.actor === 'ai' ? 'ai' : 'user');
           json(res, { ok: true, nodes: counts.nodes, edges: counts.edges });
         })
         .catch((err) => {
