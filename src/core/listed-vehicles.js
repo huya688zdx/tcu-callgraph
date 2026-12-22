@@ -341,7 +341,12 @@ export function listedVehicles(defs, sites, { detected, usable, sourcesOnly, fac
   }
   if (!chosen) return null;
 
-  const { candidate, shared, modules, total, idOf } = chosen, followers = total > 1 ? followersOf(chosen, results) : new Map();
+  const { candidate, shared, modules, idOf } = chosen;
+  // 只有一个车型建了目录也成立，前提是表里还列着写法相近的别的车型：这一列确实是车型的清单，不是碰巧同名的一个零件。
+  const lone = [...new Set(chosen.names.values())], listsVehicles = () => candidate.trusted && lone.length === 1 && isCode(lone[0]) && !isIndexed(lone[0]) && !modules.has(lone[0]) &&
+    candidate.rows.some((row) => { const key = plainName(cellOf(candidate, row)); return key !== lone[0] && isCode(key) && shapeOf(key) === shapeOf(lone[0]); });
+  const total = chosen.total > 1 || listsVehicles() ? Math.max(2, chosen.total) : chosen.total;
+  const followers = total > 1 ? followersOf(chosen, results) : new Map();
   const names = new Map([...chosen.names, ...followers]);
   const own = site => site.values.some(value => names.has(site.parent + value) || shared.has(site.parent + value));
   if (total > 1) {

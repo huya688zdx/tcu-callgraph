@@ -55,7 +55,7 @@ const difference = (label, actual, expected) => {
 function checkTruth(built, model, label, strict) {
   if (!built.certain) return 0;
   if (built.rows !== undefined) assert.deepEqual(model.variants?.table?.rows.map(row => row.name) ?? null, built.rows, `${label} 机种表的行`);
-  // 只剩一个车型时没有可以互斥的对象，按普通工程解析。
+  // 只剩一个车型、又没有顶替公共文件时，源码看不出它是车型，按普通工程解析。
   if (built.vehicles.length < 2) { assert.deepEqual(built.rows === null ? model.variants : model.variants?.dimensions ?? [], built.rows === null ? undefined : [], label); return 0; }
   assert.equal(model.variants?.dimensions.length, 1, `${label} 识别出一个维度`);
   const [{ id, values }] = model.variants.dimensions, space = variantIndex(model.variants);
@@ -67,8 +67,8 @@ function checkTruth(built, model, label, strict) {
     assert.ok(value, `${label} 识别出 ${name}`);
     const { edges } = projectModel(model, space.select({ [id]: value }), rebuildIndex), tagOf = end => space.tag(end.split('::')[0]);
     assert.equal(difference(`${label} ${name}`, callsOf({ edges: edges.filter(e => tagOf(e.from) === value) }), expected), '');
-    // 全工程只有别的车型才有的函数照旧连着，标为借用；其余不得连到别的车型。
-    assert.ok(edges.every(e => e.foreign || e.kind === 'var' || tagOf(e.from) || ['', value].includes(tagOf(e.to))), `${label} ${name} 的公共代码连到了别的车型`);
+    // 只有别的车型才有的函数在这里没有定义，一条也不得连过去。
+    assert.ok(edges.every(e => e.kind === 'var' || e.absent || tagOf(e.from) || ['', value].includes(tagOf(e.to))), `${label} ${name} 的公共代码连到了别的车型`);
     checked += expected.size;
   }
   for (const name of built.vehicles) {
@@ -195,7 +195,7 @@ test('公共头文件的条件用到排在后面的车型头文件，各车型�
   const step = built => built.edges.filter(e => e.from === 'common/app.c::App' && e.callee.startsWith('Lib_')).map(e => [e.callee, ...e.variants || []]).sort();
   const { model, next } = await steps(t, files);
   assert.deepEqual(step(model), [['Lib_A']]);
-  assert.deepEqual(step((await next({ 'vehicle/Z155/veh.h': '#define VEH_ID 3\n' })).model), [['Lib_A', 'Z144'], ['Lib_B', 'Z155']]);
+  assert.deepEqual(step((await next({ 'vehicle/Z155/veh.h': '#define VEH_ID 3\n' })).model), [['Lib_A', 'Z144'], ['Lib_B', 'Z155', '其余车型']]);
   assert.deepEqual(step((await next({ 'vehicle/Z144/veh.h': '#define VEH_ID 3\n' })).model), [['Lib_B']]);
 });
 
@@ -208,7 +208,7 @@ test('车型的叫法随新目录改变时，没有改过的公共文件不留�
   const { model, next } = await steps(t, files), only = built => built.functions.find(fn => fn.name === 'Only').variants;
   assert.match(only(model)[0], /^c(fg|al)_a1$/);
   const plain = await next({ 'zone/a1/zone.c': 'int Zone(int x) { return x; }\n', 'zone/b2/zone.c': 'int Zone(int x) { return x; }\n' });
-  assert.deepEqual(only(plain.model), ['a1']);
+  assert.deepEqual(only(plain.model), ['a1', '其余车型'], '其余车型没有 VEH_ID，说不准编不编译');
 });
 
 test('改一个车型只重新提取受影响的文件', async (t) => {
@@ -232,13 +232,13 @@ test('改一个车型只重新提取受影响的文件', async (t) => {
 });
 
 test('机种表只改说明或没有目录的行时不重新提取；车型增减才重做受影响的文件', async (t) => {
-  const table = (...rows) => `[general data]\n#soft\n\n${rows.join('\n')}\n`, z144 = 'Z144  F21_144  144  AB', z155 = 'Z155  F21_155  155  AC', x222 = 'X222  F21_222  222  AD';
+  const table = (...rows) => `[general data]\n#soft\n\n${rows.join('\n')}\n`, z144 = 'Z144  F21_144  144  AB', z155 = 'Z155  F21_155  155  AC', otter = 'Otter  F21_222  222  AD';
   const files = {
     'common/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\n',
     'common/switch.c': '#include "veh.h"\nint Switch(int x)\n{\n#if VEH_ID == 1\n    return Lib_A(x);\n#else\n    return Lib_B(x);\n#endif\n}\n',
     'common/plain.c': 'int Plain(int x) { return Lib_A(x); }\n',
-    'common/run.c': '#ifdef X222\nint Run(int x) { return X222_Main(x); }\n#endif\n',
-    'vehicle/X222/x222_main.c': 'static int g_x222;\nint X222_Main(int x) { g_x222 = x; return Lib_B(x); }\n',
+    'common/run.c': '#ifdef OTTER\nint Run(int x) { return Otter_Main(x); }\n#endif\n',
+    'vehicle/Otter/otter_main.c': 'static int g_otter;\nint Otter_Main(int x) { g_otter = x; return Lib_B(x); }\n',
     'cfg/Project.def': table(z144, z155),
   };
   for (const [i, v] of ['Z144', 'Z155'].entries()) {
@@ -251,11 +251,11 @@ test('机种表只改说明或没有目录的行时不重新提取；车型增�
   const relabelled = await extracted({ 'cfg/Project.def': table(z155, z144.replace('AB', 'NEW'), 'Y901  F21_901  901  AD') }, '次序、说明和没有目录的行', 0);
   assert.deepEqual(relabelled.model.variants.table.rows.map(row => [row.name, row.cells[3], row.directory]), [['Z155', 'AC', 'vehicle/Z155'], ['Z144', 'NEW', 'vehicle/Z144'], ['Y901', 'AD', null]]);
   assert.deepEqual(valuesOf(relabelled), [['Z144', 'Z155']]);
-  const third = await extracted({ 'cfg/Project.def': table(z144, z155, x222) }, '只有按车型分支的公共文件记着世界的编号', 1);
-  assert.deepEqual(valuesOf(third), [['X222', 'Z144', 'Z155']]);
-  const seen = value => projectModel(third.model, variantIndex(third.model.variants).select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'common/run.c::Run').map(e => e.callee);
-  assert.deepEqual([seen('X222'), seen('Z144')], [['X222_Main'], []]);
-  await extracted({ 'cfg/Project.def': table(z144, z155, x222), 'doc/Project.def': table('Y901', 'Y902') }, '另有一份对不上的副本', 0);
+  const third = await extracted({ 'cfg/Project.def': table(z144, z155, otter) }, '只有按车型分支的公共文件记着世界的编号', 1);
+  assert.deepEqual(valuesOf(third), [['Otter', 'Z144', 'Z155']]);
+  const seen = value => projectModel(third.model, variantIndex(third.model.variants).select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'common/run.c::Run').map(e => e.to);
+  assert.deepEqual([seen('Otter'), seen('Z144')], [['vehicle/Otter/otter_main.c::Otter_Main'], ['ext::Otter_Main']]);
+  await extracted({ 'cfg/Project.def': table(z144, z155, otter), 'doc/Project.def': table('Y901', 'Y902') }, '另有一份对不上的副本', 0);
   assert.deepEqual(valuesOf(await extracted({ 'cfg/Project.def': null, 'doc/Project.def': null }, '删掉以后恢复原样', 1)), [['Z144', 'Z155']]);
 });
 

@@ -10,7 +10,8 @@ import { traceToTasks } from '../src/core/task-trace.js';
 import { writeProject } from './fixtures/variant-project.js';
 import { NAMESAKES, namesakes } from './fixtures/namesakes.js';
 
-const calls = (model, from) => (model._index.outAdj.get(from) || []).filter(e => e.kind !== 'var');
+// 没有定义的车型另有一条指向外部名字的边，这里只看连到定义的。
+const calls = (model, from) => (model._index.outAdj.get(from) || []).filter(e => e.kind !== 'var' && !e.absent);
 const targets = (model, from) => calls(model, from).map(e => e.to).filter(to => to.endsWith('::Shift_Main')).sort();
 
 test('各车型自己的调用只链接自己的那一份，公共代码的调用两份都列出', async (t) => {
@@ -89,16 +90,37 @@ test('一处调用的几个候选共用序号，追到任务时注明不确定',
   assert.equal(chain.edges[0].ambiguous, true);
 });
 
-test('目录远近、测试桩和路径里的编号仍然是依据', async (t) => {
+test('测试桩和只差一个代号的路径是依据；目录远近、碰巧相同的周期和序号不是', async (t) => {
   const model = await buildIndex(writeProject(new Map([
     ['app/near/x.c', 'void Same(void) { int near = 1; }\nvoid Main_A(void) { Same(); }'], ['app/near/run.c', 'void Main_B(void) { Same(); }'],
     ['lib/x.c', 'void Same(void) { int a, b, c, d, e; }'], ['tests/stub.c', 'void Hw_Read(void) {}'], ['drv/hw.c', 'void Hw_Read(void) { int r = 0; }'],
     ['app/read.c', 'void Main_C(void) { Hw_Read(); }'], ['can/can1.c', 'void Can_Send(void) {}'], ['can/can2.c', 'void Can_Send(void) {}'], ['if/can2_if.c', 'void Main_D(void) { Can_Send(); }'],
+    ['cal/shift_10ms.c', 'void Shift(void) {}'], ['map/shift_ctl.c', 'void Shift(void) {}'], ['os/task_10ms.c', 'void Main_E(void) { Shift(); }'],
+    ['trcv/tja1043.c', 'void Trcv(void) {}'], ['trcv/tja1145.c', 'void Trcv(void) {}'], ['if/tja1043_if.c', 'void Main_F(void) { Trcv(); }'],
   ]), t));
   const to = from => calls(model, from).map(e => [e.to, !!e.ambiguous]);
-  assert.deepEqual(to('app/near/run.c::Main_B'), [['app/near/x.c::Same', false]]);
+  // 远处的那一份在工程里没有别的调用者，只凭近就定下来会让它再也找不到。
+  assert.deepEqual(to('app/near/run.c::Main_B'), [['app/near/x.c::Same', true], ['lib/x.c::Same', true]]);
   assert.deepEqual(to('app/read.c::Main_C'), [['drv/hw.c::Hw_Read', false]]);
-  assert.deepEqual(to('if/can2_if.c::Main_D'), [['can/can2.c::Can_Send', false]]);
+  assert.deepEqual(to('if/can2_if.c::Main_D'), [['can/can1.c::Can_Send', true], ['can/can2.c::Can_Send', true]]);
+  assert.deepEqual(to('os/task_10ms.c::Main_E'), [['cal/shift_10ms.c::Shift', true], ['map/shift_ctl.c::Shift', true]]);
+  assert.deepEqual(to('if/tja1043_if.c::Main_F'), [['trcv/tja1043.c::Trcv', false]]);
+  assert.deepEqual(calls(model, 'if/tja1043_if.c::Main_F')[0].setAside, { by: 'code', count: 1 }, '注明另有一份没有列出');
+});
+
+test('近处的一份只在两边各成一套程序时才定下来，并注明另有几份', async (t) => {
+  const demo = name => [[`demo/${name}/led_${name}.c`, `void Led_Set(void) { int ${name}; }`], [`demo/${name}/main.c`, `void Run_${name}(void) { Led_Set(); }`]];
+  const files = new Map([...demo('a'), ...demo('b')]), edges = async () => calls(await buildIndex(writeProject(files, t)), 'demo/a/main.c::Run_a').map(e => [e.to, !!e.ambiguous, e.setAside?.by]);
+  assert.deepEqual(await edges(), [['demo/a/led_a.c::Led_Set', false, 'near']]);
+  // b 用到了 a 里的函数，两边会链接进同一个程序，远近就说明不了什么。
+  files.set('demo/b/extra.c', 'void Extra_b(void) { Run_a(); }');
+  assert.deepEqual(await edges(), [['demo/a/led_a.c::Led_Set', true, undefined], ['demo/b/led_b.c::Led_Set', true, undefined]]);
+});
+
+test('强定义顶替弱定义；备份目录里的一份仍是候选，不替用户排除', async (t) => {
+  const model = await buildIndex(writeProject(new Map([['common/hook.c', '__attribute__((weak)) void Hook(void) {}\n__weak void Idle(void) {}\nvoid Run(void) { Hook(); Idle(); Step(); }'],
+    ['veh363/shift_363.c', 'void Hook(void) { int v = 363; }'], ['app/step.c', 'void Step(void) {}'], ['app/step_old/step.c', 'void Step(void) {}']]), t));
+  assert.deepEqual(calls(model, 'common/hook.c::Run').map(e => [e.to, !!e.ambiguous]).sort(), [['app/step.c::Step', true], ['app/step_old/step.c::Step', true], ['common/hook.c::Idle', false], ['veh363/shift_363.c::Hook', false]]);
 });
 
 test('同名函数超过上限时照样全部列出，其余名字给出总数', async (t) => {

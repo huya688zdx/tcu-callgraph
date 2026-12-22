@@ -6,6 +6,9 @@
  * 属于同一维度。各维度各选一个值就是一个「世界」，即一次真实构建。
  * 工程带有机种一览表 Project.def 时，表里的名字补充这条规则看不到的车型目录，见 listed-vehicles.js。
  *
+ * 车型目录里放的是整份文件：FS/X3-6/ctrl.c 只在 X3-6 里顶替 FS/ctrl.c，没有自己那一份的车型照用公共文件。
+ * 每个维度因此另有一个「其余车型」的世界，任何车型目录都不参与，即使只有一个车型建了目录。
+ *
  * 标签、调用边和路径统一用世界集合（位掩码）表示：能不能同时存在只看交集是否为空，
  * 多个维度、缺文件的车型、公共代码的默认实现都不需要特判。
  */
@@ -14,12 +17,17 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { directoriesOf, listedVehicles } from './listed-vehicles.js';
-import { parseProjectDef, plainName } from './project-def.js';
+import { isGenericName, parseProjectDef, plainName } from './project-def.js';
 import { decodeSource } from './source-files.js';
+import { codeIn, codeOf, isBackupDir, isBackupFile, isCopyName, nameKey, sameClass, sameLetters, sameStyle, similarCodes } from './vehicle-names.js';
 
 export const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
 export const isHostSimFile = (file) => /(^|\/)(host|sim|simulator|pc|posix|win32)(\/|_|-)/i.test(file);
 const auxiliary = (file) => isTestFile(file) || isHostSimFile(file);
+/** 测试桩、仿真副本和备份：产品代码另有一份定义时不与它相争。 */
+export const isSpareFile = file => auxiliary(file) || isBackupFile(file);
+/** 目录名本身就说明不是车型：测试、仿真、备份、生成的目录和公共缺省实现。 */
+const notVehicle = name => auxiliary(name + '/') || isCopyName(name) || FALLBACK_DIR.test(name);
 // 车型目录旁边的公共实现是各车型的缺省值，不是又一个车型。
 const FALLBACK_DIR = /^(common|cmn|com|shared|default|base|generic|std|standard)$/i;
 // 各自带 main 的目录只是几个独立程序。
@@ -135,17 +143,28 @@ export function detectWithTables(files, outline, { tables = [], warnings = [], .
  * @param {{headerOnly?:boolean, defs?:Array<{rel:string,abs:string}>, warnings?:Array}} options defs 是工程里的 Project.def
  */
 export function detectProjectVariants(files, { defs = [], warnings = [], ...options } = {}) {
-  return detectWithTables(files, ({ abs }) => {
+  return settleDivision(detectWithTables(files, ({ abs }) => {
     try {
       const bytes = fs.readFileSync(abs);
       return bytes.length > MAX_OUTLINE_BYTES ? null : outlineSource(decodeSource(bytes));
     } catch { return null; }
-  }, { ...options, tables: readProjectDefs(defs, warnings), warnings });
+  }, { ...options, tables: readProjectDefs(defs, warnings), warnings }), files);
 }
 
-/** 与上次划分一样时沿用上次的 dimensions，世界的编号和逐文件事实随它而定；机种表只有文字变了不算。 */
-export const reuseDivision = (variants, before) =>
-  (variants && before && isDeepStrictEqual(variants.dimensions, before.dimensions) ? { ...variants, dimensions: before.dimensions } : variants);
+/**
+ * 补上哪些公共文件被车型目录里的同名文件顶替：[[公共文件, 顶替它的文件…]]。它随文件清单而变，比较两个版本时两侧各算各的。
+ * 与上次一样时沿用上次的对象，世界的编号和逐文件事实随它而定；机种表只有文字变了不算。
+ */
+export function settleDivision(variants, files, before = null) {
+  if (!variants?.dimensions.length) return variants;
+  const { replaced: _, ...division } = variants, same = isDeepStrictEqual(variants.dimensions, before?.dimensions);
+  if (same) division.dimensions = before.dimensions;
+  const { commonsOf } = variantIndex({ dimensions: division.dimensions }), present = new Set(files.map(file => file.rel)), found = new Map();
+  for (const { rel } of files) for (const common of commonsOf(rel)) if (present.has(common)) push(found, common, rel);
+  if (!found.size) return division;
+  const replaced = [...found].sort(([a], [b]) => byText(a, b)).map(([common, own]) => [common, ...own.sort(byText)]);
+  return { ...division, replaced: same && isDeepStrictEqual(replaced, before.replaced) ? before.replaced : replaced };
+}
 
 // ---------------- 识别 ----------------
 
@@ -189,22 +208,36 @@ function repeatedFiles(files) {
   return parents;
 }
 
-/** 去掉同级名字共有的前后缀：cal_z144 / cal_z155 与 vehicle/Z144 / vehicle/Z155 是同一组取值。 */
+/** 去掉名字两端的普通词：cal_z144 与 vehicle/Z144 是同一个取值，sport_cfg / eco_cfg 则要同级都有才去掉。 */
 function valueNames(names) {
-  const tokens = names.map(name => name.toLowerCase().split(/[_\-. ]+/).filter(Boolean));
+  const codes = names.map(codeOf);
+  if (codes.every(Boolean) && new Set(codes).size === names.length) return codes;
+  if (names.length === 1) return names.map(nameKey);
+  const tokens = names.map(name => nameKey(name).split('_'));
   const shared = (at) => {
     let n = 0;
-    while (tokens.every(list => list.length - n > 1 && at(list, n) === at(tokens[0], n))) n++;
+    // 带数字的一段是名字本身：X3-6 与 X3-8 共有的 X3 不是前缀。
+    while (tokens.every(list => list.length - n > 1 && at(list, n) === at(tokens[0], n)) && !/\d/.test(at(tokens[0], n))) n++;
     return n;
   };
   const head = shared((list, n) => list[n]);
   for (const list of tokens) list.splice(0, head);
   const tail = shared((list, n) => list[list.length - 1 - n]);
   const cores = tokens.map(list => list.slice(0, list.length - tail).join('_'));
-  // 只剩数字的名字（hw_1 / hw_2）到处都有，保留原名。
-  if (cores.every(core => /[^\d_]/.test(core)) && new Set(cores).size === names.length) return cores;
-  const lower = names.map(name => name.toLowerCase());
-  return new Set(lower).size === names.length ? lower : names;
+  // 只剩一两位数字的名字（hw_1 / hw_2）到处都有，保留原名。
+  if (cores.every(core => /[^\d_]|\d{3}/.test(core)) && new Set(cores).size === names.length) return cores;
+  const lower = names.map(nameKey), own = lower.map((name, i) => codes[i] || name);
+  return [own, lower, names].find(list => new Set(list).size === names.length);
+}
+
+/** 一个目录里的文件与上一级同名：FS/X3-6/ctrl.c 与 FS/ctrl.c。目录 → [[目录里的文件, 上一级的文件]]，不论目录在第几层。 */
+function replacingFiles(files) {
+  const byRel = new Map(files.map(file => [file.rel, file])), found = new Map();
+  for (const file of files) for (let start = 0, end = file.rel.indexOf('/'); end !== -1; start = end + 1, end = file.rel.indexOf('/', start)) {
+    const twin = byRel.get(file.rel.slice(0, start) + file.rel.slice(end + 1));
+    if (twin) push(found, file.rel.slice(0, end), [file, twin]);
+  }
+  return found;
 }
 
 /**
@@ -220,8 +253,8 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
     if (!memo.has(file.rel)) memo.set(file.rel, outline(file));
     return memo.get(file.rel);
   };
-  const usable = files.filter(({ rel }) => !auxiliary(rel) && !rel.startsWith('../')).sort((a, b) => byText(a.rel, b.rel));
-  const sources = usable.filter(file => !file.isHeader);
+  const usable = files.filter(({ rel }) => !auxiliary(rel) && !isBackupDir(rel) && !rel.startsWith('../')).sort((a, b) => byText(a.rel, b.rel));
+  const sources = usable.filter(file => !file.isHeader), present = new Set(usable.map(({ rel }) => rel));
   const pathOf = (parent, value) => parent + value;
 
   // 按需建立：绝大多数工程没有冲突定义，走不到这里。
@@ -276,6 +309,16 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
     return names.size;
   };
 
+  /** 两组目录之间，一方调用而只在另一方定义的函数有几个。有就多半会链接进同一个程序，不是同一层选择。 */
+  const linked = (some, others) => {
+    const inside = (rel, dirs) => dirs.some(dir => rel.startsWith(dir + '/')), names = new Set();
+    for (const [from, to] of [[some, others], [others, some]]) for (const dir of from) for (const name of collect(callsIn, dir, 'called')) {
+      const owners = definitionsOf(name);
+      if (owners.length && owners.every(rel => inside(rel, to))) names.add(name);
+    }
+    return names.size;
+  };
+
   const sites = [];
   const accept = (parent, values) => {
     const named = values.filter(value => !FALLBACK_DIR.test(value));
@@ -286,7 +329,7 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
     for (const owners of shared.values()) {
       const byName = new Map();
       for (const [value, file] of owners) {
-        if (auxiliary(value + '/')) continue;
+        if (auxiliary(value + '/') || isCopyName(value)) continue;
         for (const name of facts(file)?.defined || []) if (!ENTRY.has(name)) push(byName, name, value);
       }
       for (const [name, values] of byName) for (let i = 1; i < values.length; i++) {
@@ -306,8 +349,10 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
       const inside = (rel, value) => rel.startsWith(pathOf(parent, value) + '/');
       const rests = new Set(values.flatMap(value => filesUnder(pathOf(parent, value)).map(({ rel }) => rel.slice(pathOf(parent, value).length))));
       for (const name of childDirs(parent)) {
-        if (known.includes(name) || FALLBACK_DIR.test(name) || auxiliary(name + '/')) continue;
+        if (known.includes(name) || notVehicle(name)) continue;
         const dir = pathOf(parent, name);
+        // FS/calc/lim.c 被 FS/X3-6/calc/lim.c 顶替：calc 是公共部分的子目录，不是又一个车型。
+        if (filesUnder(dir).some(({ rel }) => values.some(value => present.has(`${pathOf(parent, value)}/${rel.slice(parent.length)}`)))) continue;
         const repeats = filesUnder(dir).some(({ rel }) => rests.has(rel.slice(dir.length))) ||
           [...publicNames(dir)].some(fn => definitionsOf(fn).some(rel => values.some(value => inside(rel, value))));
         if (repeats && !crossReferences(parent, [...values, name])) known.push(name);
@@ -321,7 +366,7 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
     const links = [];
     const holdsOnlyHeaders = new Map();
     const eligible = (value) => {
-      if (!holdsOnlyHeaders.has(value)) holdsOnlyHeaders.set(value, !auxiliary(value + '/') && !FALLBACK_DIR.test(value) &&
+      if (!holdsOnlyHeaders.has(value)) holdsOnlyHeaders.set(value, !notVehicle(value) &&
         filesUnder(pathOf(parent, value)).every(f => f.isHeader));
       return holdsOnlyHeaders.get(value);
     };
@@ -347,67 +392,159 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
       if (!separate) accept(parent, values);
     }
   }
+  addReplacingSites(sites, { usable, headerOnly, facts, definitionsOf, publicNames, childDirs, linked });
   const cores = new Map(sites.flatMap(({ parent, values }) => valueNames(values).map((name, i) => [parent + values[i], plainName(name)])));
   const listed = defs.length ? listedVehicles(defs, sites, { detected: cores, usable, sourcesOnly: !headerOnly, facts, definitionsOf, crossReferences }) : null;
-  const division = dimensionsOf(sites, usable, rest => numberedDimensions(rest, facts), listed);
+  const division = dimensionsOf(sites, usable, { facts, linked, numbered: rest => numberedDimensions(rest, facts), listed });
   if (!division) return listed && { dimensions: [], table: listed.table };
   return { ...division, ...(listed && { table: listed.table }) };
 }
 
-/** 路径里带数字的词，从外到内。两位以上的数字单独取出（shift_363.c → 363），其余保留整个词（can1）；at 是到这一段为止的路径。 */
-function numberedWords(rel) {
-  const words = [];
-  for (let start = 0, end = 0; end < rel.length; start = end + 1) {
-    end = rel.indexOf('/', start);
-    if (end === -1) end = rel.length;
-    for (const word of rel.slice(start, end).toLowerCase().split(/[_\-. ]+/)) {
-      if (/\d/.test(word)) words.push({ value: word.match(/\d{2,}/g)?.at(-1) ?? word, at: rel.slice(0, end) });
+/**
+ * 不必有几个车型并列也认得出的车型目录，补进 sites：
+ * - 顶替：FS/X3-6/ctrl.c 与 FS/ctrl.c 定义同名外部函数，只会编译其中一份，哪怕全工程只有这一个车型目录；
+ * - 文件名各不相同，但同级的 FS/X3-6、FS/X2-8-1 定义同样的外部函数；
+ * - 写法与旁边已确认的车型相近、又与它们互不调用的目录，如只放了自己独有文件的 FS/X5-1。
+ * 目录名像代号时一处就够；普通单词（arm、sport）和 can1 这类序号要在两个模块里都顶替公共文件才算，否则留给用户选。
+ */
+function addReplacingSites(sites, { usable, headerOnly, facts, definitionsOf, publicNames, childDirs, linked }) {
+  const known = new Set(sites.flatMap(({ parent, values }) => values.map(value => parent + value)));
+  const inKnown = dir => { for (let end = dir.length; end !== -1; end = dir.lastIndexOf('/', end - 1)) if (known.has(dir.slice(0, end))) return true; return false; };
+  const baseOf = dir => dir.slice(dir.lastIndexOf('/') + 1), parentOf = dir => dir.slice(0, dir.lastIndexOf('/') + 1);
+  const conflicts = ([own, common]) => {
+    const a = facts(own), b = facts(common);
+    if (!a || !b) return false;
+    // 头文件的包含保护相同，或给同名宏另一个值，也说明只会取用一份。
+    if (own.isHeader || common.isHeader) return headerOnly && [...a.macros?.keys() ?? []].some(name => b.macros?.has?.(name));
+    return [...a.defined].some(name => !ENTRY.has(name) && b.defined.has(name));
+  };
+  const add = (dir) => {
+    const parent = parentOf(dir), value = baseOf(dir), code = codeOf(value);
+    const beside = sites.filter(site => site.parent === parent);
+    // 同一模块里几个车型各自顶替不同的文件，仍是同一层选择。
+    const site = beside.find(({ values }) => code && values.some(other => codeOf(other) && similarCodes(codeOf(other), code))) ??
+      (beside.length === 1 && beside[0].lone && !!beside[0].values.some(codeOf) === !!code ? beside[0] : null);
+    if (site) site.values = [...site.values, value].sort(byText);
+    else sites.push({ parent, values: [value], lone: true });
+    known.add(dir);
+  };
+
+  const replacing = [...replacingFiles(usable)].filter(([dir]) => !notVehicle(baseOf(dir)) && !isGenericName(nameKey(baseOf(dir))))
+    .sort(([a], [b]) => a.split('/').length - b.split('/').length || byText(a, b));
+  const plain = new Map(), overlays = new Set();
+  for (const [dir, pairs] of replacing) {
+    const inside = inKnown(dir);
+    if ((inside && !known.has(dir)) || !pairs.some(conflicts)) continue;
+    overlays.add(dir);
+    if (inside) continue;
+    if (codeOf(baseOf(dir))) add(dir);
+    else push(plain, nameKey(baseOf(dir)), dir);
+  }
+  const confirmed = new Set([...known].map(dir => nameKey(baseOf(dir))));
+  for (const [name, dirs] of plain) if (dirs.length > 1 || confirmed.has(name)) for (const dir of dirs) if (!inKnown(dir)) add(dir);
+
+  // 同级目录定义同样的外部函数，文件名各不相同。
+  const coded = new Map();
+  for (const { rel } of usable) for (let start = 0, end = rel.indexOf('/'); end !== -1; start = end + 1, end = rel.indexOf('/', start)) {
+    const value = rel.slice(start, end);
+    if (codeOf(value) && !notVehicle(value)) addTo(coded, rel.slice(0, start), value);
+  }
+  for (const [parent, names] of [...coded].sort(([a], [b]) => byText(a, b))) {
+    const free = [...names].sort(byText).filter(value => !inKnown(parent + value));
+    if (names.size < 2 || !free.length) continue;
+    const owners = new Map();
+    for (const value of free) for (const name of publicNames(parent + value)) push(owners, name, value);
+    const pairs = [...owners.values()].flatMap(values => values.slice(1).map(value => [values[0], value]));
+    for (const values of pairs.length ? connect(pairs) : []) {
+      const shared = [...owners.values()].filter(list => list.length > 1 && values.includes(list[0])).length;
+      const smallest = Math.min(...values.map(value => publicNames(parent + value).size));
+      if (shared * 4 < smallest || values.some((value, i) => values.slice(i + 1).some(other => linked([parent + value], [parent + other]) >= shared))) continue;
+      const beside = sites.find(site => site.parent === parent && site.values.some(value => similarCodes(codeOf(value), codeOf(values[0]))));
+      if (beside) beside.values = [...beside.values, ...values].sort(byText);
+      else sites.push({ parent, values });
+      for (const value of values) known.add(parent + value);
     }
   }
-  return words;
+
+  // 写法相近的邻居，和别处写法完全一致的单个目录。
+  const vehicles = () => [...known].filter(dir => codeOf(baseOf(dir)));
+  for (const site of sites) {
+    const codes = site.values.map(codeOf).filter(Boolean);
+    for (const value of codes.length ? childDirs(site.parent) : []) {
+      const dir = site.parent + value, code = codeOf(value);
+      if (notVehicle(value) || inKnown(dir) || !codes.some(other => sameLetters(value, other) || (code && codes.length > 1 && similarCodes(other, code)))) continue;
+      if (linked([dir], site.values.map(other => site.parent + other))) continue;
+      site.values = [...site.values, value].sort(byText);
+      known.add(dir);
+    }
+  }
+  const styles = [...new Set(vehicles().map(dir => codeOf(baseOf(dir))))];
+  if (styles.length) for (const [parent, names] of coded) for (const value of names) {
+    const dir = parent + value, code = codeOf(value);
+    if (inKnown(dir) || styles.includes(code) || !styles.some(other => sameStyle(other, code))) continue;
+    if ([...known].some(other => other.startsWith(dir + '/')) || linked([dir], vehicles())) continue;
+    sites.push({ parent, values: [value], lone: true });
+    known.add(dir);
+  }
+  for (const site of sites) site.overlay = site.values.some(value => overlays.has(site.parent + value));
+}
+
+/** 路径里的代号，从外到内；at 是到这一段为止的路径，文件名不含扩展名。 */
+function codesIn(rel) {
+  const found = [];
+  for (let start = 0, end = 0; end < rel.length; start = end + 1) {
+    end = rel.indexOf('/', start);
+    const segment = end === -1 ? rel.slice(start).replace(/\.[^.]*$/, '') : rel.slice(start, end);
+    if (end === -1) end = rel.length;
+    const hit = codeIn(segment);
+    if (hit) found.push({ ...hit, at: rel.slice(0, end) });
+  }
+  return found;
 }
 
 /**
- * 车型号只写在文件名里（shift_363.c、shift_281.c），或者各车型目录里的文件各有各的名字：没有重复的相对文件可比，
- * 判据仍是链接规则——编号不同的文件定义同名外部函数，就不会进同一个程序。
- * 只有一个文件的编号（crc16.c、crc32.c）多半是二选一的实现，不当成车型，由链接时逐个列出。
+ * 车型号只写在文件名里（shift_363.c、shift_281.c），或者各车型的目录不在一处、文件各有各的名字：没有重复的相对文件可比，
+ * 判据仍是链接规则——代号不同的文件定义同名外部函数，就不会进同一个程序。
+ * 只有一个文件的代号（crc16.c、crc32.c）多半是二选一的实现，不当成车型，由链接时逐个列出。
  */
 function numberedDimensions(files, facts) {
-  const shapes = new Map(); // 去掉数字后的写法 → 编号 → 源文件
-  const words = new Map(files.map(file => [file.rel, numberedWords(file.rel)]));
-  const shapeOf = value => value.replace(/\d+/g, '#');
-  const sources = files.filter(file => !file.isHeader && words.get(file.rel).length);
-  // 每个带编号的文件都有的编号（整个工程放在 TCU2024 里）什么也区分不了。
-  const everywhere = new Set(sources.length ? words.get(sources[0].rel).map(({ value }) => value) : []);
-  for (const { rel } of sources) for (const value of everywhere) if (!words.get(rel).some(word => word.value === value)) everywhere.delete(value);
-  const wordOf = (rel, shape) => words.get(rel).find(({ value }) => shapeOf(value) === shape && !everywhere.has(value));
-  for (const file of sources) for (const shape of new Set(words.get(file.rel).map(({ value }) => shapeOf(value)))) {
-    const word = wordOf(file.rel, shape);
-    if (!word) continue;
+  const shapes = new Map(); // 写法（字母个数，纯数字看位数）→ 代号 → 源文件
+  const codes = new Map(files.map(file => [file.rel, codesIn(file.rel)]));
+  const shapeOf = code => /^\p{L}*/u.exec(code)[0].length || `#${code.length}`;
+  const sources = files.filter(file => !file.isHeader && codes.get(file.rel).length);
+  // 每个带代号的文件都有的代号（整个工程放在 TCU2024 里）什么也区分不了。
+  const everywhere = new Set(sources.length ? codes.get(sources[0].rel).map(({ code }) => code) : []);
+  for (const { rel } of sources) for (const code of everywhere) if (!codes.get(rel).some(item => item.code === code)) everywhere.delete(code);
+  const codeAt = (rel, shape) => codes.get(rel).find(({ code }) => shapeOf(code) === shape && !everywhere.has(code));
+  for (const file of sources) for (const shape of new Set(codes.get(file.rel).map(({ code }) => shapeOf(code)))) {
+    const found = codeAt(file.rel, shape);
+    if (!found) continue;
     if (!shapes.has(shape)) shapes.set(shape, new Map());
-    push(shapes.get(shape), word.value, file);
+    push(shapes.get(shape), found.code, file);
   }
   const dimensions = [];
-  for (const [shape, byValue] of [...shapes].sort(([a], [b]) => byText(a, b))) {
-    if ([...byValue.values()].filter(list => list.length > 1).length < 2) continue;
-    const defined = new Map([...byValue].map(([value, list]) => [value, new Set(list.flatMap(file => [...facts(file)?.defined || []]).filter(name => !ENTRY.has(name)))]));
+  for (const [shape, byCode] of [...shapes].sort(([a], [b]) => byText(String(a), String(b)))) {
+    if ([...byCode.values()].filter(list => list.length > 1).length < 2) continue;
+    const defined = new Map([...byCode].map(([code, list]) => [code, new Set(list.flatMap(file => [...facts(file)?.defined || []]).filter(name => !ENTRY.has(name)))]));
     const owners = new Map();
-    for (const [value, names] of defined) for (const name of names) push(owners, name, value);
+    for (const [code, names] of defined) for (const name of names) push(owners, name, code);
     const links = [...owners.values()].flatMap(values => values.slice(1).map(value => [values[0], value]));
     for (const values of links.length ? connect(links) : []) {
-      if (values.filter(value => byValue.get(value).length > 1).length < 2) continue;
+      if (values.filter(value => byCode.get(value).length > 1).length < 2) continue;
       const shared = values.flatMap(value => [...defined.get(value)]).filter((name, i, all) => owners.get(name).length > 1 && all.indexOf(name) === i);
       if (shared.length * 4 < Math.min(...values.map(value => defined.get(value).size))) continue;
-      // 直接调用只在另一编号里定义的函数，说明会一起链接，是模块编号而不是车型。
-      const crossing = new Set(values.flatMap(value => byValue.get(value).flatMap(file => [...facts(file)?.called || []])
+      // 直接调用只在另一代号里定义的函数，说明会一起链接，是模块编号而不是车型。
+      const crossing = new Set(values.flatMap(value => byCode.get(value).flatMap(file => [...facts(file)?.called || []])
         .filter(name => owners.has(name) && !owners.get(name).includes(value))));
       if (crossing.size >= shared.length) continue;
-      const names = [...values].sort(byText), entries = new Map();
+      const names = [...values].sort(byText), entries = new Map(), labels = new Map();
       for (const { rel } of files) {
-        const word = wordOf(rel, shape), at = word ? names.indexOf(word.value) : -1;
-        if (at >= 0) entries.set(word.at, at);
+        const found = codeAt(rel, shape), at = found ? names.indexOf(found.code) : -1;
+        if (at < 0) continue;
+        entries.set(found.at, at);
+        if (!labels.has(at) || byText(found.text, labels.get(at)) < 0) labels.set(at, found.text);
       }
-      dimensions.push({ name: '', values: names, entries: [...entries].sort(([a], [b]) => byText(a, b)) });
+      dimensions.push({ name: '', values: names.map((_, at) => labels.get(at)), entries: [...entries].sort(([a], [b]) => byText(a, b)) });
     }
   }
   return dimensions;
@@ -420,7 +557,7 @@ function within(rel, entries) {
   return false;
 }
 
-function dimensionsOf(sites, files, numbered, listed = null) {
+function dimensionsOf(sites, files, { facts, linked, numbered, listed }) {
   for (const site of sites) {
     site.names = valueNames(site.values).map((name, i) => listed?.names.get(site.parent + site.values[i]) ?? name);
     // 表里列出的车型不论在哪里都属于同一维度，名字不必重复出现。
@@ -430,10 +567,19 @@ function dimensionsOf(sites, files, numbered, listed = null) {
   }
   // 同名取值属于同一维度；套在某个取值目录里的同名目录是另一层选择，不合并。
   const nested = (a, b) => a.values.some(value => (b.parent).startsWith(a.parent + value + '/'));
+  // 各模块里的车型可以完全不同（FS 只有 X3-6，GR 只有 363）：都用整份文件顶替公共文件，或者写法相近，又互不调用的也是同一维度。
+  const dirsOf = list => list.flatMap(({ parent, values }) => values.map(value => parent + value));
+  const alike = (group, site) => {
+    const own = site.names.map(codeOf), others = group.flatMap(other => other.names.map(codeOf));
+    if (![...own, ...others].every(Boolean)) return false;
+    const overlay = site.overlay && group.some(other => other.overlay);
+    if (overlay && own.every(code => others.some(other => sameClass(code, other)))) return true;
+    return (overlay || own.every(code => others.some(other => similarCodes(code, other)))) && !linked(dirsOf(group), dirsOf([site]));
+  };
   const groups = [];
   for (const site of sites) {
-    const joined = groups.filter(group => group.some(other => ((other.listed && site.listed) || other.names.some(name => site.names.includes(name))) &&
-      !nested(other, site) && !nested(site, other)) && !group.some(other => nested(other, site) || nested(site, other)));
+    const joined = groups.filter(group => !group.some(other => nested(other, site) || nested(site, other)) &&
+      (group.some(other => (other.listed && site.listed) || other.names.some(name => site.names.includes(name))) || alike(group, site)));
     const merged = [...joined.flat(), site];
     for (const group of joined) groups.splice(groups.indexOf(group), 1);
     groups.push(merged);
@@ -445,21 +591,25 @@ function dimensionsOf(sites, files, numbered, listed = null) {
     const labels = new Map(); // 归一化名 → 显示名，优先没有前后缀的原目录名；源码自己认出的在先，加上机种表后取值不改名
     const bySource = (site, i) => !listed || listed.detected.has(site.parent + site.values[i]);
     for (const known of [true, false]) for (const follows of [false, true]) for (const plain of [true, false]) for (const site of group) if (site.follows === follows) site.names.forEach((name, i) => {
-      if (bySource(site, i) === known && (site.values[i].toLowerCase() === name) === plain && !labels.has(name)) labels.set(name, site.values[i]);
+      if (bySource(site, i) === known && (nameKey(site.values[i]) === name) === plain && !labels.has(name)) labels.set(name, site.values[i]);
     });
     const names = [...labels.keys()].sort((a, b) => byText(labels.get(a), labels.get(b)) || byText(a, b));
     const index = new Map(names.map((name, i) => [name, i]));
+    // 机种表里的写法可能与目录不同（X36 对 X3-6），目录自己的写法另记一份。
+    const alias = new Map(names.map(name => [name, name]));
+    for (const site of group) site.values.forEach((value, i) => { for (const key of [nameKey(value), codeOf(value)]) if (key && !alias.has(key)) alias.set(key, site.names[i]); });
     const entries = new Map();
     for (const { parent, values, names: own } of group) values.forEach((value, i) => entries.set(parent + value, index.get(own[i])));
 
     // 其他位置的同名目录（可带前后缀，如 cal_z144）：至少两个取值并列，或名字足够独特（出现处以变体目录为主、或带数字）。
     const elsewhere = new Map();
     for (const dir of ordered) {
-      const slash = dir.lastIndexOf('/'), own = dir.slice(slash + 1).toLowerCase();
-      if (entries.has(dir) || auxiliary(own + '/')) continue;
-      const parts = index.has(own) ? [own] : own.split(/[_\-. ]+/).filter(part => index.has(part));
-      if (parts.length !== 1) continue;
-      push(elsewhere, dir.slice(0, slash + 1) + own.replace(parts[0], '*'), [dir, parts[0]]);
+      const slash = dir.lastIndexOf('/'), base = dir.slice(slash + 1), own = nameKey(base);
+      if (entries.has(dir) || auxiliary(base + '/') || isCopyName(base)) continue;
+      const parts = alias.has(own) ? [own] : alias.has(codeOf(base)) ? [codeOf(base)] : own.split('_').filter(part => alias.has(part));
+      // 其余的词带数字时是另一个名字：X3-6-2 不是 X3-6，Z144_hw2 也不只是 Z144。
+      if (parts.length !== 1 || /\d/.test(own.replace(parts[0], ''))) continue;
+      push(elsewhere, dir.slice(0, slash + 1) + own.replace(parts[0], '*'), [dir, alias.get(parts[0])]);
     }
     // 整个工程放在以某个车型命名的目录里：它装着各个车型，自己不是其中之一。
     const found = [...entries], holdsSeveral = dir => new Set(found.filter(([inner]) => inner.startsWith(dir + '/')).map(([, i]) => i)).size > 1;
@@ -475,15 +625,19 @@ function dimensionsOf(sites, files, numbered, listed = null) {
     for (const dir of [...entries.keys()]) {
       for (let end = dir.indexOf('/'); end !== -1; end = dir.indexOf('/', end + 1)) if (entries.has(dir.slice(0, end))) { entries.delete(dir); break; }
     }
-    // 公共目录里按车型分开的文件（cal_z144.c、cal_z155.c）：同一写法至少有两个取值才算。
+    // 公共目录里按车型分开的文件（cal.c、cal_z144.c、cal_z155.c）：彼此定义同名外部函数，或是同一份头文件的几种写法才算；
+    // run_z144.c、run_z155.c 各有各的函数，会一起编译。
     const named = new Map();
-    for (const { rel } of files) {
-      if (within(rel, entries)) continue;
-      const slash = rel.lastIndexOf('/'), own = rel.slice(slash + 1).toLowerCase();
-      const parts = own.split(/[_\-. ]+/).filter(part => /\d/.test(part) && index.has(part));
-      if (parts.length === 1) push(named, rel.slice(0, slash + 1) + own.replace(parts[0], '*'), [rel, parts[0]]);
+    for (const file of files) {
+      if (within(file.rel, entries)) continue;
+      const slash = file.rel.lastIndexOf('/'), dot = file.rel.lastIndexOf('.'), stem = file.rel.slice(slash + 1, dot), hit = codeIn(stem), name = alias.get(hit?.code);
+      push(named, `${file.rel.slice(0, slash + 1)}\0${name ? hit.rest : nameKey(stem)}\0${file.rel.slice(dot)}`, [file, name]);
     }
-    for (const list of named.values()) if (list.length > 1) for (const [rel, name] of list) entries.set(rel, index.get(name));
+    for (const list of named.values()) if (list.length > 1 && list.some(([, name]) => name)) {
+      const symbolsOf = ([file]) => { const own = facts(file); return [...(file.isHeader ? own?.macros?.keys() : own?.defined) ?? []].filter(name => !ENTRY.has(name)); };
+      const owners = new Map(list.map(item => [item, new Set(symbolsOf(item))]));
+      for (const [item, own] of owners) if (item[1] && [...owners].some(([other, theirs]) => other !== item && [...own].some(name => theirs.has(name)))) entries.set(item[0].rel, index.get(item[1]));
+    }
     // 维度 id 是存档里的键，源码自己给得出名字时不因机种表补充的目录而改变。
     const own = group.filter(({ follows }) => !follows), known = own.filter(site => site.values.some((_, i) => bySource(site, i)));
     const parents = new Set((known.length ? known : own).map(({ parent }) => parent.slice(0, -1).split('/').at(-1)));
@@ -504,8 +658,8 @@ function dimensionsOf(sites, files, numbered, listed = null) {
   const kept = [];
   // 组合数只在识别出十几个互不相关的维度时才会超限，保留覆盖目录最多的那些。
   for (const dimension of [...dimensions].sort((a, b) => b.entries.length - a.entries.length)) {
-    if (worlds * dimension.values.length > MAX_WORLDS) continue;
-    worlds *= dimension.values.length;
+    if (worlds * (dimension.values.length + 1) > MAX_WORLDS) continue;
+    worlds *= dimension.values.length + 1;
     kept.push(dimension);
   }
   for (const dimension of kept.sort((a, b) => dimensions.indexOf(a) - dimensions.indexOf(b))) {
@@ -526,8 +680,12 @@ function dimensionsOf(sites, files, numbered, listed = null) {
 
 // ---------------- 世界集合 ----------------
 
+/** 「其余车型」：没有自己目录的车型，只由公共文件构成。界面按语言另行显示，见 web/lib/variants.js。 */
+export const REST = '其余车型';
+const restOf = ({ id }, i) => (i ? `${REST}:${id}` : REST);
+
 const NONE = Object.freeze({
-  none: true, dimensions: [], all: 1n,
+  none: true, dimensions: [], all: 1n, rests: [], commonsOf: () => [], replacedBy: () => [], overlayOf: () => [],
   tag: () => '', family: file => file, mask: () => 1n, keys: () => [], maskOf: () => 1n, select: () => 1n, size: () => 0,
 });
 const indexes = new WeakMap();
@@ -535,14 +693,17 @@ const indexes = new WeakMap();
 /** 把识别结果变成按文件、按标签查询世界集合的索引。没有变体时所有集合恒为 1n，调用方无须分支。 */
 export function variantIndex(variants) {
   if (!variants?.dimensions?.length) return NONE;
-  const { dimensions } = variants;
-  if (indexes.has(dimensions)) return indexes.get(dimensions);
-  const count = dimensions.reduce((n, { values }) => n * values.length, 1);
+  // 顶替关系是这份划分的一部分，有它时以它为准，见 settleDivision。
+  const { replaced, dimensions: given } = variants, identity = replaced ?? given;
+  if (indexes.has(identity)) return indexes.get(identity);
+  // 每个维度的最后一个取值是「其余」：哪个目录都不参与。
+  const dimensions = given, rests = given.map(restOf), options = given.map(({ values }, i) => [...values, rests[i]]);
+  const count = options.reduce((n, { length }) => n * length, 1);
   const all = (1n << BigInt(count)) - 1n;
   const labels = new Map(), entries = new Map();
   let stride = 1;
-  dimensions.forEach(({ values, entries: dirs }, d) => {
-    const masks = values.map(() => 0n);
+  dimensions.forEach(({ entries: dirs }, d) => {
+    const values = options[d], masks = values.map(() => 0n);
     for (let world = 0; world < count; world++) masks[Math.floor(world / stride) % values.length] |= 1n << BigInt(world);
     values.forEach((label, i) => labels.set(label, { d, mask: masks[i] }));
     for (const [dir, i] of dirs) push(entries, dir, { d, dir, label: values[i], mask: masks[i] });
@@ -555,6 +716,13 @@ export function variantIndex(variants) {
     // 只有车型写在文件名里的文件才逐个登记，其余看目录。
     if (!place) byFile.set(file, place = entries.has(file) ? placeOf(file) : locateDir(file.slice(0, Math.max(0, file.lastIndexOf('/')))));
     return place;
+  };
+  /** 文件存在于哪些世界：自己的车型，减去有另一份文件顶替它的车型。 */
+  const owners = new Map((replaced ?? []).map(([common, ...own]) => [common, own])), live = new Map();
+  const maskOfFile = (file) => {
+    if (!owners.has(file)) return locate(file).mask;
+    if (!live.has(file)) live.set(file, owners.get(file).reduce((mask, own) => mask & ~locate(own).mask, locate(file).mask));
+    return live.get(file);
   };
   const locateDir = (dir) => {
     if (!byDir.has(dir)) byDir.set(dir, placeOf(dir));
@@ -570,7 +738,7 @@ export function variantIndex(variants) {
     const segments = path.split('/');
     for (const hit of hits) segments[hit.dir.split('/').length - 1] = '*';
     return { tag: hits.map(hit => hit.label).join('/'), mask: hits.reduce((mask, hit) => mask & hit.mask, all), size: hits.length,
-      family: segments.join('/') };
+      family: segments.join('/'), at: hits.map(hit => hit.dir.split('/').length - 1) };
   };
   const maskOfKey = (key) => {
     if (!byKey.has(key)) {
@@ -587,34 +755,57 @@ export function variantIndex(variants) {
     let rows = [];
     for (let world = 0; world < count; world++) if (mask >> BigInt(world) & 1n) {
       let rest = world;
-      rows.push(dimensions.map(({ values }) => { const i = rest % values.length; rest = Math.floor(rest / values.length); return i; }));
+      rows.push(options.map((values) => { const i = rest % values.length; rest = Math.floor(rest / values.length); return i; }));
     }
     // 与某个维度无关的集合不提那个维度。
-    dimensions.forEach(({ values }, d) => {
+    options.forEach((values, d) => {
       const others = Map.groupBy(rows, row => row.map((v, i) => (i === d ? '' : v)).join());
       if ([...others.values()].every(list => list.length === values.length)) {
         rows = [...others.values()].map(([row]) => row.map((v, i) => (i === d ? null : v)));
       }
     });
-    const result = [...new Set(rows.map(row => row.map((v, d) => (v === null ? null : dimensions[d].values[v])).filter(v => v !== null).join('/')))].sort(byText);
+    const order = row => row.map((v, d) => (v === null ? '' : v === options[d].length - 1 ? '\uffff' : options[d][v])).join('/');
+    // 「其余车型」排在具体车型之后。
+    const result = [...new Set([...rows].sort((a, b) => byText(order(a), order(b))).map(row => row.map((v, d) => (v === null ? null : options[d][v])).filter(v => v !== null).join('/')))];
     byMask.set(mask, result);
     return result;
   };
   const index = {
     none: false, dimensions, all, keys,
+    /** 各维度「其余」的标签，与 dimensions 同序。 */
+    rests,
+    /** 顶替这个公共文件的各份文件。 */
+    replacedBy: file => owners.get(file) ?? [],
+    /** 在给定世界里最靠前的那一个，哪些公共文件由哪一份顶替：[[公共文件, 自己的文件]]。 */
+    overlayOf: worlds => [...owners].flatMap(([common, own]) => { const hit = own.find(file => maskOfFile(file) & worlds & -worlds); return hit ? [[common, hit]] : []; }),
+    /** 车型目录里的文件顶替哪些公共路径：去掉车型那一级目录；套了几层时少去掉几级的也算。 */
+    commonsOf: (file) => {
+      const { at } = locate(file), segments = file.split('/').map((segment, i) => ({ segment, i })), found = [];
+      if (entries.has(file)) return found;
+      for (let pick = 1; pick < 1 << at.length; pick++) found.push(segments.filter(({ i }) => !at.some((level, n) => level === i && pick >> n & 1)).map(({ segment }) => segment).join('/'));
+      return found;
+    },
     /** 文件所在的变体，如 "Z144" 或 "Z144/hw1"；公共代码为空串。 */
     tag: file => locate(file || '').tag,
     /** 把车型目录换成 * 的路径，各车型的同一份文件得到同一个值。 */
     family: file => (entries.has(file) ? locate(file).family : `${locate(file || '').family}/${(file || '').slice((file || '').lastIndexOf('/') + 1)}`),
-    mask: file => locate(file || '').mask,
+    mask: file => maskOfFile(file || ''),
     size: file => locate(file || '').size,
     maskOf: list => (list?.length ? list.reduce((mask, key) => mask | maskOfKey(key), 0n) : all),
     /** 界面选择 { 维度 id: 取值 }；过期的选择忽略。 */
-    select: active => dimensions.reduce((mask, { id, values }) =>
-      values.includes(active?.[id]) ? mask & labels.get(active[id]).mask : mask, all),
+    select: active => options.reduce((mask, values, d) => {
+      const value = activeValue(dimensions[d], values, active);
+      return value === null ? mask : mask & labels.get(value).mask;
+    }, all),
   };
-  indexes.set(dimensions, index);
+  indexes.set(identity, index);
   return index;
+}
+
+/** 界面在一个维度上的选择。车型目录增减会让维度改名，这时按取值找回原来的选择，不悄悄变回全部。 */
+export function activeValue({ id }, values, active) {
+  if (values.includes(active?.[id])) return active[id];
+  return Object.values(active ?? {}).find(value => values.includes(value)) ?? null;
 }
 
 export const variantsOf = model => model?._index?.variants ?? variantIndex(model?.variants);
@@ -623,20 +814,8 @@ export const variantsOf = model => model?._index?.variants ?? variantIndex(model
 export const nodeWorlds = (space, node) => (space.none || !node ? space.all
   : space.mask(node.file) & space.maskOf(node.variants));
 
-/**
- * 沿一条边走一步后仍然可能的世界，node 是走到的那一端；0n 表示这条边在当前构建里不存在。
- * foreign 边的调用者所在车型没有这个定义，工程里只有别的车型有，多半是构建时借用了那份文件，按目标车型继续。
- * 公共代码里的调用可能只在个别车型借用，borrowedBy 是这些车型；其余车型的构建里没有这条边。
- */
-export function stepWorlds(space, worlds, edge, node) {
-  if (space.none) return 1n;
-  const there = nodeWorlds(space, node);
-  if (!edge.foreign) return worlds & space.maskOf(edge.variants) & there;
-  const borrowers = space.maskOf(edge.borrowedBy);
-  // 往上走到调用者时，剩下的是借用它的车型。
-  if (node?.id === edge.from) return there & borrowers;
-  return worlds & borrowers ? there : 0n;
-}
+/** 沿一条边走一步后仍然可能的世界，node 是走到的那一端；0n 表示这条边在当前构建里不存在。 */
+export const stepWorlds = (space, worlds, edge, node) => (space.none ? 1n : worlds & space.maskOf(edge.variants) & nodeWorlds(space, node));
 
 /** 图遍历用的已访问记录：同一节点只为新增的世界再走一次，返回 0n 表示不必或不能前往。 */
 export function variantWalk(model) {
@@ -674,8 +853,12 @@ export function countCalls(edges) {
   return count;
 }
 
-/** 统计扇入扇出时的身份：各车型的同名函数是同一个函数的几份实现。 */
-export const relationKey = (space, node, id) => (!space.none && node && space.size(node.file) ? `${node.kind === 'var' ? 'var' : 'fn'}~${node.name}` : id);
+/** 统计扇入扇出时的身份：各车型的同名函数，连同被它顶替的公共函数、没有定义时的外部名字，是同一个函数的几份实现。 */
+export const relationKey = (space, node, id) => {
+  if (space.none) return id;
+  if (id.startsWith('ext::')) return `fn~${id.slice(5)}`;
+  return node && (space.size(node.file) || space.mask(node.file) !== space.all) ? `${node.kind === 'var' ? 'var' : 'fn'}~${node.name}` : id;
+};
 
 /** 同名候选能否视为一个符号在不同变体里的实现。 */
 export function exclusive(space, nodes) {
@@ -687,18 +870,22 @@ export function exclusive(space, nodes) {
   });
 }
 
-/** 按名字登记（任务、调度表）时的目标：本文件优先，其次同一构建里可链接的外部定义；仍有歧义则不猜。 */
+/** 按名字登记（任务、调度表）时的目标：本文件优先，其次同一构建里可链接的外部定义，车型自带的先于公共缺省的；仍有歧义的车型不猜。 */
 export function linkTargets(space, candidates, file) {
   const local = candidates.filter(fn => fn.file === file);
   if (local.length) return local.length === 1 ? local : [];
-  const worlds = space.mask(file);
-  const visible = candidates.filter(fn => !fn.isStatic);
-  const linkable = visible.filter(fn => nodeWorlds(space, fn) & worlds);
-  const targets = linkable.length ? linkable : visible;
-  if (targets.length < 2) return targets;
-  // 车型自带的实现顶替公共缺省实现。
-  const own = targets.filter(fn => space.size(fn.file));
-  return exclusive(space, own) && own.length >= targets.length - 1 ? targets : [];
+  let visible = candidates.filter(fn => !fn.isStatic);
+  if (space.none) return visible.length < 2 ? visible : [];
+  // 桩和备份不与产品代码相争。
+  const product = visible.filter(fn => !isSpareFile(fn.file));
+  if (product.length) visible = product;
+  const chosen = new Set();
+  for (const part of splitWorlds(space.mask(file), new Set(visible.map(fn => nodeWorlds(space, fn))))) {
+    const present = visible.filter(fn => nodeWorlds(space, fn) & part), depth = Math.max(...present.map(fn => space.size(fn.file)));
+    const best = present.filter(fn => space.size(fn.file) === depth);
+    if (best.length === 1) chosen.add(best[0]);
+  }
+  return visible.filter(fn => chosen.has(fn));
 }
 
 // ---------------- 变量 ----------------
@@ -760,17 +947,15 @@ export function projectModel(model, worlds, rebuildIndex) {
   const cache = projections.get(model);
   const cached = cache.get(worlds);
   if (cached && cached.index === model._index && cached.df === model._df) return cached.projected;
-  const inside = node => (nodeWorlds(space, node) & worlds) !== 0n;
-  const applies = edge => (space.maskOf(edge.foreign ? edge.borrowedBy : edge.variants) & worlds) !== 0n;
-  const borrowed = new Set();
-  for (const edge of model.edges) if (edge.foreign && applies(edge) && inside(model._index.byId.get(edge.from))) borrowed.add(edge.to);
-  const keep = node => inside(node) || borrowed.has(node.id);
+  const keep = node => (nodeWorlds(space, node) & worlds) !== 0n;
+  const applies = edge => (space.maskOf(edge.variants) & worlds) !== 0n;
   const functions = model.functions.filter(keep), headerSymbols = (model.headerSymbols || []).filter(keep);
   const variables = (model.variables || []).filter(keep);
   const ids = new Set([...functions, ...headerSymbols, ...variables, ...(model.externals || [])].map(node => node.id));
   const live = edge => ids.has(edge.from) && ids.has(edge.to) && applies(edge);
   const projected = rebuildIndex({ ...model, functions, headerSymbols, variables,
-    edges: model.edges.filter(live), headerEdges: (model.headerEdges || []).filter(live) });
+    edges: model.edges.filter(live), headerEdges: (model.headerEdges || []).filter(live),
+    macros: model.macros?.filter(keep), fnptrTables: model.fnptrTables?.filter(keep), indirectCalls: model.indirectCalls?.filter(keep) });
   cache.set(worlds, { index: model._index, df: model._df, projected });
   return projected;
 }
@@ -787,12 +972,12 @@ const rowLabel = ({ name, cells }, column, span) => [name, ...cells.toSpliced(co
 function withTable(dimension, { file, section, column, span = 1, rows }) {
   const at = new Map(dimension.values.flatMap(item => item.directories.map(dir => [dir, item])));
   // 几个互斥目录共用一行时，说明里要有目录名才分得开。
-  const describe = group => ({ label: (group[0].directories ? `${group[0].item.value} · ` : '') + rowLabel(group[0], column, span), rows: group.map(({ cells }) => cells.join('  ')) });
+  const describe = group => ({ evidence: 'table', label: (group[0].directories ? `${group[0].item.value} · ` : '') + rowLabel(group[0], column, span), rows: group.map(({ cells }) => cells.join('  ')) });
   const own = Map.groupBy(rows.flatMap(row => [...new Set((row.directories ?? [row.directory]).map(dir => at.get(dir)))].filter(Boolean).map(item => ({ ...row, item }))), row => row.item);
   if (!own.size) return dimension;
   return { ...dimension, source: { file, section, rows: rows.length },
     values: [...[...own].map(([item, group]) => ({ ...item, ...describe(group) })), ...dimension.values.filter(item => !own.has(item))],
-    absent: [...Map.groupBy(rows.filter(row => !row.directory), row => plainName(row.name)).values()].map(group => ({ name: group[0].name, ...describe(group) })) };
+    absent: [...Map.groupBy(rows.filter(row => !row.directory), row => plainName(row.name)).values()].map((group) => { const { evidence: _, ...item } = describe(group); return { name: group[0].name, ...item }; }) };
 }
 
 /**
@@ -818,10 +1003,14 @@ function listVariants(model, active) {
     return { of: label => totals.get(label) || 0, common };
   };
   const functions = count(model.functions, 'file'), files = count(model.files, 'rel');
-  const dimensions = space.dimensions.map(({ id, name, values, entries }) => ({
-    id, name, active: values.includes(active?.[id]) ? active[id] : null,
-    values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value),
-      directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
+  // 每个车型用自己的文件顶替了多少公共文件。
+  const replacing = Map.groupBy((model.variants.replaced ?? []).flatMap(([, ...own]) => own.flatMap(file => space.tag(file).split('/'))), label => label);
+  const dimensions = space.dimensions.map(({ id, name, values, entries }, d) => ({
+    id, name, active: activeValue({ id }, [...values, space.rests[d]], active),
+    values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value), evidence: 'directory',
+      ...(replacing.has(value) && { replaces: replacing.get(value).length }), directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
+    // 没有自己目录的车型都用公共文件，也可以选。
+    rest: { value: space.rests[d], functions: functions.common, files: files.common },
   }));
   const { table } = model.variants;
   return {

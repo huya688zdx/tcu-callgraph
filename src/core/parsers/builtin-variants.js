@@ -82,7 +82,7 @@ export function content(def) {
   if (text === undefined) contents.set(def, text = JSON.stringify([def.params, def.variadicName ?? null, def.text, !!def.tentative]));
   return text;
 }
-const NOWHERE = { names: [], split: [], routes: [] };
+const NOWHERE = { names: [], split: [], varied: [], routes: [] };
 
 export class VariantMacros {
   #headers = new Map(); // 头文件 → { rank, runs }
@@ -90,7 +90,7 @@ export class VariantMacros {
   #resolved = new Map();
   #reached = new Map();
   #views = new Map(); // 头文件的次序（源文件为 undefined）→ 世界 → base 的结果
-  /** 有宏头文件的世界。其余世界的取值无从判断，不当成「未定义」。 */
+  /** 有车型宏头文件，或有它顶替的公共头文件的世界。其余世界的条件无从判断，不当成「未定义」。 */
   known = 0n;
 
   /** @param {Array<{rel:string,defines:boolean}>} headers 按扫描次序 */
@@ -99,7 +99,7 @@ export class VariantMacros {
     headers.forEach(({ rel, defines }, i) => {
       // 车型自己的定义优先于公共头文件里的缺省值，其余按扫描次序后者覆盖前者。
       this.#headers.set(rel, { rank: i + (space.size(rel) ? headers.length : 0), runs: [] });
-      if (space.size(rel) && defines) this.known |= space.mask(rel);
+      if (defines && (space.size(rel) || space.replacedBy(rel).length)) this.known |= space.mask(rel);
     });
   }
 
@@ -186,7 +186,7 @@ export class VariantMacros {
   }
 
   /**
-   * 展开一个名字会碰到的宏（names），其中取值随变体变化的（split），以及会改变调用目标的（routes）。
+   * 展开一个名字会碰到的宏（names），其中取值随变体变化的（split），连同有的世界里根本没有的（varied），以及会改变调用目标的（routes）。
    * 只当数或文字用的宏不会改变调用目标，除非沿途用来取下标。
    */
   #reach(name) {
@@ -200,8 +200,10 @@ export class VariantMacros {
       else if (token.t === 'id' && this.#entries.has(token.v)) names.add(token.v);
     }
     const split = [...names].filter(next => this.#groups(next, this.known).length > 1);
-    const routes = indexed ? split : split.filter(next => !this.#resolve(next).every(({ def }) => !def || isLiteral(def)));
-    this.#reached.set(name, reached = { names: [...names], split, routes });
+    // 只在一个车型的头文件里定义的宏，到了别的车型就只是一个名字，不能跟着展开。
+    const varied = [...names].filter(next => split.includes(next) || this.#resolve(next).reduce((open, { worlds }) => open & ~worlds, this.space.all & ~this.known));
+    const routes = indexed ? varied : varied.filter(next => !this.#resolve(next).every(({ def }) => !def || isLiteral(def)));
+    this.#reached.set(name, reached = { names: [...names], split, varied, routes });
     return reached;
   }
 
@@ -217,15 +219,15 @@ export class VariantMacros {
   /** 按这些宏的取值把世界细分，每一组里取值都相同。code 是代码里出现过的名字。 */
   partition(worlds, { conditions = [], indices = [], code = [] }) {
     const names = new Set();
-    for (const used of [conditions, indices]) for (const name of used) for (const split of this.#reach(name).split) names.add(split);
+    for (const name of conditions) for (const split of this.#reach(name).split) names.add(split);
+    for (const name of indices) for (const split of this.#reach(name).varied) names.add(split);
     for (const name of code) for (const split of this.#reach(name).routes) names.add(split);
     let parts = [worlds];
     for (const name of [...names].sort()) parts = parts.flatMap((part) => {
       const groups = this.#groups(name, part).map(group => group.worlds);
-      // 没有任何宏头文件的变体跟随第一组。
+      // 说不出取值的世界自成一组，不拿别的车型的值顶替。
       const silent = part & ~groups.reduce((mask, group) => mask | group, 0n);
-      if (silent && groups.length) groups[0] |= silent;
-      return groups.length ? groups : [part];
+      return silent ? [...groups, silent] : groups;
     });
     // 按取值次序排列，与头文件的扫描先后无关。
     return parts.sort((a, b) => ((a & -a) < (b & -b) ? -1 : 1));

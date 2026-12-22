@@ -5,42 +5,48 @@ import { bindMethodCalls } from '../cpp-methods.js';
 import { fillTable } from '../extract.js';
 import { plainMacro } from '../preproc.js';
 import { headerSymbols } from '../header-symbols.js';
-import { definitionPicker } from '../link-choice.js';
+import { crossings, definitionPicker } from '../link-choice.js';
 import { hasNestedCall } from '../detect-tasks.js';
 
 import { HDR_EXT, compareSourcePaths, listProjectDefs, listSourceFiles } from '../source-files.js';
-import { detectProjectVariants, isHostSimFile, isTestFile, linkVariables, nodeWorlds, splitWorlds, variableId, variantIndex } from '../variants.js';
+import { detectProjectVariants, isSpareFile, linkVariables, nodeWorlds, settleDivision, splitWorlds, variableId, variantIndex } from '../variants.js';
 import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { mergeParts, settleCalls, tokenEnums } from './builtin-extract.js';
 import { collectFacts, collectProfileFacts, headerResolver } from './builtin-facts.js';
 import { loadFacts, restoreFacts } from './builtin-loader.js';
 import { VariantMacros } from './builtin-variants.js';
+import { isBackupFile } from '../vehicle-names.js';
 
+/** 一个文件直接或间接包含某个头文件的世界，没有包含时为 0n。 */
 function includedHeaders(paths, includes, space) {
-  const resolve = headerResolver(paths, space);
+  const { parts } = headerResolver(paths, space);
   const direct = new Map();
-  for (const entry of includes) for (const header of resolve(entry)) {
-    if (!direct.has(entry.file)) direct.set(entry.file, new Set());
-    direct.get(entry.file).add(header);
+  for (const entry of includes) for (const { rel, worlds } of parts(entry)) {
+    if (!direct.has(entry.file)) direct.set(entry.file, new Map());
+    const own = direct.get(entry.file);
+    own.set(rel, (own.get(rel) || 0n) | worlds);
   }
   const closure = new Map();
   const byIncludes = new Map();
   return (file, header) => {
-    if (!direct.has(file)) return false;
+    if (!direct.has(file)) return 0n;
     if (!closure.has(file)) {
-      const entries = direct.get(file), worlds = space.mask(file);
-      const key = JSON.stringify([space.tag(file), ...[...entries].sort()]);
+      const entries = direct.get(file);
+      const key = [...entries].map(([rel, worlds]) => `${rel}\0${worlds}`).sort().join('\n');
       if (!byIncludes.has(key)) {
-        const reachable = new Set(entries);
-        for (const included of reachable) {
-          for (const nested of direct.get(included) || []) if (space.mask(nested) & worlds) reachable.add(nested);
+        const reached = new Map(entries), pending = [...entries];
+        for (const [included, worlds] of pending) for (const [nested, at] of direct.get(included) || []) {
+          const before = reached.get(nested) || 0n, fresh = worlds & at & ~before;
+          if (!fresh) continue;
+          reached.set(nested, before | fresh);
+          pending.push([nested, fresh]);
         }
-        byIncludes.set(key, reachable);
+        byIncludes.set(key, reached);
       }
       closure.set(file, byIncludes.get(key));
     }
-    return closure.get(file).has(header);
+    return closure.get(file).get(header) ?? 0n;
   };
 }
 
@@ -77,7 +83,7 @@ function collectAll(root, plan) {
   const { files, rawFiles, options, parserOptions, sourceFiles, variants, defs } = plan;
   if (!options.pruneInactive) return collectFacts(files, options, { variants, defs });
   // 只给了宏时仍区分同名定义，但不另猜宏的取值。
-  const warnings = [], division = variants === undefined ? detectProjectVariants(files, { headerOnly: false, defs, warnings }) : variants;
+  const warnings = [], division = variants === undefined ? detectProjectVariants(files, { headerOnly: false, defs, warnings }) : settleDivision(variants, files);
   const collected = collectProfileFacts(root, files, rawFiles, { ...parserOptions, allowLocalIncludes: !sourceFiles }, options);
   return { ...collected, variants: division, warnings: [...warnings, ...collected.warnings] };
 }
@@ -108,6 +114,8 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const headerPrototypes = new Map(); // 名字 -> 声明过该原型的头文件
   const aliasUsesByFile = new Map();
   const tentativeCounters = new Set(), varById = new Map();
+  // 备份里的同名变量不算定义所在；分车型时测试桩和仿真副本也不算，它们不属于任何车型。
+  const isSpare = file => (space.none ? isBackupFile(file) : isSpareFile(file));
   for (const file of facts) {
     const { rel, isHeader, bytes } = file, variant = space.tag(rel);
     if (file.warning) { warnings.push(file.warning); continue; }
@@ -145,7 +153,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       v.id = variableId(space, v);
       const prev = varById.get(v.id);
       // extern 只是声明，真实定义优先
-      if (!prev || (prev.isExtern && !v.isExtern)) varById.set(v.id, v);
+      if (!prev || (prev.isExtern && !v.isExtern) || (prev.isExtern === v.isExtern && isSpare(prev.file) && !isSpare(v.file))) varById.set(v.id, v);
     }
     // 分层时公共头文件里的包装宏在各车型下可能展开到不同函数，每组世界各用一张宏表。
     const macroScopes = isHeader && headerMacros instanceof VariantMacros ? (def) => {
@@ -158,16 +166,36 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   // ---------------- 链接 ----------------
   const headerPaths = new Set(parsed.filter(file => file.isHeader).map(file => file.rel));
   for (const { resolved } of includes) if (resolved) headerPaths.add(resolved);
-  const includesHeader = includedHeaders(headerPaths, includes, space);
+  const includedIn = includedHeaders(headerPaths, includes, space), includesHeader = (file, header) => includedIn(file, header) !== 0n;
+  // 类型可能来自各车型自己的头文件，查找时只看 within 这组世界；seams 记下看到的头文件只在其中一部分成立。
+  let within = space.all, seams = null;
   const lookupInitializerType = (file, name, at, fileScopeOnly = false) => {
     const local = typedefsByFile.get(file)?.get(name)?.findLast(e => (!fileScopeOnly || e.fileScope) &&
       e.declaration.s <= at.s && (!e.scope.end || e.scope.end.s > at.s));
     if (local) return { file, shape: local.shape, scope: local.scope };
-    const visible = typedefHeadersByName.get(name)?.filter(header => header !== file && includesHeader(file, header));
+    const visible = typedefHeadersByName.get(name)?.filter((header) => {
+      const at = header === file ? 0n : includedIn(file, header) & within;
+      if (at && at !== within) seams?.add(at);
+      return at !== 0n;
+    });
     if (visible?.length === 1) {
       const entry = typedefsByFile.get(visible[0]).get(name).findLast(e => e.fileScope);
       return { file: visible[0], shape: entry.shape, scope: entry.scope };
     }
+  };
+  /** 把 worlds 分到每一组里看见的类型都只有一份，各执行一次 run；run 在分好之前可能重来，不能留下痕迹。 */
+  const byTypes = (worlds, run) => {
+    if (space.none) return [{ worlds, result: run() }];
+    const found = [], outer = [within, seams];
+    for (const pending = [worlds]; pending.length;) {
+      const part = within = pending.pop();
+      seams = new Set();
+      const result = run(), finer = splitWorlds(part, seams);
+      if (finer.length > 1) pending.push(...finer.reverse());
+      else found.push({ worlds: part, result });
+    }
+    [within, seams] = outer;
+    return found;
   };
   const compareLocation = (a, b) => a.line - b.line || (a.col ?? 0) - (b.col ?? 0);
   const isTypedefAt = (file, name, location) =>
@@ -214,7 +242,28 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   for (const v of variables) byId.set(v.id, v);
 
   const fnWorlds = fn => nodeWorlds(space, fn);
-  const { pick: pickDefinitions, scope: choiceScope } = definitionPicker(space);
+  let callerFiles;
+  const { pick: pickDefinitions, scope: choiceScope } = definitionPicker(space, {
+    /** 写了对这个名字的调用（函数，或经由同名分派表）的文件。只在有几份定义要取舍时才用得到。 */
+    callers(name) {
+      if (!callerFiles) {
+        callerFiles = new Map();
+        for (const { fn, calls } of functionRecords) for (const { callee, receiver } of calls) {
+          const used = callee || receiver;
+          if (!used) continue;
+          if (!callerFiles.has(used)) callerFiles.set(used, new Set());
+          callerFiles.get(used).add(fn.file);
+        }
+      }
+      return callerFiles.get(name) ?? [];
+    },
+    crossed: crossings(function* () {
+      for (const { fn, calls } of functionRecords) for (const { callee } of calls) {
+        const all = callee && byName.get(callee);
+        if (all?.length === 1 && !all[0].isStatic) yield [fn.file, all[0].file];
+      }
+    }),
+  });
   /** 把世界按「哪些候选同时存在」分组，每组各选出链接得到的；候选都与变体无关时恰为一组。 */
   const perWorld = (candidates, worldsOf, worlds, choose) => {
     if (space.none) return choose(candidates).map(item => ({ item, worlds }));
@@ -235,44 +284,70 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   };
   // 外部定义的链接结果按名字和世界记住：各车型互斥时对任何产品文件都一样，否则再看调用者的位置。
   const knownLinks = new Map();
+  /** 几份候选里按世界各选出链接得到的：说不清是哪一份的标 ambiguous，凭较弱的依据没有列出的记在 aside。 */
+  const chooseIn = (name, candidates, worldsOf, worlds, fromFile) => {
+    const rivals = new Set(), asides = new Map();
+    let chosen = false;
+    const found = perWorld(candidates, worldsOf, worlds, (present) => {
+      chosen ||= present.length > 1;
+      const { items, aside } = pickDefinitions(name, present, fromFile);
+      for (const item of items) {
+        if (items.length > 1) rivals.add(item);
+        if (aside && !(asides.get(item)?.count >= aside.count)) asides.set(item, aside);
+      }
+      return items;
+    }).map(({ item, worlds: at }) => ({ item, worlds: at, ...(rivals.has(item) && { ambiguous: true }), ...(asides.has(item) && { aside: asides.get(item) }) }));
+    return { found, chosen };
+  };
   /**
    * 一个名字在调用者可能处于的各个世界里链接到哪个定义。
    * 通常只有一个；公共代码调用各车型都有的函数时每个车型一个，没有构建配置就不替用户挑。
-   * foreign 是借用别的车型的定义时，调用者所在的世界。
-   * 没有识别出车型、又看不出会链接哪一份时同样全部列出，标 ambiguous。
+   * 工程里有这个函数、这几个车型却没有时，在那里只是一个外部名字，标 absent，不拿别的车型的来充数。
+   * 没有识别出车型、又看不出会链接哪一份时全部列出，标 ambiguous。
    */
   const resolveCallees = (name, fromFile, sourceFile, worlds = space.mask(fromFile)) => {
-    const all = byName.get(name);
-    if (!all) return [{ id: `ext::${name}`, worlds }];
+    const all = byName.get(name), external = `ext::${name}`;
+    // 只在别的车型的头文件里才是宏的名字，也注明这里没有。
+    if (!all) return [{ id: external, worlds, ...(!space.none && macros.has(name) ? { absent: true } : {}) }];
     const local = byId.get(`${fromFile}::${name}`) || (sourceFile && byId.get(`${sourceFile}::${name}`));
-    if (local) return [{ id: local.id, worlds }];
-    const visibleStatic = f => f.isStatic && headerPaths.has(f.file) && includesHeader(fromFile, f.file);
-    if (all.length === 1) return [{ id: !all[0].isStatic || visibleStatic(all[0]) ? all[0].id : `ext::${name}`, worlds,
-      ...(fnWorlds(all[0]) & worlds ? {} : { foreign: worlds }) }];
-    const product = !isTestFile(fromFile) && !isHostSimFile(fromFile), anywhere = `${worlds}\0${name}`;
-    if (product && knownLinks.has(anywhere)) return knownLinks.get(anywhere);
-    const here = `${anywhere}\0${choiceScope(fromFile)}`;
-    if (knownLinks.has(here)) return knownLinks.get(here);
-    const linkable = all.filter(f => !f.isStatic || visibleStatic(f));
-    const statics = new Set(linkable.filter(f => f.isStatic));
-    if (!linkable.length) return [{ id: `ext::${name}`, worlds }];
-    // 调用者所在车型没有这个定义：列出别的车型里的全部候选，不挑一个冒充。
-    const foreign = !linkable.some(f => fnWorlds(f) & worlds);
-    let candidates = foreign ? linkable : linkable.filter(f => fnWorlds(f) & worlds);
-    // 产品代码只要在某个车型里有真实定义，就不拿测试桩去填其余车型的空缺。
-    if (!space.none && !isTestFile(fromFile)) {
-      const real = candidates.filter(f => !isTestFile(f.file) && (isHostSimFile(fromFile) || !isHostSimFile(f.file)));
-      if (real.length) candidates = real;
+    // 本文件里的弱定义会被别处的强定义顶替。
+    if (!local || (local.isWeak && all.some(fn => !fn.isStatic && !fn.isWeak))) return resolveShared(name, all, fromFile, worlds);
+    // 整个定义处在车型条件编译里时，别的车型还要到外面去找。
+    const own = fnWorlds(local) & worlds, others = all.length > 1 ? worlds & ~own : 0n;
+    return [{ id: local.id, worlds: worlds & ~others }, ...(others ? resolveShared(name, all.filter(fn => fn !== local), fromFile, others) : [])].filter(link => link.worlds);
+  };
+  const resolveShared = (name, all, fromFile, worlds) => {
+    // 绝大多数名字只有一份定义，处处可用。
+    if (all.length === 1 && !all[0].isStatic && !(worlds & ~fnWorlds(all[0]))) return [{ id: all[0].id, worlds }];
+    const external = `ext::${name}`;
+    const present = f => fnWorlds(f) & worlds & (!f.isStatic ? space.all : headerPaths.has(f.file) ? includedIn(fromFile, f.file) : 0n);
+    const product = !isSpareFile(fromFile), anywhere = `${worlds}\0${name}`;
+    const statics = all.some(f => f.isStatic);
+    if (!statics && all.length > 1 && product && knownLinks.has(anywhere)) return knownLinks.get(anywhere);
+    const here = `${anywhere}\0${all.length > 1 ? choiceScope(fromFile) : ''}`;
+    if (!statics && all.length > 1 && knownLinks.has(here)) return knownLinks.get(here);
+    // 别的文件里的静态函数与这里无关，除非它在某个车型的头文件里而这里包含了它。
+    const elsewhere = all.some(f => !f.isStatic || (headerPaths.has(f.file) && includesHeader(fromFile, f.file)));
+    // 产品代码只要在某个车型里有真实定义，就不拿测试桩或备份去填其余车型的空缺。
+    let reach = present;
+    if (!space.none && product && all.some(f => !f.isStatic && !isSpareFile(f.file))) {
+      const covered = all.reduce((mask, f) => (isSpareFile(f.file) ? mask : mask | present(f)), 0n);
+      reach = f => (isSpareFile(f.file) ? present(f) & covered : present(f));
     }
-    let chosen = false;
-    const rivals = new Set();
-    const links = perWorld(candidates, fnWorlds, foreign ? space.all : worlds, (present) => {
-      chosen ||= present.length > 1;
-      const visible = present.filter(f => statics.has(f)), picked = pickDefinitions(visible.length ? visible : present, fromFile);
-      if (picked.length > 1) for (const f of picked) rivals.add(f);
-      return picked;
-    }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign: worlds } : {}), ...(rivals.has(item) ? { ambiguous: true } : {}) }));
-    if (!all.some(f => f.isStatic)) knownLinks.set(product && !chosen ? anywhere : here, links);
+    const candidates = all.filter(reach);
+    let links = [], chosen = false;
+    if (candidates.length === 1) links = [{ id: candidates[0].id, worlds: reach(candidates[0]) }];
+    else if (candidates.length) {
+      const visible = candidates.filter(f => f.isStatic), seen = visible.reduce((mask, f) => mask | reach(f), 0n);
+      // 头文件里的静态函数在包含它的地方遮住同名的外部函数。
+      const worldsOf = f => (f.isStatic ? reach(f) : reach(f) & ~seen);
+      const result = chooseIn(name, candidates.filter(worldsOf), worldsOf, worlds, fromFile);
+      chosen = result.chosen;
+      links = result.found.map(({ item, ...link }) => ({ id: item.id, ...link }));
+    }
+    const missing = links.reduce((open, link) => open & ~link.worlds, worlds);
+    if (missing) links.push({ id: external, worlds: missing, ...(elsewhere && !space.none ? { absent: true } : {}) });
+    if (!statics && all.length > 1) knownLinks.set(product && !chosen ? anywhere : here, links);
     return links;
   };
   const linksInProject = (name, file) => resolveCallees(name, file).some(({ id }) => !id.startsWith('ext::'));
@@ -285,10 +360,14 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     if (!list) return [];
     const local = list.find((v) => v.file === fn.file && v.isStatic);
     if (local) return [local.id];
-    const shared = linkedVariables.externals(name, fn.file);
-    if (shared.length) return shared.map(v => v.id);
-    const visible = list.find(v => v.isStatic && (space.mask(v.file) & space.mask(fn.file)));
-    return visible ? [visible.id] : [];
+    const found = [...linkedVariables.externals(name, fn.file)];
+    // 没有外部变量的车型里取头文件的静态变量，每个车型至多一个。
+    let open = found.reduce((mask, v) => mask & ~space.mask(v.file), space.mask(fn.file));
+    for (const v of open ? list : []) if (v.isStatic && (space.mask(v.file) & open)) {
+      found.push(v);
+      open &= ~space.mask(v.file);
+    }
+    return found.map(v => v.id);
   };
 
   // 过滤并按文件/作用域索引函数指针分派表：
@@ -369,8 +448,16 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     // 标定、寄存器一类的数据表里没有函数名，只有被当作调用入口时才需要知道它的形状。
     const { table, names, designated } = initializer;
     if (!designated && !dispatchNames.has(table.name) && !names.some(name => mayBeFunction(name, table.file))) { table.unused = true; continue; }
-    fillTable(initializer, lookupInitializerType,
+    const fill = target => fillTable({ table: target, tokens: initializer.tokens, shape: initializer.shape }, lookupInitializerType,
       (token, file, functionId) => targetKind(token.v, file, token, functionId) === 'function', tokenEnums);
+    if (space.none) { fill(table); continue; }
+    // 结构体的成员因车型而异时，同一张表在各车型里的形状也不同，各填一份。
+    const versions = byTypes(table.worlds ?? space.mask(table.file), () => { const copy = { ...table, map: {}, slotLines: {}, slots: new Map() }; fill(copy); return copy; });
+    versions.forEach(({ worlds, result }, i) => {
+      if (versions.length > 1) result.worlds = worlds;
+      if (i) fnptrTablesList.push(result);
+      else Object.assign(table, result);
+    });
   }
   for (const [file, uses] of aliasUsesByFile) {
     const counts = new Map();
@@ -457,10 +544,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   }
   const tableDeclarations = new WeakMap(), tableWorlds = new Map();
   const worldsOfTable = table => tableWorlds.get(table);
-  // 同一份构建里重名的表后者覆盖前者，互斥变体的表并存。
+  // 同一个文件里重名的表后者覆盖前者；不同文件和互斥变体的表并存，用到时再取舍。
   const putTable = (tables, entry) => {
     const list = tables.get(entry.name) || [];
-    tables.set(entry.name, [...list.filter(other => worldsOfTable(other) !== worldsOfTable(entry)), entry]);
+    tables.set(entry.name, [...list.filter(other => other.file !== entry.file || worldsOfTable(other) !== worldsOfTable(entry)), entry]);
   };
   for (const raw of fnptrTablesList) {
     if (raw.unused) continue;
@@ -528,37 +615,40 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       putTable(globalTablesByName, entry);
     }
   }
-  /** 接收表达式指向的表，按世界各取一份；没有表的世界给 null。 */
+  /** 接收表达式指向的表，按世界给出；没有表的世界给 null。同一世界里说不清是哪一张时几张都列出，标 ambiguous。 */
   const lookupTables = (fn, call, worlds) => {
     const only = table => [{ table, worlds }];
     const name = call.receiver;
     if (!name) return only(null);
-    const local = localTablesByFunction.get(fn.id)?.get(name)?.findLast(table =>
-      compareLocation(call, table.declaration) >= 0 && (!table.end || compareLocation(call, table.end) < 0));
+    const inScope = localTablesByFunction.get(fn.id)?.get(name)?.filter(table =>
+      compareLocation(call, table.declaration) >= 0 && (!table.end || compareLocation(call, table.end) < 0)) ?? [];
+    const local = inScope.at(-1);
     const binding = declarationAt(name, fn.file, call);
     if (binding && !binding.fileScope && (!local || compareLocation(binding.declaration, local.declaration) > 0)) {
       if (!binding.isExtern) return only(null);
     } else {
-      if (local) return only(local.entry);
+      // 局部表随车型有几种形状时，它们是同一处声明。
+      const versions = inScope.filter(table => table.declaration === local.declaration && table.entry && (worldsOfTable(table.entry) & worlds));
+      if (local) return versions.length > 1 ? versions.map(({ entry }) => ({ table: entry, worlds: worldsOfTable(entry) & worlds })) : only(local.entry);
       if (fn.params.includes(name)) return only(null);
     }
     const own = staticTablesByFile.get(fn.file)?.get(name) || [];
-    const visible = headerTablesByName.get(name)?.filter(table => includesHeader(fn.file, table.file)) || [];
+    const seenIn = table => worldsOfTable(table) & includedIn(fn.file, table.file);
+    const visible = headerTablesByName.get(name)?.filter(seenIn) || [];
     const shared = globalTablesByName.get(name) || [];
-    const tables = [...own, ...visible, ...shared];
-    if (!tables.length) return only(null);
-    const found = perWorld(tables, worldsOfTable, worlds, (present) => {
-      const mine = present.filter(table => own.includes(table));
-      if (mine.length) return [mine.at(-1)];
-      const seen = present.filter(table => visible.includes(table));
-      if (seen.length) return seen.length === 1 ? seen : [null];
-      const depth = Math.max(...present.map(table => space.size(table.file)));
-      return [present.findLast(table => space.size(table.file) === depth)];
-    }).map(({ item, worlds: mask }) => ({ table: item, worlds: mask }));
-    const missing = found.reduce((mask, entry) => mask & ~entry.worlds, worlds);
-    return missing ? [...found, { table: null, worlds: missing }] : found;
+    const found = [];
+    let open = worlds;
+    const take = (tables, worldsOf, choose) => {
+      const live = open ? tables.filter(table => worldsOf(table) & open) : [];
+      if (live.length) for (const hit of choose(live, table => worldsOf(table) & open)) found.push(hit);
+      open = found.reduce((mask, hit) => mask & ~hit.worlds, open);
+    };
+    // 依次看本文件的静态表、包含进来的静态表、全局表；前一种有就遮住后一种。
+    take(own, worldsOfTable, (live, at) => perWorld(live, at, open, present => [present.at(-1)]).map(({ item, worlds: mask }) => ({ table: item, worlds: mask })));
+    take(visible, seenIn, (live, at) => perWorld(live, at, open, present => (present.length === 1 ? present : [null])).map(({ item, worlds: mask }) => ({ table: item, worlds: mask })));
+    take(shared, worldsOfTable, (live, at) => chooseIn(name, live, at, open, fn.file).found.map(({ item, ...hit }) => ({ table: item, ...hit })));
+    return open ? [...found, { table: null, worlds: open }] : found;
   };
-  const lookupTable = (fn, call, worlds) => lookupTables(fn, call, worlds)[0].table;
   // null 仅匹配数组下标。成员与下标交错时，每个分量仍在原来的位置。
   const compatiblePaths = (a, b) => a.slice(0, b.length).every((part, i) =>
     part === b[i] || (typeof part !== 'string' && typeof b[i] !== 'string' && (part === null || b[i] === null)));
@@ -634,12 +724,15 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const byRecordField = new Map();
   const indexRecordFieldTarget = (table, path, targetName, targetFile) => {
     if (!table.recordType || !targetName || !path) return;
-    const field = recordFieldAt(table.recordType, table.file, tableDeclarations.get(table), path);
-    if (!field || targetKind(targetName, targetFile, { line: Infinity, col: Infinity }, table.functionId) !== 'function') return;
-    if (!byRecordField.has(field)) byRecordField.set(field, new Map());
-    for (const { id, worlds } of resolveCallees(targetName, targetFile)) {
-      byRecordField.get(field).set(id + '\0' + table.file, { id, name: targetName, sourceFile: table.file, isStatic: table.isStatic,
-        worlds: worlds & worldsOfTable(table) });
+    if (targetKind(targetName, targetFile, { line: Infinity, col: Infinity }, table.functionId) !== 'function') return;
+    for (const { worlds: part, result: field } of byTypes(worldsOfTable(table), () => recordFieldAt(table.recordType, table.file, tableDeclarations.get(table), path))) {
+      if (!field) continue;
+      if (!byRecordField.has(field)) byRecordField.set(field, new Map());
+      for (const { id, worlds, absent } of resolveCallees(targetName, targetFile)) {
+        if (absent || !(worlds & part)) continue;
+        const key = id + '\0' + table.file, prior = byRecordField.get(field).get(key);
+        byRecordField.get(field).set(key, { id, name: targetName, sourceFile: table.file, isStatic: table.isStatic, worlds: (prior?.worlds ?? 0n) | (worlds & part) });
+      }
     }
   };
   if (dispatchPolicy === 'expand') {
@@ -663,13 +756,14 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const resolveRecordFieldCandidates = (binding, call, fn, worlds) => {
     if (!binding?.recordType || !call.member || (call.firstOp !== '->' && !binding.pointer)) return [];
     if (binding.typeToCheck && !isTypedefAt(binding.file, binding.typeToCheck.v, binding.typeToCheck)) return [];
-    const field = recordFieldAt(binding.recordType, binding.file, binding.declaration, call.path);
     const slot = [binding.recordType, ...call.path.filter(p => typeof p === 'string')].join('.');
     const out = new Map();
-    for (const cv of byRecordField.get(field)?.values() || []) {
-      if (cv.isStatic && HDR_EXT.test(cv.sourceFile) && cv.sourceFile !== fn.file && !includesHeader(fn.file, cv.sourceFile)) continue;
-      if (!(cv.worlds & worlds)) continue;
-      out.set(cv.id, { slot, name: cv.name, id: cv.id, worlds: (out.get(cv.id)?.worlds || 0n) | (cv.worlds & worlds) });
+    for (const { worlds: part, result: field } of byTypes(worlds, () => recordFieldAt(binding.recordType, binding.file, binding.declaration, call.path))) {
+      for (const cv of byRecordField.get(field)?.values() || []) {
+        if (cv.isStatic && HDR_EXT.test(cv.sourceFile) && cv.sourceFile !== fn.file && !includesHeader(fn.file, cv.sourceFile)) continue;
+        if (!(cv.worlds & part)) continue;
+        out.set(cv.id, { slot, name: cv.name, id: cv.id, worlds: (out.get(cv.id)?.worlds || 0n) | (cv.worlds & part) });
+      }
     }
     return [...out.values()];
   };
@@ -696,17 +790,20 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     return matched;
   };
 
+  /** worlds 是 dispatchParts 分好的一份，其中每张表要么处处都有，要么都没有。 */
   const dispatchSources = (fn, call, binding, worlds) => {
-    if (!binding?.alias) return [{ table: lookupTable(fn, call, worlds), path: call.path, indexExprs: call.indexExprs }];
+    const at = (ref) => { const hits = lookupTables(fn, ref, worlds); return hits.map(({ table, ambiguous, aside }) => ({ table, ambiguous, aside })); };
+    if (!binding?.alias) return at(call).map(hit => ({ ...hit, path: call.path, indexExprs: call.indexExprs }));
     const sources = [];
     for (const ref of [binding.alias, ...(binding.alternatives || [])]) {
       // 捕获声明位置可见的表，调用位置可能已被另一个同名局部表遮蔽。
-      const table = lookupTable(fn, ref, worlds);
-      if (!table || (!ref.address && !table.dims)) continue;
-      let prefix = ref.address ? ref.path : [0];
-      if (binding.uncertain) prefix = prefix.map(part => typeof part === 'string' ? part : null);
-      sources.push({ table, path: [...prefix, ...call.path],
-        indexExprs: [...(ref.address ? ref.indexExprs : ['0']), ...call.indexExprs] });
+      for (const hit of at(ref)) {
+        if (!hit.table || (!ref.address && !hit.table.dims)) continue;
+        let prefix = ref.address ? ref.path : [0];
+        if (binding.uncertain) prefix = prefix.map(part => typeof part === 'string' ? part : null);
+        sources.push({ ...hit, path: [...prefix, ...call.path],
+          indexExprs: [...(ref.address ? ref.indexExprs : ['0']), ...call.indexExprs] });
+      }
     }
     return sources;
   };
@@ -728,7 +825,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
         for (const source of sources) for (const target of resolveCallees(call.callee, fn.file, source, space.mask(source) & fnWorlds(fn))) {
           const key = JSON.stringify([call.line, call.col, call.kind, target.id]);
           if (!direct.has(key)) direct.set(key, { ...call, resolvedTarget: target.id, sourceFiles: new Set(), worlds: 0n,
-            ...(target.ambiguous ? { ambiguous: true } : {}) });
+            ...(target.ambiguous ? { ambiguous: true } : {}), ...(target.absent ? { absent: true } : {}), ...(target.aside ? { aside: target.aside } : {}) });
           const entry = direct.get(key);
           entry.sourceFiles.add(source);
           entry.worlds |= target.worlds;
@@ -741,41 +838,35 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     }
     return found ? [...calls.filter(call => !call.callee), ...direct.values()] : calls;
   };
-  /** 按接收表达式涉及的表和写入者所在变体细分世界，每一份里分派表唯一、写入者可以同时存在。 */
+  /** 按接收表达式涉及的表和写入者所在变体细分世界，每一份里分派表相同、写入者可以同时存在。 */
   const dispatchParts = (fn, refs, worlds) => {
     if (space.none) return [worlds];
     const masks = new Set();
-    let missing = 0n;
     for (const ref of refs) for (const { table, worlds: at } of lookupTables(fn, ref, worlds)) {
       masks.add(at);
-      if (!table) missing |= at;
       for (const write of writtenSlots.get(table) || []) masks.add(write.worlds);
     }
-    const parts = splitWorlds(worlds, masks);
-    // 个别车型没有这张表时只看有表的车型；都没有则照常保留未解析的调用点。
-    const present = parts.filter(part => !(part & missing));
-    return present.length ? present : parts;
+    return splitWorlds(worlds, masks);
   };
-  const addTargets = (targets, name, file, slot, worlds, key = slot) => {
-    for (const { id, worlds: at, foreign, ambiguous } of resolveCallees(name, file, undefined, worlds & space.mask(file) || worlds)) {
+  const addTargets = (targets, name, file, slot, worlds, key = slot, { ambiguous: unsure, aside: skipped } = {}) => {
+    for (const { id, worlds: at, absent, ambiguous, aside } of resolveCallees(name, file, undefined, worlds & space.mask(file) || worlds)) {
       const prior = targets.get(id + '\0' + key);
-      // 有自己的定义就不算借用。
-      if (!prior || (prior.foreign && !foreign)) targets.set(id + '\0' + key, { slot, name, id, worlds: at, foreign, ...(ambiguous ? { ambiguous } : {}) });
-      else if (!foreign) prior.worlds |= at;
-      else if (prior.foreign) { prior.worlds |= at; prior.foreign |= foreign; }
+      if (prior) prior.worlds |= at;
+      else targets.set(id + '\0' + key, { slot, name, id, worlds: at, ...(absent && { absent }), ...((ambiguous || unsure) && { ambiguous: true }), ...((aside || skipped) && { aside: aside || skipped }) });
     }
   };
 
   const indirectCalls = [];
   const siteIdOf = (fn, call) => `${fn.id}@${call.line}:${call.col ?? 0}`;
-  // 只在部分变体里成立的边标出 variants，说不准是哪一份定义的标 ambiguous；都共用一个调用点，不会被当成多次调用。
-  const markVariants = (edge, siteId, { worlds, foreign, ambiguous }, callerWorlds) => {
+  /**
+   * 只在部分变体里成立的边标出 variants，说不准是哪一份定义的标 ambiguous；都共用一个调用点，不会被当成多次调用。
+   * absent 表示工程里有这个函数、这些车型里却没有；setAside 是没有列出的同名定义有几份、凭什么。
+   */
+  const markVariants = (edge, siteId, { worlds, absent, ambiguous, aside }, callerWorlds) => {
     if (!space.none && worlds !== callerWorlds) Object.assign(edge, { siteId, variants: space.keys(worlds) });
-    if (foreign) {
-      edge.foreign = true;
-      if (foreign !== callerWorlds) edge.borrowedBy = space.keys(foreign);
-    }
+    if (absent) Object.assign(edge, { siteId, absent: true });
     if (ambiguous) Object.assign(edge, { siteId, ambiguous: true });
+    if (aside) edge.setAside = aside;
     edges.push(edge);
   };
   const linkDirect = (fn, call, targets, callerWorlds) => {
@@ -790,15 +881,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const indirectSite = (fn, call, callerWorlds) => {
     const siteId = siteIdOf(fn, call), found = new Map();
     const add = (target, worlds, detail) => {
-      const { foreign } = target, key = `${target.id}\0${detail.resolution}${foreign ? '\0借用' : ''}`, at = foreign ? target.worlds : target.worlds & worlds;
-      const prior = found.get(key);
-      if (prior) {
-        prior.worlds |= at;
-        if (foreign) prior.foreign |= foreign;
-        return true;
-      }
+      const key = `${target.id}\0${detail.resolution}`, at = target.worlds & worlds, prior = found.get(key);
+      if (prior) { prior.worlds |= at; return true; }
       if (detail.dynamicDispatch && totalExpandedFnptrEdges++ >= MAX_FNPTR_EDGES_PER_MODEL) return false;
-      found.set(key, { worlds: at, foreign, ambiguous: target.ambiguous, edge: {
+      found.set(key, { worlds: at, absent: target.absent, ambiguous: target.ambiguous, aside: target.aside, edge: {
         from: fn.id, to: target.id, callee: target.name, kind: 'fnptr', line: call.line, col: call.col, orderGroup: call.orderGroup,
         ...(call.onceWhenGatesMatch && { onceWhenGatesMatch: true }), cond: call.cond, siteId, ...detail,
         macroChain: call.macroChain, macroDefinitions: call.macroDefinitions } });
@@ -811,9 +897,8 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
         const unique = new Map();
         for (const target of targets) {
           const prior = unique.get(target.id);
-          if (!prior || (prior.foreign && !target.foreign)) unique.set(target.id, { ...target });
-          else if (!target.foreign) prior.worlds |= target.worlds;
-          else if (prior.foreign) { prior.worlds |= target.worlds; prior.foreign |= target.foreign; }
+          if (prior) prior.worlds |= target.worlds;
+          else unique.set(target.id, { ...target });
         }
         const slotOf = target => ((target.worlds & worlds) === worlds ? target.id : target.name);
         const names = new Set([...unique.values()].map(slotOf)), allowed = new Set([...names].slice(0, MAX_FNPTR_EDGES_PER_SITE));
@@ -827,7 +912,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
           caller: fn.id, callerName: fn.name, file: fn.file, line: call.line, col: call.col, siteId, ...detail, matchedSlots: targets.length,
           table: table ? { name: table.name, file: table.file, line: table.line, isStatic: table.isStatic } : null,
           ...(space.none || worlds === callerWorlds ? {} : { variants: space.keys(worlds) }),
-          candidates: targets.map(({ slot, name, id, worlds: at }) => ({ slot, name, id,
+          candidates: targets.map(({ slot, name, id, worlds: at, absent }) => ({ slot, name, id, ...(absent && { absent }),
             ...(space.none || (at & worlds) === worlds ? {} : { variants: space.keys(at) }) })),
         });
       },
@@ -841,15 +926,15 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const linkScalarPointer = (fn, call, loops, callWorlds, callerWorlds) => {
     const scalarRef = { callee: null, receiver: call.callee, path: [], indexExprs: [], member: null, firstOp: null, via: call.callee, line: call.line, col: call.col };
     const binding = declarationAt(call.callee, fn.file, call);
-    let site;
+    let site, plain = 0n;
     for (const worlds of dispatchParts(fn, [scalarRef], callWorlds)) {
-      const tbl = lookupTable(fn, scalarRef, worlds);
-      if (!tbl && (!binding || binding.isFunction)) continue;
-      const cands = new Map();
-      if (tbl) {
+      const hits = lookupTables(fn, scalarRef, worlds).filter(hit => hit.table), cands = new Map();
+      if (!hits.length && (!binding || binding.isFunction)) { plain |= worlds; continue; }
+      for (const hit of hits) {
+        const tbl = hit.table;
         for (const slot of matchTableSlots(tbl, [], null)) {
           for (const target of [slot.rawTarget, ...slot.candidateTargets || []]) {
-            if (target) addTargets(cands, target, tbl.file, slot.slot || call.callee, worlds, slot.slot);
+            if (target) addTargets(cands, target, tbl.file, slot.slot || call.callee, worlds, slot.slot, hit);
           }
         }
         const loop = loops?.find(({ start, end }) => compareLocation(start, call) <= 0 && compareLocation(call, end) <= 0);
@@ -859,21 +944,24 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
           if (w.fnId === fn.id && compareLocation(w, call) >= 0 && (!loop || compareLocation(w, loop.end) > 0)) continue;
           for (const rhsT of (w.rhsTargets || [])) {
             if (targetKind(rhsT, w.file, { line: w.line, col: w.col }, w.fnId) !== 'function') continue;
-            addTargets(cands, rhsT, w.file, `write:${w.line}`, worlds);
+            addTargets(cands, rhsT, w.file, `write:${w.line}`, worlds, `write:${w.line}`, hit);
           }
         }
       }
       for (const rhsT of (binding?.rhsTargets || [])) {
-        if (targetKind(rhsT, binding.file, binding.declaration, tbl?.functionId) !== 'function') continue;
+        if (targetKind(rhsT, binding.file, binding.declaration, hits[0]?.table.functionId) !== 'function') continue;
         addTargets(cands, rhsT, binding.file, 'decl', worlds, 'decl:' + binding.declaration.line);
       }
-      if (!cands.size) continue;
-      const targets = [...cands.values()], via = call.via || call.callee;
+      if (!cands.size) { plain |= worlds; continue; }
+      const targets = [...cands.values()], via = call.via || call.callee, tbl = hits.length === 1 ? hits[0].table : null;
       site ??= indirectSite(fn, call, callerWorlds);
       const truncated = site.expand(targets, worlds, via);
       site.note(worlds, tbl, { expr: via, receiver: call.callee, member: null, indices: [], resolution: 'possible', truncated }, targets);
     }
-    return site?.flush() || false;
+    if (!site?.flush()) return false;
+    // 没有这个指针的车型里它只是一个名字。
+    if (plain) linkDirect(fn, call, [{ id: `ext::${call.callee}`, worlds: plain, absent: true }], callerWorlds);
+    return true;
   };
 
   for (const { fn, calls, nesting, mentions, taskEvidence, loops } of functionRecords) {
@@ -883,7 +971,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       const callWorlds = call.worlds ? call.worlds & callerWorlds : callerWorlds;
       if (call.callee) {
         if (dispatchPolicy === 'expand' && !byName.has(call.callee) && linkScalarPointer(fn, call, loops, callWorlds, callerWorlds)) continue;
-        linkDirect(fn, call, call.resolvedTarget ? [{ id: call.resolvedTarget, worlds: callWorlds, ambiguous: call.ambiguous }]
+        linkDirect(fn, call, call.resolvedTarget ? [{ id: call.resolvedTarget, worlds: callWorlds, ambiguous: call.ambiguous, absent: call.absent, aside: call.aside }]
           : resolveCallees(call.callee, fn.file, undefined, callWorlds), callerWorlds);
         continue;
       }
@@ -891,7 +979,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       const binding = (call.firstOp === '->' || dispatchPolicy === 'expand') ? declarationAt(call.receiver, fn.file, call) : null;
       const aliasBinding = call.firstOp === '->' ? binding : null;
       const refs = aliasBinding?.alias ? [aliasBinding.alias, ...(aliasBinding.alternatives || [])] : [call];
-      for (const worlds of dispatchParts(fn, refs, callWorlds)) {
+      const parts = dispatchParts(fn, refs, callWorlds);
+      // 别的车型有这张表，这几个车型没有。
+      const tableElsewhere = parts.length > 1 && refs.some(ref => lookupTables(fn, ref, callWorlds).some(hit => hit.table));
+      for (const worlds of parts) {
         const sources = dispatchSources(fn, call, aliasBinding, worlds);
         const tables = new Set(sources.map(source => source.table).filter(Boolean));
         const table = tables.size === 1 ? [...tables][0] : null;
@@ -906,7 +997,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
           for (const slot of matchTableSlots(source.table, source.path, writes)) {
             matched.push({ ...slot, file: source.table.file });
             if (dispatchPolicy === 'expand') for (const target of [slot.rawTarget, ...slot.candidateTargets || []]) {
-              if (target) addTargets(expanded, target, source.table.file, slot.slot, worlds);
+              if (target) addTargets(expanded, target, source.table.file, slot.slot, worlds, slot.slot, source);
             }
           }
           if (dispatchPolicy === 'expand' && writes) {
@@ -915,7 +1006,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
               for (const rhsT of (w.rhsTargets || [])) {
                 if (targetKind(rhsT, w.file, { line: w.line, col: w.col }, w.fnId) !== 'function') continue;
                 const wSlot = w.member ? `.${w.member}` : w.indices.length ? `[${w.indices.map(i => i ?? '?').join('][')}]` : 'write';
-                addTargets(expanded, rhsT, w.file, wSlot, worlds, wSlot + '@' + w.line);
+                addTargets(expanded, rhsT, w.file, wSlot, worlds, wSlot + '@' + w.line, source);
               }
             }
           }
@@ -929,11 +1020,11 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
           uniqueTargets.length === 1 && uniqueTargets[0] !== null &&
           (allConstIndices || (matched.length === 1 && !tablesWithFilteredTargets.has(table))));
         const detail = { expr: call.via || '', receiver: call.receiver || null, member: call.member || null,
-          indices: sources.length === 1 ? sources[0].indexExprs : call.indexExprs };
+          indices: sources.length === 1 ? sources[0].indexExprs : call.indexExprs, ...(!tables.size && tableElsewhere && { absent: true }) };
         if (strictSingle) {
           const exact = new Map();
-          addTargets(exact, uniqueTargets[0], table.file, '', worlds);
-          for (const target of exact.values()) site.add(target, worlds, { via: call.via, resolution: 'exact' });
+          addTargets(exact, uniqueTargets[0], table.file, '', worlds, '', { aside: sources.find(source => source.aside)?.aside });
+          for (const target of exact.values()) site.add(target, worlds, { via: call.via, resolution: target.ambiguous ? 'possible' : 'exact' });
         } else if (dispatchPolicy === 'expand' && expanded.size > 0) {
           const targets = [...expanded.values()];
           const truncated = site.expand(targets, worlds, call.via);
@@ -996,7 +1087,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     if (!callsByMacro.has(id)) callsByMacro.set(id, []);
     callsByMacro.get(id).push(e);
   }
-  const symbols = headerSymbols(parsed, (name, file) => resolveCallees(name, file).map(target => target.id),
+  const symbols = headerSymbols(parsed, (name, file) => resolveCallees(name, file).filter(target => !target.absent).map(target => target.id),
     new Set([...byName.keys(), ...edges.filter(e => e.kind !== 'var').map(e => e.callee)]), macros, callsByMacro, skipTypeDependentCall);
   for (const symbol of symbols) for (let i = 0; i < symbol.targetIds.length; i++) {
     const id = symbol.targetIds[i];

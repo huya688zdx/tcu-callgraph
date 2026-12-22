@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { collectEnumValues, findFunctions, scanCalls } from '../extract.js';
 import { lex, makeToken } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
-import { detectWithTables, exclusive, outlineSource, readProjectDefs, reuseDivision, splitWorlds, variantIndex } from '../variants.js';
+import { detectWithTables, outlineSource, readProjectDefs, settleDivision, splitWorlds, variantIndex } from '../variants.js';
 import { dependencyStamp } from './clang-config.js';
 import { preprocessProfile } from './builtin-includes.js';
 import { addVariantParts, annotateCalls, extractFile, extractPart, lexSource, readSource } from './builtin-extract.js';
@@ -19,8 +19,9 @@ import { decodeMacros, encodeMacros } from './builtin-facts-codec.js';
 import { VariantMacros, definesMacros, directivesOf, settleMacros, usageOf, watchView } from './builtin-variants.js';
 
 /**
- * include 目标 → 工程内头文件。后缀匹配到多份时，互斥变体按世界各取一份，其余歧义不猜。
- * sources 给出结果所依据的全部头文件：互斥与否还要看其余几份，它们变了结果也可能变。
+ * include 目标 → 工程内头文件。每个世界只看它自己的文件：同目录的那一份被车型顶替时，那个车型改取自己的；后缀匹配到多份时不猜。
+ * 结果只有名字；parts 另给出各在哪些世界里取用，互不相交。
+ * sources 给出结果所依据的全部头文件：取不取用还要看其余几份，它们变了结果也可能变。
  */
 export function headerResolver(paths, space) {
   const suffixes = new Map();
@@ -31,20 +32,33 @@ export function headerResolver(paths, space) {
       else suffixes.set(suffix, [rel]);
     }
   }
-  const candidates = ({ file, target, resolved }, worlds) => {
-    if (resolved !== undefined) return resolved ? [resolved] : [];
+  /** 依次可能取用的几组：同目录、工程根目录、后缀相同；前一组有就不看后一组。 */
+  const candidates = ({ file, target }) => {
     const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
-    const relative = path.posix.join(path.posix.dirname(file), normalized);
-    if (paths.has(relative)) return [relative];
-    if (paths.has(normalized)) return [normalized];
-    const matches = suffixes.get(normalized) || [];
-    return space.none || matches.length < 2 ? matches : matches.filter(rel => space.mask(rel) & worlds);
+    const exact = [path.posix.join(path.posix.dirname(file), normalized), normalized].filter(rel => paths.has(rel));
+    return [...new Set(exact)].map(rel => [rel]).concat([suffixes.get(normalized) || []]);
   };
-  const resolve = (entry, worlds = space.mask(entry.file)) => {
-    const found = candidates(entry, worlds);
-    return found.length < 2 || (!space.none && exclusive(space, found.map(file => ({ file })))) ? found : [];
+  const parts = (entry, worlds = space.mask(entry.file)) => {
+    if (entry.resolved !== undefined) return entry.resolved ? [{ rel: entry.resolved, worlds }] : [];
+    const found = [];
+    let open = worlds;
+    for (const group of candidates(entry)) {
+      if (!open) break;
+      const masks = group.map(rel => space.mask(rel) & open);
+      let once = 0n, twice = 0n;
+      for (const mask of masks) { twice |= once & mask; once |= mask; }
+      group.forEach((rel, i) => { if (masks[i] & ~twice) found.push({ rel, worlds: masks[i] & ~twice }); });
+      open &= ~once;
+    }
+    return found;
   };
-  resolve.sources = entry => (space.none ? resolve(entry) : candidates(entry, space.mask(entry.file)));
+  const resolve = (entry, worlds) => parts(entry, worlds).map(({ rel }) => rel);
+  resolve.parts = parts;
+  resolve.sources = (entry) => {
+    if (space.none || entry.resolved !== undefined) return resolve(entry);
+    const worlds = space.mask(entry.file);
+    return candidates(entry).flat().filter((rel, i, all) => space.mask(rel) & worlds && all.indexOf(rel) === i);
+  };
   return resolve;
 }
 
@@ -180,9 +194,9 @@ function variedNames(values) {
 }
 const settledValues = values => (variedNames(values).length ? new Map([...values].filter(([, value]) => !isVaried(value))) : values);
 
-/** 若干组世界各自的枚举表合成一份：各组都有而且相等的直接给值，其余按世界列出。 */
-function mergeValues(tables) {
-  const cover = tables.reduce((mask, { worlds }) => mask | worlds, 0n), byName = new Map();
+/** 若干组世界各自的枚举表合成一份：cover 里处处都有而且相等的直接给值，其余按世界列出。 */
+function mergeValues(tables, cover = tables.reduce((mask, { worlds }) => mask | worlds, 0n)) {
+  const byName = new Map();
   for (const { worlds, values } of tables) for (const [name, value] of values) {
     if (!byName.has(name)) byName.set(name, []);
     const parts = byName.get(name);
@@ -202,13 +216,13 @@ function mergeValues(tables) {
  * merged 记住已经合并过的，公共文件大多包含同样几个头文件；还在互相迭代的头文件组不能用它。
  */
 const enumImports = (includes, { resolve, space, valuesOf, merged }, worlds) => includes.flatMap((entry) => {
-  const found = resolve(entry, worlds);
-  let values = valuesOf(found[0]);
-  if (found.length > 1 || (values && variedNames(values).length)) {
-    const key = found.join('\0'), known = found.includes(entry.file) ? null : merged;
+  const found = resolve.parts ? resolve.parts(entry, worlds) : resolve(entry).map(rel => ({ rel, worlds }));
+  let values = valuesOf(found[0]?.rel);
+  // 只有个别车型才有这份头文件时，其余车型里没有这些名字。
+  if (found.length > 1 || (found.length && found[0].worlds !== worlds) || (values && variedNames(values).length)) {
+    const key = found.map(({ rel, worlds: at }) => `${rel}\0${at}`).join('\0'), known = found.some(({ rel }) => rel === entry.file) ? null : merged;
     if (known && !known.has(worlds)) known.set(worlds, new Map());
-    values = known?.get(worlds).get(key) ??
-      mergeValues(found.map(rel => ({ worlds: found.length > 1 ? space.mask(rel) & worlds : worlds, values: valuesOf(rel) ?? new Map() })));
+    values = known?.get(worlds).get(key) ?? mergeValues(found.map(({ rel, worlds: at }) => ({ worlds: at, values: valuesOf(rel) ?? new Map() })), worlds);
     known?.get(worlds).set(key, values);
   }
   return values?.size ? [{ line: entry.line, values }] : [];
@@ -328,7 +342,7 @@ export function extractGroup(files, { space, table, resolve, exportsOf, options,
       facts.defines = definesMacros(input.tokens);
       if (layered) facts.enums = headerExports(item, reader, known.fileValues);
     }
-    const enums = enumSources(facts.includes, resolve, valuesOf);
+    const enums = enumSources(facts.includes, resolve, valuesOf, space);
     if (!layered) {
       const missing = [], defined = [];
       for (const [name, def] of macros.seen) {
@@ -359,12 +373,12 @@ export function extractGroup(files, { space, table, resolve, exportsOf, options,
 }
 
 /**
- * 枚举导入的来源，每三项一组：行号、头文件（各车型都有的连在一起）、它们是否互斥而可以取用。
+ * 枚举导入的来源，每三项一组：行号、头文件（各车型都有的连在一起）、各在哪些车型里取用。
  * 值是否变过由导出它的头文件判断。
  */
-const enumSources = (includes, resolve, exportsOf) => includes.flatMap((entry) => {
+const enumSources = (includes, resolve, exportsOf, space) => includes.flatMap((entry) => {
   const found = resolve.sources(entry);
-  return found.some(rel => exportsOf(rel)?.size) ? [entry.line, found.join('\0'), resolve(entry).length > 0] : [];
+  return found.some(rel => exportsOf(rel)?.size) ? [entry.line, found.join('\0'), resolve.parts(entry).map(({ rel, worlds }) => `${rel}\0${space.keys(worlds)}`).join('\0')] : [];
 });
 
 const sameEnums = (uses, sources, changed) => uses.enums.length === sources.length && sources.every((value, i) => value === uses.enums[i]) &&
@@ -467,7 +481,7 @@ function* divide(files, runner, previous, project, tables) {
       else missing.set(file.rel, file);
       return symbols ?? null;
     }, { tables, warnings: failures });
-    if (!missing.size) return { ...project, basis, symbols: used, failures, variants: reuseDivision(variants, project?.variants) };
+    if (!missing.size) return { ...project, basis, symbols: used, failures, variants: settleDivision(variants, files, project?.variants) };
     for (const symbols of yield runner.symbols([...missing.values()])) known.set(symbols.rel, symbols);
   }
 }
@@ -498,7 +512,7 @@ export function* factSteps(files, runner, { previous = new Map(), retired = new 
   if (typeof started.catch === 'function') started.catch(() => {});
   const unread = [];
   let next = variants === undefined ? yield* divide(files, runner, previous, project, readProjectDefs(defs, unread))
-    : { variants: reuseDivision(variants, project?.variants), headers: project?.headers };
+    : { variants: settleDivision(variants, files, project?.variants), headers: project?.headers };
   const drafts = new Map((yield started).map(draft => [draft.rel, draft]));
   const draftOf = rel => drafts.get(rel) ?? drafts.set(rel, outlineHeader(fileOf.get(rel))).get(rel);
   const need = function* (list) {
@@ -507,12 +521,12 @@ export function* factSteps(files, runner, { previous = new Map(), retired = new 
   };
   const space = variantIndex(next.variants), sameSpace = space === variantIndex(project?.variants);
   const listing = headers.map(file => file.rel);
-  // 车型自己的头文件里既没有宏也没有枚举时，不必分层。
+  // 车型自己的头文件和被它顶替的公共头文件里既没有宏也没有枚举时，不必分层。
   const givesValues = (rel) => {
     const { defines, hasEnum } = previous.get(rel)?.facts ?? draftOf(rel);
     return hasEnum || (defines ?? definesMacros(skeletonTokens(draftOf(rel))));
   };
-  const layered = !space.none && listing.some(rel => space.size(rel) && givesValues(rel));
+  const layered = !space.none && listing.some(rel => (space.size(rel) || space.replacedBy(rel).length) && givesValues(rel));
   if (project && Boolean(project.headers) !== layered) {
     // 换了一种宏表，以前的结果是在另一套规则下得出的。
     previous = new Map();
@@ -585,7 +599,7 @@ export function* factSteps(files, runner, { previous = new Map(), retired = new 
     if (settled) return true;
     // 同组的头文件还没有轮到，按上次的导出值比较；其中任何一个失效，整组都会重新提取。
     const known = other => (other === rel ? null : group.includes(other) ? previous.get(other)?.facts.enums : exported.get(other));
-    return sameMacros(item) && sameEnums(item.uses, enumSources(item.facts.includes, resolve, known), changedEnums);
+    return sameMacros(item) && sameEnums(item.uses, enumSources(item.facts.includes, resolve, known, space), changedEnums);
   };
   const run = function* (groups) {
     const stale = groups.filter(group => !group.every(rel => reusable(rel, group)));
@@ -624,7 +638,7 @@ function tableOf(space, headers) {
 
 /** 提取所需的环境，打包后可以交给别的线程。提取只看划分，机种表的各行不必跟着传。 */
 export const packEnvironment = ({ headers, variants, table, outlines }) => ({
-  headers, variants: variants && { dimensions: variants.dimensions },
+  headers, variants: variants && { dimensions: variants.dimensions, replaced: variants.replaced },
   ...(table instanceof VariantMacros ? { layers: table.snapshot(encodeMacros) } : { macros: headers.map(rel => encodeMacros(outlines.get(rel))) }),
 });
 

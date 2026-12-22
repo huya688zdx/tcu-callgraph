@@ -35,9 +35,12 @@ export function headerSymbols(parsed, resolveCallees, callableNames, headerMacro
         .filter(({ alias }) => alias === undefined || callableNames.has(alias) || calls.length);
       if (!wrapped.length) continue;
       let names = [...new Set(wrapped.flatMap(({ alias, names }) => (alias === undefined ? names : [alias])))];
+      // 只有个别车型定义了里层的宏时，别的车型里它只剩一个名字，不是被调函数。
+      if (p.macroScopes) names = names.filter(name => !headerMacros.has(name));
       if ((!names.length && !calls.length) || names.includes(m.name)) continue;
-      const targetIds = [...new Set(calls.length ? calls.map((e) => e.to) : names.flatMap((n) => resolveCallees(n, p.rel)))];
-      if (calls.length) names = [...new Set(calls.map((e) => e.callee))];
+      const linked = calls.filter(e => !e.absent);
+      const targetIds = [...new Set(linked.length ? linked.map((e) => e.to) : names.flatMap((n) => resolveCallees(n, p.rel)))];
+      if (linked.length) names = [...new Set(linked.map((e) => e.callee))];
       symbols.push({ id, name: m.name, file: p.rel,
         line: m.line, params: m.params || [], kind: 'fn', headerSymbol: true,
         targetNames: names, targetIds,

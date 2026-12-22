@@ -68,7 +68,7 @@ test('用户给出的写法：X222 与 x222 大小写不一致时照样对上，
     assert.deepEqual(new Set(valuesOf(listed.variants)[0]), new Set([a, b]));
     assert.equal(space.mask(`vehicle/${a}/map.c`) & space.mask(`vehicle/${b}/ctrl.c`), 0n);
     for (const file of ['vehicle/common/base.c', 'app/main.c', 'lib/log.c']) assert.equal(space.tag(file), '', file);
-    const called = value => projectModel(listed, space.select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'app/main.c::main').map(e => e.callee);
+    const called = value => projectModel(listed, space.select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'app/main.c::main' && !e.absent).map(e => e.callee);
     assert.deepEqual([called(null), called(a), called(b)], [['Lib_Log', 'Map222', 'Ctrl333', 'Base'], ['Lib_Log', 'Map222', 'Base'], ['Lib_Log', 'Ctrl333', 'Base']]);
     const { table } = listed.variants;
     assert.deepEqual([table.file, table.section, table.column, table.rows.map(row => [row.name, row.directory])],
@@ -94,8 +94,9 @@ test('随机机种表和目录树：车型恰好是表里的目录加上源码�
     assert.equal(variants.table.column, table.column, label);
     assert.deepEqual(variants.table.rows.map(row => [row.name, row.directory !== null]),
       table.rows.map(row => [row.name, tree.own.some(name => plainName(name) === plainName(row.name))]), label);
-    const plain = detect(tree.files);
-    assert.deepEqual([...plain?.dimensions[0].values ?? []].sort(), [...tree.unlisted].sort(), '生成的车型确实只能靠表认出');
+    // 没有表时只认得出源码自己证明的，以及与它们同级、写法相近的；没有这样的就一个也认不出，生成的车型确实只能靠表。
+    const plain = detect(tree.files)?.dimensions[0].values ?? [];
+    assert.ok(tree.unlisted.every(value => plain.includes(value)) && plain.every(value => tree.unlisted.length && [...tree.unlisted, ...tree.dirs].includes(value)), `${label}\n${plain}`);
     rowsSeen += table.rows.length;
     unlistedSeen += tree.unlisted.length;
   }
@@ -162,9 +163,9 @@ test('源码认出而表里没有的目录保留；散在各模块下的车型�
   const spread = detect(project({ 'shift/x222/a.c': 'int A(void) { return 1; }', 'clutch/X333/b.c': 'int B(void) { return 1; }', 'torque/cal_x222/c.c': 'int C(void) { return 1; }', 'torque/cal_x333/d.c': 'int D(void) { return 1; }' }), quoted);
   assert.deepEqual(valuesOf(spread), [['X333', 'x222']]);
   assert.equal(variantIndex(spread).tag('torque/cal_x222/c.c'), 'x222');
-  // 旁边的 X222_old 不是 X222，源码认为它是另一份就仍是另一份。
+  // 旁边的 X222_old 是旧的一份，不是又一个车型。
   const old = detect(project({ 'v/X222/m.c': 'int M(void) { return 1; }', 'v/X222_old/m.c': 'int M(void) { return 1; }', 'v/X333/m.c': 'int M(void) { return 1; }' }), quoted);
-  assert.deepEqual(valuesOf(old), [['X222', 'X222_old', 'X333']]);
+  assert.deepEqual(valuesOf(old), [['X222', 'X333']]);
   assert.deepEqual(old.table.rows.map(row => row.directory), ['v/X222', 'v/X333']);
   // 目录名还带着别的编号，每个车型各不相同；两者有没有重复的函数都一样。
   for (const body of ['Same', 'Own']) {
@@ -204,7 +205,7 @@ test('会一起链接的模块写成代号也不是车型', () => {
   const units = { 'drv/tm1/a.c': fn('T1', 'T2'), 'drv/tm2/b.c': fn('T2'), 'drv/tm3/c.c': fn('T3') };
   const three = tableOf('X222 F21_555 222 TM1', 'X333 F21_556 333 TM2', 'X444 F21_557 444 TM3');
   const one = detect(treeOf({ 'v/X222/a.c': fn('A2'), ...units }, 'A2', 'T1', 'T3'), three);
-  assert.deepEqual([valuesOf(one), rowsOf(one)], [[], [['X222', 'v/X222'], ['X333', null], ['X444', null]]]);
+  assert.deepEqual([valuesOf(one), rowsOf(one)], [[['X222']], [['X222', 'v/X222'], ['X333', null], ['X444', null]]]);
   assert.deepEqual(valuesOf(detect(treeOf({ 'v/X222/a.c': fn('A2'), 'v/X333/b.c': fn('B3'), ...units }, 'A2', 'B3', 'T1', 'T3'), three)), [['X222', 'X333']]);
   assert.equal(detect(treeOf({ 'src/m1/a.c': fn('M1_Run', 'M2_Run'), 'src/m2/b.c': fn('M2_Run') }, 'M1_Run'), '[general data]\nm1 on\nm2 on\n'), null);
   // 静态函数只在本文件里调用，与别的车型的同名外部函数无关。
@@ -366,23 +367,25 @@ test('几十万行的表照常打开；处理不了的表只是一条提示', (t
 
 test('有 Project.def 却没有用上时说明，用上了或没有这份文件时不说', async (t) => {
   const info = async (files, defs) => describeVariants(await buildIndex(writeProject(project(files), t)), {}, defs).unmatched;
-  const files = { ...alone(), 'cfg/Project.def': quoted.replaceAll('222', '777') };
+  const files = { ...alone(), 'cfg/Project.def': quoted.replaceAll('222', '777').replaceAll('333', '888') };
   assert.equal(await info(files, ['cfg/Project.def']), 'cfg/Project.def');
   assert.equal(await info(alone(), []), undefined);
   assert.equal(await info({ ...alone(), 'cfg/Project.def': quoted }, ['cfg/Project.def']), undefined);
 });
 
-test('只有一个车型有目录时不成维度，但表仍可读', () => {
+test('只有一个车型建了目录也成立：表里的其余车型都用公共代码', () => {
   const { dimensions, table } = detect(project({ 'vehicle/x222/a.c': 'int A(void) { return 1; }', 'app/m.c': 'int main(void) { return A(); }' }), quoted);
-  assert.deepEqual(dimensions, []);
+  assert.deepEqual(dimensions.map(d => d.values), [['x222']]);
   assert.deepEqual(table.rows.map(row => row.directory), ['vehicle/x222', null]);
+  // 表里没有写法相近的别的名字时，看不出这一列是车型的清单。
+  assert.deepEqual(valuesOf(detect(project({ 'vehicle/x222/a.c': 'int A(void) { return 1; }', 'app/m.c': 'int main(void) { return A(); }' }), '[general data]\nX222 1\nspeed 2\n')) ?? [], []);
   assert.equal(detect(project({ 'app/m.c': 'int main(void) { return 0; }' }), quoted), null, '一个都对不上');
 });
 
 test('选定构建配置时只看有源文件的车型目录', () => {
   const files = project({ 'v/x222/a.c': 'int A(void) { return 1; }', 'v/x333/veh.h': '#define VEH 3\n' });
   assert.deepEqual(valuesOf(detect(files, quoted)), [['x222', 'x333']]);
-  assert.deepEqual(valuesOf(detect(files, quoted, { headerOnly: false })), []);
+  assert.deepEqual(valuesOf(detect(files, quoted, { headerOnly: false })), [['x222']]);
 });
 
 // 解析耗时、生成时刻和临时目录之外逐项比较。

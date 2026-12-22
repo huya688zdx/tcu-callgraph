@@ -459,6 +459,8 @@ export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, in
     else if (taskDefs.names.has(fn.name)) fn.taskDeclaration = true;
     for (let k = fn.bodyStart - 1; k >= 0 && ![';', '{', '}'].includes(tokens[k].v); k--) {
       if (tokens[k].v === '__interrupt' || tokens[k].v === '_interrupt') fn.isrDeclaration = true;
+      // __weak、WEAK 或 __attribute__((weak))：只在没有别的定义时才用。
+      else if (tokens[k].t === 'id' && /^_*weak_*$/i.test(tokens[k].v)) fn.isWeak = true;
     }
     fn.id = `${fn.file}::${fn.name}`;
     // #if/#else 两个分支各定义一次同名函数时 id 相同：只保留首个，避免重复节点

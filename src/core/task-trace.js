@@ -54,7 +54,6 @@ export function traceToTasks(model, id, { offset = 0, limit = 32, worlds } = {})
         ...(edge.ambiguous ? { ambiguous: true } : {}),
         edgeKey: `${from}->${to}:${line}` });
       path.push(to);
-      if (edge.foreign) at = hop.below;
       hop = next.get(to).find(item => item.worlds & at);
     }
     return { taskId: task.id, path, edges, ...(reached.length ? { variants: reached } : {}) };

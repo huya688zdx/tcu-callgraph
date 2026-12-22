@@ -2398,7 +2398,7 @@ function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edg
   };
   // 建议只看所选车型；预览起点自己属于某个车型时，也不推荐别的车型的函数。
   const walk = variantWalk(sourceModel), here = walk.start(root, worlds) || walk.start(root);
-  const reachable = (edge, id) => (walk.step(here, edge, id) & (edge.foreign ? variantsOf(sourceModel).all : worlds)) !== 0n;
+  const reachable = (edge, id) => (walk.step(here, edge, id) & worlds) !== 0n;
   const candidate = (id) => ({ ...nodeInfo(id), taskPeriods: periods.get(id) || [] });
   // 预览只附第一页，入口较多时通过 trace-to-task 续查完整路径。
   const trace = traceToTasks(sourceModel, root, { worlds });

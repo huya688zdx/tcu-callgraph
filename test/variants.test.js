@@ -109,7 +109,7 @@ test('车型旁的公共目录是缺省实现，不是又一个车型', async (t
   const targets = from => model.edges.filter(e => e.from === from).map(e => [e.to, ...e.variants || []]);
   assert.deepEqual(targets('vehicle/A88T/ctrl.c::Ctrl'), [['vehicle/common/cal.c::Cal']]);
   assert.deepEqual(targets('vehicle/Z144/ctrl.c::Ctrl'), [['vehicle/Z144/cal.c::Cal'], ['vehicle/common/cal.c::Shared']]);
-  assert.deepEqual(targets('app/main.c::main'), [['vehicle/common/cal.c::Cal', 'A88T'], ['vehicle/Z144/cal.c::Cal', 'Z144'], ['vehicle/Z155/cal.c::Cal', 'Z155']]);
+  assert.deepEqual(targets('app/main.c::main'), [['vehicle/common/cal.c::Cal', 'A88T', '其余车型'], ['vehicle/Z144/cal.c::Cal', 'Z144'], ['vehicle/Z155/cal.c::Cal', 'Z155']]);
 });
 
 test('车型套硬件时，各层调用者只展开自己没有确定的那个维度', async (t) => {
@@ -119,10 +119,12 @@ test('车型套硬件时，各层调用者只展开自己没有确定的那个�
     for (const hw of ['ecu', 'proto']) files[`product/${v}/${hw}/drv.c`] = 'int Drv_Read(void) { return Drv_Raw(); }\nint Drv_Raw(void) { return 0; }';
   }
   const model = await buildIndex(writeProject(project(files), t));
-  const targets = from => model.edges.filter(e => e.from === from).map(e => [e.to.split('::')[0], ...e.variants || []]).sort();
+  const targets = from => model.edges.filter(e => e.from === from && !e.absent).map(e => [e.to.split('::')[0], ...e.variants || []]).sort();
   assert.deepEqual(targets('product/a1/ctrl.c::Ctrl'), [['product/a1/ecu/drv.c', 'a1/ecu'], ['product/a1/proto/drv.c', 'a1/proto']]);
   assert.deepEqual(targets('product/b2/ecu/drv.c::Drv_Read'), [['product/b2/ecu/drv.c']]);
   assert.equal(targets('app/main.c::main').length, 4 + 2);
+  // 车型选定、硬件不是这两种时没有定义，如实注明。
+  assert.deepEqual(model.edges.filter(e => e.from === 'product/a1/ctrl.c::Ctrl' && e.absent).map(e => [e.to, e.variants]), [['ext::Drv_Read', ['a1/其余车型:variant']]]);
   assert.deepEqual(targets('app/main.c::main').filter(([file]) => file.endsWith('ctrl.c')), [['product/a1/ctrl.c', 'a1'], ['product/b2/ctrl.c', 'b2']]);
   // 只选车型时硬件仍保留两种，两个都选才唯一。
   const space = model._index.variants, count = active => subgraph(model, 'app/main.c::main', { down: 1, worlds: space.select(active) }).nodes.filter(n => n.name === 'Drv_Read').length;
@@ -140,7 +142,7 @@ test('车型头文件里的枚举下标、内联函数和写入分派表都按�
     files[`vehicle/${v}/ctrl.c`] = '#include "ops.h"\n#include "veh.h"\nvoid Step_A(void) {}\nvoid Step_B(void) {}\nvoid Handler(void) {}\nconst Fn g_table[2] = { Step_A, Step_B };\nvoid Install(void) { g_ops.run = Handler; }\nvoid Local(void) { g_table[VEH_SLOT](); Veh_Inline(); }';
   }
   const model = await buildIndex(writeProject(project(files), t));
-  const targets = (from, kind) => model.edges.filter(e => e.from === from && e.kind === kind).map(e => [e.to, ...e.variants || []]).sort();
+  const targets = (from, kind) => model.edges.filter(e => e.from === from && e.kind === kind && !e.absent).map(e => [e.to, ...e.variants || []]).sort();
   assert.deepEqual(targets('vehicle/Z144/ctrl.c::Local', 'fnptr'), [['vehicle/Z144/ctrl.c::Step_A']]);
   assert.deepEqual(targets('vehicle/Z155/ctrl.c::Local', 'fnptr'), [['vehicle/Z155/ctrl.c::Step_B']]);
   assert.deepEqual(targets('vehicle/Z144/ctrl.c::Local', 'direct'), [['vehicle/Z144/inc/veh.h::Veh_Inline']]);
@@ -176,7 +178,7 @@ void Run(void)
   for (const [v, step] of [['Z144', 'Step_A'], ['Z155', 'Step_B'], ['Z166', 'Step_B']]) assert.deepEqual(targets(`vehicle/${v}/ctrl.c::Local`), [`${step} exact `], v);
   assert.deepEqual(targets('common/run.c::Run', 6), ['Step_A exact Z155', 'Step_A exact Z166', 'Step_B exact Z144']);
   assert.deepEqual(targets('common/run.c::Run', 7), ['Step_A exact Z155', 'Step_B exact Z144', 'Step_B exact Z166']);
-  assert.deepEqual(targets('common/run.c::Run', 8), ['Off exact Z155/Z166', 'Step_A exact Z144']);
+  assert.deepEqual(targets('common/run.c::Run', 8), ['Off exact Z155/Z166', 'Off possible 其余车型', 'Step_A exact Z144', 'Step_A possible 其余车型'], '其余车型没有 VEH_SLOT，说不出是哪一项');
 });
 
 test('公共头文件里的包装宏列出各车型的目标，写法相同的宏在每个车型的头文件里都有使用者', async (t) => {
@@ -287,12 +289,12 @@ test('同一处调用在各车型的候选共用序号，扇出、调用数和�
     'vehicle/Z155/loop.c': 'void Loop_A(void) {}\nvoid Loop_B(void) { Loop_A(); }',
   }), t));
   const numbers = callNumbers(callSequence(model, 'os/task.c::Task_10ms'));
-  assert.deepEqual(Object.fromEntries(numbers), { 'os/task.c::Idle': ['1'], 'vehicle/Z144/ctrl.c::Veh_Main': ['2'], 'vehicle/Z155/ctrl.c::Veh_Main': ['2'], 'os/task.c::Idle2': ['3'] });
+  assert.deepEqual(Object.fromEntries(numbers), { 'os/task.c::Idle': ['1'], 'vehicle/Z144/ctrl.c::Veh_Main': ['2'], 'vehicle/Z155/ctrl.c::Veh_Main': ['2'], 'ext::Veh_Main': ['2'], 'os/task.c::Idle2': ['3'] });
   assert.deepEqual([...callNumbers(callSequence(model, 'os/task.c::Task_10ms'), new Set(['vehicle/Z155/ctrl.c::Veh_Main', 'os/task.c::Idle2'])).values()], [['1'], ['2']]);
   const s = stats(model);
   assert.equal(s.maxFanOut, 3);
   assert.equal(s.maxFanOutFn, 'os/task.c::Task_10ms');
-  const calls = model.edges.filter(e => e.kind !== 'var');
+  const calls = model.edges.filter(e => e.kind !== 'var' && !e.absent);
   assert.equal(calls.length - (s.calls - model.edges.filter(e => e.kind === 'var').length), 3, 'Veh_Main、Cal_Fill、Loop_B 三处调用各有两个实现');
   assert.deepEqual(s.cycleGroups, []);
   for (const e of calls.filter(e => e.variants)) assert.match(e.siteId, /^.+::\w+@\d+:\d+$/);
@@ -489,7 +491,7 @@ test('整个工程放在以某个车型命名的目录里：外层不是车型�
   }
 });
 
-test('公共代码只在一个车型里借用别处的函数时，选定其余车型看不到这处调用', async (t) => {
+test('别的车型才有的函数，在没有它的车型里没有定义，不连过去，也如实说明', async (t) => {
   const files = { 'common/app.c': '#include "veh.h"\nint App(int x)\n{\n    Veh_Main(x);\n#if VEH_ID == 3\n    Veh_Extra(x);\n    Veh_Only(x);\n#endif\n    return x;\n}\n', 'os/task.c': 'int App(int x);\nvoid Task_10ms(void) { App(1); }\n' };
   for (const [i, v] of ['Z144', 'Z155', 'A88T'].entries()) {
     files[`vehicle/${v}/veh.h`] = `#define VEH_ID ${i + 1}\nint Veh_Main(int x);\nint Veh_Extra(int x);\nint Veh_Only(int x);\n`;
@@ -498,13 +500,11 @@ test('公共代码只在一个车型里借用别处的函数时，选定其余�
   const dir = writeProject(project(files), t), ctrl = v => `vehicle/${v}/ctrl.c`;
   for (const parserId of ['builtin', ...(clang.ok ? ['clang-ast'] : [])]) {
     const model = await buildIndex(dir, null, null, { parserId }), space = variantIndex(model.variants);
-    const seen = value => projectModel(model, space.select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'common/app.c::App').map(e => e.to).sort();
-    assert.deepEqual(seen('Z144'), [`${ctrl('Z144')}::Veh_Main`], parserId);
-    assert.deepEqual(seen('Z155'), [`${ctrl('Z155')}::Veh_Main`], parserId);
-    assert.deepEqual(seen('A88T'), [`${ctrl('A88T')}::Veh_Main`, `${ctrl('Z144')}::Veh_Extra`, `${ctrl('Z144')}::Veh_Only`, `${ctrl('Z155')}::Veh_Extra`], parserId);
-    assert.deepEqual(model.edges.filter(e => e.foreign).map(e => [e.callee, e.borrowedBy]), [['Veh_Extra', ['A88T']], ['Veh_Extra', ['A88T']], ['Veh_Only', ['A88T']]], parserId);
-    // 不选车型时仍能从借来的实现追到公共任务，这条路径只属于借用它的车型。
-    const { upstreamChains: [chain] } = traceToTasks(model, `${ctrl('Z155')}::Veh_Extra`);
-    assert.deepEqual([chain.path, chain.variants], [['os/task.c::Task_10ms', 'common/app.c::App', `${ctrl('Z155')}::Veh_Extra`], ['A88T']], parserId);
+    const seen = value => projectModel(model, space.select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'common/app.c::App').map(e => [e.to, !!e.absent]).sort();
+    assert.deepEqual(seen('Z144'), [[`${ctrl('Z144')}::Veh_Main`, false]], parserId);
+    assert.deepEqual(seen('Z155'), [[`${ctrl('Z155')}::Veh_Main`, false]], parserId);
+    assert.deepEqual(seen('A88T'), [['ext::Veh_Extra', true], ['ext::Veh_Only', true], [`${ctrl('A88T')}::Veh_Main`, false]], parserId);
+    // 没有一个车型真的走到这里，也就没有任务链。
+    assert.deepEqual(traceToTasks(model, `${ctrl('Z155')}::Veh_Extra`).upstreamChains, [], parserId);
   }
 });

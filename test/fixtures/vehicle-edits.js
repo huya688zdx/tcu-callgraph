@@ -118,15 +118,17 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
   };
   const plain = name => name.toLowerCase().replace(/[^a-z0-9]/g, '');
   /**
-   * 表里写着的目录要有两个以上才认得出车型；写着的有源码认得的车型时，独来独往的才确定与它们并列。
-   * 没有写着的车型可以作证时，用不用这张表取决于规则的细节，rows 为 undefined，不核对表里的行。
+   * 源码认得出两个以上写成代号的车型时，与它们同级、写法相近的独来独往的目录也认得出，写没写进表里都一样。
+   * 否则只能靠表：写着的有源码认得的车型时，才确定与它们并列；没有车型可以作证时，用不用这张表取决于规则的细节，
+   * certain 为假，不下结论；rows 为 undefined 时不核对表里的行。
    */
   function recognise() {
     const vehicles = [...state.vehicles.keys()], written = new Set(listing.shown ? listing.rows.map(row => plain(row.name)) : []);
     const has = name => written.has(plain(name)), known = vehicles.filter(has), own = [...alone.keys()].filter(has), bySource = vehicles.length > 1;
-    const decided = known.length + own.length < 2 || (bySource && known.length > 0);
+    const codes = vehicles.filter(name => /\d/.test(name)), beside = codes.length > 1 && codes.some(name => /\d\D*\d/.test(name));
+    const decided = beside || known.length + own.length === 0 || (bySource && (known.length > 0 || !own.length));
     const rows = known.length + own.length === 0 ? null : bySource && known.length ? listing.rows.map(row => row.name) : undefined;
-    return { certain: decided, recognised: decided && known.length + own.length > 1 ? own : [], rows };
+    return { certain: decided, recognised: beside ? [...alone.keys()] : decided && known.length + own.length > 1 ? own : [], rows };
   }
 
   // ---------------- 生成 ----------------
