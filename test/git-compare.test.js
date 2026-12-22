@@ -431,9 +431,14 @@ test('HTTP Git 预览、出图、节点/数据流、实时推送、保留状态�
   });
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   const get = route => fetch(baseUrl + route).then(res => res.json());
-  const post = (route, body) => fetch(baseUrl + route, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  }).then(res => res.json());
+  const post = async (route, body) => {
+    const res = await fetch(baseUrl + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    assert.equal(data.ok, true, `${route} 返回 ${res.status}：${data.error}`);
+    return data;
+  };
   const project = await get('/api/project');
   const gitOptions = { mode: 'git', baseRef: 'HEAD', targetRef: 'WORKTREE' };
   assert.equal((await get('/api/git/status')).workingTree.dirty, false);
