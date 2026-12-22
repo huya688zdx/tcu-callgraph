@@ -512,7 +512,7 @@ export function countCalls(edges) {
 }
 
 /** 统计扇入扇出时的身份：各车型的同名函数是同一个函数的几份实现。 */
-export const relationKey = (space, node, id) => (!space.none && node && space.size(node.file) ? `~${node.name}` : id);
+export const relationKey = (space, node, id) => (!space.none && node && space.size(node.file) ? `${node.kind === 'var' ? 'var' : 'fn'}~${node.name}` : id);
 
 /** 同名候选能否视为一个符号在不同变体里的实现。 */
 export function exclusive(space, nodes) {

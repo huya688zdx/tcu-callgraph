@@ -4,7 +4,7 @@ import path from 'node:path';
 import { SRC_EXT, HDR_EXT } from './source-files.js';
 import { getParser, resolveParserForTarget } from './parsers/registry.js';
 import { normalizeGraphIR } from './parsers/ir.js';
-import { countCalls, distinguish, nodeWorlds, relationKey, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
+import { countCalls, nodeWorlds, relationKey, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
 export { decodeSource, listSourceFiles, scanSources } from './source-files.js';
 
 /**

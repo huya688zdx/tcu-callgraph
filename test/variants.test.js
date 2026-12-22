@@ -112,6 +112,46 @@ test('车型旁的公共目录是缺省实现，不是又一个车型', async (t
   assert.deepEqual(targets('app/main.c::main'), [['vehicle/common/cal.c::Cal', 'A88T'], ['vehicle/Z144/cal.c::Cal', 'Z144'], ['vehicle/Z155/cal.c::Cal', 'Z155']]);
 });
 
+test('车型套硬件时，各层调用者只展开自己没有确定的那个维度', async (t) => {
+  const files = { 'app/main.c': 'int main(void) { return Drv_Read() + Ctrl(); }' };
+  for (const v of ['a1', 'b2']) {
+    files[`product/${v}/ctrl.c`] = 'int Ctrl(void) { return Drv_Read(); }';
+    for (const hw of ['ecu', 'proto']) files[`product/${v}/${hw}/drv.c`] = 'int Drv_Read(void) { return Drv_Raw(); }\nint Drv_Raw(void) { return 0; }';
+  }
+  const model = await buildIndex(writeProject(project(files), t));
+  const targets = from => model.edges.filter(e => e.from === from).map(e => [e.to.split('::')[0], ...e.variants || []]).sort();
+  assert.deepEqual(targets('product/a1/ctrl.c::Ctrl'), [['product/a1/ecu/drv.c', 'a1/ecu'], ['product/a1/proto/drv.c', 'a1/proto']]);
+  assert.deepEqual(targets('product/b2/ecu/drv.c::Drv_Read'), [['product/b2/ecu/drv.c']]);
+  assert.equal(targets('app/main.c::main').length, 4 + 2);
+  assert.deepEqual(targets('app/main.c::main').filter(([file]) => file.endsWith('ctrl.c')), [['product/a1/ctrl.c', 'a1'], ['product/b2/ctrl.c', 'b2']]);
+  // 只选车型时硬件仍保留两种，两个都选才唯一。
+  const space = model._index.variants, count = active => subgraph(model, 'app/main.c::main', { down: 1, worlds: space.select(active) }).nodes.filter(n => n.name === 'Drv_Read').length;
+  const [product, board] = ['a1', 'ecu'].map(value => model.variants.dimensions.find(d => d.values.includes(value)).id);
+  assert.deepEqual([count({}), count({ [product]: 'a1' }), count({ [product]: 'a1', [board]: 'ecu' })], [4, 2, 1]);
+});
+
+test('车型头文件里的枚举下标、内联函数和写入分派表都按本车型求值', async (t) => {
+  const files = {
+    'inc/ops.h': 'typedef void (*Fn)(void);\ntypedef struct { Fn run; } Ops;\nextern Ops g_ops;\nextern const Fn g_table[2];',
+    'app/run.c': '#include "ops.h"\n#include "veh.h"\nOps g_ops;\nvoid Run(void) { g_ops.run(); Veh_Inline(); g_table[VEH_SLOT](); }',
+  };
+  for (const [v, slot] of [['Z144', 0], ['Z155', 1]]) {
+    files[`vehicle/${v}/inc/veh.h`] = `#ifndef VEH_H\n#define VEH_H\nenum { VEH_SLOT = ${slot} };\nstatic inline void Veh_Inline(void) { Step_${slot ? 'B' : 'A'}(); }\n#endif`;
+    files[`vehicle/${v}/ctrl.c`] = '#include "ops.h"\n#include "veh.h"\nvoid Step_A(void) {}\nvoid Step_B(void) {}\nvoid Handler(void) {}\nconst Fn g_table[2] = { Step_A, Step_B };\nvoid Install(void) { g_ops.run = Handler; }\nvoid Local(void) { g_table[VEH_SLOT](); Veh_Inline(); }';
+  }
+  const model = await buildIndex(writeProject(project(files), t));
+  const targets = (from, kind) => model.edges.filter(e => e.from === from && e.kind === kind).map(e => [e.to, ...e.variants || []]).sort();
+  assert.deepEqual(targets('vehicle/Z144/ctrl.c::Local', 'fnptr'), [['vehicle/Z144/ctrl.c::Step_A']]);
+  assert.deepEqual(targets('vehicle/Z155/ctrl.c::Local', 'fnptr'), [['vehicle/Z155/ctrl.c::Step_B']]);
+  assert.deepEqual(targets('vehicle/Z144/ctrl.c::Local', 'direct'), [['vehicle/Z144/inc/veh.h::Veh_Inline']]);
+  assert.deepEqual(targets('vehicle/Z155/inc/veh.h::Veh_Inline', 'direct'), [['vehicle/Z155/ctrl.c::Step_B']]);
+  assert.deepEqual(targets('app/run.c::Run', 'direct'), [['vehicle/Z144/inc/veh.h::Veh_Inline', 'Z144'], ['vehicle/Z155/inc/veh.h::Veh_Inline', 'Z155']]);
+  const dispatched = targets('app/run.c::Run', 'fnptr');
+  assert.deepEqual(dispatched.filter(([to]) => to.endsWith('Handler')), [['vehicle/Z144/ctrl.c::Handler', 'Z144'], ['vehicle/Z155/ctrl.c::Handler', 'Z155']]);
+  // 公共代码里的下标因车型而异，至多列为本车型的候选，不会配成 Z144 的下标加 Z155 的表。
+  for (const [to, variant] of dispatched) assert.ok(to.startsWith(`vehicle/${variant}/`), to);
+});
+
 test('静态库里个别重名函数、彼此直接调用的目录仍是普通模块', () => {
   const shift = Array.from({ length: 30 }, (_, i) => `int Shift_${i}(void) { return Clutch_${i}(); }`).join('\n');
   const clutch = Array.from({ length: 30 }, (_, i) => `int Clutch_${i}(void) { return 0; }`).join('\n');
@@ -330,6 +370,27 @@ test('流程图按函数所在车型取宏，公共函数列出每个车型的�
   assert.deepEqual(await callees('vehicle/Z155/ctrl.c::Veh_Main'), [['lib/lib.c::Lib_B', undefined]]);
   assert.deepEqual(await callees('app/run.c::App_Run'), [['vehicle/Z144/ctrl.c::Veh_Main', 'Z144'], ['vehicle/Z155/ctrl.c::Veh_Main', 'Z155']]);
   assert.deepEqual((await callees('app/run.c::App_Step')).map(([id]) => id).sort(), ['lib/lib.c::Lib_A', 'lib/lib.c::Lib_B']);
+});
+
+test('Excel 导出注明被调方车型，没有车型的工程不多出这一列', async (t) => {
+  const { exportXlsx } = await import('../src/core/export-xlsx.js');
+  const { inflateRawSync } = await import('node:zlib');
+  const fs = await import('node:fs'), path = await import('node:path');
+  const textOf = async (files) => {
+    const dir = writeProject(project(files), t), out = path.join(dir, 'out.xlsx');
+    await exportXlsx(await buildIndex(dir), out);
+    const bytes = fs.readFileSync(out);
+    let text = '';
+    for (let at = bytes.indexOf('PK\u0003\u0004'); at !== -1; at = bytes.indexOf('PK\u0003\u0004', at + 4)) {
+      const start = at + 30 + bytes.readUInt16LE(at + 26) + bytes.readUInt16LE(at + 28), body = bytes.subarray(start, start + bytes.readUInt32LE(at + 18));
+      text += bytes.readUInt16LE(at + 8) === 8 ? inflateRawSync(body).toString() : body.toString();
+    }
+    return text;
+  };
+  const vehicles = await textOf(comparable);
+  assert.match(vehicles, /被调方车型/);
+  assert.ok((vehicles.match(/>Z155</g) || []).length >= 2);
+  assert.doesNotMatch(await textOf({ 'a.c': 'void A(void) { B(); }\nvoid B(void) {}' }), /车型/);
 });
 
 test('公共调度表和任务注册登记的函数，各车型的实现都是任务入口', async (t) => {
