@@ -43,6 +43,11 @@ export function bookmarkMetadata(active, incoming, renamed) {
 export const completeBinding = (binding, row) =>
   (binding && !binding.baseFingerprint && row?.revision === binding.revision ? bindingFor(row) : binding ?? null);
 
+/** 打开书签时的绑定。草稿对照的是它当初依据的那一版，书签后来改过就能看出来。 */
+export const bookmarkBindingAt = (bookmark, draft) => (draft
+  ? completeBinding({ id: bookmark.id, name: bookmark.name, revision: draft.baseRevision, baseFingerprint: draft.baseFingerprint }, bookmark)
+  : bindingFor(bookmark));
+
 const NAMES_MAX = 8;
 const nameList = (ids) => ids.slice(0, NAMES_MAX).map((id) => id.split('::').at(-1)).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
 
@@ -101,7 +106,15 @@ async function render() {
         updateCurrentBtn.addEventListener('click', () => {
           void saveUpdateByBookmark({ ...bm }, updateCurrentBtn);
         });
-        actions.append(updateCurrentBtn);
+        const discardBtn = document.createElement('button');
+        discardBtn.type = 'button';
+        discardBtn.textContent = t('bookmark.discard');
+        discardBtn.title = t('bookmark.discardHint', { name: bm.name });
+        discardBtn.addEventListener('click', () => write(discardBtn, 'bookmark.openFailed', async () => {
+          await hooks.applyBookmark(bm, { discard: true });
+          return t('bookmark.discarded', { name: bm.name });
+        }));
+        actions.append(updateCurrentBtn, discardBtn);
       }
       const detachBtn = document.createElement('button');
       detachBtn.type = 'button';
@@ -117,11 +130,12 @@ async function render() {
       summaryEl.append(actions);
     }
   }
-  let rows;
+  let rows, drafts;
   try {
     const result = await api.bookmarks();
     if (result?.ok === false) throw new Error(result.error);
     rows = result.list || [];
+    drafts = result.drafts || [];
   } catch {
     if (isCurrent()) listEl.innerHTML = `<div class="empty">${esc(t('bookmark.loadFailed'))}</div>`;
     return;
@@ -131,12 +145,25 @@ async function render() {
     refreshPending = true;
     return;
   }
-  if (!rows.length) {
+  // 没有书签可归的草稿单独成行；其余的标在书签上，打开书签就是打开草稿。
+  const drafted = new Set(drafts.map((d) => d.bookmarkId));
+  const loose = drafts.filter((d) => !rows.some((b) => b.id === d.bookmarkId));
+  if (!rows.length && !loose.length) {
     listEl.innerHTML = `<div class="empty">${t('bookmark.empty')}</div>`;
     return;
   }
   const renameLabel = esc(t('project.rename'));
-  listEl.innerHTML = rows
+  listEl.innerHTML = loose.map((d) => `
+    <div class="bm bm-draft">
+      <div class="bm-content">
+        <div class="nm">${esc(d.bookmarkId ? t('bookmark.draftOrphan', { name: d.name }) : t('bookmark.unnamed'))} <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span></div>
+        <div class="meta">${esc(meta(d.scope))}</div>
+      </div>
+      <div class="bm-actions">
+        <button type="button" class="bm-open">${esc(t('bookmark.open'))}</button>
+        <button type="button" class="bm-delete">${esc(t('bookmark.draftDiscard'))}</button>
+      </div>
+    </div>`).join('') + rows
     .map(
       (b) => {
         const active = state.activeBookmark?.id === b.id;
@@ -144,7 +171,7 @@ async function render() {
         return `
     <div class="bm${active ? ' is-active' : ''}">
       <div class="bm-content">
-        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag'))}${dirty ? ' ●' : ''}</span>` : ''}</div>
+        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag'))}${dirty ? ' ●' : ''}</span>` : drafted.has(b.id) ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
         <div class="meta">${esc(meta(b))}</div>
       </div>
       <div class="bm-actions">
@@ -158,7 +185,18 @@ async function render() {
     )
     .join('');
 
-  listEl.querySelectorAll('.bm').forEach((row, index) => {
+  listEl.querySelectorAll('.bm-draft').forEach((row, index) => {
+    const draft = loose[index];
+    const open = row.querySelector('.bm-open'), remove = row.querySelector('.bm-delete');
+    open.disabled = remove.disabled = readOnly;
+    wireOpen(row, open, () => hooks.openDraft(draft));
+    remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
+      const result = await api.deleteDraft({ bookmarkId: draft.bookmarkId, scope: draft.scope });
+      if (!result?.ok) throw new Error(result?.error);
+      return t('bookmark.draftDiscarded');
+    }));
+  });
+  listEl.querySelectorAll('.bm:not(.bm-draft)').forEach((row, index) => {
     const b = rows[index];
     const open = row.querySelector('.bm-open');
     const update = row.querySelector('.bm-update');
@@ -167,19 +205,7 @@ async function render() {
     rename.disabled = remove.disabled = readOnly;
     update.disabled = readOnly || !hasContent();
     update.title = t('bookmark.updateTarget', { name: b.name });
-    row.addEventListener('click', async (event) => {
-      const button = event.target.closest('button');
-      if ((button && button !== open) || open.disabled || row.querySelector('.bm-rename-input')) return;
-      open.disabled = true;
-      try {
-        await hooks.applyBookmark(b);
-        if (modal?.classList.contains('show')) closeModal();
-      } catch (err) {
-        feedback(`${t('bookmark.openFailed')}：${err.message || err}`, true);
-      } finally {
-        open.disabled = false;
-      }
-    });
+    wireOpen(row, open, () => hooks.applyBookmark(b));
     update.addEventListener('click', () => saveUpdateByBookmark(b, update));
     rename.addEventListener('click', () => editName(row, b, rename));
     remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
@@ -193,6 +219,23 @@ async function render() {
       }
       return t('bookmark.deleted');
     }));
+  });
+}
+
+/** 点整行或「打开」都打开这份画布，成功后关面板 */
+function wireOpen(row, open, action) {
+  row.addEventListener('click', async (event) => {
+    const button = event.target.closest('button');
+    if ((button && button !== open) || open.disabled || row.querySelector('.bm-rename-input')) return;
+    open.disabled = true;
+    try {
+      await action();
+      if (modal?.classList.contains('show')) closeModal();
+    } catch (err) {
+      feedback(`${t('bookmark.openFailed')}：${err.message || err}`, true);
+    } finally {
+      open.disabled = false;
+    }
   });
 }
 
@@ -315,7 +358,6 @@ async function saveUpdateByBookmark(bookmark, button) {
       revision: bm.revision || 1,
       baseFingerprint: fingerprint,
     };
-    state.bookmarkDrafts.delete(String(bm.id));
     hooks.syncBookmarkBadge?.();
     if (prev?.id !== bm.id || prev?.name !== bm.name) {
       window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev } }));
@@ -348,8 +390,6 @@ function save(name, button) {
         revision: bm.revision || 1,
         baseFingerprint: fingerprint,
       };
-      state.bookmarkDrafts.delete('__unnamed__');
-      state.bookmarkDrafts.delete(String(bm.id));
       hooks.syncBookmarkBadge?.();
       window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev } }));
     }

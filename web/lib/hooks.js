@@ -19,6 +19,8 @@ export const hooks = {
   applyComparison: async () => {},
   restoreComparison: async () => {},
   syncComparison: () => {},
-  /** 应用一个书签：恢复入口集合、深度、模式并重新加载视图 */
+  /** 打开书签，有草稿就打开草稿；{ discard: true } 放弃草稿，回到书签保存的样子 */
   applyBookmark: async () => {},
+  /** 打开没有书签可归的草稿 */
+  openDraft: async () => {},
 };

@@ -45,8 +45,6 @@ const state = {
   at: 0,
   /** 当前绑定的书签：{ id, name, revision, baseFingerprint }，未绑定为 null */
   activeBookmark: null,
-  /** 切换书签时暂存各视图的未保存草稿，防止切换丢失范围改动 */
-  bookmarkDrafts: new Map(),
   selected: null,
   hover: null,
   /** 右侧详情面板悬停某条调用/变量关系时高亮画布对应连线：{ peerId, dir } */
@@ -236,7 +234,7 @@ const currentViewScope = () => ({
 });
 
 /** 画布上有东西可存：入口、直接加入的函数或单独放上去的变量，任一种都算。 */
-const hasContent = () => state.roots.length > 0 || state.expansions.length > 0 || state.vars.size > 0;
+const hasContent = ({ roots, expansions, vars } = currentViewScope()) => roots.length + expansions.length + vars.length > 0;
 
 const sortUnique = (arr) => [...new Set((Array.isArray(arr) ? arr : []).filter((v) => typeof v === 'string' && v))].sort();
 
@@ -263,9 +261,12 @@ const bindingFor = (b) => (b?.id
   ? { id: b.id, name: b.name, revision: b.revision || 1, baseFingerprint: scopeFingerprint(b) }
   : null);
 
-const isBookmarkDirty = () => {
-  if (!state.activeBookmark?.baseFingerprint) return false;
-  return scopeFingerprint(currentViewScope()) !== state.activeBookmark.baseFingerprint;
+const isBookmarkDirty = () => !!state.activeBookmark?.baseFingerprint && isUnsaved(currentViewScope());
+
+/** 这份画布离开后会丢东西：和书签保存的范围不同，或是还没起名的画布。 */
+const isUnsaved = (scope) => {
+  const saved = state.activeBookmark?.baseFingerprint;
+  return state.activeBookmark ? !!saved && scopeFingerprint(scope) !== saved : hasContent(scope);
 };
 
 export {
@@ -282,5 +283,6 @@ export {
   hasContent,
   scopeFingerprint,
   bindingFor,
+  isUnsaved,
   isBookmarkDirty,
 };

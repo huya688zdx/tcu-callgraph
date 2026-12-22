@@ -1883,7 +1883,7 @@ function dropDraft(bookmarkId, { scope, owner }) {
   return (older || sameViewScope(draft.scope, scope)) && store.deleteDraft(PROJECT.id, bookmarkId);
 }
 
-function updateBookmarkWithEvent(id, patch, actor, expectedRevision) {
+function updateBookmarkWithEvent(id, patch, actor, expectedRevision, owner) {
   return store.transaction(() => {
     const result = store.updateBookmarkById(PROJECT.id, id, patch, expectedRevision);
     if (!result || result.conflict) return result;
@@ -1903,6 +1903,8 @@ function updateBookmarkWithEvent(id, patch, actor, expectedRevision) {
         ...(diff.changed ? { diffSummary: diff.summary } : {}),
       },
     });
+    // 和书签写在同一个事务里：保存过的改动不能再以草稿的样子冒出来
+    dropDraft(bm.id, { scope: bm, owner });
     return result;
   });
 }
@@ -7029,7 +7031,7 @@ export const server = http.createServer(async (req, res) => {
           const id = Number(p.id);
           if (!Number.isFinite(id) || id <= 0) return bad(res, 'id 必须是正整数');
           try {
-            const out = updateBookmarkWithEvent(id, p, 'user', p.expectedRevision);
+            const out = updateBookmarkWithEvent(id, p, 'user', p.expectedRevision, p.owner);
             if (!out) return json(res, { ok: false, error: '找不到该书签' }, 404);
             if (out.conflict) {
               return json(res, { ok: false, conflict: true, bookmark: out.current, error: '该书签已被其他窗口修改' }, 409);

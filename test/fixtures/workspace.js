@@ -24,8 +24,9 @@ void diag_clear(void) { }
 void adc_poll(void) { }
 `;
 
-/** 画布范围的一行写法：入口 / 加入的函数 / 分组 */
-export const scopeText = (v) => [short(v.roots), short((v.expansions || []).map((e) => e.root)), v.groupMode].join(' / ');
+/** 画布范围的一行写法：入口 / 加入的函数 / 分组，有勾选的变量时再加一段 */
+export const scopeText = (v) => [short(v.roots), short((v.expansions || []).map((e) => e.root)), v.groupMode,
+  ...(v.vars?.length ? [short(v.vars)] : [])].join(' / ');
 
 /** 没装 Chrome 时跳过用例并返回 null */
 export async function openWorkspace(t, { bookmarks = true } = {}) {
@@ -61,6 +62,8 @@ export async function openWorkspace(t, { bookmarks = true } = {}) {
     const { page } = await ws.get('/api/page?saved=1');
     return `${page.activeBookmark?.name ?? '-'} | ${scopeText(page)}`;
   };
+  /** 服务端存着的草稿：{ 书签名（未命名为空串）: 范围 } */
+  ws.drafts = async () => Object.fromEntries((await ws.get('/api/bookmarks')).drafts.map((d) => [d.name, scopeText(d.scope)]));
   ws.events = async () => (await ws.get('/api/events?limit=100&detail=1')).events;
   if (bookmarks) {
     for (const [name, root] of [['换挡', 'shift_top'], ['油压', 'oil_top']]) {
@@ -161,6 +164,26 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
       await br.evaluate(`(() => { const el = document.getElementById('layoutGroupSelect'); el.value = '${mode}'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await settle();
     },
+    /** 点文件框标题，在右侧变量清单里勾选或取消一个变量 */
+    toggleVar: async (name) => {
+      const { x, y } = await br.evaluate(`(() => {
+        const box = window.__cg.view.groups[0], { x, y, k } = window.__cg.cam, r = document.getElementById('cv').getBoundingClientRect();
+        return { x: r.left + x + (box.x + 15) * k, y: r.top + y + (box.y + 12) * k };
+      })()`);
+      await br.click(x, y);
+      await settle();
+      if (await br.evaluate("!!document.querySelector('#vars [data-load-vars]')")) await u.click('#vars [data-load-vars]');
+      if (await br.evaluate("!!document.querySelector('[data-var-mode=\"all\"]')")) await u.click('[data-var-mode="all"]');
+      await u.click(`#vars .var-row[data-id="var::${name}"] input`);
+    },
+    openProject: async (root) => {
+      const before = await br.evaluate('window.__cg.view.projectId');
+      await u.click('#projectBtn');
+      await u.type('#projectPath', root);
+      await u.click('#projectOpen');
+      await br.waitFor(`window.__cg.view?.projectId && window.__cg.view.projectId !== ${before} && !document.querySelector('.modal.show')`);
+      await settle();
+    },
     review: async (id) => {
       await u.click('#timelineBtn');
       await u.click('#tlChips button[data-level=""][data-ops=""]');
@@ -180,7 +203,7 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
       const short = (ids) => ids.map((id) => id.split('::').pop()).join('+');
       const bm = state.activeBookmark, scope = currentViewScope();
       return (bm ? bm.name + ' r' + bm.revision + (isBookmarkDirty() ? ' *' : '') : '-') + ' | ' +
-        [short(scope.roots), short(scope.expansions.map((e) => e.root)), scope.groupMode].join(' / ');
+        [short(scope.roots), short(scope.expansions.map((e) => e.root)), scope.groupMode, ...(scope.vars.length ? [short(scope.vars)] : [])].join(' / ');
     })()`),
     shown: () => br.evaluate("window.__cg.view.nodes.filter((n) => n.kind !== 'var').map((n) => n.name).sort().join('+')"),
     alerts: () => br.evaluate('window.alerts.splice(0)'),

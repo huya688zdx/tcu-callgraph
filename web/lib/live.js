@@ -311,7 +311,7 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     if (!page) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(Math.max(eventId, page.revision));
     view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
-      binding: pageBinding(page, latest.bookmark) });
+      binding: pageBinding(page, latest.bookmark), discard: true });
   } else {
     view = await hooks.reloadKeepCam({ keepViewport: true });
   }
@@ -444,7 +444,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
 let toastEl = null;
 let toastTimer = null;
 
-function toast(text, { duration = 2600, actionLabel = '', onAction = null } = {}) {
+export function toast(text, { duration = 2600, actionLabel = '', onAction = null } = {}) {
   if (!toastEl) {
     toastEl = document.createElement('div');
     toastEl.setAttribute('role', 'status');

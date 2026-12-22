@@ -3,8 +3,8 @@
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
-import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, bindingFor, isBookmarkDirty } from './lib/state.js';
-import { api } from './lib/api.js';
+import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
+import { api, clientId } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
@@ -23,10 +23,11 @@ import { clearDataflow } from './lib/df.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
-import { bookmarkBinding, reviseBookmark } from './lib/bookmarks.js';
+import { bookmarkBinding, bookmarkBindingAt, reviseBookmark } from './lib/bookmarks.js';
+import { claimDraft, parkDraft, unsavedCanvas } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
-import { acceptRestoredRevision, restorePage, savePage } from './lib/live.js';
+import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
 import { syncComparison } from './lib/compare.js';
 import { clearPairFlow } from './lib/pair-flow.js';
 import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
@@ -97,6 +98,8 @@ function recordViewEvent(op = 'view.snapshot') {
 /**
  * opts.binding：这份画布属于哪个书签，null 表示未命名。画布和绑定在同一步安装；
  * 不传表示仍是原来那份画布上的改动，绑定不变。
+ * 换成另一份画布时，原画布没保存的改动存成草稿；opts.discard 表示用户不要它们了，
+ * opts.leaving 给出要离开的画布（回看期间它不在屏幕上）。opts.draft 是要摆回画布的草稿。
  */
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
@@ -155,6 +158,9 @@ async function loadView(rootId, opts = {}) {
     return;
   }
   if (prior) rememberView(prior);
+  // 比较和回看只是临时借用画布，原来的绑定留着等画布回来。
+  const rebind = opts.binding !== undefined && !data.comparison && !state.at;
+  const left = rebind && !opts.restore && !opts.discard ? opts.leaving ?? unsavedCanvas() : null;
   const snapshot = data.reviewSnapshot;
   state.up = snapshot?.up ?? up; state.down = snapshot?.down ?? down;
   state.group = snapshot?.group ?? group;
@@ -176,8 +182,6 @@ async function loadView(rootId, opts = {}) {
   syncComparison(data.comparison);
   state.roots = data.roots ?? (data.root ? [data.root] : roots);
   state.root = data.root || state.roots[0] || null;
-  // 比较和回看只是临时借用画布，原来的绑定留着等画布回来。
-  const rebind = opts.binding !== undefined && !data.comparison && !state.at;
   const boundBefore = state.activeBookmark;
   if (rebind) state.activeBookmark = opts.binding;
   state.hoverRelation = null;
@@ -205,6 +209,7 @@ async function loadView(rootId, opts = {}) {
   const addedEdges = keepCam ? data.edges.filter((e) => !oldEdges.has(edgeKey(e))) : [];
   if (!keepCam && !opts.keepViewport) {
     fit({ paint: false });
+    if (opts.draft?.cam) { Object.assign(cam, opts.draft.cam); constrainCam(); }
   } else if (keepCam && !opts.keepViewport) {
     // 先按共同节点的位移锚定当前镜头起点，避免重排瞬间旧节点在屏幕上跳变，再平滑移向新增节点。
     const common = data.nodes.filter((n) => oldNodes.has(n.id));
@@ -230,9 +235,12 @@ async function loadView(rootId, opts = {}) {
   hooks.syncBookmarkBadge?.();
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
   if (opts.recordOp) recordViewEvent(opts.recordOp);
+  if (left) await parkDraft(left).catch((error) => toast(error.message));
   // 查找完成时立即保存范围，避免紧接着刷新还读到定时上报前的旧入口。
   await savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
-  return seq === viewSeq ? data : undefined;
+  if (seq !== viewSeq) return;
+  if (!state.at) void claimDraft(opts.draft).catch((error) => console.warn(error));
+  return data;
 }
 
 // 面板与交互模块通过钩子回调入口，避免循环依赖
@@ -267,11 +275,11 @@ hooks.removeFunction = (id) => removeFunctions([id]);
 hooks.removeFunctions = removeFunctions;
 hooks.clearCanvas = clearCanvas;
 hooks.canReview = () => !canvasAction;
-hooks.restoreTimelineView = async (snapshot, revision, bookmark) => {
+hooks.restoreTimelineView = async (snapshot, revision, binding, leaving) => {
   acceptRestoredRevision(revision);
   navStack.length = 0;
   deleteStack.length = 0;
-  const view = await loadView(snapshot.roots, { ...snapshot, nav: false, empty: !!snapshot.empty, binding: bindingFor(bookmark) });
+  const view = await loadView(snapshot.roots, { ...snapshot, nav: false, empty: !!snapshot.empty, binding, leaving });
   if (!view) throw new Error(t('app.viewFailed'));
   void loadStats().catch(error => console.warn(error));
 };
@@ -325,6 +333,7 @@ hooks.restoreComparison = async () => {
 const bookmarkSplit = document.getElementById('bookmarkSplit');
 const bookmarkBtn = document.getElementById('bookmarkBtn');
 const bookmarkQuickSave = document.getElementById('bookmarkQuickSave');
+const bookmarkDiscard = document.getElementById('bookmarkDiscard');
 
 function syncBookmarkBadge() {
   const bm = state.activeBookmark;
@@ -353,6 +362,10 @@ function syncBookmarkBadge() {
     bookmarkQuickSave.classList.toggle('dirty', dirty);
     bookmarkQuickSave.textContent = bm ? t('common.save') : t('bookmark.saveAs');
     bookmarkQuickSave.title = bm ? t('bookmark.quickUpdate') : t('bookmark.quickSave');
+  }
+  if (bookmarkDiscard) {
+    bookmarkDiscard.hidden = readOnly || !bm || !dirty;
+    bookmarkDiscard.title = bm ? t('bookmark.discardHint', { name: bm.name }) : '';
   }
 }
 hooks.syncBookmarkBadge = syncBookmarkBadge;
@@ -387,7 +400,7 @@ function updateActiveBookmark() {
     if (queue.failed || !isCurrent()) return;
     let result;
     try {
-      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId });
+      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, owner: clientId });
     } catch (error) {
       queue.failed = true;
       if (isCurrent()) throw error;
@@ -397,7 +410,6 @@ function updateActiveBookmark() {
     if (!result?.ok || !result.bookmark) queue.failed = true;
     else if (result.bookmark.revision >= state.activeBookmark.revision) {
       state.activeBookmark = reviseBookmark(state.activeBookmark, { revision: result.bookmark.revision, baseFingerprint: fingerprint });
-      state.bookmarkDrafts.delete(String(bookmark.id));
       syncBookmarkBadge();
       await savePage(true).catch(() => {});
       if (isCurrent()) void reloadTimeline();
@@ -430,27 +442,22 @@ async function saveActiveBookmark({ saveAs = false } = {}) {
 bookmarkQuickSave?.addEventListener('click', () => {
   saveActiveBookmark().catch(reportCanvasError);
 });
+bookmarkDiscard?.addEventListener('click', () => {
+  hooks.applyBookmark(state.activeBookmark, { discard: true }).catch(reportCanvasError);
+});
 document.addEventListener('callgraph:langchange', syncBookmarkBadge);
 
-/** 应用书签：先暂存未保存草稿，再把书签的范围和绑定一起交给 loadView */
-hooks.applyBookmark = async (b) => {
-  if (state.at || canvasAction) return;
-  bookmarkEpoch++;
-  pendingVarChoices.clear();
-  const prev = state.activeBookmark;
-  if (prev ? isBookmarkDirty() : hasContent()) {
-    const draftKey = prev?.id ? String(prev.id) : '__unnamed__';
-    state.bookmarkDrafts.set(draftKey, { scope: currentViewScope(), cam: { ...cam } });
-  }
-  const roots = (b.roots || []).filter(Boolean);
-  const up = Number.isInteger(b.up) ? b.up : 1;
-  const down = Number.isInteger(b.down) ? b.down : 1;
-  const groupMode = b.groupMode ?? (b.group === false ? 'flat' : 'file');
-  const vars = b.vars || [];
-  const hiddenVars = b.hiddenVars || [];
-  const expansions = b.expansions || [];
-  await loadView(roots.length ? roots : null, {
-    binding: bindingFor(b),
+/** 打开一份存着的画布（书签或草稿），范围和绑定一起交给 loadView */
+function openCanvas(scope, opts) {
+  const roots = (scope.roots || []).filter(Boolean);
+  const up = Number.isInteger(scope.up) ? scope.up : 1;
+  const down = Number.isInteger(scope.down) ? scope.down : 1;
+  const groupMode = scope.groupMode ?? (scope.group === false ? 'flat' : 'file');
+  const vars = scope.vars || [];
+  const hiddenVars = scope.hiddenVars || [];
+  const expansions = scope.expansions || [];
+  return loadView(roots.length ? roots : null, {
+    ...opts,
     empty: !roots.length && !expansions.length,
     expansions,
     up,
@@ -460,6 +467,34 @@ hooks.applyBookmark = async (b) => {
     vars,
     hiddenVars,
   });
+}
+
+/** 打开书签。有没保存的草稿就直接打开草稿；discard 表示放弃改动，回到书签保存的样子。 */
+hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
+  if (state.at || canvasAction) return;
+  // 它就在画布上，而且有没保存的改动：重新载入只会丢掉改动。
+  if (!discard && state.activeBookmark?.id === id && isBookmarkDirty()) return;
+  const epoch = ++bookmarkEpoch;
+  pendingVarChoices.clear();
+  // 面板里的列表可能是早先拉的；范围、版本和草稿要取自同一时刻。
+  const { list, drafts, error } = await api.bookmarks();
+  if (epoch !== bookmarkEpoch) return;
+  const bookmark = list?.find((b) => b.id === id);
+  if (!bookmark) throw new Error(error || t('bookmark.missing'));
+  const draft = discard ? null : drafts.find((d) => d.bookmarkId === id);
+  const view = await openCanvas(draft?.scope ?? bookmark, { draft, discard, binding: bookmarkBindingAt(bookmark, draft) });
+  if (view && draft && isBookmarkDirty()) {
+    toast(t('bookmark.draftOpened', { name: bookmark.name }), { duration: 6000,
+      actionLabel: t('bookmark.discard'), onAction: () => hooks.applyBookmark(bookmark, { discard: true }).catch(reportCanvasError) });
+  }
+};
+
+/** 打开没有书签可归的草稿：未命名画布，或书签已被删除 */
+hooks.openDraft = (draft) => {
+  if (state.at || canvasAction) return;
+  bookmarkEpoch++;
+  pendingVarChoices.clear();
+  return openCanvas(draft.scope, { draft, binding: null });
 };
 
 /** 换工程后整体重载：解析结果、文件树、变量清单、视图全变了 */
@@ -469,7 +504,6 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   pendingVarChoices.clear();
   comparisonPage = null;
   state.activeBookmark = null;
-  state.bookmarkDrafts.clear();
   syncBookmarkBadge();
   const seq = ++viewSeq;
   viewRequest?.abort();
@@ -628,7 +662,9 @@ async function navigateBack() {
     if (prev.deleted?.length) await postDelete({ nodes: prev.deleted, restore: true });
     // 还是同一个书签时，当前绑定带着保存后的新版本号，不能退回旧的。
     const binding = prev.binding?.id === state.activeBookmark?.id ? undefined : prev.binding;
-    const view = await loadView(prev.roots, { ...prev, binding, nav: false, recordOp: 'view.snapshot' });
+    // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动仍要留下。
+    const discard = !state.activeBookmark;
+    const view = await loadView(prev.roots, { ...prev, binding, discard, nav: false, recordOp: 'view.snapshot' });
     if (!view) return false;
     navStack.pop();
     Object.assign(cam, prev.cam);

@@ -950,6 +950,10 @@
     font-size: 11.5px; font-weight: 600; color: #185FA5; padding: 0 8px;
   }
   #bookmarkQuickSave.dirty { background: #FFF7ED; color: #B45309; }
+  #bookmarkDiscard {
+    flex: none; border-left: 1px solid rgba(31, 31, 29, 0.12) !important;
+    font-size: 11.5px; color: #5F5E5A; padding: 0 8px;
+  }
   .bm-summary {
     margin: 10px 12px 0; padding: 8px 10px; border: 1px solid #DFEAF4;
     border-radius: 8px; background: #F4F8FC; color: #124B71; font-size: 12px;
@@ -963,6 +967,11 @@
   .bm-active-tag {
     display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 999px;
     background: #185FA5; color: #fff; font-size: 10.5px; font-weight: 500;
+  }
+  .bm-draft { border-style: dashed; }
+  .bm-draft-tag {
+    display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 999px;
+    background: #FFF1DC; color: #92400E; font-size: 10.5px; font-weight: 500;
   }
   .tl-extra-tools {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 14px 8px;
@@ -1961,6 +1970,7 @@
         <div class="bm-split" id="bookmarkSplit">
           <button id="bookmarkBtn" data-i18n="btn.bookmark">书签</button>
           <button id="bookmarkQuickSave" type="button" title="保存当前视图或书签改动 (Ctrl+S)" data-i18n-title="bookmark.quickHint" hidden data-i18n="common.save">保存</button>
+          <button id="bookmarkDiscard" type="button" hidden data-i18n="bookmark.discard">放弃改动</button>
         </div>
         <button id="timelineBtn" data-i18n="btn.timeline">时间轴</button>
         <details class="tool-menu" id="exportMenu">

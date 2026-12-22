@@ -21,6 +21,7 @@ function request(url, init, parse, timeout = REQUEST_TIMEOUT) {
 }
 const get = (url, { parse = parseJson, timeout, signal } = {}) => request(url, { signal }, parse, timeout);
 let layoutWrites = Promise.resolve();
+let draftWrites = Promise.resolve();
 const chatWrites = new Map();
 
 async function parseJson(response) {
@@ -61,6 +62,13 @@ const guardWrite = (name) => {
   }
   return null;
 };
+
+// 存草稿和删草稿必须按触发顺序落库，后发的删除抢先会让草稿重新出现。
+function writeDraft(route, body) {
+  const write = draftWrites.then(() => post(route, body));
+  draftWrites = write.catch(() => {});
+  return write;
+}
 
 export const api = {
   /** 取子图：root 为空时由服务端挑选入口函数；at>0 时渲染历史某一刻的状态 */
@@ -145,6 +153,9 @@ export const api = {
   updateBookmark: (body) => guardWrite('bookmarks') || post('/api/bookmarks/update', body),
   renameBookmark: (id, name) => guardWrite('bookmarks') || post('/api/bookmarks/rename', { id, name }),
   deleteBookmark: (id) => guardWrite('bookmarks') || post('/api/bookmarks/delete', { id }),
+  /** 离开画布时没保存的改动；书签列表连同草稿一起返回 */
+  saveDraft: (body) => writeDraft('/api/drafts', body),
+  deleteDraft: (body) => writeDraft('/api/drafts/delete', body),
   /** 导入 .cgx 会话（导出走浏览器直接下载，不需要接口封装） */
   importSession: (body) => guardWrite('session') || post('/api/session/import', body),
   /** 全工程全局变量 / 常量清单 */
