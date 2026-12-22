@@ -600,6 +600,7 @@ const messages = [
   ["bookmark.draftOf", "「{name}」没保存的改动", "「{name}」の未保存の変更", "Unsaved changes to “{name}”"],
   ["bookmark.olderDrafts", "更早的草稿（{n}）", "以前の下書き（{n}）", "Earlier drafts ({n})"],
   ["bookmark.draftOpen", "打开草稿", "下書きを開く", "Open draft"],
+  ["bookmark.draftRestored", "草稿已放回", "下書きを戻しました", "Draft put back"],
   ["bookmark.draftReturn", "回到那份画布", "そのキャンバスに戻る", "Go back to it"],
   ["bookmark.draftStored", "没保存的改动已存成草稿", "未保存の変更を下書きに残しました", "Unsaved changes are kept as a draft"],
   ["bookmark.draftWaiting", "「{name}」没保存的改动还没存下：{error}。正在重试，存下之前刷新会回到那份画布", "「{name}」の未保存の変更をまだ残せていません：{error}。再試行中です。それまでに再読み込みすると元のキャンバスに戻ります", "Unsaved changes to “{name}” are not stored yet: {error}. Retrying; until then a refresh returns to that canvas"],

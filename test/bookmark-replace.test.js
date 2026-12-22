@@ -96,3 +96,40 @@ test('助手的 /bookmark 只新建，重名不覆盖，变量显隐一起保存
   assert.match(await u.canvas(), /^丙 r1 \| /, '和面板的另存一样，画布归新书签');
   assert.equal((await ws.marks()).换挡, 'r1 shift_top /  / file');
 });
+
+test('面板里每个会丢东西的操作都能撤销，连着做几个也各有各的撤销', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  const undoOf = (text) => `([...document.querySelectorAll('#bookmarkFeedback div')].find((el) => el.textContent.includes('${text}'))?.querySelector('button'))`;
+  await u.alone('adc_poll');
+  await u.add('diag_clear');
+  await u.open('换挡');
+  await u.panel();
+  await u.click('.bm-draft .bm-delete');
+  assert.deepEqual(await ws.drafts(), {});
+  await u.row('油压', '.bm-delete');
+  await u.row('换挡', '.bm-delete');
+  assert.deepEqual(await ws.marks(), {});
+  await u.closePanel();
+  await u.panel();
+  await u.click(undoOf('已删除书签「油压」'));
+  await u.click(undoOf('已放弃草稿'));
+  await u.click(undoOf('已删除书签「换挡」'));
+  assert.deepEqual(await ws.scopes(), { 换挡: 'shift_top /  / file', 油压: 'oil_top /  / file' });
+  assert.deepEqual(await ws.drafts(), { '': 'adc_poll / diag_clear / file' });
+  assert.equal(await u.evaluate("document.querySelectorAll('#bookmarkFeedback button').length"), 0);
+  await u.closePanel();
+
+  // 用我的覆盖别处的版本，也能放回对方的
+  assert.match(await u.canvas(), /^换挡 r2 \| /);
+  await u.add('diag_read');
+  await ws.post('/api/bookmarks/update', { id: ws.换挡.id, expectedRevision: 2, roots: [fn('oil_leaf')] });
+  await u.br.waitFor("document.getElementById('bookmarkBtn').textContent.includes('已在别处更新')");
+  await u.save();
+  await u.click("([...document.querySelectorAll('#bookmarkSummary button')].find((b) => b.textContent === '用我的覆盖'))");
+  assert.equal((await ws.marks()).换挡, 'r4 shift_top / diag_read / file');
+  await u.click(undoOf('已替换「换挡」'));
+  assert.equal((await ws.marks()).换挡, 'r5 oil_leaf /  / file');
+  assert.equal(await u.canvas(), '换挡 r5 * | shift_top / diag_read / file', '我的改动还在画布上');
+});

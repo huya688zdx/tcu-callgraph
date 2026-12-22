@@ -170,22 +170,24 @@ function looseRows(drafts) {
     <p class="save-hint">${esc(t('bookmark.draftLimit'))}</p>${older}</details>`);
 }
 
-/** 刚做完、还能撤销的一步。面板关掉再打开仍在，做了下一步或过一分钟才收回。 */
-let undoable = null;
+/** 做完还能撤销的步骤，最近的在前。各有一分钟，接着做别的、面板关掉再打开都还在，撤销不了时会说明。 */
+let undoables = [];
 const UNDO_MS = 60_000;
 
 function feedback(message, error = false, undo = null) {
   if (!feedbackEl) return;
-  feedbackEl.textContent = typeof message === 'function' ? message() : message;
+  if (undo) undoables.unshift({ message, undo, until: Date.now() + UNDO_MS });
+  undoables = undoables.filter(({ until }) => Date.now() < until);
+  const lines = undoables.map((step) => {
+    const line = document.createElement('div');
+    line.append(step.message(), ' ', actionButton(t('common.undo'), (el) => void write(el, 'bookmark.undoFailed', () => {
+      undoables = undoables.filter((other) => other !== step);
+      return step.undo();
+    })));
+    return line;
+  });
+  feedbackEl.replaceChildren(...(undo || !message ? [] : [message]), ...lines);
   feedbackEl.classList.toggle('error', error);
-  undoable = undo && { message, undo, until: undoable?.undo === undo ? undoable.until : Date.now() + UNDO_MS };
-  if (!undo) return;
-  feedbackEl.append(' ', actionButton(t('common.undo'), (el) => void write(el, 'bookmark.undoFailed', undo)));
-}
-
-function restoreFeedback() {
-  if (undoable && Date.now() < undoable.until) feedback(undoable.message, false, undoable.undo);
-  else feedback('');
 }
 
 async function render() {
@@ -293,7 +295,11 @@ async function render() {
     remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
       claimDraft(draft);
       await flushDrafts();
-      return t('bookmark.draftDiscarded');
+      return { message: () => t('bookmark.draftDiscarded'), undo: async () => {
+        const result = await api.saveDraft({ ...draft, projectId: state.view?.projectId });
+        if (!result?.ok) throw new Error(result?.error);
+        return t('bookmark.draftRestored');
+      } };
     }));
   });
   listEl.querySelectorAll('.bm:not(.bm-draft)').forEach((row, index) => {
@@ -334,7 +340,7 @@ function conflictExits(bm, info) {
     actionButton(t('bookmark.keepMine'), (el) => {
       // 用户已看过对方的改动，以那一版为准覆盖；这期间又有人改，服务端仍会拒绝。
       installBinding(reviseBookmark(bm, { ...bindingFor(bm.remote), remote: undefined }));
-      void updateCurrent(el);
+      void updateCurrent(el, bm.remote);
     }),
     actionButton(t('bookmark.takeTheirs'), (el) => void write(el, 'bookmark.openFailed', async () => {
       await hooks.applyBookmark(bm, { discard: true });
@@ -456,8 +462,8 @@ async function write(button, errorKey, action) {
   }
 }
 
-/** 更新画布所属的书签。别的书签不走这里，要覆盖它得先确认。 */
-async function updateCurrent(button) {
+/** 更新画布所属的书签。别的书签不走这里，要覆盖它得先确认。overwritten：这次盖掉的是别处存的一版，给撤销。 */
+async function updateCurrent(button, overwritten) {
   if (!hasContent()) return feedback(t('bookmark.noRoot'), true);
   const { name } = state.activeBookmark;
   return write(button, 'bookmark.failed', async () => {
@@ -470,11 +476,22 @@ async function updateCurrent(button) {
       throw new Error(t('bookmark.conflict', { name }));
     }
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
-    return t('bookmark.updated');
+    return overwritten ? { message: () => t('bookmark.replaced', { name }), undo: undoWrite(overwritten, result.bookmark.revision) }
+      : t('bookmark.updated');
   });
 }
 
 const scopeOf = ({ roots, expansions, up, down, groupMode, vars, hiddenVars }) => ({ roots, expansions, up, down, groupMode, vars, hiddenVars });
+
+/** 撤销对书签的覆盖：放回原来的内容。revision 是覆盖写出的那一版，之后又有人改过就不动它。 */
+const undoWrite = (before, revision) => async () => {
+  const undone = await api.updateBookmark({ id: before.id, expectedRevision: revision, ...scopeOf(before) });
+  if (undone?.conflict) throw new Error(t('bookmark.replaceStale', { name: before.name }));
+  if (!undone?.ok) throw new Error(undone?.error);
+  const bound = state.activeBookmark;
+  if (bound?.id === before.id && bound.revision === revision) installBinding(reviseBookmark(bound, bindingFor(undone.bookmark)));
+  return t('bookmark.undone', { name: before.name });
+};
 
 /** 用画布覆盖另一个书签：先说清会改掉什么，确认后才写，写完还能撤销。 */
 async function replaceBookmark({ id, name }, button) {
@@ -503,13 +520,12 @@ async function replaceBookmark({ id, name }, button) {
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
     const { revision } = result.bookmark;
     if (reply.isCurrent()) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+    const restore = undoWrite(target, revision);
     return { message: () => t('bookmark.replaced', { name: target.name }), undo: async () => {
-      const undone = await api.updateBookmark({ id, expectedRevision: revision, ...scopeOf(target) });
-      if (undone?.conflict) throw new Error(t('bookmark.replaceStale', { name: target.name }));
-      if (!undone?.ok) throw new Error(undone?.error);
-      const bound = state.activeBookmark;
-      if (bound?.id === id && bound.revision === revision) installBinding(before);
-      return t('bookmark.undone', { name: target.name });
+      const bound = state.activeBookmark, returning = bound?.id === id && bound.revision === revision;
+      const message = await restore();
+      if (returning) installBinding(before); // 画布还归替换前的书签
+      return message;
     } };
   });
 }
@@ -568,7 +584,7 @@ const saveCurrent = () => save(nameInput.value.trim());
 
 btn?.addEventListener('click', () => {
   openModal('bookmarkModal');
-  restoreFeedback();
+  feedback('');
   render();
   nameInput?.focus();
   nameInput?.select();
@@ -583,9 +599,9 @@ modal?.addEventListener('cg:modal-closed', () => {
   renderSeq++;
   listEl.replaceChildren();
 });
-document.addEventListener('callgraph:langchange', () => { if (undoable) restoreFeedback(); reloadBookmarks(); });
+document.addEventListener('callgraph:langchange', () => { if (undoables.length) feedback(''); reloadBookmarks(); });
 window.addEventListener('cg:bookmark-changed', reloadBookmarks);
-document.addEventListener('cg:project-changed', () => feedback('')); // 撤销只对原来的工程有效
+document.addEventListener('cg:project-changed', () => { undoables = []; feedback(''); }); // 撤销只对原来的工程有效
 
 export function reloadBookmarks() {
   if (!modal?.classList.contains('show')) return;
