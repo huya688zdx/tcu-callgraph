@@ -485,6 +485,14 @@ export function search(model, q, limit = 30, { worlds } = {}) {
   return groups.slice(0, limit).flat();
 }
 
+/** 前 limit 个结果，另加被截在外面的最后一个名字的其余定义：同一个名字要么全列出，要么都不列。 */
+export function searchPage(model, q, limit, options) {
+  const all = search(model, q, Infinity, options);
+  let end = limit === Infinity ? all.length : search(model, q, limit, options).length;
+  while (end && end < all.length && all[end].name === all[end - 1].name) end++;
+  return { list: all.slice(0, end), total: all.length };
+}
+
 /** 两点之间的所有路径（用于高亮调用链） */
 export function findPaths(model, from, to, maxDepth = 8, maxPaths = 20) {
   const { outAdj, byId } = model._index;

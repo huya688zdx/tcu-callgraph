@@ -18,6 +18,10 @@ const jobs = {
     const warnings = [];
     return { files: scanSources(root, warnings), warnings };
   },
+  async outside({ files, query }) {
+    const { findDefinitions } = await import('./definitions.js');
+    return findDefinitions(files, query);
+  },
   async compare(args) {
     const { compareProjects } = await import('./compare.js');
     const result = await compareProjects(...args);

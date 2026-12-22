@@ -1,12 +1,14 @@
 // 同名不同文件就是不同的函数：从解析、索引到接口，任何一步都不能按名字合并或替用户挑一份。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildIndex, stats, subgraph } from '../src/core/index.js';
+import { launchServer } from '../scripts/lib/server.mjs';
+import { buildIndex, searchPage, stats, subgraph } from '../src/core/index.js';
 import { callNumbers, callSequence } from '../src/core/call-sequence.js';
+import { definitionsNamed, findDefinitions } from '../src/core/definitions.js';
 import { isAlternative } from '../src/core/variants.js';
 import { traceToTasks } from '../src/core/task-trace.js';
 import { writeProject } from './fixtures/variant-project.js';
-import { namesakes } from './fixtures/namesakes.js';
+import { NAMESAKES, namesakes } from './fixtures/namesakes.js';
 
 const calls = (model, from) => (model._index.outAdj.get(from) || []).filter(e => e.kind !== 'var');
 const targets = (model, from) => calls(model, from).map(e => e.to).filter(to => to.endsWith('::Shift_Main')).sort();
@@ -97,4 +99,88 @@ test('目录远近、测试桩和路径里的编号仍然是依据', async (t) =
   assert.deepEqual(to('app/near/run.c::Main_B'), [['app/near/x.c::Same', false]]);
   assert.deepEqual(to('app/read.c::Main_C'), [['drv/hw.c::Hw_Read', false]]);
   assert.deepEqual(to('if/can2_if.c::Main_D'), [['can/can2.c::Can_Send', false]]);
+});
+
+test('同名函数超过上限时照样全部列出，其余名字给出总数', async (t) => {
+  const files = new Map(Array.from({ length: 47 }, (_, i) => [`m${String(i).padStart(2, '0')}/x.c`, `static void Init(void) {}\nvoid Start_${i}(void) { Init(); }`]));
+  files.set('z/y.c', 'void Init_Late(void) {}');
+  const model = await buildIndex(writeProject(files, t));
+  const page = searchPage(model, 'Init', 40);
+  assert.equal(page.list.filter(fn => fn.name === 'Init').length, 47, '一个名字不会只列一半');
+  assert.equal(page.total, 48);
+  assert.equal(searchPage(model, 'Init', Infinity).list.length, 48);
+  assert.equal(definitionsNamed(model, 'Init').length, 47);
+  assert.equal(new Set(definitionsNamed(model, 'Init').map(item => item.file)).size, 47);
+});
+
+async function serve(t, files) {
+  const srv = await launchServer({ target: writeProject(files, t) });
+  t.after(() => srv.close());
+  const request = async (url, body) => (await fetch(srv.baseUrl + url, body === undefined ? {} : { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+  return { srv, get: request, post: request };
+}
+const q = encodeURIComponent;
+
+test('接口：每份定义各有路径、行号和源码；只有名字的入口不取第一份', async (t) => {
+  for (const kind of Object.keys(NAMESAKES)) {
+    const project = namesakes(kind), { get } = await serve(t, project.files);
+    const { definitions } = await get('/api/definitions?name=Shift_Main');
+    assert.deepEqual(definitions.map(item => item.id).sort(), [project[363], project[281]].sort(), kind);
+    assert.ok(definitions.every(item => item.namesakes === 2), kind);
+    for (const v of [363, 281]) {
+      assert.equal(definitions.find(item => item.id === project[v]).line, v === 363 ? 5 : 8, `${kind} ${v}`);
+      const source = await get('/api/definitions?id=' + q(project[v]));
+      assert.match(source.lines.join('\n'), new RegExp(`^(static )?int Shift_Main[\\s\\S]*g_gear = ${v};[\\s\\S]*Only_${v}`), `${kind} ${v}`);
+      const view = await get(`/api/view?up=1&down=1&root=${q(project[v])}`);
+      const other = v === 363 ? '281' : '363';
+      assert.deepEqual(view.nodes.filter(n => kind !== 'noHint' && n.id.includes(other)).map(n => n.id), [], `${kind}：${v} 的上下游`);
+    }
+    const bare = await get('/api/view?up=0&down=0&root=ext::Shift_Main');
+    if (kind !== 'noHint') assert.equal(bare.nodes.length, 2, '识别出车型时每个车型一份');
+    else {
+      assert.deepEqual(bare.nodes, [], kind);
+      assert.deepEqual(bare.ambiguousNames, ['Shift_Main'], kind);
+    }
+  }
+});
+
+test('接口：链接不到的调用写明工程里有几份同名定义，移出过的函数在挑选窗口里照常列出', async (t) => {
+  const project = namesakes('statics'), { get, post } = await serve(t, project.files);
+  const { outEdges } = await get('/api/node?id=' + q(project.run));
+  assert.deepEqual(outEdges.map(e => [e.to, e.peer.namesakes]), [['ext::Shift_Main', 2]]);
+
+  const { recommendations } = await get(`/api/view?preview=1&up=0&down=1&root=${q(project.run)}`);
+  assert.deepEqual(recommendations.unlinked, [{ name: 'Shift_Main', definitions: 2 }]);
+
+  assert.equal((await post('/api/delete', { nodes: [project[363]] })).ok, true);
+  const url = `/api/view?preview=1&up=0&down=1&root=${q(project[363])}`;
+  assert.ok(!(await get(url)).nodes.some(n => n.id === project[363]), '普通预览照旧不含已移出的函数');
+  const picker = await get(url + '&picker=1');
+  assert.equal(picker.nodes.find(n => n.id === project[363]).hidden, true);
+  assert.equal((await get('/api/definitions?name=Shift_Main')).definitions.find(item => item.id === project[363]).hidden, true);
+});
+
+test('接口：构建配置之外的定义能查到在哪里，没有选配置时不提示', async (t) => {
+  const project = namesakes('directories');
+  project.files.set('Makefile', 'CC = gcc\nCFLAGS = -Icommon\nSOURCES = 281/app/shift.c 281/app/gear.c common/run.c\ntcu:\n\t$(CC) $(CFLAGS) -c $(SOURCES)\n');
+  const { get, post } = await serve(t, project.files);
+  assert.deepEqual(await get('/api/definitions/outside?q=Shift_Main').then(({ active, files, total }) => [active, files, total]), [false, 0, 0]);
+  const { profiles } = await get('/api/build-configs');
+  const profile = profiles.find(p => p.activeFileCount === 3);
+  assert.ok(profile, JSON.stringify(profiles));
+  assert.equal((await post('/api/build-configs', { profileId: profile.id })).ok, true);
+  assert.deepEqual((await get('/api/definitions?name=Shift_Main')).definitions.map(item => item.id), [project[281]]);
+  const all = await get('/api/definitions/outside');
+  assert.deepEqual(all.paths, ['363/app/gear.c', '363/app/shift.c']);
+  const found = await get('/api/definitions/outside?q=shift_ma');
+  assert.equal(found.config, profile.label);
+  assert.deepEqual(found.matches, [{ name: 'Shift_Main', file: '363/app/shift.c', line: 5 }]);
+});
+
+test('在没有解析的文件里查找时只看函数定义，读不出的文件单独计数', async (t) => {
+  const path = await import('node:path');
+  const dir = writeProject(new Map([['a.c', '/* Shift_Main */\nvoid Other(void) { Shift_Main(1); }\n'], ['b.c', 'static int\nShift_Main(int x)\n{ return x; }\n']]), t);
+  const files = ['a.c', 'b.c', 'gone.c'].map(rel => ({ rel, abs: path.join(dir, rel) }));
+  assert.deepEqual(await findDefinitions(files, 'SHIFT_main'), { matches: [{ name: 'Shift_Main', file: 'b.c', line: 2, isStatic: true }], total: 1, unread: 1 });
 });
