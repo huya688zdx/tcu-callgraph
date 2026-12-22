@@ -280,6 +280,34 @@ export async function quickGitHunks(projectPath) {
   return workingStatus(repo, porcelain).files.map(({ file, status }) => ({ file, status, hunks: hunks.get(file) || [] }));
 }
 
+const maxQuickSources = 300;
+/** 改动文件的两版内容：HEAD 里的和磁盘上的。读不到的一侧为 null，两侧都为 null 表示没有读取。 */
+export async function quickGitSources(projectPath) {
+  const files = await quickGitHunks(projectPath);
+  if (!files) return null;
+  const repo = await locateRepo(projectPath);
+  const listed = files.filter(({ file }) => sourceExtension.test(file)).slice(0, maxQuickSources);
+  const known = listed.filter(({ status }) => !['added', 'untracked'].includes(status));
+  const before = new Map();
+  if (known.length) {
+    const reply = await git(repo.repoRoot, ['cat-file', '--batch'], {
+      binary: true, input: known.map(({ file }) => `HEAD:${repo.projectPrefix}${file}\n`).join(''),
+    }).catch(() => Buffer.alloc(0));
+    for (let i = 0, offset = 0; i < known.length; i++) {
+      const newline = reply.indexOf(10, offset);
+      if (newline < 0) break;
+      const size = /^[0-9a-f]+ blob (\d+)$/.exec(reply.toString('utf8', offset, newline))?.[1];
+      offset = newline + 1;
+      if (size === undefined) continue;
+      before.set(known[i].file, reply.subarray(offset, offset + Number(size)));
+      offset += Number(size) + 1;
+    }
+  }
+  const after = new Map(await mapLimit(listed.filter(({ status }) => status !== 'deleted'), ioConcurrency,
+    async ({ file }) => [file, await diskSource(repo, file).catch(() => null)]));
+  return files.map(({ file, status }) => ({ file, status, before: before.get(file) ?? null, after: after.get(file) ?? null }));
+}
+
 export async function inspectGitRepo(projectPath) {
   const repo = await locateRepo(projectPath);
   if (!repo.isRepo) return repo;

@@ -46,6 +46,7 @@ const rows = [
   ['函数名重名，请改用候选中的完整「文件::函数名」', '同名の関数があります。候補の「ファイル::関数名」を指定してください', 'The function name is ambiguous. Use a full file::function id from the candidates'],
   ['未找到指定函数，请用 find_symbols 按关键词查找', '関数が見つかりません。find_symbols でキーワード検索してください', 'Function not found. Search with find_symbols'],
   ['未找到函数：{a}', '関数が見つかりません：{a}。find_symbols で検索してください', 'Function not found: {a}. Search with find_symbols'],
+  ['{a} 在扫描后改过，当前文件里找不到 {b}。请重新加载工程后再查', '{a} はスキャン後に変更され、現在のファイルに {b} が見つかりません。プロジェクトを再読み込みしてください', '{a} changed after the scan and {b} is no longer in the file. Reload the project and try again'],
   ['未匹配到可加入画布的函数，请用 find_symbols 查找正确的名称', '追加できる関数が見つかりません。find_symbols で正しい名前を確認してください', 'No matching function to add. Look up the exact name with find_symbols'],
   ['分组符号无法确定：{a}', 'グループの関数・変数を特定できません：{a}', 'Could not resolve the symbols of group {a}'],
   // 组图

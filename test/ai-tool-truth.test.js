@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { mergeChats } from '../src/core/ai-chats.js';
 import { competingBranches, variantBranchOf } from '../src/core/ai-variants.js';
+import { outlineFunctions } from '../src/core/function-outline.js';
 import { renderToolOutput } from '../src/core/ai-tool-view.js';
 import { excerpt, searchSources } from '../src/core/ai-source-search.js';
 import { readBuildConfigFile } from '../src/core/build-inspect.js';
@@ -121,6 +123,27 @@ test('「没有找到」只在真的查过之后才说', async t => {
   assert.deepEqual([part.endLine, part.truncated, tail.endLine, tail.truncated], [200, true, 300, false]);
 });
 
+test('源码在扫描后改过：按当前文件定位函数，不会把别的代码当成它', async t => {
+  const original = '\nstatic int s_Local(int x)\n{\n    return x + 1;\n}\nint Pub_B(void)\n{\n    return s_Local(2);\n}\n' + define('Gone_Fn');
+  const { write, one, runSteps } = await toolBench(t, { 'b.c': original, 'a.c': define('Pub_A') });
+  assert.equal((await one('read_function', { name: 'Pub_B' })).editedAfterScan, undefined);
+  await sleep(20);
+  write({ 'b.c': '/* 新增 */\nint New_Fn(void)\n{\n    return 7;\n}\n' + original.replace('s_Local(2)', 'New_Fn()').replace(define('Gone_Fn'), '') });
+  const read = await one('read_function', { name: 'Pub_B' });
+  assert.deepEqual([read.startLine, read.endLine, read.source], [11, 14, 'int Pub_B(void)\n{\n    return New_Fn();\n}']);
+  assert.match(read.editedAfterScan, /扫描后改过/);
+  const gone = await one('read_function', { name: 'Gone_Fn' });
+  assert.equal(gone.ok, false);
+  assert.match(gone.error, /b\.c 在扫描后改过，当前文件里找不到 Gone_Fn/);
+  const batch = await one('read_function', { names: ['Gone_Fn', 'Pub_A'] });
+  assert.deepEqual(batch.items.map(item => item.ok), [false, true]);
+  const found = await one('find_symbols', { query: 'New_Fn' });
+  assert.deepEqual([found.total, found.notScannedYet], [0, [{ id: 'b.c::New_Fn', name: 'New_Fn', file: 'b.c', line: 2 }]]);
+  const same = [['read_source', { file: 'a.c', startLine: 1, endLine: 2 }]];
+  const { outputs } = await runSteps([same, same, () => { write({ 'a.c': '/* X */\n' + define('Pub_A') }); return same; }]);
+  assert.deepEqual(outputs.map(output => output.repeated ? '重复' : output.source.split('\n')[0]), ['void Pub_A(void)', '重复', '/* X */']);
+});
+
 test('读单个文件时每次都检查真实路径', { skip: process.platform === 'win32' && '需要创建符号链接的权限' }, async t => {
   const { dir, write, runSteps } = await toolBench(t, { 'later.c': define('later_fn') });
   const outside = dir + '-outside.c';
@@ -135,6 +158,29 @@ test('读单个文件时每次都检查真实路径', { skip: process.platform =
   assert.doesNotMatch(JSON.stringify(outputs.slice(2)), /SECRET_OUTSIDE;/);
   assert.equal(outputs[2].ok, false);
   void write;
+});
+
+test('Git 初步结果只比较改动文件的函数定义，不受行号移动影响', async t => {
+  const defs = range(6, i => define(`Fn_${i}`, `work(${i});`));
+  const bench = await toolBench(t, { 'shift.c': defs.join(''), 'gone.c': define('Old_Fn'), 'far.c': define('Far_Fn') }, { prepare: commitAll });
+  const { quickGitSources } = await import('../src/core/git-compare.js');
+  const next = [...defs];
+  next[4] = next[4].replace('work(4)', 'work(40)');
+  next.splice(2, 1);
+  bench.write({ 'shift.c': '/* note */\n'.repeat(40) + next.join('') + define('Brand_New'), 'new.c': define('Untracked_Fn') });
+  fs.rmSync(path.join(bench.dir, 'gone.c'));
+  const files = await quickGitSources(bench.dir);
+  const changes = files.flatMap(({ file, before, after }) => {
+    const [old, now] = [before, after].map(source => source ? outlineFunctions(source.toString(), file) : new Map());
+    return [...[...now].filter(([name, fn]) => old.get(name)?.value !== fn.value).map(([name]) => [name, old.has(name) ? 'modified' : 'added']),
+      ...[...old.keys()].filter(name => !now.has(name)).map(name => [name, 'deleted'])];
+  }).sort();
+  const expected = [['Brand_New', 'added'], ['Fn_2', 'deleted'], ['Fn_4', 'modified'], ['Old_Fn', 'deleted'], ['Untracked_Fn', 'added']];
+  assert.deepEqual(changes, expected);
+  // 完整比较给出同样的结论。
+  const exact = await bench.one('get_git_changes', {});
+  assert.deepEqual(exact.changedFunctions.map(fn => [fn.name, fn.change]).sort(), expected);
+  assert.deepEqual(exact.totals, { files: 3, functions: 5, vars: 0 });
 });
 
 test('改动函数很多时：摘要写真实数量，入图说明哪些没有加入', async t => {
@@ -214,6 +260,15 @@ test('隐藏的函数在各项查询里都查得到并注明，不会说成不�
   for (const output of [found, read, traced, down, flow]) assert.deepEqual(output.hiddenOnCanvas, [id]);
   assert.equal(added.ok, false);
   assert.match(added.error, /已在画布上隐藏.*Pub_A/);
+});
+
+test('比较模式下查找结果写明改动状态和行号所属的版本', async t => {
+  const { run, post, write } = await toolBench(t, { 'a.c': define('Pub_A') + define('Keep_Fn') }, { prepare: commitAll });
+  write({ 'a.c': define('Keep_Fn') + define('New_Fn') });
+  const { preview } = await (await post('/api/compare', { mode: 'git', baseRef: 'HEAD', targetRef: 'WORKTREE' })).json();
+  assert.ok((await (await post('/api/compare/apply', { previewId: preview.id, selectedIds: preview.candidates.filter(item => item.change !== 'existing').map(item => item.id) })).json()).ok);
+  const { outputs } = await run(['Pub_A', 'New_Fn', 'Keep_Fn'].map(query => ['find_symbols', { query }]));
+  assert.deepEqual(outputs.map(({ matches: [match] }) => [match.change, match.lineVersion]), [['deleted', 'before'], ['added', 'after'], [undefined, undefined]]);
 });
 
 test('改图可以一轮一轮往回撤；中间有用户修改时仍然拒绝', async t => {
@@ -349,4 +404,14 @@ test('长行摘录总包含命中的文字', async () => {
   assert.equal(excerpt('short', 220, 'none'), 'short');
   const { matches: [match] } = await searchSources({ files: ['a.c'], query: 'needle', readBytes: async () => Buffer.from(`before\n${'z'.repeat(500)}needle\nafter`) });
   assert.ok(match.text.includes('needle') && match.context.split('\n')[1].includes('needle'));
+});
+
+test('函数轮廓：同名取首个，注释和排版不算改动', () => {
+  const source = '/* 头 */\nstatic int\nAdd(int a, int b)\n{\n    return a + b;\n}\nTASK(Fast)\n{\n    Add(1, 2);\n}\n#if X\nvoid Twice(void) { one(); }\n#else\nvoid Twice(void) { two(); }\n#endif\n';
+  const outline = outlineFunctions(source, 'a.c');
+  assert.deepEqual([...outline].map(([name, fn]) => [name, fn.line, fn.endLine]), [['Add', 3, 6], ['Fast', 7, 10], ['Twice', 12, 12]]);
+  const moved = outlineFunctions('\n\n// 说明\n' + source.replace('a + b', 'a  +  b /* 和 */'), 'a.c');
+  assert.equal(moved.get('Add').value, outline.get('Add').value);
+  assert.equal(moved.get('Add').line, 6);
+  assert.notEqual(outlineFunctions(source.replace('static int', 'int'), 'a.c').get('Add').value, outline.get('Add').value);
 });

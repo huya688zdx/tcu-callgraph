@@ -6,6 +6,7 @@ import { localizeToolError } from './core/ai-errors.js';
 import { searchSources } from './core/ai-source-search.js';
 import { competingBranches, nearMisses, variantBranchOf, variantLens } from './core/ai-variants.js';
 import { listPage } from './core/ai-tool-view.js';
+import { outlineFunctions } from './core/function-outline.js';
 import { readFunctionHeaderComment } from './core/detect-tasks.js';
 import { createTurnRegistry } from './core/ai-turns.js';
 import { randomInt, randomUUID } from 'node:crypto';
@@ -18,7 +19,7 @@ import { decodeSource, sourceDecoder } from './core/source-files.js';
 import { isFlowchartFunction } from './core/flowchart.js';
 import { dataflowAttachment, dataflowFor, sharedVariables, listGlobals } from './core/dataflow.js';
 import { comparisonDataflow, comparisonGlobals } from './core/compare.js';
-import { compareGitProject, inspectGitRepo, quickGitDirtySummary, quickGitHunks, watchGitProject } from './core/git-compare.js';
+import { compareGitProject, inspectGitRepo, quickGitDirtySummary, quickGitSources, watchGitProject } from './core/git-compare.js';
 import { pairDataflow, comparisonPairDataflow } from './core/pair-dataflow.js';
 import { CHANGE_STATES, statusOverrides, comparisonStatus, statusSummary } from './core/comparison-status.js';
 import { exportXlsx } from './core/export-xlsx.js';
@@ -321,6 +322,8 @@ function sameSavedCanvas(a, b) {
     isDeepStrictEqual(a.inferredEdges, b.inferredEdges);
 }
 
+// 工作区源码改动的次数，由 Git 监听更新。AI 据此判断之前查过的结果是否还有效。
+let sourceRevision = 0;
 const aiTurns = createTurnRegistry();
 const aiChangesets = new Map();
 const activeAiTurns = new Map();
@@ -340,6 +343,7 @@ function startGitWatch(projectPath, projectId) {
   gitWatch?.abort();
   gitWatch = new AbortController();
   return watchGitProject(projectPath, gitWatch.signal, () => {
+    sourceRevision++;
     broadcastChange('git.changed', 'system', { projectId, comparisonId: COMPARISON?.id || null });
   }).catch((err) => console.warn('[Git 监听]', err.message));
 }
@@ -395,6 +399,18 @@ function scanInProcess(target, scan, options) {
   });
 }
 
+// 行号随扫描确定。记下扫描时的文件时间和大小，读源码时才能发现文件已经改过。
+const scanStamps = new WeakMap();
+const sourceStamp = ({ mtimeMs, ctimeMs, bytes, size }) => [mtimeMs, ctimeMs, bytes ?? size].join(':');
+
+/** 文件在扫描之后是否改过。没有扫描记录（比较的旧版本、手工节点）时视为没有。 */
+async function changedSinceScan(model, file) {
+  const stamp = scanStamps.get(model)?.get(file);
+  if (!stamp) return false;
+  const entry = await fs.promises.stat(path.join(model.root, file)).catch(() => null);
+  return !entry || sourceStamp(entry) !== stamp;
+}
+
 async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   const t0 = performance.now();
   const parser = resolveParserForTarget(isFile ? abs : abs + path.sep, parserId);
@@ -429,6 +445,7 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   }
   const analyzeMs = performance.now() - parseAt;
 
+  if (scan) scanStamps.set(model, new Map(scan.files.map(file => [file.rel, sourceStamp(file)])));
   // 首屏只需要调用关系；变量清单/数据流由 ensureAnalysis 按需构建。
   const saveAt = performance.now();
   modelCacheKeys.set(model, key);
@@ -1365,8 +1382,8 @@ async function readMcpSource(q, { analysisWait } = {}) {
     throw new Error(`无法找到函数源码：${id}`);
   }
   const file = fn?.file ?? q.get('file');
-  const startLine = fn?.line ?? Number(q.get('startLine'));
-  const requestedEndLine = fn?.endLine ?? Number(q.get('endLine'));
+  let startLine = fn?.line ?? Number(q.get('startLine'));
+  let requestedEndLine = fn?.endLine ?? Number(q.get('endLine'));
   if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(requestedEndLine) ||
       startLine < 1 || requestedEndLine < startLine) {
     throw new Error('行范围需要 1 起始的整数，且 endLine 不小于 startLine');
@@ -1384,6 +1401,14 @@ async function readMcpSource(q, { analysisWait } = {}) {
   catch { throw new Error(`${file} 含无效的 ${decoder.encoding} 字节，请核对原文件编码`); }
   const lines = decoded.split(/\r\n|\n|\r/);
   if (lines.at(-1) === '') lines.pop();
+  // 扫描后改过的文件不能再用扫描时的行号，否则会把别的函数当成这个函数。
+  const edited = Boolean(fn && !comparison) && await changedSinceScan(model, file);
+  if (edited) {
+    const now = outlineFunctions(decoded, file).get(fn.name);
+    if (!now) throw new Error(`${file} 在扫描后改过，当前文件里找不到 ${fn.name}。请重新加载工程后再查`);
+    startLine = now.line;
+    requestedEndLine = now.endLine;
+  }
   if (startLine > lines.length) throw new Error('起始行超出源码文件范围');
   const endLine = Math.min(requestedEndLine, startLine + 249, lines.length);
   if (fn && !comparison) await (analysisWait ? analysisWithin(model, analysisWait).catch(() => {}) : ensureAnalysis(model));
@@ -1400,6 +1425,7 @@ async function readMcpSource(q, { analysisWait } = {}) {
     calls: fn ? (model._index.outAdj.get(id) || []).filter((edge) => edge.kind !== 'var')
       .map((edge) => ({ ...edge, edgeKey: edgeKeyOf(edge) })) : [],
     varAccess: fn?.varAccess || [],
+    ...(edited && { editedAfterScan: true }),
   };
 }
 
@@ -1416,15 +1442,43 @@ function sharedGitChanges(q, req, forceGit) {
   return promise;
 }
 
-/** 按 diff 行范围对应到当前模型里的函数。新增、修改的精确分类和车型分支要等完整比较。 */
-async function quickGitChanges(model) {
-  const files = await quickGitHunks(model.root);
+/** 只比较改动文件的两版函数定义，不依赖扫描时的行号。变量、宏的影响和车型分支要等完整比较。 */
+async function quickGitChanges(root) {
+  const files = await quickGitSources(root);
   if (!files?.length) return null;
-  const byFile = Map.groupBy(model.functions.filter(fn => !fn.external && !overlay.deleted.nodes[fn.id]), fn => fn.file);
-  const changedFunctions = files.flatMap(({ file, status, hunks }) => (byFile.get(file) || [])
-    .filter(fn => ['added', 'untracked'].includes(status) || hunks.some(h => h.start <= (fn.endLine || fn.line) && h.end >= fn.line))
-    .map(fn => ({ id: fn.id, name: fn.name, file, line: fn.line, change: ['added', 'untracked'].includes(status) ? 'added' : 'modified' })));
-  return { changedFiles: files.map(({ file, status }) => ({ file, status })), changedFunctions };
+  const changedFunctions = [], unreadFiles = [];
+  for (const { file, status, before, after } of files) {
+    if (!before && !after) { unreadFiles.push(file); continue; }
+    const [old, now] = [before, after].map(source => source ? outlineFunctions(decodeSource(source), file) : new Map());
+    const push = (name, line, change) => changedFunctions.push({ id: `${file}::${name}`, name, file, line, change });
+    for (const [name, fn] of now) {
+      const prior = old.get(name);
+      if (prior?.value !== fn.value) push(name, fn.line, prior ? 'modified' : 'added');
+    }
+    // 磁盘上的内容没读到时，不能把旧函数都说成已删除。
+    if (after || status === 'deleted') for (const [name, fn] of old) if (!now.has(name)) push(name, fn.line, 'deleted');
+    await breathe();
+  }
+  return { changedFiles: files.map(({ file, status }) => ({ file, status })), changedFunctions, unreadFiles };
+}
+
+const EDITED_FILES_LIMIT = 60;
+/** 扫描之后改过的文件里现有的函数，用来说明「没找到」是不是因为还没有重新扫描。 */
+async function functionsEditedSinceScan(model) {
+  const files = [...scanStamps.get(model)?.keys() || []], edited = [];
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(32, files.length) }, async () => {
+    while (cursor < files.length) {
+      const file = files[cursor++];
+      if (await changedSinceScan(model, file)) edited.push(file);
+    }
+  }));
+  const functions = [];
+  for (const file of edited.sort().slice(0, EDITED_FILES_LIMIT)) {
+    const source = await readIndexedSourceBytes(model, file, null).catch(() => null);
+    if (source) for (const [name, { line }] of outlineFunctions(decodeSource(source), file)) functions.push({ id: `${file}::${name}`, name, file, line });
+  }
+  return { files: edited, functions };
 }
 
 const breathe = () => new Promise(resolve => setImmediate(resolve));
@@ -4127,13 +4181,14 @@ export const server = http.createServer(async (req, res) => {
           assertActive();
           const offset = listOffset(args);
           if (!result) {
-            const quick = await quickGitChanges(MODEL);
+            const quick = await quickGitChanges(MODEL.root);
             assertActive();
             if (quick) {
               quickGitGiven = true;
               return { ok: true, source: 'git', preliminary: tr('gitPending'),
-                changedFiles: quick.changedFiles.slice(0, 40), changedFunctions: quick.changedFunctions.slice(0, 40),
-                total: quick.changedFunctions.length };
+                totals: { files: quick.changedFiles.length, functions: quick.changedFunctions.length },
+                ...listPage('changedFiles', quick.changedFiles, GIT_LIST, offset), ...listPage('changedFunctions', quick.changedFunctions, GIT_LIST, offset),
+                ...(quick.unreadFiles.length && { note: tr('gitUnread'), ...listPage('unreadFiles', quick.unreadFiles, GIT_LIST) }) };
             }
             result = await full;
             assertActive();
@@ -4513,7 +4568,14 @@ export const server = http.createServer(async (req, res) => {
             ...variables.slice(0, variableSlots).map(v => ({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, writers: countOf(v.id, 'writers'), readers: countOf(v.id, 'readers'), ...versionOf(v), ...describe(v) })),
           ];
           const total = functions.length + variables.length;
-          return { ok: true, query, matches, total,
+          let edited = null;
+          if (!functions.length && kind !== 'var' && !COMPARISON) {
+            const { files, functions: current } = await functionsEditedSinceScan(activeModel);
+            assertActive();
+            const found = current.filter(fn => fn.name.toLowerCase().includes(lower) && !activeModel._index.byId.has(fn.id));
+            if (found.length) edited = { ...listPage('notScannedYet', found, 20), note: tr('symbols.edited', { n: files.length }) };
+          }
+          return { ok: true, query, matches, total, ...edited,
             ...(total > matches.length && { truncated: true, more: tr('more.find_symbols') }),
             ...(!analyzed && { variablesPending: tr('variablesPending') }),
             ...(!total && { similar: nearMisses(activeModel, query, 5) }) };
@@ -4549,6 +4611,7 @@ export const server = http.createServer(async (req, res) => {
               endLine: kept.length ? src.startLine + kept.length - 1 : src.startLine,
               truncated: Boolean(src.truncated || clipped),
               ...(src.truncated || clipped ? { functionEndLine: src.requestedEndLine } : {}),
+              ...(src.editedAfterScan && { editedAfterScan: tr('source.edited') }),
               sourceEncoding: src.sourceEncoding,
               ...(headerInfo.comment ? { headerComment: headerInfo.comment.slice(0, 1200) } : {}),
               ...(headerInfo.period ? { commentPeriod: headerInfo.period } : {}),
@@ -6176,7 +6239,7 @@ export const server = http.createServer(async (req, res) => {
         if (!COMPARISON && MODEL.source !== 'dot' && !MODEL._df) {
           analysisTimer = setTimeout(() => { if (sessionCurrent() && !COMPARISON) void ensureAnalysis(MODEL).catch(() => {}); }, 150);
         }
-        const readState = () => [MODEL, COMPARISON, canvasEditRevision, store.latestCanvasEventId(PROJECT.id), JSON.stringify(latestPage())];
+        const readState = () => [MODEL, COMPARISON, sourceRevision, canvasEditRevision, store.latestCanvasEventId(PROJECT.id), JSON.stringify(latestPage())];
         await runAiAgent({
           config: cfg,
           prompt,
