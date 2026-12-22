@@ -274,3 +274,25 @@ test('再次压缩只略去最早的若干条，略去的条数逐次累加', as
     assert.match(second.messages[0].text, /^\[上下文摘要\]\n（更早的 \d+ 条记录已略去）\n(?:用户|文件或路径)：/);
   }
 });
+
+test('本步结果被缩短后再次查询会重新给出，不会只说「见上文」', async () => {
+  const source = name => Array.from({ length: 900 }, (_, i) => `line_${name}_${i} = 0x${(i * 7919).toString(16)};`).join('\n');
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const { requests, executed } = await converse([
+    whole(names.map(name => call(name, 'read_function', JSON.stringify({ name })))), whole([call('again', 'read_function', '{"name":"a"}')]), say('好'),
+  ], { config: { contextWindow: 16384 }, execute: async (_name, args) => ({ ok: true, id: args.name, file: 'a.c', startLine: 1, source: source(args.name) }) });
+  const last = JSON.parse(requests[2].messages.at(-1).content);
+  assert.equal(last.repeated, undefined);
+  assert.ok(last.source.length > 4000, `重新给出 ${last.source?.length} 字符`);
+  assert.ok(JSON.parse(requests[1].messages.at(-6).content).source.length < 2000);
+  assert.ok(executed.length <= 7);
+});
+
+test('两步之间源码改过时，相同的读取给出新内容；没改过仍只说明重复', async () => {
+  let text = 'old';
+  const read = () => whole([call('r', 'read_source', '{"file":"a.c"}')]);
+  const { outputs, executed } = await converse([read(), read(), () => { text = 'new'; return read(); }, say('好')],
+    { execute: async () => ({ ok: true, file: 'a.c', source: text }) });
+  assert.deepEqual(outputs.map(output => output.repeated ? '重复' : output.source), ['old', '重复', 'new']);
+  assert.equal(executed.length, 3);
+});

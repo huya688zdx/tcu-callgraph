@@ -5,6 +5,7 @@
  * - 自动兼容旧版 OpenAI 接口：支持标准 tool_calls、旧版 function_call，以及不传 tools / role:"tool" 的纯对话工具调用回退。
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { SUPPORTED_LANGS } from '../../web/lib/message-catalog.js';
 import { aiTranslator } from './ai-messages.js';
 import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
@@ -1585,6 +1586,8 @@ function canRunTogether({ name, arguments: args }) {
 const sortedJson = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item);
 
+const READS_FILES = new Set(['read_source', 'read_function', 'inspect_build_config']);
+
 const isProvisional = output => Boolean(output?.preliminary || output?.variablesPending || output?.varAccessPending ||
   output?.items?.some?.(isProvisional));
 
@@ -1749,7 +1752,12 @@ async function runTurn({
       const chars = last.reduce((sum, part) => sum + part.text.length, 0);
       const keep = 1 - Math.min(0.9, (excess * 1.1) / Math.max(1, last.reduce((sum, part) => sum + tokenWeight(part.text), 0)));
       if (chars < 1200) return;
-      for (const part of last) resize(part, part.render(Math.max(600, Math.floor(part.text.length * keep))));
+      for (const part of last) {
+        const { length } = part.text;
+        resize(part, part.render(Math.max(600, Math.floor(length * keep))));
+        // 缩短过的结果不能当作「见上文」，再次查询时按那时的空间重新给出。
+        if (part.text.length < length) part.dropped = true;
+      }
     }
   };
   const countTokens = request => Math.ceil(estimateMessagesTokens(request.messages, Boolean(request.tools), activeToolDefs) * tokenScale);
@@ -2149,12 +2157,13 @@ async function runTurn({
         onEvent({ type: 'tool_start', callId: call.id, name: call.name, arguments: call.arguments, target: toolTarget(call.arguments) });
         // 相同参数的查询在画布和源码未变时只执行一次。
         const key = isRunnable(call) && canRunTogether(call) && activeToolNames.has(call.name) ? call.name + sortedJson(call.arguments) : '';
-        const known = key && reads.get(key);
-        const job = { call, known };
-        if (!known) {
+        const earlier = (key && reads.get(key)) || null;
+        // 源码文件可能在两步之间改过。读文件的查询重新执行，内容相同才按重复处理。
+        const recheck = Boolean(earlier && earlier.step !== step && READS_FILES.has(call.name));
+        const job = { call, step, key, known: recheck ? null : earlier, earlier };
+        if (!job.known) {
           fresh.push(job);
           if (key) reads.set(key, job);
-          job.key = key;
         }
         jobs.push(job);
       }
@@ -2167,8 +2176,9 @@ async function runTurn({
         signal?.throwIfAborted();
         // 抛错多为瞬时故障，暂定结果等后台算完会变，再次请求时都重新执行。
         if (source.key && (output?.thrown || isProvisional(output))) reads.delete(source.key);
-        const part = commitResult(job.call, output, job.known ? source.part : null);
-        if (!job.known || source.part?.dropped) source.part = part;
+        const same = job.known || (job.earlier && isDeepStrictEqual(await job.earlier.output, output) ? job.earlier : null);
+        const part = commitResult(job.call, output, same?.part);
+        source.part = same?.part && !same.part.dropped ? same.part : part;
       }
       if (batch.some(call => isRunnable(call) && !isReadOnlyAiTool(call.name, call.arguments))) reads.clear();
     }
