@@ -310,8 +310,16 @@ export function mergeParts(record, space) {
     ({ ...call, orderGroup: groups.get(call.orderGroup), ...(worlds !== present && { worlds }) }));
 }
 
-/** 文件里的函数定义，同名的归在一起：#if / #else 两个分支各写一遍时，会编译的那份在前。 */
-const definitionsByName = (tokens, rel) => Map.groupBy(findFunctions(tokens, rel), fn => fn.name).values();
+/** 文件里的函数定义，同名的归在一起：#if / #else 两个分支各写一遍时，会编译的那份在前。条件相同的是重载，照旧只取第一份。 */
+function definitionsByName(tokens, rel) {
+  const found = new Map();
+  for (const fn of findFunctions(tokens, rel)) {
+    const twins = found.get(fn.name);
+    if (!twins) found.set(fn.name, [fn]);
+    else if (twins.every(({ cond }) => cond !== fn.cond)) twins.push(fn);
+  }
+  return found.values();
+}
 /** 几份定义在图上是同一个节点，函数体依次接在一起分析，每处调用带着自己的条件。 */
 const bodiesOf = (tokens, fn, twins) => ({ body: [fn, ...twins].flatMap(({ bodyStart, bodyEnd }) => tokens.slice(bodyStart + 1, bodyEnd)),
   params: twins.length ? [...new Set([fn, ...twins].flatMap(({ params }) => params))] : fn.params });

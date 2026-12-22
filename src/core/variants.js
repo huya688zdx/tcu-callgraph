@@ -853,6 +853,13 @@ export function splitWorlds(worlds, masks) {
 /** 这条边是同一处调用的几个候选之一：各车型各有实现，或看不出会链接哪一份同名定义。 */
 export const isAlternative = edge => Boolean(edge.variants || edge.ambiguous);
 
+/** 导出和命令行里一条调用的说明：这里有没有定义、说不说得准是哪一份、凭什么选定。没有疑问时为空。 */
+export function callNote({ absent, ambiguous, setAside }) {
+  if (absent) return '这些车型没有定义';
+  if (ambiguous) return '同名定义不止一份，不确定是哪一份';
+  return setAside ? `${{ weak: '顶替了弱定义', code: '按编号选定，另有同名定义', near: '按目录远近选定，另有同名定义' }[setAside.by]} ${setAside.count} 份` : '';
+}
+
 /** 调用次数。同一处调用的几个候选只算一次。 */
 export function countCalls(edges) {
   const sites = new Set();

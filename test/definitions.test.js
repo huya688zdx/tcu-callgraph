@@ -9,6 +9,7 @@ import { isAlternative } from '../src/core/variants.js';
 import { traceToTasks } from '../src/core/task-trace.js';
 import { writeProject } from './fixtures/variant-project.js';
 import { NAMESAKES, namesakes } from './fixtures/namesakes.js';
+import { detectClang } from '../src/core/parsers/clang-config.js';
 
 // 没有定义的车型另有一条指向外部名字的边，这里只看连到定义的。
 const calls = (model, from) => (model._index.outAdj.get(from) || []).filter(e => e.kind !== 'var' && !e.absent);
@@ -141,6 +142,44 @@ test('同一个文件里按 #if / #else 各写一遍：两份都列出行号和�
   const { get } = await serve(t, files);
   assert.deepEqual((await get('/api/node?id=app/shift.c::Shift_Main')).outEdges.map(e => [e.callee, e.variants]).sort(), [['Only_281', ['281', '其余车型']], ['Only_363', ['363', '其余车型']]]);
   assert.deepEqual((await get('/api/definitions?name=Shift_Main')).definitions.find(item => item.branch).variants, ['363', '其余车型'], '其余车型没有 VEH，两份都可能');
+});
+
+test('C++ 重载不是条件编译的两份，照旧只取第一份', async (t) => {
+  const model = await buildIndex(writeProject(new Map([['m.cpp', 'int A(int x) { return x; }\nint B(int x) { return x; }\nint Get(int x) { return A(x); }\nint Get(char x) { return B(x); }\n']]), t));
+  const get = model._index.byId.get('m.cpp::Get');
+  assert.equal(get.branches, undefined);
+  assert.deepEqual(calls(model, get.id).map(e => e.callee), ['A']);
+});
+
+const clang = detectClang();
+test('同名的分派表和结构体各在一个文件里：没有依据时几张表里的函数都是候选，不当成确定的调用', async (t) => {
+  const project = (a, b) => new Map([['inc/ops.h', 'typedef void (*Fn)(void);\ntypedef struct { Fn run; } Ops;\nextern const Fn g_handlers[1];\nextern const Ops g_ops;\nvoid Shift_363(void);\nvoid Shift_281(void);\n'],
+    ...[[a, 363], [b, 281]].map(([file, v]) => [file, `#include "../inc/ops.h"\nvoid Shift_${v}(void) {}\nconst Fn g_handlers[1] = { Shift_${v} };\nconst Ops g_ops = { .run = Shift_${v} };\n`]),
+    ['common/run.c', '#include "../inc/ops.h"\nvoid Run_Table(int i) { g_handlers[i](); }\nvoid Run_Exact(void) { g_handlers[0](); }\nvoid Run_Ops(void) { g_ops.run(); }\n']]);
+  for (const parserId of ['builtin', ...(clang.ok ? ['clang-ast'] : [])]) for (const [a, b] of [['new/cal.c', 'old/cal2.c'], ['old/cal.c', 'new/cal2.c'], ['cal/cal_363.c', 'cal/cal_281.c']]) {
+    const model = await buildIndex(writeProject(project(a, b), t), null, null, { parserId }), at = `${parserId} ${a}`;
+    for (const from of ['Run_Table', 'Run_Exact', 'Run_Ops']) {
+      const list = calls(model, `common/run.c::${from}`);
+      assert.deepEqual(list.map(e => e.to).sort(), [`${a}::Shift_363`, `${b}::Shift_281`].sort(), `${at} ${from}`);
+      assert.ok(list.every(e => isAlternative(e) && (e.variants || e.resolution !== 'exact')), `${at} ${from}：${JSON.stringify(list)}`);
+    }
+  }
+});
+
+test('X3-6、X2-8-1 是完整的名字：写在文件名里、或各车型的文件各叫各的名字时也只有一个维度，带序号的公共文件不归谁', async (t) => {
+  const common = [['common/run.c', 'void Common_Run(void) { Shift_Main(); Gear_Main(); Pump6(); Pump8(); }'], ['common/pump_6.c', 'void Pump6(void) {}'], ['common/pump_8.c', 'void Pump8(void) {}']];
+  const shift = v => `void Shift_Main(void) { int v = ${v}; }`, gear = v => `void Gear_Main(void) { int v = ${v}; }`;
+  const layouts = {
+    各叫各的名字: [['FS/X3-6/ctrl_a.c', shift(1)], ['FS/X2-8-1/ctl_b.c', shift(2)], ['GR/X3-6/gear_a.c', gear(1)], ['GR/X2-8-1/gr_b.c', gear(2)]],
+    写在文件名里: [['FS/ctrl_X3-6.c', shift(1)], ['FS/ctrl_X2-8-1.c', shift(2)], ['GR/gear_X3-6.c', gear(1)], ['GR/gear_X2-8-1.c', gear(2)]],
+  };
+  for (const [name, own] of Object.entries(layouts)) {
+    const model = await buildIndex(writeProject(new Map([...common, ...own]), t)), names = ['X2-8-1', 'X3-6'];
+    assert.deepEqual(model.variants?.dimensions.map(d => d.values), [names], name);
+    const list = calls(model, 'common/run.c::Common_Run');
+    assert.deepEqual(list.filter(e => e.callee === 'Shift_Main').map(e => [e.to, e.variants]).sort(), [[`${own[0][0]}::Shift_Main`, [names[1]]], [`${own[1][0]}::Shift_Main`, [names[0]]]].sort(), name);
+    assert.deepEqual(list.filter(e => /^Pump/.test(e.callee)).map(e => [e.to, e.variants]), [['common/pump_6.c::Pump6', undefined], ['common/pump_8.c::Pump8', undefined]], name);
+  }
 });
 
 test('同名函数超过上限时照样全部列出，其余名字给出总数', async (t) => {

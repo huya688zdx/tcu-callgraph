@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stats, tarjan } from './index.js';
 import { buildXlsx } from './xlsx.js';
-import { countCalls, variantsOf } from './variants.js';
+import { callNote, countCalls, variantsOf } from './variants.js';
 
 const KIND_LABEL = {
   direct: '直接调用',
@@ -24,6 +24,8 @@ export function exportXlsx(model, outPath) {
   const space = variantsOf(model);
   const vehicle = (key, header = '车型') => (space.none ? [] : [{ header, key, width: 14 }]);
   const tagOf = node => (space.none || !node?.file ? '' : space.tag(node.file));
+  // 说不准的、没有定义的调用另加一列写明，不与确定的混在一起；没有这类调用时不多出这一列。
+  const noted = model.edges.some(callNote);
 
   // ---- 概览 ----
   const overview = [
@@ -89,6 +91,7 @@ export function exportXlsx(model, outPath) {
       { header: '类型', key: 'kind', width: 12 },
       { header: '宏 / 指针来源', key: 'via', width: 30 },
       { header: '条件编译', key: 'cond', width: 26 },
+      ...(noted ? [{ header: '说明', key: 'note', width: 34 }] : []),
     ],
     rows: model.edges.map((e) => {
       const fromFn = byId.get(e.from);
@@ -101,6 +104,7 @@ export function exportXlsx(model, outPath) {
         kind: KIND_LABEL[e.kind] || e.kind,
         via: e.via || '',
         cond: e.cond || '',
+        note: callNote(e),
       };
     }),
   });

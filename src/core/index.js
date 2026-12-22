@@ -359,7 +359,7 @@ export function subgraph(model, rootId, {
       if (e.variants) m.variants = [...new Set([...m.variants, ...e.variants])];
       else delete m.variants;
     }
-    if (!e.ambiguous) delete m.ambiguous;
+    for (const mark of ['ambiguous', 'absent', 'setAside']) if (!e[mark]) delete m[mark];
     m.calls.push({
       line: e.line,
       col: e.col,

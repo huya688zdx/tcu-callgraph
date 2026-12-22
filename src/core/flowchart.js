@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto';
 import { collectFunctions, declaratorName, getParser } from './cparse.js';
 import { findFunctions } from './extract.js';
 import { collectArgs, lex, SOFT_BREAK } from './lexer.js';
+import { headerResolver } from './parsers/builtin-facts.js';
 import { preprocessProfile, profilePredefinedMacros } from './parsers/builtin-includes.js';
 import { expandSeq, fileMacroScope, preprocess } from './preproc.js';
 import { decodeSource, HDR_EXT } from './source-files.js';
 import { fingerprint } from './source-fingerprint.js';
 import { taskDeclarations } from './task-declarations.js';
-import { distinguish, exclusive, variantsOf } from './variants.js';
+import { distinguish, splitWorlds, variantsOf } from './variants.js';
 
 // ELK 有 1.5 MB，画第一张流程图时才加载。
 let elk;
@@ -27,8 +28,9 @@ const callTargetHashes = new WeakMap();
 
 export const isFlowchartFunction = fn => !!fn?.endLine && !fn.external && fn.kind !== 'var' && !fn.headerSymbol;
 
+/** 函数用到的头文件，各注明在哪些世界里取用：[{ file, worlds }]，按扫描次序。每个车型只看它自己会用到的那一份。 */
 function flowchartHeaders(model, fn) {
-  const includes = model.includes;
+  const includes = model.includes, space = variantsOf(model);
   const includeCount = includes?.length ?? 0;
   let index = headerIndexes.get(model);
   if (index?.files !== model.files || index.includes !== includes ||
@@ -36,32 +38,15 @@ function flowchartHeaders(model, fn) {
     const resolvedFiles = new Set((includes || []).map(include => include.resolved).filter(Boolean));
     const headers = model.files.filter(file => file.isHeader || HDR_EXT.test(file.rel) || resolvedFiles.has(file.rel))
       .map(file => file.rel);
-    const direct = new Map(), space = variantsOf(model);
+    const direct = new Map();
     if (includeCount) {
-      const paths = new Set(model.files.map(file => file.rel));
-      const suffixes = new Map();
-      for (const rel of headers) {
-        for (let i = rel.indexOf('/'); i !== -1; i = rel.indexOf('/', i + 1)) {
-          const suffix = rel.slice(i + 1);
-          if (suffixes.has(suffix)) suffixes.get(suffix).push(rel);
-          else suffixes.set(suffix, [rel]);
-        }
-      }
-      for (const { file, target, resolved: actual } of includes) {
-        let targets = [actual];
-        if (actual === undefined) {
-          const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
-          const relative = path.posix.join(path.posix.dirname(file), normalized);
-          // Clang 已给出项目相对路径。无构建配置时，内置解析器仅保留 include 原始路径。
-          const exact = model.parserId === 'clang-ast' && paths.has(normalized) ? normalized
-            : paths.has(relative) ? relative : paths.has(normalized) ? normalized : null;
-          // 各车型都有同名头文件时取函数所在车型的那份；公共文件会用到每个车型的。
-          const matches = (suffixes.get(normalized) || []).filter(rel => space.mask(rel) & space.mask(file));
-          targets = exact ? [exact] : matches.length === 1 || exclusive(space, matches.map(rel => ({ file: rel }))) ? matches : [];
-        }
-        for (const target of targets) if (paths.has(target)) {
+      const paths = new Set(model.files.map(file => file.rel)), { parts } = headerResolver(paths, space);
+      for (const { file, target, resolved } of includes) {
+        // Clang 已给出项目相对路径。无构建配置时，内置解析器仅保留 include 原始路径。
+        const entry = { file: model.parserId === 'clang-ast' && paths.has(path.posix.normalize(target)) ? '' : file, target, resolved };
+        for (const part of parts(entry, space.mask(file))) if (paths.has(part.rel)) {
           if (!direct.has(file)) direct.set(file, []);
-          direct.get(file).push(target);
+          direct.get(file).push(part);
         }
       }
     }
@@ -69,11 +54,13 @@ function flowchartHeaders(model, fn) {
     headerIndexes.set(model, index);
   }
   if (!index.bySource.has(fn.file)) {
-    const reachable = new Set([fn.file]), space = variantsOf(model);
-    for (const file of reachable) {
-      for (const target of index.direct.get(file) || []) if (space.mask(target) & space.mask(fn.file)) reachable.add(target);
+    const own = space.mask(fn.file), reached = new Map([[fn.file, own]]), pending = [fn.file];
+    for (const file of pending) for (const { rel, worlds } of index.direct.get(file) || []) {
+      const known = reached.get(rel) ?? 0n, next = known | (reached.get(file) & worlds & space.mask(rel));
+      if (next !== known) { reached.set(rel, next); pending.push(rel); }
     }
-    index.bySource.set(fn.file, index.headers.filter(file => file !== fn.file && (!includeCount || reachable.has(file))));
+    index.bySource.set(fn.file, index.headers.filter(file => file !== fn.file)
+      .map(file => ({ file, worlds: (includeCount ? reached.get(file) ?? 0n : own) & space.mask(file) })).filter(({ worlds }) => worlds));
   }
   return index.bySource.get(fn.file);
 }
@@ -403,7 +390,7 @@ function prepareBody(source, tokens, initial, file, expandMacros) {
 
 function buildGraph(body, fn, model, signature, originalOf) {
   const nodes = [], edges = [], gotos = [];
-  const labels = new Map();
+  const labels = new Map(), space = variantsOf(model);
   const callsByLine = new Map();
   for (const call of model._index.outAdj.get(fn.id) || []) {
     if (call.kind === 'var') continue;
@@ -435,8 +422,9 @@ function buildGraph(body, fn, model, signature, originalOf) {
             const matchesPointer = call.kind === 'fnptr' && targetExpression &&
               (targetExpression === expression || (member && !targetExpression.includes('[') &&
                 targetExpression.endsWith('.' + member)));
-            const matchesMacro = [...defs].some(def => def.name === name &&
-              (call.macroChain?.includes(name) || (call.kind === 'macro' && call.via === name)));
+            // 各车型取值不同的宏没有展开，凭调用图里随车型成立的边认出它的目标。
+            const matchesMacro = (call.macroChain?.includes(name) || (call.kind === 'macro' && call.via === name)) &&
+              (call.variants || [...defs].some(def => def.name === name));
             if (sameSite && (call.callee === name || matchesPointer || matchesMacro)) {
               add(call.to);
               resolved = true;
@@ -444,7 +432,7 @@ function buildGraph(body, fn, model, signature, originalOf) {
           }
         }
         if (!resolved && name && ![...defs].some(def => def.name === name)) {
-          const candidates = (model._index.byName.get(name) || []).filter(target => !target.isStatic || target.file === fn.file);
+          const candidates = (model._index.byName.get(name) || []).filter(target => (!target.isStatic || target.file === fn.file) && space.mask(target.file) & space.mask(fn.file));
           const local = candidates.find(target => target.file === fn.file);
           if (local || candidates.length === 1) add((local ?? candidates[0]).id);
         }
@@ -452,10 +440,11 @@ function buildGraph(body, fn, model, signature, originalOf) {
       stack.push(...current.namedChildren.toReversed());
     }
     // 当语句仍显示调用宏名时，调用图可提供它封装的真实目标。
-    if (!callees.size && location.defs.size) {
+    if (!callees.size && location.first) {
       for (let row = location.line; row <= location.endLine; row++) {
         for (const call of callsByLine.get(row) || []) {
-          if (call.col === location.first.col && [...location.defs].some(def => call.macroChain?.includes(def.name))) add(call.to);
+          if (call.col === location.first.col && call.macroChain &&
+            (call.variants || [...location.defs].some(def => call.macroChain.includes(def.name)))) add(call.to);
         }
       }
     }
@@ -926,6 +915,38 @@ function flowchartProfileMacros(model, fn, tokens, read, config) {
   return macros;
 }
 
+/** 函数看得到的头文件宏。几个车型取值不同的只留宏名：公共代码不写进某一个车型的值。 */
+function headerScope(model, fn, read) {
+  const space = variantsOf(model), files = flowchartHeaders(model, fn);
+  // 没有车型头文件可看的「其余车型」说不出取值，不算作不同。
+  const known = files.reduce((all, { file, worlds }) => (space.size(file) || space.replacedBy(file).length ? all | worlds : all), 0n);
+  const scopes = splitWorlds(known || space.mask(fn.file), new Set(files.map(({ worlds }) => worlds))).map((part) => {
+    const headers = new Map();
+    for (const { file, worlds } of files) if (worlds & part) {
+      const entry = read(file);
+      let changes = entry.macros;
+      if (!changes) {
+        entry.macroTokens ??= lex(entry.source, file).filter(token => token.t === 'preproc');
+        const scope = fileMacroScope(headers);
+        collectMacros(entry.macroTokens, scope, file);
+        changes = scope.changes;
+        // 条件里的定义可能沿用前面头文件的值，各车型不同，不能共用。
+        if (space.none) entry.macros = changes;
+      }
+      for (const [name, def] of changes) {
+        if (def) headers.set(name, def);
+        else headers.delete(name);
+      }
+    }
+    return headers;
+  });
+  if (scopes.length === 1) return scopes[0];
+  const headers = new Map();
+  mergeMacroScopes(headers, scopes);
+  for (const [name, def] of headers) if (!def) headers.delete(name);
+  return headers;
+}
+
 function extractFlowchartGraph(parser, model, fn, expandMacros, sourceRoot) {
   if (!isFlowchartFunction(fn) || !model.files.some(file => file.rel === fn.file)) {
     throw new Error('无法找到函数源码');
@@ -938,19 +959,7 @@ function extractFlowchartGraph(parser, model, fn, expandMacros, sourceRoot) {
     const headers = flowchartProfileMacros(model, fn, tokens, read, config);
     return { ...buildSourceGraph(parser, model, fn, source, tokens, headers, expandMacros, true), headers };
   }
-  const headers = new Map();
-  for (const file of flowchartHeaders(model, fn)) {
-    const entry = read(file);
-    if (!entry.macros) {
-      const scope = fileMacroScope(headers);
-      collectMacros(lex(entry.source, file).filter(token => token.t === 'preproc'), scope, file);
-      entry.macros = scope.changes;
-    }
-    for (const [name, def] of entry.macros) {
-      if (def) headers.set(name, def);
-      else headers.delete(name);
-    }
-  }
+  const headers = headerScope(model, fn, read);
   return { ...buildSourceGraph(parser, model, fn, source, tokens, headers, expandMacros), headers };
 }
 
@@ -1046,11 +1055,12 @@ export function flowchartCacheHash(model, fn, { version = 'after', expandMacros 
   // 目录对照的两侧可映射到同一份工程文件，在本次调用内共用文件状态。
   const fileStats = otherModel ? new Map() : undefined;
   function fileInputs(graphModel, graphFn, graphRoot) {
-    const read = sourceReader(graphModel, graphRoot, fileStats);
-    // 缓存键与生成图使用同一批文件，包括对照侧实际参与预处理的头文件。
-    return JSON.stringify([graphFn.file, ...flowchartHeaders(graphModel, graphFn)].map(file => {
-      try { return [file, read(file).hash]; }
-      catch { return [file, null]; }
+    const read = sourceReader(graphModel, graphRoot, fileStats), { none } = variantsOf(graphModel);
+    // 缓存键与生成图使用同一批文件，包括对照侧实际参与预处理的头文件；归哪些车型用也算在内。
+    return JSON.stringify([{ file: graphFn.file }, ...flowchartHeaders(graphModel, graphFn)].map(({ file, worlds }) => {
+      const at = none || !worlds ? [] : [worlds.toString(36)];
+      try { return [file, read(file).hash, ...at]; }
+      catch { return [file, null, ...at]; }
     }));
   }
   function addInputs(side, graphModel, graphFn, files) {

@@ -175,7 +175,7 @@ const TOOLS = [
   },
   {
     name: 'cg_variants',
-    description: '工程里互斥的车型 / 硬件目录（同名文件、同名函数各有一份，不会同时编译）：各维度的取值、函数数和当前选定的取值。active 为 null 表示未选定，此时同名函数须由用户指明车型，不能任取一个。工程带有机种一览表 Project.def 时，取值按文件次序排列并附该行内容（label、rows），source 是来源文件，absent 是表里有但没有源码目录的车型；unmatched 表示有这份文件，但没有对上两个以上的车型目录；文件不说明当前是哪个车型。',
+    description: '工程里互斥的车型 / 硬件目录（同名文件、同名函数各有一份，不会同时编译）：各维度的取值、函数数和当前选定的取值。active 为 null 表示未选定，此时同名函数须由用户指明车型，不能任取一个。rest 是没有自己目录的车型：全部使用公共文件，也是一个可选的取值；values 里的 replaces 是该车型顶替了几份公共文件，replaced 逐份列出。evidence 是车型的依据：build 构建配置、table 机种一览表、directory 只凭目录；build 是选定的构建配置编译到的车型。工程带有机种一览表 Project.def 时，取值按文件次序排列并附该行内容（label、rows），source 是来源文件，absent 是表里有但没有源码目录的车型；unmatched 表示有这份文件，但没有对上两个以上的车型目录；文件不说明当前是哪个车型。',
     access: 'read',
     inputSchema: { type: 'object', properties: {} },
     run: (_a, ctx) => get(ctx, '/api/variants'),
@@ -339,7 +339,7 @@ const TOOLS = [
   },
   {
     name: 'cg_set_variant',
-    description: '选定当前车型：展开、搜索排序和追踪只看这个车型与公共代码，页面同步更新。value 传 null 恢复全部车型。取值来自 cg_variants。',
+    description: '选定当前车型：展开、搜索排序和追踪只看这个车型与公共代码，页面同步更新。value 传 null 恢复全部车型。取值来自 cg_variants，包括 rest（其余车型）。调用里带 absent 的表示 variants 所列车型没有这个函数的定义，带 ambiguous 的表示说不清是哪一份。',
     access: 'write',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['value'],

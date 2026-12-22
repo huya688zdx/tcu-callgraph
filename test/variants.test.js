@@ -429,6 +429,18 @@ test('比较：新增一个车型目录时，已有车型的变量和调用保�
   assert.deepEqual(added, ['app/run.c::App_Run->vehicle/Z155/ctrl.c::Veh_Main', 'app/run.c::App_Step->lib/lib.c::Lib_B', 'vehicle/Z155/ctrl.c::Veh_Main->lib/lib.c::Lib_B']);
 });
 
+test('比较：给车型新建自己的一份整文件，只有这个车型换了实现；删掉则退回公共文件', async (t) => {
+  const main = 'int Main(int x) { return Ctrl(x); }', body = n => `int Ctrl(int x) { return x + ${n}; }`, own = 'FS/X3-6/ctrl.c::Ctrl', common = 'FS/ctrl.c::Ctrl';
+  const before = { 'FS/main.c': main, 'FS/ctrl.c': body(1), 'GR/gear.c': 'int Gear(int x) { return x; }', 'GR/X3-6/gear.c': 'int Gear(int x) { return x * 2; }' }, after = { ...before, 'FS/X3-6/ctrl.c': body(2) };
+  for (const [from, to, change] of [[before, after, 'added'], [after, before, 'deleted']]) {
+    const { model } = await compareProjects(...[to, from, to].map(files => writeProject(project(files), t)));
+    assert.deepEqual(model.functions.filter(fn => fn.change !== 'existing').map(fn => [fn.id, fn.change]), [[own, change]], change);
+    const edges = model.edges.filter(e => e.from === 'FS/main.c::Main' && e.kind !== 'var').map(e => [e.to, e.change, e.variants]).sort();
+    assert.deepEqual(edges.map(([id, state]) => [id, state]), [[own, change], [common, 'existing']], `${change}：${JSON.stringify(edges)}`);
+    assert.deepEqual(edges[0][2], ['X3-6']);
+  }
+});
+
 test('流程图按函数所在车型取宏，公共函数列出每个车型的被调函数', async (t) => {
   const model = await buildIndex(writeProject(project(comparable), t));
   const callees = async id => (await buildFlowchart(model, model._index.byId.get(id))).nodes.flatMap(n => n.callees.map(c => [c.id, c.variant]));
@@ -436,6 +448,19 @@ test('流程图按函数所在车型取宏，公共函数列出每个车型的�
   assert.deepEqual(await callees('vehicle/Z155/ctrl.c::Veh_Main'), [['lib/lib.c::Lib_B', undefined]]);
   assert.deepEqual(await callees('app/run.c::App_Run'), [['vehicle/Z144/ctrl.c::Veh_Main', 'Z144'], ['vehicle/Z155/ctrl.c::Veh_Main', 'Z155']]);
   assert.deepEqual((await callees('app/run.c::App_Step')).map(([id]) => id).sort(), ['lib/lib.c::Lib_A', 'lib/lib.c::Lib_B']);
+});
+
+test('流程图里各车型取值不同的头文件宏只写宏名，车型自己的函数用自己那份头文件', async (t) => {
+  const limit = value => `#define LIMIT ${value}\n#define SHARED 7\n`;
+  const model = await buildIndex(writeProject(project({
+    'FS/cfg.h': limit(1), 'FS/X3-6/cfg.h': limit(2), 'FS/ctrl.c': '#include "cfg.h"\nint Ctrl(int x) { return x + LIMIT + SHARED; }\n', 'FS/X3-6/ctrl.c': '#include "cfg.h"\nint Ctrl(int x) { return x - LIMIT - SHARED; }\n',
+    'FS/main.c': '#include "cfg.h"\nint Main(int x) { return Ctrl(x) * LIMIT * SHARED; }\n',
+  }), t));
+  assert.deepEqual(values(model.variants), [['X3-6']]);
+  const text = async id => (await buildFlowchart(model, model._index.byId.get(id), { expandMacros: true })).nodes.map(n => n.text).find(line => line.startsWith('return'));
+  assert.match(await text('FS/X3-6/ctrl.c::Ctrl'), /x - 2 - 7/);
+  assert.match(await text('FS/ctrl.c::Ctrl'), /x \+ 1 \+ 7/, '这一份只有其余车型用');
+  assert.match(await text('FS/main.c::Main'), /LIMIT \* 7/, '两边取值不同，不写进某一个车型的值');
 });
 
 test('Excel 导出注明被调方车型，没有车型的工程不多出这一列', async (t) => {
@@ -456,7 +481,9 @@ test('Excel 导出注明被调方车型，没有车型的工程不多出这一�
   const vehicles = await textOf(comparable);
   assert.match(vehicles, /被调方车型/);
   assert.ok((vehicles.match(/>Z155</g) || []).length >= 2);
-  assert.doesNotMatch(await textOf({ 'a.c': 'void A(void) { B(); }\nvoid B(void) {}' }), /车型/);
+  assert.doesNotMatch(await textOf({ 'a.c': 'void A(void) { B(); }\nvoid B(void) {}' }), /车型|说明/);
+  assert.match(await textOf({ 'run.c': 'void Run(void) { Extra(); }', 'FS/ctrl.c': 'void Ctrl(void) {}', 'FS/X3-6/ctrl.c': 'void Ctrl(void) {}', 'FS/X3-6/extra.c': 'void Extra(void) {}' }), /这些车型没有定义/);
+  assert.match(await textOf({ 'run.c': 'void Run(void) { Same(); }', 'a/one.c': 'void Same(void) {}', 'b/two.c': 'void Same(void) {}' }), /不确定是哪一份/);
 });
 
 test('公共调度表和任务注册登记的函数，各车型的实现都是任务入口', async (t) => {
