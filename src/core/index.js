@@ -351,15 +351,39 @@ export function subgraph(model, rootId, {
   };
 }
 
+const searchable = new WeakMap();
+/** 名字和路径的小写形式。模型不变就只转换一次，不在每次按键时重做几万遍。 */
+function searchFields(model) {
+  const { _index: index } = model;
+  if (!searchable.has(index)) {
+    const files = new Map();
+    const fold = (file) => {
+      if (!files.has(file)) files.set(file, file.toLowerCase());
+      return files.get(file);
+    };
+    searchable.set(index, [...model.functions, ...(model.headerSymbols || [])].map(fn => ({
+      fn, name: fn.name.toLowerCase(), file: fold(fn.file), targets: fn.targetNames ? fn.targetNames.join(' ').toLowerCase() : '',
+    })));
+  }
+  return searchable.get(index);
+}
+
+/** 得分高的在前，同分时名字短的在前，再同则保持原来的次序。只取前几十个，不为整个结果集排序。 */
+function topScored(scored, limit) {
+  const groups = Map.groupBy(scored, ({ fn, score }) => (100 - score) * 1e6 + fn.name.length);
+  const top = [];
+  for (const rank of [...groups.keys()].sort((a, b) => a - b)) {
+    for (const { fn } of groups.get(rank)) if (top.push(fn) === limit) return top;
+  }
+  return top;
+}
+
 /** 按名字模糊搜索 */
 export function search(model, q, limit = 30) {
   const query = q.trim().toLowerCase();
-  if (!query) return [];
+  if (!query || !(limit > 0)) return [];
   const scored = [];
-  for (const fn of [...model.functions, ...(model.headerSymbols || [])]) {
-    const name = fn.name.toLowerCase();
-    const targets = (fn.targetNames || []).join(' ').toLowerCase();
-    const file = fn.file.toLowerCase();
+  for (const { fn, name, file, targets } of searchFields(model)) {
     let score = 0;
     if (name === query) score = 100;
     else if (name.startsWith(query)) score = 80;
@@ -368,8 +392,7 @@ export function search(model, q, limit = 30) {
     else if (file.includes(query)) score = 20;
     if (score) scored.push({ fn, score });
   }
-  scored.sort((a, b) => b.score - a.score || a.fn.name.length - b.fn.name.length);
-  return scored.slice(0, limit).map((s) => s.fn);
+  return topScored(scored, limit);
 }
 
 /** 两点之间的所有路径（用于高亮调用链） */

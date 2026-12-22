@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { exportSvg } from '../src/core/export-svg.js';
+import { expandTree } from '../web/lib/file-tree.js';
 
 function startServer(targetDir, dbPath) {
   return new Promise((resolve, reject) => {
@@ -85,6 +86,7 @@ test('手工添加函数与变量：跨重启持久化、支持手动连线、�
 
     // 3. 文件树和全局变量列表立即包含新节点（同时触发延迟数据流分析与写缓存）
     const tree = await get('/api/tree');
+    assert.deepEqual(expandTree(await get('/api/tree?compact=1')), tree, '页面用的紧凑格式还原后与完整格式相同');
     const shiftFile = tree.children.find((c) => c.path === 'shift.c');
     assert.ok(shiftFile.functions.some((f) => f.id === 'shift.c::Shift_PlannedHook' && f.manual));
     const vars = await get('/api/vars');

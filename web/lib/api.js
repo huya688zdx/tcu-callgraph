@@ -2,6 +2,7 @@
  * 后端接口封装：所有 HTTP 调用集中在这里，便于统一处理错误与取消
  */
 import { state } from './state.js';
+import { expandTree } from './file-tree.js';
 
 // 页面标识用于识别延迟到达的自身切换广播，不依赖请求是否已经结束。
 export const clientId = crypto.randomUUID();
@@ -149,7 +150,7 @@ export const api = {
   importSession: (body) => guardWrite('session') || post('/api/session/import', body),
   /** 全工程全局变量 / 常量清单 */
   vars: () => get('/api/vars', { timeout: ANALYSIS_TIMEOUT }),
-  tree: () => get('/api/tree'),
+  tree: () => get('/api/tree?compact=1').then(tree => (Array.isArray(tree) ? expandTree(tree) : tree)),
   search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {

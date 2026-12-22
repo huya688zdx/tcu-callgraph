@@ -1775,6 +1775,17 @@ function buildFileTree(model) {
   return toObj(root);
 }
 
+/**
+ * 页面用的文件树：路径和函数 ID 都能由层级推出，几万个函数时响应从数 MB 减到几百 KB。
+ * 展开见 web/lib/file-tree.js。
+ */
+const compactTrees = new WeakMap();
+function compactTree({ name, type, path: at, functions, children }) {
+  if (type === 'dir') return [name, children.map(compactTree)];
+  return [name, functions.flatMap(({ id, name: fn, line, manual }) =>
+    (id === `${at}::${fn}` && !manual ? [fn, line] : [[id, fn, line, manual ? 1 : 0]])), 0];
+}
+
 const MIME = {  '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -1783,14 +1794,14 @@ const MIME = {  '.html': 'text/html; charset=utf-8',
   '.png': 'image/png',
 };
 
-const json = (res, obj, code = 200) => {
-  const body = JSON.stringify(obj);
+const sendJson = (res, body, code = 200) => {
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
   res.end(body);
 };
+const json = (res, obj, code = 200) => sendJson(res, JSON.stringify(obj), code);
 
 const bad = (res, msg) => json(res, { ok: false, error: msg }, 400);
 
@@ -6642,7 +6653,11 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/tree') {
-      return json(res, buildFileTree(MODEL));
+      if (u.searchParams.get('compact') !== '1') return json(res, buildFileTree(MODEL));
+      // 工程可以改名，只缓存根目录以下的部分。
+      const { _index: index } = MODEL;
+      if (!compactTrees.has(index)) compactTrees.set(index, JSON.stringify(compactTree(buildFileTree(MODEL))[1]));
+      return sendJson(res, `[${JSON.stringify(ROOT_LABEL)},${compactTrees.get(index)}]`);
     }
 
     // 当前工程身份：前端用它显示工程名、判断是否需要提示「代码已变更」
