@@ -162,12 +162,11 @@ function draftRow(draft, bookmark) {
     </div>`;
 }
 
-const LOOSE_SHOWN = 3;
-/** 没有书签可归的草稿排在最前面，多了就只摊开最近几份，不把书签挤下去 */
+/** 没有书签可归的草稿排在最前面，只摊开最近一份，其余收起，不把书签挤到看不见 */
 function looseRows(drafts) {
-  const [recent, older] = [drafts.slice(0, LOOSE_SHOWN), drafts.slice(LOOSE_SHOWN)].map((part) => part.map((d) => draftRow(d)).join(''));
-  return recent + (older && `<details class="bm-older"><summary>${esc(t('bookmark.olderDrafts', { n: drafts.length - LOOSE_SHOWN }))}</summary>
-    <p class="save-hint">${esc(t('bookmark.draftLimit'))}</p>${older}</details>`);
+  const [recent, ...older] = drafts.map((d) => draftRow(d));
+  return (recent ?? '') + (older.length ? `<details class="bm-older"><summary>${esc(t('bookmark.olderDrafts', { n: older.length }))}</summary>
+    <p class="save-hint">${esc(t('bookmark.draftLimit'))}</p>${older.join('')}</details>` : '');
 }
 
 /** 做完还能撤销的步骤，最近的在前。各有一分钟，接着做别的、面板关掉再打开都还在，撤销不了时会说明。 */

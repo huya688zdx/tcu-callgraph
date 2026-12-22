@@ -236,7 +236,7 @@ test('几份未命名画布各留各的；点一下就能重开的、和书签�
   }
   assert.equal((await ws.get('/api/bookmarks')).drafts.length, 20, '面板写明只留最近 20 份');
   await u.panel();
-  assert.match(await u.evaluate("document.querySelector('.bm-older').textContent"), /更早的草稿（17）.*最近 20 份/s);
+  assert.match(await u.evaluate("document.querySelector('.bm-older').textContent"), /更早的草稿（19）.*最近 20 份/s);
 });
 
 test('AI 在回看期间替换画布，回到最新后撤销仍能取回原画布', async (t) => {
