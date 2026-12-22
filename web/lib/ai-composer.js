@@ -49,7 +49,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   const dismissed = new Set(); // 「不用提示这个」
   let candidate = null; // 画布上选中的
   let intent = '', mode = 'read', readDraft = null;
-  let message = null, timer = 0; // 当前的提示
+  let message = null, timer = 0, queued = null; // 当前的提示；queued：等眼前这件事决定以后再说的
   const width = () => panel.clientWidth, low = () => panel.clientHeight < LOW;
   const attachments = createAttachments({ report: (text, bad) => notice(text, { bad }), onChange: () => { renderChips(); renderFoot(); } });
 
@@ -64,10 +64,15 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
 
   /* ---------- 要决定的事和反馈，只有一个位置 ---------- */
 
-  /** text 是取文字的函数时，换语言会跟着变。acts：[{ label, run, kind }]，有按钮的留到读者决定。 */
-  function notice(text, { bad = false, ic = '', acts = null, kind = '', keep = false } = {}) {
+  /**
+   * text 是取文字的函数时，换语言会跟着变。acts：[{ label, run, kind }]，有按钮的留到读者决定。
+   * after：眼前有事等着决定时排在它后面；和它是同一件事（topic 相同）时直接换掉。still()：轮到它时还要不要说。
+   */
+  function notice(text, { bad = false, ic = '', acts = null, kind = '', keep = false, topic = '', after = false, still = () => true } = {}) {
+    if (after && message?.acts && message.topic !== topic) { queued = [text, { bad, ic, acts, kind, keep, topic, still }]; return; }
     clearTimeout(timer);
-    message = text ? { text, bad, ic, acts, kind } : null;
+    if (!text && queued) { const next = queued; queued = message = null; if (next[1].still()) { notice(...next); return; } }
+    message = text ? { text, bad, ic, acts, kind, topic } : null;
     renderNotice();
     if (message && !acts && !bad && !keep) { const mine = message; timer = setTimeout(() => { if (message === mine) notice(null); }, STAY); }
   }
@@ -466,6 +471,6 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     bringSaved(items) { for (const item of items.map(fromSaved).filter(Boolean)) attach(item, { quiet: true }); },
     get pinned() { return pinned; },
     /** 换了工程：什么都不留。 */
-    forget() { dismissed.clear(); candidate = null; message = null; readDraft = null; clear(); renderNotice(); },
+    forget() { dismissed.clear(); candidate = null; message = queued = null; readDraft = null; clear(); renderNotice(); },
   };
 }

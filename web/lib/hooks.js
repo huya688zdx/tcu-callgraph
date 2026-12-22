@@ -13,6 +13,8 @@ export const hooks = {
   renderDetail: () => {},
   /** 勾选 / 取消勾选一个全局变量 */
   toggleVar: () => {},
+  /** 换工程之前：有事没做完时先问用户，返回 false 表示不换。 */
+  leaveProject: async () => true,
   /** 换工程后整体重载（统计 / 文件树 / 变量 / 视图） */
   reloadAll: async () => {},
   /** 在原图中加入明确选中的比较结果。 */

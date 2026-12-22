@@ -86,6 +86,8 @@
   .cur > .ai-icon { flex: none; width: 12px; height: 12px; color: var(--ink3); }
   .ib { color: var(--ink3); }
   input { flex: 1 1 100%; box-sizing: border-box; min-width: 0; height: 28px; margin: 0 4px; padding: 0 8px; border: 1px solid var(--act); border-radius: var(--r); background: var(--paper); font-size: 14px; font-weight: 600; }
+  .runst { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border-radius: var(--r); color: var(--act); font-size: 12px; }
+  .runst:hover { background: var(--act-bg); }
   .chgst { flex: none; height: 26px; padding: 0 7px; border-radius: var(--r); color: var(--edit); font-size: 12px; }
   .chgst:hover { background: var(--edit-bg); }
 }
@@ -116,13 +118,13 @@
   .op:focus-visible { outline-offset: -2px; }
   .tr:is(:hover, :focus-within) { background: var(--ground); }
   .tr.on { background: var(--act-bg); box-shadow: inset 3px 0 var(--act); }
-  .t1, .t2 { display: flex; gap: 10px; }
+  .t1, .t2 { display: flex; gap: 0 10px; }
   .t1 .el { flex: 1; }
   .t1 .num { flex: none; font-size: 12px; }
   .tr.on .t1 .el { font-weight: 600; }
-  .t2 { overflow: hidden; color: var(--ink3); font-size: 12px; line-height: 18px; }
+  .t2 { flex-wrap: wrap; color: var(--ink3); font-size: 12px; line-height: 18px; }
   .t2 > span { display: inline-flex; flex: none; align-items: center; gap: 4px; }
-  .t2 > .bk { flex: 0 1 auto; min-width: 0; }
+  .t2 > .bk { flex: 0 1 auto; min-width: 0; max-width: 100%; }
   .t2 .tag { color: var(--ink2); line-height: 18px; }
   .t2 .edit { color: var(--edit); }
   .t2 .bad { color: var(--bad); }
@@ -626,7 +628,7 @@
   .logf { margin: 4px 0 0 24px; color: var(--ink3); line-height: 18px; }
 }
 @container ax (max-width: 379px) {
-  .ax.ai-log .missed { display: none; }
+  .ax.ai-log .missed, .ax.head .runst .mut { display: none; }
 }
 
 /* ---------- 结论下面的一格：没有查成、没有读全的 ---------- */

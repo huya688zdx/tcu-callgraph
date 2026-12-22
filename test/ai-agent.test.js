@@ -3094,6 +3094,10 @@ test('浏览器切换工程清理导览并隔离之前发出的视觉响应', as
   await br.evaluate(`document.getElementById('projectBtn').click();
     document.getElementById('projectPath').value = ${JSON.stringify(path.resolve('samples/deep'))};
     document.getElementById('projectOpen').click()`);
+  // 助手还在回答，先问一次；确认以后才换。
+  await br.waitFor("Boolean(document.querySelector('.confirm-modal [data-ok]'))");
+  assert.equal(await br.evaluate('window.__cg.view.projectId'), oldId);
+  await br.evaluate("document.querySelector('.confirm-modal [data-ok]').click()");
   await br.waitFor('Boolean(window.__cg?.view?.projectId && window.__cg.view.projectId !== ' + oldId + ')');
   await t.test('工程选择器切换后画布与 HUD 即时清空', async () => {
     assert.deepEqual(await br.evaluate(visual), cleared);

@@ -21,11 +21,11 @@ const LINE = 26, LEAD_CHARS = 24, SPARE = 70;
 
 /**
  * root、wrap、outline、ruler：见 ai-places.js。
- * messages()：正在看的对话；threadId()；running(message)：这一问还在回答。
+ * messages()：正在看的对话；threadId()；running(message)：这一问还在回答；live()：这个对话里正在写的回答 { box, log }，没有时为空。
  * answers、logs、post：正文、执行记录、其余部分。about(id)：名字和车型。
  * undone(message)：它改的画布已经撤销。act：{ edit(message), copy(text), openImage(image) }。marked()、popovers 同上。onSummary(message)：整理过的旧对话。
  */
-export function createThread({ root, wrap, outline, ruler, messages, threadId, running, answers, logs, post, about, act, marked, undone, popovers }) {
+export function createThread({ root, wrap, outline, ruler, messages, threadId, running, live, answers, logs, post, about, act, marked, undone, popovers }) {
   const boxes = new Map(); // 消息 → 元素
   const owners = new WeakMap(); // 元素 → 消息
   const proses = new WeakMap(); // 回答的元素 → 正文
@@ -219,6 +219,9 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
       const asked = list.filter(message => message.role === 'user').length;
       root.replaceChildren(...(omitted ? [h('p.ai-omitted', null, t('ai.omittedMessages', { n: omitted }))] : []), ...list.map(message => (message.isSummary ? summaryEl(message) : message.role === 'user' ? questionEl(message)
         : answerEl(message, turnOf(message) <= asked - DEF.mounted && !isLast(message)))));
+      // 离开时没有停下的回答还是原来的元素，接着往下写。
+      const run = live();
+      if (run?.box) { root.append(run.box); answers.revive(run.box.querySelector('.ai-msg-text')); run.log.revive(); }
       answers.layout();
       size();
       places.refresh();
@@ -237,6 +240,8 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
       places.go(turnOf(message), { jump: true });
       return { box, text: box.querySelector('.ai-msg-text') };
     },
+    /** 读者正在看别的对话：第 n 问的回答先不放到页面上，打开那个对话时再接上。 */
+    offstage(n) { const box = emptyAnswer(n); return { box, text: box.querySelector('.ai-msg-text') }; },
     /** 边答边显示时由宿主写正文，写完以后其余部分和重开历史一样画。 */
     adopt(box, message, prose) {
       if (prose) proses.set(box, prose);

@@ -200,6 +200,8 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
       if (message) owners.set(root, message);
       return prose;
     },
+    /** 不在页面上时名字问清楚了，放回来以后补上。 */
+    revive(root) { const prose = proses.get(root); prose?.refresh(new Set(keysIn(prose.text))); },
     /** 回答写完、有了保存下来的消息。 */
     own: (root, message) => owners.set(root, message),
     /** 打开对话前先问清名字，第一眼看到的就是最终样子；问得太久就先画。ids：正文以外用到的编号。ahead：别的对话里的，只是提前打听。 */

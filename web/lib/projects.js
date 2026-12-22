@@ -98,7 +98,8 @@ export async function syncProjectLabel() {
 }
 
 async function switchTo(body) {
-  if (switching) return;
+  // 助手还在回答时先问一次。
+  if (switching || await hooks.leaveProject() === false || switching) return;
   ++orphanScanId;
   orphanBox?.classList.remove('show');
   orphanBox?.replaceChildren();

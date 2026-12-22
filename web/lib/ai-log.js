@@ -13,9 +13,16 @@ import { loosenNames, nameEl, settleNames } from './ai-names.js';
 import { namesEl, sourceEl } from './ai-refs.js';
 import { doubtsOf, isEdit, OUTCOME_ICONS, outcomeWord, reasonsOf, resultOf, stepOf, verbOf } from './ai-steps.js';
 
-const clock = seconds => (seconds < 60 ? t('ai.log.seconds', { n: seconds }) : t('ai.log.minutes', { m: Math.floor(seconds / 60), s: String(seconds % 60).padStart(2, '0') }));
+export const clock = seconds => (seconds < 60 ? t('ai.log.seconds', { n: seconds }) : t('ai.log.minutes', { m: Math.floor(seconds / 60), s: String(seconds % 60).padStart(2, '0') }));
 /** 结果一栏至少留这么宽。执行中就按最后会写的长度分行，结束时不会突然变成两行，把下面的推走。 */
 const RESULT_ROOM = { trace_upstream: 135, search_source: 140 }, RESULT_LEAST = 70;
+/** 正在做什么，用几个字：顶栏放不下整句。 */
+export function runWord({ tools, writing, thinkingLive }) {
+  const steps = tools.filter(tool => tool.name && tool.name !== 'ask_user'), n = steps.length, busy = steps.filter(tool => tool.outcome === 'run').length;
+  if (writing) return t('ai.run.writing');
+  if (thinkingLive) return t('ai.log.thinking');
+  return busy > 1 ? t('ai.run.atOnce', { n: busy }) : n ? t('ai.log.trackStep', { n }) : t('ai.log.waiting');
+}
 /** 过程里的一句话按原文显示，只去掉反引号和加粗的记号。 */
 const plain = text => String(text).replace(/`+|\*\*/g, '');
 const spinner = () => h('i.spin', { 'aria-hidden': 'true' });
@@ -23,9 +30,9 @@ const spinner = () => h('i.spin', { 'aria-hidden': 'true' });
 /**
  * thread：消息的滚动容器。about(id)：名字和车型标记。keyOf(消息元素)：哪个对话的第几问，记住展开状态用。
  * hasMade(消息元素, 步骤, 去处)、showMade(...)：这一步的结果在下面有没有图或改动，点了带读者过去。
- * markSymbol(id, 元素)：标在画布上。say(文字)：读屏播报。onResize()：内容高度变了。
+ * markSymbol(id, 元素)：标在画布上。say(文字)：读屏播报。onLine()：正在做的事换了。onResize()：内容高度变了。
  */
-export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, markSymbol, say, onResize }) {
+export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, markSymbol, say, onLine, onResize }) {
   const opened = new Map(); // 哪一问展开着
   const logs = new WeakMap(); // 元素 → 记录
   const itemsOf = ids => ids.map(about);
@@ -119,7 +126,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
       const object = alone && !split && objectEls(stepOf(one), Math.max(14, Math.floor((thread.clientWidth - 230) / 6.6))).slice(0, 1);
       put(text, spinner(), h('span.w', null, what), alone ? h('span.o', { inert: true }, split || object) : null,
         missed && !state.writing ? h('span.missed', null, t('ai.log.missed', { n: missed })) : null, h('span.num.clk', { 'aria-hidden': 'true' }, elapsed()));
-      if (what !== said) { said = what; say(what); }
+      if (what !== said) { said = what; say(what); onLine(); }
     }
 
     function stepRow(key) {
@@ -271,6 +278,8 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
     const log = {
       el, state, update, redraw, fit, toggle,
       ids: () => [...state.tools.flatMap(tool => stepOf(tool)).flatMap(step => [...step.ids || [], ...step.candidates || [], ...(step.parts || []).flatMap(part => part.candidates || []), step.file]), ...state.subagents.flatMap(sub => sub.ids || [])].filter(Boolean),
+      /** 名字问清楚了，或离开以后又放回页面。 */
+      revive() { state.named = (state.named || 0) + 1; update(); fit(); },
       /** 执行结束：计时停下，图和改动都在了，结果一栏的链接这时才有去处。 */
       finish() { state.running = state.writing = state.thinkingLive = false; clearInterval(tick); update(); },
     };
@@ -299,7 +308,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
 
   const each = (run) => { for (const el of thread.querySelectorAll('.ai-log')) { const log = logs.get(el); if (log) run(log); } };
   document.addEventListener('callgraph:langchange', () => each(log => log.redraw()));
-  onNames(keys => each((log) => { if (log.ids().some(id => keys.has(id))) { log.state.named = (log.state.named || 0) + 1; log.update(); } }));
+  onNames(keys => each((log) => { if (log.ids().some(id => keys.has(id))) log.revive(); }));
 
   return { create, show, doubtsEl, fit: () => each(log => log.fit()), idsIn: message => (message.tools || []).map(stepOf).flatMap(step => [...step.ids || [], ...step.candidates || [], step.file]).filter(Boolean) };
 }

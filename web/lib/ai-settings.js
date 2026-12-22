@@ -14,6 +14,7 @@ import { createFind } from './ai-find.js';
 import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay.js';
 import { createPopovers } from './ai-popover.js';
 import { changesOf, changeWords, createPost, splitAnswer } from './ai-post.js';
+import { createRunState } from './ai-run-state.js';
 import { api, clientId } from './api.js';
 import { describeChip } from './ai-chips.js';
 import { createComposer } from './ai-composer.js';
@@ -22,7 +23,7 @@ import { createFigures } from './ai-figure.js';
 import { plainText, questionScope, readableQuestion, titleOf } from './ai-history.js';
 import { hydrateIcons } from './ai-icons.js';
 import { h } from './ai-dom.js';
-import { createLogs } from './ai-log.js';
+import { createLogs, runWord } from './ai-log.js';
 import { fromSaved, selectionKey, summarizeContext } from './ai-scope.js';
 import { settleSteps } from './ai-steps.js';
 import { createThread } from './ai-thread.js';
@@ -34,7 +35,7 @@ import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
-import { esc, isModalOpen } from './modal.js';
+import { confirmDialog, esc, isModalOpen } from './modal.js';
 import { draw } from './render.js';
 import { edgeKey, state } from './state.js';
 
@@ -183,13 +184,17 @@ let chatProjectId = null;
 let chatProjectName = '';
 let chatThreads = []; // [{ id, title, customTitle?, bookmarkId?, bookmarkName?, updatedAt, messages }]
 let activeChatId = '';
-let activeAbort = null;
+/**
+ * 正在回答的那一问 { thread, user, abort, box, log, state, context, flush, done }。它属于提问时的那个对话：
+ * 看着别的对话时照样往下走，回来时接着显示。同一时间只有一个。
+ */
+let active = null;
 let pendingSteer = null;
-let compacting = null;
-let asking = null; // 正在回答的那条提问
+let compacting = null; // { thread, controller }
+/** 正在看的对话是不是正在回答、正在整理。 */
+const runsHere = () => active?.thread.id === activeChatId;
+const compactsHere = () => compacting?.thread.id === activeChatId;
 let promptOverheads = {}; // { 语言: { read, edit } }，系统提示与工具说明的固定占用
-let liveContext = null; // 本轮请求的实际构成，由服务端随指标给出
-let activeStreamFlush = null;
 
 function isCanvasDragging() {
   return Boolean(
@@ -314,7 +319,8 @@ function historyUsage(thread) {
 /** 当前这一刻的占用：生成中取服务端给出的实际构成，其余时间估算下一次提问会带上什么。 */
 function currentUsage() {
   const limits = { window: contextWindow(), reserved: reservedOutput() };
-  if (liveContext) return { ...describeUsage(liveContext, limits), live: true, historyKept: liveContext.historyMessages };
+  // 本轮请求的实际构成由服务端随指标给出。
+  if (runsHere() && active.context) return { ...describeUsage(active.context, limits), live: true, historyKept: active.context.historyMessages };
   const thread = chatThreads.find(item => item.id === activeChatId);
   const history = historyUsage(thread);
   const overhead = promptOverheads[getLang()] || promptOverheads['zh-CN'] || {};
@@ -329,8 +335,8 @@ function currentUsage() {
 }
 
 /** 用量随回答过程变化：正在回答时用服务端给出的实际构成。 */
-function renderTelemetry(_thread, liveMetrics) {
-  liveContext = liveMetrics && activeAbort ? liveMetrics.context || liveContext : null;
+function renderTelemetry(run, metrics) {
+  if (run && metrics?.context) run.context = metrics.context;
   composer.foot();
 }
 
@@ -408,7 +414,7 @@ function say(text) {
 const madeBy = (box, step, to) => (to === 'fig' ? figures.find(box, step) : box.querySelector('.ai-change'));
 const logs = createLogs({
   thread: messagesEl, about: answers.about, onNames: answers.onNames, say, onResize: () => talk.places.changed(),
-  keyOf: box => `${activeChatId} ${box.dataset.turn}`,
+  keyOf: box => `${box.dataset.of || activeChatId} ${box.dataset.turn}`, onLine: () => runState.paint(),
   markSymbol: (id, el) => link.markOne(id, originOf(el)),
   hasMade: (box, step, to) => Boolean(madeBy(box, step, to)),
   showMade(box, step, to) {
@@ -431,7 +437,7 @@ const marks = {
 };
 const post = createPost({
   about: answers.about, popovers, undo, link: marks, readSource: body => api.aiSource({ ...body, language: getLang() }), onResize: () => talk.places.changed(),
-  view: { isLast: message => activeThread().messages.at(-1) === message, messages: () => activeThread().messages, busy: () => Boolean(activeAbort || compacting) },
+  view: { isLast: message => activeThread().messages.at(-1) === message, messages: () => activeThread().messages, busy: () => runsHere() || compactsHere() },
   figure: (box, message) => figures.render(box, message, { scope: questionScope(talk.questionBefore(message)), turn: Number(box.dataset.turn) || 0 }),
   act: {
     allow: message => allowOnce(message), fix: issue => composer.needEdit(issue.title || t('ai.fix'), () => void sendPrompt(issue.fixPrompt, null, { accessMode: 'edit', show: issue.title })), choose: chooseOption,
@@ -443,7 +449,7 @@ const post = createPost({
 });
 const talk = createThread({
   root: messagesEl, wrap: messagesEl.parentElement, outline: document.getElementById('aiOutline'), ruler: document.getElementById('aiRuler'),
-  messages: () => activeThread().messages, threadId: () => activeChatId, running: message => message === asking,
+  messages: () => activeThread().messages, threadId: () => activeChatId, running: message => message === active?.user, live: () => (runsHere() ? active : null),
   answers, logs, post, about: answers.about, popovers, undone: message => undo.of(message.changeset.id).state === 'undone',
   act: { edit: message => prefillPrompt(message.text), copy: copyText, openImage: image => openImageLightbox(image.dataUrl, image.label) },
   marked: () => { const at = state.aiOverlay?.origin; return at?.threadId === activeChatId && at.el?.isConnected && at.el !== messagesEl && messagesEl.contains(at.el) ? at.el : null; },
@@ -459,7 +465,48 @@ const find = createFind({
 });
 document.addEventListener('cg:ai-overlay-changed', () => { post.refresh(messagesEl); talk.places.changed(); });
 /** 现在能不能发新的一问。 */
-const idleNow = () => !activeAbort && !compacting && chatProjectId === (state.view?.projectId ?? chatProjectId);
+const idleNow = () => !runsHere() && !compactsHere() && chatProjectId === (state.view?.projectId ?? chatProjectId);
+
+/* ---------- 正在回答的那一问 ---------- */
+
+const runState = createRunState({
+  button: document.getElementById('aiRunState'), thread: messagesEl,
+  now: () => active?.log && { line: active.log.el.firstElementChild, word: runWord(active.state), startedAt: active.state.startedAt, here: runsHere(), name: displayThreadTitle(active.thread) },
+  open() {
+    if (!runsHere()) { openThread(active.thread.id); return; }
+    talk.places.go(talk.turnOf(active.user), { jump: true });
+    active.log.el.firstElementChild.focus({ preventScroll: true });
+  },
+});
+/** 停下正在回答的那一问，等它收尾、存好。 */
+async function stopRun() {
+  const run = active;
+  pendingSteer = null;
+  run?.abort.abort();
+  await run?.done;
+}
+/** 一次只答一个。别的对话还在回答时由读者决定停掉它还是等它，again 是停下以后接着做的事。能马上做时返回 true。 */
+function freeToAsk(again) {
+  if (!active || runsHere()) return true;
+  const { thread } = active;
+  composer.notice(() => t('ai.run.elsewhere', { name: displayThreadTitle(thread) }), { ic: 'bubble', topic: 'run', acts: [
+    { label: () => t('ai.run.stopIt'), run: async () => { if (active?.thread === thread) await stopRun(); again(); } }, { label: () => t('ai.run.wait') }] });
+  return false;
+}
+/** 在后台答完的对话，读者还没有打开过。 */
+const unseen = new Set();
+function answeredElsewhere(thread, message) {
+  unseen.add(thread.id);
+  const name = displayThreadTitle(thread), key = message.error ? 'ai.run.failed' : message.questionOptions ? 'ai.run.asks' : 'ai.run.finished';
+  composer.notice(() => t(key, { name }), { ic: message.error ? 'fail' : message.questionOptions ? 'bubble' : 'check', topic: 'run', after: true, still: () => unseen.has(thread.id), acts: [
+    { label: () => t('ai.run.open'), run: () => openThread(thread.id) }, { label: () => t('ai.run.dismiss') }] });
+  say(t(key, { name }));
+}
+/** 换工程会停下回答：先问一次。 */
+hooks.leaveProject = async () => {
+  if (!active) return true;
+  return confirmDialog({ title: t('ai.run.leaveTitle'), message: t('ai.run.leave', { name: displayThreadTitle(active.thread) }), okText: t('ai.run.leaveOk'), cancelText: t('ai.run.wait') });
+};
 
 async function copyText(text) {
   const copied = await navigator.clipboard.writeText(text).then(() => true, () => false);
@@ -481,9 +528,9 @@ function reveal(el, focus = el) {
 /** 回到点出这次高亮的那句话，焦点也回去。对话重画过时按标的是哪一处重新找。 */
 function backToText({ origin, key, nodeIds }) {
   if (origin.threadId !== activeChatId) {
-    if (activeAbort || !chatThreads.some(thread => thread.id === origin.threadId)) {
+    if (!chatThreads.some(thread => thread.id === origin.threadId)) {
       if (singlePane.matches) void showDrawer();
-      setChatStatus(() => t(activeAbort ? 'ai.mark.busy' : 'ai.mark.gone'));
+      setChatStatus(() => t('ai.mark.gone'));
       return;
     }
     openThread(origin.threadId);
@@ -501,7 +548,7 @@ function backToText({ origin, key, nodeIds }) {
 
 /** 选了一项：当作回答发出去。 */
 function chooseOption(message, index) {
-  if (!idleNow() || activeThread().messages.at(-1) !== message) return;
+  if (!idleNow() || activeThread().messages.at(-1) !== message || !freeToAsk(() => chooseOption(message, index))) return;
   const { label } = message.questionOptions[index];
   // 还没配置模型时只提示去配置，题目留着。
   if (llmConfig.baseUrl && llmConfig.model) message.questionSelected = index;
@@ -764,11 +811,12 @@ function renderThreadMessages({ preserveStatus = false, keep = false } = {}) {
   answers.unring(); // 替换消息 DOM 不会触发 mouseout。
   popovers.close();
   const th = activeThread();
-  renderTelemetry(th);
+  unseen.delete(th.id);
   updateChatControls();
   if (!preserveStatus) setChatStatus();
   undo.check(th.messages.flatMap(message => (message.changeset?.id ? [message.changeset.id] : [])));
   if (!talk.show({ keep, omitted: th.omittedMessages })) showEmptyChat();
+  runState.paint();
 }
 
 // 页面或流关闭时，撤销记录可能在原响应结束以后才就绪。
@@ -801,24 +849,26 @@ async function recoverInterruptedChat(thread, projectId, gen) {
     };
     if (entry !== next) thread.messages.splice(index + 1, 0, entry);
     // 恢复结果进入原提问后的消息，后续发送会一并保存。单独读取历史不回写其他窗口的对话。
-    // 新请求正在流式输出时保留其 DOM，避免恢复旧记录打断它的回调。
-    if (thread.id === activeChatId && !activeAbort) renderThreadMessages({ preserveStatus: true, keep: true });
+    if (thread.id === activeChatId) renderThreadMessages({ preserveStatus: true, keep: true });
   }
 }
 
+/** 工程换了：停下，不等它收尾，结果也不再写回。 */
+function dropRun() {
+  pendingSteer = null;
+  active?.abort.abort();
+  active = null;
+  runState.paint();
+}
 async function loadProjectChats({ force = false } = {}) {
   const currentId = state.view?.projectId ?? null;
-  if ((!force || activeAbort) && chatProjectId !== null && currentId === chatProjectId && chatThreads.length) {
+  if ((!force || active) && chatProjectId !== null && currentId === chatProjectId && chatThreads.length) {
     renderChatBar();
     return;
   }
   const gen = ++chatGeneration;
   const mutation = chatMutation;
-  pendingSteer = null;
-  if (activeAbort) {
-    activeAbort.abort();
-    activeAbort = null;
-  }
+  dropRun();
   try {
     const res = await api.aiChats();
     if (gen !== chatGeneration || mutation !== chatMutation || !res?.ok) return;
@@ -1087,7 +1137,7 @@ async function ensureChatProject() {
 }
 
 async function compactChat() {
-  if (!(await ensureChatProject()) || activeAbort || compacting) return;
+  if (!(await ensureChatProject()) || runsHere() || compacting || !freeToAsk(() => void compactChat())) return;
   const thread = activeThread();
   const projectId = chatProjectId;
   const messages = thread.messages;
@@ -1097,7 +1147,7 @@ async function compactChat() {
   const isCurrent = () => chatProjectId === projectId && chatThreads.includes(thread) && thread.messages === messages;
   const before = historyUsage(thread).tokens;
   const controller = new AbortController();
-  compacting = controller;
+  compacting = { thread, controller };
   updateChatControls();
   setChatStatus(() => t('ai.compacting'));
   try {
@@ -1125,7 +1175,7 @@ async function compactChat() {
   } catch (err) {
     if (isCurrent() && activeChatId === thread.id) setChatStatus(() => t('ai.compactFailed', { error: err.message }), true);
   } finally {
-    if (compacting === controller) {
+    if (compacting?.controller === controller) {
       compacting = null;
       if (chatThreads.length) updateChatControls();
     }
@@ -1144,7 +1194,7 @@ async function saveViewBookmark(name) {
     return;
   }
   const threadId = activeChatId;
-  const isCurrent = () => activeChatId === threadId && state.view?.projectId === projectId && !activeAbort && !compacting;
+  const isCurrent = () => activeChatId === threadId && state.view?.projectId === projectId && !runsHere() && !compactsHere();
   const draft = composer.input.value;
   composer.input.value = '';
   setChatStatus(() => t('ai.savingBookmark'));
@@ -1175,7 +1225,8 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   if (!rawInput) return;
   const submittedProjectId = state.view?.projectId ?? chatProjectId;
   if (chatProjectId != null && chatProjectId !== submittedProjectId) return;
-  const submittedThreadId = activeChatId;
+  // 插话排队时读者可能已经在看别的对话，仍然在它自己的对话里接着问。
+  const submittedThreadId = options.thread?.id ?? activeChatId;
   const restored = !options.original && !options.queued && restoredTurn?.projectId === chatProjectId &&
     restoredTurn?.threadId === submittedThreadId ? restoredTurn : null;
   const restoring = rawText == null ? restored : null;
@@ -1195,7 +1246,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     return;
   }
   if (rawInput === '/compact') {
-    if (activeAbort || compacting) {
+    if (runsHere() || compacting) {
       setChatStatus(() => t('ai.waitCompact'));
       return;
     }
@@ -1203,9 +1254,9 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     await compactChat();
     return;
   }
-  if (compacting) return;
+  if (compacting) { setChatStatus(() => t('ai.run.compacting')); return; }
   if (rawInput === BOOKMARK_COMMAND || rawInput.startsWith(BOOKMARK_COMMAND + ' ')) {
-    if (activeAbort) {
+    if (active) {
       setChatStatus(() => t('ai.waitBookmark'));
       return;
     }
@@ -1242,7 +1293,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
       text = [t('ai.quickPrompt.build'), rest].filter(Boolean).join('\n');
     }
   }
-  if (activeAbort) {
+  if (runsHere()) {
     pendingSteer = {
       text: rawInput,
       options: { ...options, accessMode, queued: true },
@@ -1254,7 +1305,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     };
     inputEl.value = '';
     setChatStatus(() => t('ai.steering'));
-    activeAbort.abort();
+    active.abort.abort();
     return;
   }
   if (!llmConfig.baseUrl || !llmConfig.model) {
@@ -1264,11 +1315,12 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     setApiStatus(() => t('ai.api.required'), true);
     return;
   }
-  if (!(await ensureChatProject()) || activeAbort || compacting ||
+  if (!options.thread && !freeToAsk(() => void sendPrompt(rawText, uiContext, options))) return;
+  if (!(await ensureChatProject()) || active || compacting ||
       (submittedProjectId !== null && submittedProjectId !== chatProjectId) ||
-      (submittedThreadId && submittedThreadId !== activeChatId)) return;
+      (options.thread ? !chatThreads.includes(options.thread) : submittedThreadId && submittedThreadId !== activeChatId)) return;
   // 当前会话保留用户选择的权限；本轮（含排队指令）使用提交时确定的 accessMode。
-  const thread = activeThread();
+  const thread = options.thread ?? activeThread();
   const threadId = thread.id;
   const myProjectId = chatProjectId;
   const myGen = chatGeneration;
@@ -1302,18 +1354,17 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   thread.messages.push(userEntry);
   sentInputs.set(userEntry, { images, attachments, uiContext, history: historySnapshot, files, stagedImages });
   thread.updatedAt = Date.now();
+  const controller = new AbortController(), finished = Promise.withResolvers();
+  const mine = active = { thread, user: userEntry, abort: controller, done: finished.promise };
   renderChatBar();
-  persistChats(myProjectId);
+  persistChats(myProjectId, [thread]);
 
   if (!options.original || inputEl.value.trim() === rawInput) inputEl.value = '';
   popovers.close();
-  const controller = new AbortController();
-  activeAbort = controller;
-  asking = userEntry;
-  const ui = talk.begin(userEntry);
+  const ui = runsHere() ? talk.begin(userEntry) : talk.offstage(thread.messages.filter(message => message.role === 'user').length);
+  ui.box.dataset.of = threadId;
   updateChatControls();
-  setChatStatus();
-  renderTelemetry(thread);
+  if (runsHere()) setChatStatus();
 
   let terminalReceived = false;
   let thinking = '';
@@ -1332,6 +1383,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   const run = { tools: collectedTools, subagents: collectedSubagents, thinking: '', thinkingLive: false, running: true, writing: false, status: '', startedAt: Date.now(), mode: accessMode };
   const log = logs.create(ui.box, run);
   ui.box.prepend(log.el);
+  Object.assign(mine, { box: ui.box, log, state: run });
   answers.layout();
   const collectedChains = [];
   let collectedPresentation = null;
@@ -1391,7 +1443,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     }
     if (dirtyMetrics) {
       dirtyMetrics = false;
-      if (isVisible()) renderTelemetry(thread, metrics);
+      renderTelemetry(mine, metrics);
     }
     if (dirtyScroll) {
       dirtyScroll = false;
@@ -1410,8 +1462,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     };
     if (!isCanvasDragging()) paintFrame = requestAnimationFrame(nextFrame);
   };
-  const flushThisStream = () => flushStreamPaint(true);
-  activeStreamFlush = flushThisStream;
+  mine.flush = () => flushStreamPaint(true);
   const stopThinking = () => {
     if (thinkingSince !== null) thinkingSeconds += (performance.now() - thinkingSince) / 1000;
     thinkingSince = null;
@@ -1446,8 +1497,9 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     // 最近活跃对话排到最前
     chatThreads.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     renderChatBar();
-    persistChats(myProjectId);
-    if (isVisible()) renderTelemetry(thread, metrics);
+    persistChats(myProjectId, [thread]);
+    // 读者正在看别的对话：说一声。自己停下的不用说。
+    if (!isVisible() && !saved.stopped) answeredElsewhere(thread, saved);
     return saved;
   };
   const isSteerQueuedForThisTurn = () => Boolean(
@@ -1588,7 +1640,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
         action: ev.action || 'highlight',
         nodeIds: ev.nodeIds || [],
         edgeKeys: ev.edgeKeys || [],
-        label: ev.label, origin: originOf(ui.box),
+        label: ev.label, origin: { threadId, turn: Number(ui.box.dataset.turn), el: ui.box },
       });
     } else if (ev.type === 'changeset' && ev.changesetId) {
       collectedChangeset = { id: ev.changesetId, ops: ev.ops || [] };
@@ -1643,7 +1695,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
       finishLog();
       // 只是反问一句，没有查过什么：不写「直接回答」。
       if (entry.questionOptions?.length && !collectedTools.length) log.el.remove();
-      say(t('ai.log.finished'));
+      if (isVisible()) say(t('ai.log.finished'));
       if (saved && isVisible()) {
         if (messagesEl.contains(ui.box)) { showAside(saved); talk.settle(ui.box, saved); log.update(); } else renderThreadMessages({ keep: true });
       }
@@ -1704,7 +1756,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     }
   } finally {
     cancelPaint();
-    if (activeStreamFlush === flushThisStream) activeStreamFlush = null;
+    mine.flush = null;
     clearTimeout(streamTimer);
     if (reader) {
       void reader.cancel().catch(() => {});
@@ -1712,17 +1764,18 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     }
     if (recoveryLookup) await recoveryLookup;
     let steer = null;
-    if (asking === userEntry) asking = null;
-    if (activeAbort === controller) {
-      activeAbort = null;
-      liveContext = null;
-      if (isSteerQueuedForThisTurn() && isVisible()) steer = pendingSteer;
+    if (active === mine) {
+      active = null;
+      if (isSteerQueuedForThisTurn() && isCurrent()) steer = pendingSteer;
       pendingSteer = null;
+      renderChatBar();
       updateChatControls();
+      runState.paint();
     }
     // 正在回答时点不了的按钮现在可以点了。
     if (isVisible() && !steer) { talk.refreshLast(); talk.places.refresh(); composer.refresh(); }
-    if (steer) void sendPrompt(steer.text, steer.uiContext, { ...steer.options, readOnly: steer.readOnly });
+    finished.resolve();
+    if (steer) void sendPrompt(steer.text, steer.uiContext, { ...steer.options, readOnly: steer.readOnly, ...(!isVisible() && { thread }) });
   }
 }
 
@@ -1792,7 +1845,7 @@ document.addEventListener('cg:ask-ai', async (event) => {
   if (typeof prompt !== 'string' || !prompt.trim()) return;
   await configLoad;
   if (!drawer.classList.contains('show') || state.view?.projectId !== projectId || (threadId && activeChatId !== threadId)) return;
-  if (activeAbort || compacting || !llmConfig.baseUrl || !llmConfig.model) {
+  if (runsHere() || compacting || !llmConfig.baseUrl || !llmConfig.model) {
     prefillPrompt(prompt);
   } else {
     await sendPrompt(prompt, { uiContext });
@@ -1854,14 +1907,14 @@ const openModelSettings = () => { openSettings('model'); (llmConfig.baseUrl ? mo
 const composer = createComposer({
   panel: drawer, popovers, answers, commands: commandList,
   host: {
-    running: () => Boolean(activeAbort), compacting: () => Boolean(compacting), configured: () => Boolean(llmConfig.baseUrl && llmConfig.model),
+    running: runsHere, compacting: compactsHere, configured: () => Boolean(llmConfig.baseUrl && llmConfig.model),
     ready: () => Boolean(activeChatId) && chatProjectId != null && chatProjectId === state.view?.projectId,
     config: () => llmConfig, models: () => fetchedModels, efforts: () => Object.entries(EFFORT_KEYS).map(([level, key]) => [level, t(key)]), effort: () => t(EFFORT_KEYS[llmConfig.reasoningEffort] || EFFORT_KEYS.default),
     pickModel: (id) => { if (id !== llmConfig.model) void saveQuickConfig({ model: id }, () => t('ai.modelSwitched', { name: id })); },
     pickEffort: (level) => { if (level !== (llmConfig.reasoningEffort || 'default')) void saveQuickConfig({ reasoningEffort: level }, () => t('ai.effortSwitched', { effort: t(EFFORT_KEYS[level]) })); },
     settings: openModelSettings,
     usage: currentUsage, compact: () => { popovers.close(); void compactChat(); }, carry: carryOver,
-    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: Boolean(activeAbort || compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); openSettings('model'); contextWindowEl.focus(); } } }); },
+    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: runsHere() || Boolean(compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); openSettings('model'); contextWindowEl.focus(); } } }); },
     restored: () => (restoredTurn?.threadId === activeChatId && restoredTurn?.projectId === chatProjectId ? restoredTurn : null),
     edited() { const { value } = composer.input; if (restoredTurn && (!value || (restoredTurn.retryOf && value.trim() !== restoredTurn.draft))) restoredTurn = null; },
     lastQuestion: () => activeThread().messages.findLast(message => message.role === 'user')?.text || '',
@@ -1877,8 +1930,7 @@ if (lightboxEl) lightboxEl.addEventListener('click', (e) => {
   if (e.target === lightboxEl) closeImageLightbox();
 });
 // 画布拖拽松手后立刻补刷被暂缓的 AI 流式 DOM 更新，保证拖动零卡顿且松手即时同步。
-window.addEventListener('pointerup', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
-window.addEventListener('pointercancel', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
+for (const event of ['pointerup', 'pointercancel']) window.addEventListener(event, () => active?.flush?.(), { passive: true });
 // 切换工程时自动隔离并切换到目标工程的独立对话列表
 document.addEventListener('cg:project-changed', () => {
   state.aiHover = null;
@@ -1893,8 +1945,8 @@ document.addEventListener('cg:project-changed', () => {
   undo.clear();
   talk.forget();
   popovers.close();
-  asking = null;
   unsavedThreads.clear();
+  unseen.clear();
   closeImageLightbox();
   chatGeneration++;
   if (restoredTurn) composer.input.value = '';
@@ -1906,20 +1958,14 @@ document.addEventListener('cg:project-changed', () => {
   setActiveChat('');
   composer.foot();
   renderChatBar();
-  pendingSteer = null;
-  compacting?.abort();
+  compacting?.controller.abort();
   compacting = null;
-  if (activeAbort) {
-    activeAbort.abort();
-    activeAbort = null;
-  }
+  dropRun();
   if (drawer?.classList.contains('show')) void loadProjectChats({ force: true });
 });
 
 function openThread(id, { n = 0, query = '' } = {}) {
   if (id !== activeChatId) {
-    pendingSteer = null;
-    if (activeAbort) activeAbort.abort();
     setActiveChat(id);
     renderChatBar();
     renderThreadMessages();
@@ -1928,8 +1974,6 @@ function openThread(id, { n = 0, query = '' } = {}) {
   if (n) { talk.places.go(n, { jump: true }); find.start(query, n); }
 }
 function startNewThread() {
-  pendingSteer = null;
-  if (activeAbort) activeAbort.abort();
   // 已经有一个空对话就用它，不再多建一个。
   let th = chatThreads.find(thread => !thread.messages.length);
   if (!th) chatThreads.unshift(th = newThreadObject()); else if (th.id !== activeChatId) th.updatedAt = Date.now();
@@ -1942,7 +1986,7 @@ function startNewThread() {
 /** 从列表里拿掉一个对话；正在看的就换到最近的一个。 */
 function removeThread(thread) {
   if (chatProjectId == null || !chatThreads.includes(thread)) return false;
-  if (thread.id === activeChatId) { pendingSteer = null; activeAbort?.abort(); }
+  if (active?.thread === thread) stopAnswer();
   chatThreads = chatThreads.filter(item => item !== thread);
   if (!chatThreads.length) chatThreads.push(newThreadObject());
   if (thread.id === activeChatId) {
@@ -1957,10 +2001,15 @@ function removeThread(thread) {
 const threads = createThreads({
   panel: drawer, popovers,
   host: {
-    threads: () => chatThreads, active: () => chatThreads.find(thread => thread.id === activeChatId), title: displayThreadTitle, running: thread => Boolean(activeAbort) && thread.id === activeChatId,
+    threads: () => chatThreads, active: () => chatThreads.find(thread => thread.id === activeChatId), title: displayThreadTitle, running: thread => active?.thread === thread, unseen: thread => unseen.has(thread.id),
     project: () => chatProjectName, ready: () => chatProjectId != null && chatProjectId === (state.view?.projectId ?? chatProjectId), open: openThread, create: startNewThread, remove: removeThread, stop: stopAnswer,
     rename(thread, title) { Object.assign(thread, { title, customTitle: true }); renderChatBar(); persistChats(chatProjectId, [thread]); },
-    restore(thread, at) { chatThreads.splice(at, 0, thread); renderChatBar(); persistChats(chatProjectId, [thread]); },
+    restore(thread, at) {
+      chatThreads.splice(at, 0, thread);
+      renderChatBar();
+      persistChats(chatProjectId, [thread]);
+      void recoverInterruptedChat(thread, chatProjectId, chatGeneration); // 删除时停下的那一问补上结果
+    },
     changes: () => {
       let n = 0;
       return (chatThreads.find(thread => thread.id === activeChatId)?.messages || []).flatMap((message) => {
@@ -2000,7 +2049,7 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
 });
 drawer.addEventListener('keydown', (e) => {
   if (e.isComposing || !settingsSheet.hidden) return;
-  if (e.ctrlKey && !e.altKey && e.key === '.') { if (activeAbort) { e.preventDefault(); stopAnswer(); composer.input.focus({ preventScroll: true }); } return; }
+  if (e.ctrlKey && !e.altKey && e.key === '.') { if (runsHere()) { e.preventDefault(); stopAnswer(); composer.input.focus({ preventScroll: true }); } return; }
   if (!e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.key.toLowerCase() === 'k') { e.preventDefault(); threads.toggle(); } else if (e.key.toLowerCase() === 'n') { e.preventDefault(); threads.close(); startNewThread(); } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); talk.places.step(e.key === 'ArrowUp' ? -1 : 1); } else if (e.key.toLowerCase() === 'a' && composer.candidate) { e.preventDefault(); composer.attachCandidate(); composer.input.focus({ preventScroll: true }); }
 });
@@ -2022,10 +2071,7 @@ for (const quick of document.querySelectorAll('[data-ai-quick]')) {
 }
 
 /** 停下正在写的回答；排着队的补充也不发了。 */
-function stopAnswer() {
-  pendingSteer = null;
-  activeAbort?.abort();
-}
+function stopAnswer() { void stopRun(); }
 
 // API 配置事件
 modelEl.addEventListener('input', syncModelPicker);
@@ -2122,9 +2168,7 @@ document.addEventListener('callgraph:langchange', () => {
   syncQuickControls();
   if (chatThreads.length) {
     renderChatBar();
-    // 流式回调仍持有当前消息元素，此时只更新控件，不替换消息树。
-    if (activeAbort) updateChatControls();
-    else renderThreadMessages({ preserveStatus: true, keep: true });
+    renderThreadMessages({ preserveStatus: true, keep: true });
   }
   if (levelsEl?.childElementCount) {
     const selected = levelsEl.querySelector('input:checked')?.value;

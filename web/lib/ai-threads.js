@@ -15,7 +15,7 @@ const FILTERS = { all: () => true, book: facts => facts.book, edit: facts => fac
 
 /**
  * panel：整个助手。host：
- *   threads() 全部对话 | active() 正在看的 | title(thread) | running(thread) | project() 工程名 | ready() 工程和对话对得上
+ *   threads() 全部对话 | active() 正在看的 | title(thread) | running(thread) | unseen(thread) 在后台答完、还没看 | project() 工程名 | ready() 工程和对话对得上
  *   open(id, { n, query }) 打开，n 和 query 是搜索命中的那一问和词 | create() | rename(thread, 名称) | remove(thread) | restore(thread, 原来的位置)
  *   changes() 这个对话的画布改动 [{ n, words, state, undo }] | go(n) 到第 n 问的改动 | stop() | tagOf(编号)
  */
@@ -93,7 +93,7 @@ export function createThreads({ panel, popovers, host }) {
     const title = host.title(thread), active = thread === host.active(), el = h('div.tr' + (active ? '.on' : ''));
     const open = h('button.op', { type: 'button', 'data-thread': thread.id, 'aria-current': active ? 'true' : null, onclick: () => { const q = query; closeSheet(); host.open(thread.id, hit?.n ? { n: hit.n, query: q } : {}); } },
       h('span.t1', null, h('span.el', { title }, mark(title)), h('span.mut.num', null, when(thread.updatedAt))),
-      h('span.t2', null, facts.tags.map(tag => h('span.tag', null, tag)), host.running(thread) ? stateEl('run', 'spin', 'ai.threads.running') : facts.ask ? stateEl('ask', 'bubble', 'ai.threads.asks') : facts.bad ? stateEl('bad', 'fail', 'ai.place.bad') : null,
+      h('span.t2', null, facts.tags.map(tag => h('span.tag', null, tag)), host.running(thread) ? stateEl('run', 'spin', 'ai.threads.running') : facts.ask ? stateEl('ask', 'bubble', 'ai.threads.asks') : facts.bad ? stateEl('bad', 'fail', 'ai.place.bad') : host.unseen(thread) ? stateEl('run', 'check', 'ai.threads.unseen') : null,
         facts.edit ? stateEl('edit', 'edit', 'ai.place.edit') : null, facts.book ? h('span.bk', null, icon('bookmark', true), h('span.el', null, facts.book)) : null, h('span', null, facts.asked ? t('ai.threads.asked', { n: facts.asked }) : t('ai.threads.empty'))),
       hit?.text ? h('span.t3', null, mark(hit.text)) : null);
     const rename = () => {
