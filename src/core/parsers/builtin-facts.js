@@ -11,12 +11,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { collectEnumValues, findFunctions, scanCalls } from '../extract.js';
 import { lex } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
-import { detectVariants, exclusive, outlineSource, variantIndex } from '../variants.js';
+import { detectVariants, exclusive, outlineSource, splitWorlds, variantIndex } from '../variants.js';
 import { dependencyStamp } from './clang-config.js';
 import { preprocessProfile } from './builtin-includes.js';
 import { addVariantParts, annotateCalls, extractFile, extractPart, lexSource, readSource } from './builtin-extract.js';
 import { decodeMacros, encodeMacros } from './builtin-facts-codec.js';
-import { VariantMacros, definesMacros, settleMacros, usageOf, watchView } from './builtin-variants.js';
+import { VariantMacros, definesMacros, directivesOf, settleMacros, usageOf, watchView } from './builtin-variants.js';
 
 /**
  * include 目标 → 工程内头文件。后缀匹配到多份时，互斥变体按世界各取一份，其余歧义不猜。
@@ -170,15 +170,54 @@ export function headerGroups(outlines, resolve) {
   return groups;
 }
 
-/** 各 include 带入的枚举值，空的不传。公共文件包含到的各车型头文件只采用取值一致的枚举。 */
-const enumImports = (includes, resolve, exportsOf, worlds) => includes.flatMap((entry) => {
-  const [first, ...others] = resolve(entry, worlds).map(rel => exportsOf(rel));
-  const values = others.length && first
-    ? new Map([...first].filter(([name, value]) => others.every(other => other?.get(name) === value))) : first;
+/** 随变体不同的枚举值记成 { by: [[世界, 值]] }，没有列出的世界里没有这个名字。 */
+const isVaried = value => typeof value === 'object' && value !== null;
+const varying = new WeakMap();
+/** 一份导出表里随变体不同的名字，绝大多数没有。 */
+function variedNames(values) {
+  if (!varying.has(values)) varying.set(values, [...values].filter(([, value]) => isVaried(value)).map(([name]) => name));
+  return varying.get(values);
+}
+const settledValues = values => (variedNames(values).length ? new Map([...values].filter(([, value]) => !isVaried(value))) : values);
+
+/** 若干组世界各自的枚举表合成一份：各组都有而且相等的直接给值，其余按世界列出。 */
+function mergeValues(tables) {
+  const cover = tables.reduce((mask, { worlds }) => mask | worlds, 0n), byName = new Map();
+  for (const { worlds, values } of tables) for (const [name, value] of values) {
+    if (!byName.has(name)) byName.set(name, []);
+    const parts = byName.get(name);
+    for (const [mask, own] of isVaried(value) ? value.by : [[worlds, value]]) {
+      if (!(mask & worlds)) continue;
+      const same = parts.find(part => part[1] === own);
+      if (same) same[0] |= mask & worlds;
+      else parts.push([mask & worlds, own]);
+    }
+  }
+  return new Map([...byName].filter(([, parts]) => parts.length).map(([name, parts]) =>
+    [name, parts.length === 1 && parts[0][0] === cover ? parts[0][1] : { by: parts }]));
+}
+
+/**
+ * 各 include 带入的枚举值，空的不传。公共文件包含到各车型的头文件时，取值不一致的按世界列出。
+ * merged 记住已经合并过的，公共文件大多包含同样几个头文件；还在互相迭代的头文件组不能用它。
+ */
+const enumImports = (includes, { resolve, space, valuesOf, merged }, worlds) => includes.flatMap((entry) => {
+  const found = resolve(entry, worlds);
+  let values = valuesOf(found[0]);
+  if (found.length > 1 || (values && variedNames(values).length)) {
+    const key = found.join('\0'), known = found.includes(entry.file) ? null : merged;
+    if (known && !known.has(worlds)) known.set(worlds, new Map());
+    values = known?.get(worlds).get(key) ??
+      mergeValues(found.map(rel => ({ worlds: found.length > 1 ? space.mask(rel) & worlds : worlds, values: valuesOf(rel) ?? new Map() })));
+    known?.get(worlds).set(key, values);
+  }
   return values?.size ? [{ line: entry.line, values }] : [];
 });
+/** 只留下在这些世界里取值确定的。 */
+const settledImports = imports => imports.map(({ line, values }) => ({ line, values: settledValues(values) }));
 
-const sameValues = (a, b) => a.size === b.size && [...a].every(([name, value]) => b.has(name) && b.get(name) === value);
+const sameValue = (a, b) => a === b || (isVaried(a) && isVaried(b) && isDeepStrictEqual(a.by, b.by));
+const sameValues = (a, b) => a.size === b.size && [...a].every(([name, value]) => b.has(name) && sameValue(b.get(name), value));
 
 /** 记下提取过程向头文件宏表问过的每个名字，包括没有定义的。 */
 function watchMacros(lookup) {
@@ -197,40 +236,95 @@ const joined = names => `\n${names.join('\n')}\n`;
 const listed = text => text.split('\n').filter(Boolean);
 
 /**
+ * 头文件导出的枚举值。普通扫描只有一份；分层时成员的初值或所在分支随变体不同的，各组世界分别求出再合并，
+ * 从别处带入的随变体不同的值原样转出。
+ */
+function headerExports({ result, scope, worlds, layers }, reader) {
+  const imports = enumImports(result.includes, reader, worlds);
+  const own = collectEnumValues(result.tokens, scope, settledImports(imports)).fileValues;
+  if (!layers) return own;
+  const varied = new Map(imports.flatMap(({ values }) => variedNames(values).map(name => [name, values.get(name)])));
+  const groups = layers.hasEnum ? layers.groups(layers.plan([], varied)) : null;
+  const merged = !groups ? new Map(own) : mergeValues(groups.map((group) => {
+    const { tokens, includes, scope: part } = layers.open(group);
+    return { worlds: group.worlds, values: collectEnumValues(tokens, part, settledImports(enumImports(includes, reader, group.worlds))).fileValues };
+  }));
+  for (const [name, value] of varied) if (!merged.has(name)) merged.set(name, value);
+  return merged;
+}
+
+/**
+ * 分层宏表下一份文件怎样分组。取值随变体变化的宏或枚举会影响它时，各组世界要分别展开。
+ */
+function layersOf({ rel }, tokens, worlds, table, asked) {
+  const usage = usageOf(tokens);
+  let directives;
+  return {
+    usage,
+    hasEnum: tokens.some(token => token.v === 'enum'),
+    /**
+     * 用到这些名字时的分法。split 按宏的取值细分，留作以后核对；code 只看代码里用到的，见 VariantMacros.groupsOf；
+     * masks 来自带入的随变体不同的枚举（varied：名字 → { by }）。不必分开时 split 为 null、masks 为空。
+     */
+    plan(code, varied) {
+      const { conditions, indices } = usage;
+      const masks = new Set((varied.size ? [...indices, ...code] : []).flatMap(name => varied.get(name)?.by.map(([mask]) => mask) ?? []));
+      return { split: table.splitOf(worlds, { conditions, indices, code }), code: table.partition(worlds, { indices, code }), masks: [...masks] };
+    },
+    groups({ split, code, masks }) {
+      if (!split && !masks.length) return null;
+      const finer = list => (masks.length ? list.flatMap(part => splitWorlds(part, masks)) : list);
+      return table.groupsOf(rel, finer(split ?? [worlds]), finer(code), directives ??= directivesOf(tokens), asked);
+    },
+    /** 以组里的 lead 展开全文。 */
+    open({ worlds, lead }) {
+      const all = table.base(worlds, rel);
+      const scope = fileMacroScope({ ...watchView(table.base(lead, rel), asked), sources: all.sources }, new Map(), { trackPositions: true });
+      return { scope, ...preprocess(tokens, scope, rel, { decide: table.decide(scope, asked) }) };
+    },
+  };
+}
+
+/**
  * 提取一组互相包含的头文件，或单独一个文件。
  * 每项结果除事实外带有 uses：提取时用到的全部外部条件。条件不变，事实就不变。
- * @param {object} context { space, table, resolve, exportsOf, options }，table 是 HeaderMacros 或 VariantMacros
+ * @param {object} context { space, table, resolve, merged, exportsOf, options }，table 是 HeaderMacros 或 VariantMacros，merged 见 enumImports
  */
-export function extractGroup(files, { space, table, resolve, exportsOf, options }) {
+export function extractGroup(files, { space, table, resolve, exportsOf, options, merged }) {
   const layered = table instanceof VariantMacros;
   const opened = files.map((file) => {
     const { text, hash, warning } = readSource(file);
     if (warning) return { file, warning };
-    const input = lexSource(text, file.rel);
-    const macros = layered ? watchView(table.base(space.mask(file.rel), file.rel)) : watchMacros(table.lookupFrom(file.rel));
+    const input = lexSource(text, file.rel), worlds = space.mask(file.rel);
+    const macros = layered ? watchView(table.base(worlds, file.rel)) : watchMacros(table.lookupFrom(file.rel));
     const scope = fileMacroScope(macros, new Map(), { trackPositions: true });
-    return { file, hash, input, macros, scope, result: preprocess(input.tokens, scope, file.rel) };
+    return { file, hash, input, macros, scope, worlds, result: preprocess(input.tokens, scope, file.rel),
+      layers: layered ? layersOf(file, input.tokens, worlds, table, macros.asked) : null };
   });
   const inside = new Map();
   if (files.length > 1) {
     // 互相包含的头文件各取对方已知的值再算一遍，直到不再变化。结果与从哪个文件开始无关。
-    const members = opened.filter(item => !item.warning);
+    const members = opened.filter(item => !item.warning), reader = { resolve, space, valuesOf: rel => (inside.has(rel) ? inside.get(rel) : exportsOf(rel)) };
     for (const { file } of members) inside.set(file.rel, new Map());
     for (let round = 0; round <= members.length; round++) {
-      const next = members.map(({ file, result, scope }) => [file.rel, collectEnumValues(result.tokens, scope,
-        enumImports(result.includes, resolve, rel => (inside.has(rel) ? inside.get(rel) : exportsOf(rel)))).fileValues]);
+      const next = members.map(item => [item.file.rel, headerExports(item, reader)]);
       const stable = next.every(([rel, values]) => sameValues(values, inside.get(rel)));
       for (const [rel, values] of next) inside.set(rel, values);
       if (stable) break;
     }
   }
-  return opened.map(({ file, hash, input, macros, scope, result, warning }) => {
+  return opened.map((item) => {
+    const { file, hash, input, macros, scope, result, warning, worlds, layers } = item;
     if (warning) return { rel: file.rel, facts: { rel: file.rel, isHeader: file.isHeader, warning } };
     const valuesOf = rel => (rel === file.rel ? null : inside.get(rel) ?? exportsOf(rel));
-    const facts = extractFile(file, input, result, scope, enumImports(result.includes, resolve, valuesOf), options);
+    const reader = { resolve, space, valuesOf, merged: inside.size ? null : merged };
+    const imports = enumImports(result.includes, reader, worlds);
+    const known = collectEnumValues(result.tokens, scope, settledImports(imports));
+    const facts = extractFile(file, input, result, scope, known, options);
     if (file.isHeader) {
       facts.hasEnum = input.tokens.some(token => token.v === 'enum');
       facts.defines = definesMacros(input.tokens);
+      if (layered) facts.enums = headerExports(item, reader);
     }
     const enums = enumSources(facts.includes, resolve, valuesOf);
     if (!layered) {
@@ -241,23 +335,24 @@ export function extractGroup(files, { space, table, resolve, exportsOf, options 
       }
       return { rel: file.rel, hash, facts, uses: { missing: joined(missing), defined, enums } };
     }
+    const { asked } = macros, { usage: { conditions, indices } } = layers;
+    const varied = new Map(imports.flatMap(({ values }) => variedNames(values).map(name => [name, values.get(name)])));
+    const main = { tokens: result.tokens, scope, ...known, records: new Map(facts.functions.map(record => [record.fn.name, record])) };
     // 没有问过的名字不影响提取，所以只需看问过的宏里有没有随变体变化的。
-    const { asked } = macros, { conditions, indices } = usageOf(input.tokens), worlds = space.mask(file.rel);
-    const splitNow = () => table.splitOf(worlds, { conditions, indices, code: asked });
-    let parts;
-    facts.split = splitNow();
     // 分开展开时可能问到新的名字（由 ## 拼成），分组随之变细，再来一遍。
-    for (let split = null; facts.split && !isDeepStrictEqual(split, facts.split); facts.split = splitNow()) {
-      split = facts.split;
-      parts = split.map((worlds) => {
-        const part = fileMacroScope(watchView(table.base(worlds, file.rel), asked), new Map(), { trackPositions: true });
-        const { tokens, includes } = preprocess(input.tokens, part, file.rel, { decide: table.decide(part, asked) });
-        return extractPart({ worlds, tokens, scope: part }, file.rel, enumImports(includes, resolve, valuesOf, worlds));
+    let plan = null, parts = null;
+    for (let next = layers.plan(asked, varied); !isDeepStrictEqual(plan, next); next = layers.plan(asked, varied)) {
+      plan = next;
+      parts = layers.groups(plan)?.map((group) => {
+        const { tokens, includes, scope: part } = layers.open(group);
+        return extractPart({ worlds: group.worlds, tokens, scope: part }, file.rel, settledImports(enumImports(includes, reader, group.worlds)), main);
       });
     }
-    if (parts) addVariantParts(facts, { tokens: result.tokens, scope }, parts, space);
+    if (parts) addVariantParts(facts, main, parts, space);
+    // 记下了世界编号的事实，车型划分变过就不能沿用。
+    facts.byWorlds = !!parts || variedNames(facts.enums ?? new Map()).length > 0;
     return { rel: file.rel, hash, facts,
-      uses: { asked: joined(table.reachable([...asked, ...conditions, ...indices])), conditions, indices, enums } };
+      uses: { asked: joined(table.reachable([...asked, ...conditions, ...indices])), conditions, indices, split: plan.split, enums } };
   });
 }
 
@@ -322,13 +417,13 @@ class LayerChanges {
     if (names?.size === 0) return true;
     const { rel, facts } = item;
     // 分组用的是当时的世界编号，划分变过就不能沿用。
-    if (facts.split && now.space !== before.space) return false;
-    const { asked, conditions, indices } = item.uses;
+    if (facts.byWorlds && now.space !== before.space) return false;
+    const { asked, conditions, indices, split: parts } = item.uses;
     const changed = names && names.size <= FEW ? [...names].filter(name => asked.includes(`\n${name}\n`))
       : listed(asked).filter(name => !names || names.has(name));
     if (!changed.length) return true;
     const worlds = now.space.mask(rel), split = now.splitOf(worlds, { conditions, indices, code: listed(asked) });
-    if (!isDeepStrictEqual(split, facts.split)) return false;
+    if (!isDeepStrictEqual(split, parts)) return false;
     const views = [[before.space.mask(rel), worlds], ...(split || []).map(part => [part, part])];
     return changed.every(name => views.every(([then, here]) => before.answer(name, then, rel) === now.answer(name, here, rel)));
   }
@@ -407,9 +502,12 @@ export function* factSteps(files, runner, { previous = new Map(), retired = new 
   };
   const space = variantIndex(next.variants), sameSpace = next.variants === (project?.variants ?? null);
   const listing = headers.map(file => file.rel);
-  // 车型自己的头文件里没有宏时，不必分层。
-  const definesIn = rel => previous.get(rel)?.facts.defines ?? definesMacros(skeletonTokens(draftOf(rel)));
-  const layered = !space.none && listing.some(rel => space.size(rel) && definesIn(rel));
+  // 车型自己的头文件里既没有宏也没有枚举时，不必分层。
+  const givesValues = (rel) => {
+    const { defines, hasEnum } = previous.get(rel)?.facts ?? draftOf(rel);
+    return hasEnum || (defines ?? definesMacros(skeletonTokens(draftOf(rel))));
+  };
+  const layered = !space.none && listing.some(rel => space.size(rel) && givesValues(rel));
   if (project && Boolean(project.headers) !== layered) {
     // 换了一种宏表，以前的结果是在另一套规则下得出的。
     previous = new Map();
@@ -532,7 +630,7 @@ export function openEnvironment({ headers, variants, layers, macros }) {
     table = new HeaderMacros(headers);
     for (const header of macros) table.add(header.rel, decodeMacros(header));
   }
-  return { space, table, resolve: headerResolver(new Set(headers), space) };
+  return { space, table, resolve: headerResolver(new Set(headers), space), merged: new Map() };
 }
 
 /** 在本线程执行的 runner。每处理完一批文件调用 onDone(个数)。 */
@@ -541,7 +639,7 @@ export function localRunner(options, onDone = () => {}) {
   return {
     outline: files => files.map(outlineHeader),
     symbols: files => files.map(outlineSymbols),
-    prepare({ space, table, resolve }) { context = { space, table, resolve, options }; },
+    prepare({ space, table, resolve }) { context = { space, table, resolve, options, merged: new Map() }; },
     extract: (groups, exportsOf) => groups.flatMap((group) => {
       const items = extractGroup(group, { ...context, exportsOf });
       onDone(group.length);
@@ -593,7 +691,7 @@ export function collectProfileFacts(root, files, availableFiles, parserOptions, 
   const recordHeaderContext = (file, input, tokens, macros, source, includes) => {
     if (!headerEnums.has(source)) headerEnums.set(source, new Map());
     const known = headerEnums.get(source);
-    const imports = enumImports(includes, resolvedHeader, header => known.get(header));
+    const imports = enumImports(includes, { resolve: resolvedHeader, valuesOf: header => known.get(header) });
     const { enumValues, fileValues } = collectEnumValues(tokens, macros, imports);
     known.set(file.rel, fileValues);
     // 大多数头文件只声明符号；只有包含函数定义的头才需要比对宏展开后的调用。
@@ -623,8 +721,8 @@ export function collectProfileFacts(root, files, availableFiles, parserOptions, 
     const known = headerEnums.get(file.rel);
     const exportsOf = known ? header => known.get(header) : exportedEnums;
     headerEnums.delete(file.rel);
-    const extracted = extractFile(file, input, result, scope,
-      enumImports(result.includes, resolvedHeader, exportsOf), options);
+    const enums = collectEnumValues(result.tokens, scope, enumImports(result.includes, { resolve: resolvedHeader, valuesOf: exportsOf }));
+    const extracted = extractFile(file, input, result, scope, enums, options);
     if (file.isHeader) {
       extracted.profileScope = scope;
       exported.set(file.rel, extracted.enums);

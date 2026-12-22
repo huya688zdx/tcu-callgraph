@@ -51,7 +51,7 @@ const difference = (label, actual, expected) => {
   return extra.length || lost.length ? `${label}\n多出：${extra.slice(0, 5).join('\n      ')}\n缺少：${lost.slice(0, 5).join('\n      ')}` : '';
 };
 
-/** 每个车型看到的调用和变量写入与单独构建它时一致，返回核对的条数。 */
+/** 每个车型看到的调用、变量写入和宏的使用者与单独构建它时一致，返回核对的条数。 */
 function checkTruth(built, model, label, strict) {
   // 只剩一个车型时没有可以互斥的对象，按普通工程解析。
   if (built.vehicles.length < 2) { assert.equal(model.variants, undefined, label); return 0; }
@@ -67,6 +67,9 @@ function checkTruth(built, model, label, strict) {
     const own = model.variables.find(v => v.name === 'g_VehMode' && v.file === built.variableFile(name));
     const writing = new Set(model.edges.filter(e => e.kind === 'var' && e.to === own.id).map(e => e.from));
     assert.equal(difference(`${label} ${name} 变量`, writing, built.writers(name)), '');
+    const symbol = `header::${built.headerFile(name)}::VEH_LOOKUP`;
+    const expanding = new Set(projected.headerEdges.filter(e => e.to === symbol && !e.from.startsWith('header::')).map(e => `${e.from}:${e.line}`));
+    assert.equal(difference(`${label} ${name} 的 VEH_LOOKUP`, expanding, built.lookups(name)), '');
     checked += expected.size;
   }
   return checked;

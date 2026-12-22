@@ -14,6 +14,7 @@ import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { mergeParts, settleCalls, tokenEnums } from './builtin-extract.js';
 import { collectFacts, collectProfileFacts, headerResolver } from './builtin-facts.js';
 import { loadFacts, restoreFacts } from './builtin-loader.js';
+import { VariantMacros } from './builtin-variants.js';
 
 function sharedDirectoryDepth(directory, file) {
   const parts = file.split('/');
@@ -149,9 +150,11 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       // extern 只是声明，真实定义优先
       if (!prev || (prev.isExtern && !v.isExtern)) varById.set(v.id, v);
     }
-    // 分层时公共头文件里的包装宏在各车型下可能不同，每组世界各用一张宏表。
-    const macroScopes = isHeader && file.split !== undefined
-      ? (file.split ?? [space.mask(rel)]).map(worlds => headerMacros.base(worlds)) : null;
+    // 分层时公共头文件里的包装宏在各车型下可能展开到不同函数，每组世界各用一张宏表。
+    const macroScopes = isHeader && headerMacros instanceof VariantMacros ? (def) => {
+      const code = def.body.filter(token => token.t === 'id').map(token => token.v);
+      return headerMacros.partition(space.mask(rel), { code }).map(worlds => headerMacros.base(worlds));
+    } : null;
     parsed.push({ rel, isHeader, bytes, macroChanges: isHeader ? new Map(file.macros) : null, macroScopes, profileScope: file.profileScope ?? null });
   }
 

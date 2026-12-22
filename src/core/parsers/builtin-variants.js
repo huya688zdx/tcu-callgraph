@@ -23,13 +23,13 @@ export function definesMacros(tokens) {
 }
 
 /**
- * 一份文件里哪些名字的取值会改变代码的走向：conditions 决定编译哪条分支，indices 决定取分派表的哪一项。
- * 本文件自己定义的宏沿宏体追下去，头文件里的由宏表负责。
+ * 一份文件里哪些名字的取值会改变代码的走向：conditions 决定编译哪条分支，indices 决定取分派表的哪一项，
+ * 枚举成员多半拿来当下标，初值里的名字也算。本文件自己定义的宏沿宏体追下去，头文件里的由宏表负责。
  */
 export function usageOf(tokens) {
   const conditions = new Set(), indices = new Set(), own = new Map();
   const guard = includeGuard(tokens);
-  let brackets = 0;
+  let brackets = 0, members = 0, previous = '';
   for (const token of tokens) {
     const { t, v } = token;
     if (t === 'preproc') {
@@ -40,9 +40,15 @@ export function usageOf(tokens) {
         else own.set(name, body);
         if (rest.includes('[')) for (const used of body) indices.add(used);
       } else if (CONDITIONS.has(directive) && token !== guard?.token) for (const name of words(rest)) conditions.add(name);
-    } else if (v === '[') brackets++;
+      continue;
+    }
+    if (v === 'enum' || (previous === 'enum' && t === 'id')) { previous = 'enum'; continue; }
+    if (v === '{') { if (members || previous === 'enum') members++; }
+    else if (v === '}') { if (members) members--; }
+    else if (v === '[') brackets++;
     else if (v === ']') brackets = Math.max(0, brackets - 1);
-    else if (brackets && t === 'id') indices.add(v);
+    else if ((brackets || members) && t === 'id') indices.add(v);
+    previous = v;
   }
   // 遍历集合时加入的名字随后也会访问到。
   for (const used of [conditions, indices]) for (const name of used) for (const nested of own.get(name) || []) used.add(nested);
@@ -67,10 +73,14 @@ function isLiteral({ params, text }) {
   return !/[A-Za-z_$\u0080-\uffff]/.test(body.replace(/(?<![\w$])[\d.][\w.]*/g, ''));
 }
 
+const contents = new WeakMap();
 /** 决定展开结果的全部内容。行号不算，头文件里只挪动位置不影响使用者。 */
-const content = def => (def ? JSON.stringify([def.params, def.variadicName ?? null, def.text, !!def.tentative]) : '');
-const signature = def => (def ? `${def.file}\n${content(def)}` : '');
-const describe = parts => (parts || []).map(({ worlds, def }) => `${worlds}:${signature(def)}`).join('\n');
+export function content(def) {
+  if (!def) return '';
+  let text = contents.get(def);
+  if (text === undefined) contents.set(def, text = JSON.stringify([def.params, def.variadicName ?? null, def.text, !!def.tentative]));
+  return text;
+}
 const NOWHERE = { names: [], split: [], routes: [] };
 
 export class VariantMacros {
@@ -78,7 +88,7 @@ export class VariantMacros {
   #entries = new Map(); // 宏名 → [{ rank, worlds, def }]，def 为 null 表示在那里取消定义
   #resolved = new Map();
   #reached = new Map();
-  #views = new Map();
+  #views = new Map(); // 头文件的次序（源文件为 undefined）→ 世界 → base 的结果
   /** 有宏头文件的世界。其余世界的取值无从判断，不当成「未定义」。 */
   known = 0n;
 
@@ -106,9 +116,11 @@ export class VariantMacros {
       else this.#entries.delete(name);
     }
     for (const { worlds, macros } of runs) for (const [name, def] of macros) {
-      const entry = { rank: header.rank, worlds, def: def || null }, entries = this.#entries.get(name);
-      if (entries) entries.push(entry);
-      else this.#entries.set(name, [entry]);
+      const entries = this.#entries.get(name) ?? [];
+      // 一个头文件按条件分成许多组时，多数宏在各组里是同一处定义。
+      const same = entries.find(entry => entry.rank === header.rank && entry.def?.line === def?.line && content(entry.def) === content(def));
+      if (same) same.worlds |= worlds;
+      else if (entries.push({ rank: header.rank, worlds, def: def || null }) === 1) this.#entries.set(name, entries);
     }
     if (before.length ? !changedNames(before, runs).length : runs.every(({ macros }) => !macros.length)) return false;
     this.#resolved.clear();
@@ -150,7 +162,7 @@ export class VariantMacros {
 
   #groups(name, worlds) { return this.#groupsAmong(this.#resolve(name), worlds); }
 
-  /** 取值相同的世界归为一组。 */
+  /** 取值相同的世界归为一组，defs 是写法相同的各份定义。 */
   #groupsAmong(entries, worlds) {
     const groups = new Map();
     let rest = worlds;
@@ -158,9 +170,12 @@ export class VariantMacros {
       const overlap = entry.worlds & worlds;
       if (!overlap) continue;
       rest &= ~overlap;
-      const key = content(entry.def);
-      if (groups.has(key)) groups.get(key).worlds |= overlap;
-      else groups.set(key, { worlds: overlap, def: entry.def });
+      const key = content(entry.def), group = groups.get(key);
+      if (!group) groups.set(key, { worlds: overlap, def: entry.def, defs: [entry.def] });
+      else {
+        group.worlds |= overlap;
+        group.defs.push(entry.def);
+      }
     }
     if (rest & this.known) {
       if (groups.has('')) groups.get('').worlds |= rest & this.known;
@@ -226,8 +241,10 @@ export class VariantMacros {
    * 头文件看不到自己写下的定义（给出 rel）：#ifndef X / #define X 缺省值 / #endif 问的是别处有没有定义。
    */
   base(worlds, rel) {
-    const visible = worlds & this.known || worlds, own = this.#headers.get(rel)?.rank, key = own === undefined ? visible : `${own} ${visible}`;
-    let view = this.#views.get(key);
+    const visible = worlds & this.known || worlds, own = this.#headers.get(rel)?.rank;
+    let views = this.#views.get(own);
+    if (!views) this.#views.set(own, views = new Map());
+    let view = views.get(visible);
     if (view) return view;
     const values = new Map(), shared = own === undefined ? null : this.base(worlds);
     const lookup = (name) => {
@@ -239,14 +256,15 @@ export class VariantMacros {
       else {
         const groups = shared ? this.#groupsAmong(this.#order(entries.filter(({ rank }) => rank !== own)), visible) : this.#groups(name, visible);
         // 这些世界都没有定义它，而别的世界有：确实是未定义，不是不知道。
-        value = { def: groups.length === 1 ? groups[0].def ?? undefined : undefined,
-          absent: groups.length === 1 && !groups[0].def && this.#groups(name, this.known).length > 1 };
+        const [{ def, defs }] = groups.length === 1 ? groups : [{}];
+        value = { def: def ?? undefined, defs: def ? defs : [], absent: groups.length === 1 && !def && this.#groups(name, this.known).length > 1 };
       }
       values.set(name, value);
       return value;
     };
-    view = { lookup, get: name => lookup(name)?.def, isUnknown: (name) => { const value = lookup(name); return !value?.def && !value?.absent; } };
-    this.#views.set(key, view);
+    view = { lookup, get: name => lookup(name)?.def, sources: name => lookup(name)?.defs ?? [],
+      isUnknown: (name) => { const value = lookup(name); return !value?.def && !value?.absent; } };
+    views.set(visible, view);
     return view;
   }
 
@@ -254,11 +272,14 @@ export class VariantMacros {
   answer(name, worlds, rel) {
     if (!this.#entries.has(name)) return '?';
     const view = this.base(worlds, rel), def = view.get(name);
-    return `${this.isSplit(name) ? '*' : ''}${def ? signature(def) : view.isUnknown(name) ? '?' : ''}`;
+    return `${this.isSplit(name) ? '*' : ''}${def ? view.sources(name).map(({ file }) => file).join('\n') + content(def) : view.isUnknown(name) ? '?' : ''}`;
   }
 
-  /** 只裁决取值随变体而变的条件；其余分支照旧全部保留并标注条件。追问过的名字记到 asked。 */
-  decide(scope, asked) {
+  /**
+   * 只裁决取值随变体而变的条件；其余分支照旧全部保留并标注条件。追问过的名字记到 asked。
+   * 取值随变体而变却判不出来的条件另行告知 unknown。
+   */
+  decide(scope, asked, unknown = () => {}) {
     // 来自不会编译的分支的定义只用于展开调用，条件里当作不知道。
     const settled = {
       get: (name, line) => { const def = scope.get(name, line); return def?.tentative ? undefined : def; },
@@ -275,17 +296,39 @@ export class VariantMacros {
       };
       const names = words(expression);
       if (!names.some(depends)) return undefined;
+      let taken;
       if (directive === 'ifdef' || directive === 'ifndef') {
-        return settled.isUnknown(names[0], line) ? undefined : Boolean(settled.get(names[0], line)) === (directive === 'ifdef');
+        if (!settled.isUnknown(names[0], line)) taken = Boolean(settled.get(names[0], line)) === (directive === 'ifdef');
+      } else {
+        const value = evalPreprocExpr(expression, settled, line);
+        if (value !== undefined) taken = value !== 0;
       }
-      const value = evalPreprocExpr(expression, settled, line);
-      return value === undefined ? undefined : value !== 0;
+      if (taken === undefined) unknown();
+      return taken;
     };
   }
 
-  /** 一组世界里某个宏的全部定义，写法相同的各车型定义都列出。 */
-  definitions(name, worlds) {
-    return this.#resolve(name).filter(({ def, worlds: at }) => def && (at & worlds)).map(({ def }) => def);
+  /**
+   * splitOf 按宏的取值细分，车型有几个常常就有几份。各个条件都走同样的分支、代码里用到的宏取值也相同的合成一组，
+   * 整份文件只需逐组展开一次。lead 是组里的一份，以它的取值展开。
+   * @param {Array<bigint>} parts splitOf 的结果
+   * @param {Array<bigint>} byCode 只按代码里用到的宏细分的结果
+   * @param {Array} directives 文件的预处理指令，见 directivesOf
+   */
+  groupsOf(rel, parts, byCode, directives, asked) {
+    if (byCode.length === parts.length) return parts.map(part => ({ worlds: part, lead: part }));
+    const groups = new Map();
+    for (const part of parts) {
+      // 没有宏头文件的世界跟随别的世界，以有取值的为准。
+      const first = part & this.known || part, at = byCode.findIndex(worlds => worlds & first & -first);
+      const scope = fileMacroScope(watchView(this.base(part, rel), asked), new Map(), { trackPositions: true });
+      let path = `${at}:`;
+      const decide = this.decide(scope, asked, () => { path += `?${part}`; });
+      preprocess(directives, scope, rel, { decide: (...question) => { const taken = decide(...question); path += taken === undefined ? '-' : Number(taken); return taken; } });
+      if (groups.has(path)) groups.get(path).worlds |= part;
+      else groups.set(path, { worlds: part, lead: part });
+    }
+    return [...groups.values()];
   }
 
   /** 便于传给别的线程的普通数据，由 VariantMacros.from 还原。 */
@@ -304,24 +347,37 @@ export class VariantMacros {
 
 const sameRuns = (a, b) => a.length === b.length && a.every((run, i) => run === b[i]);
 
-/** 同一个头文件的两份求值记录里，取值不同的宏。 */
+/** 同一个头文件的两份求值记录里，取值不同的宏。怎样分组不算，只看每个世界得到什么。 */
 function changedNames(before, now) {
   const index = (runs) => {
     const byName = new Map();
     for (const { worlds, macros } of runs) for (const [name, def] of macros) {
-      if (byName.has(name)) byName.get(name).push({ worlds, def });
-      else byName.set(name, [{ worlds, def }]);
+      if (!byName.has(name)) byName.set(name, new Map());
+      const values = byName.get(name), key = content(def);
+      values.set(key, (values.get(key) ?? 0n) | worlds);
     }
     return byName;
   };
   const old = index(before), next = index(now);
-  return [...new Set([...old.keys(), ...next.keys()])].filter(name => describe(old.get(name)) !== describe(next.get(name)));
+  const same = (a, b) => a?.size === b?.size && [...a].every(([key, worlds]) => b.get(key) === worlds);
+  return [...new Set([...old.keys(), ...next.keys()])].filter(name => !same(old.get(name), next.get(name)));
+}
+
+/** 只留指令，其余代码每一段换成一个占位 token：包含保护的判断要知道那里有没有代码。 */
+export function directivesOf(tokens) {
+  const directives = [];
+  for (const token of tokens) {
+    if (token.t === 'preproc') directives.push(token);
+    else if (directives.at(-1)?.v !== ';') directives.push({ t: 'punct', v: ';', line: token.line, col: 1, s: 0, e: 0 });
+  }
+  return directives;
 }
 
 /** 记下问过的每个名字。 */
 export function watchView(view, asked = new Set()) {
   return {
     asked,
+    sources: view.sources,
     get(name) { asked.add(name); return view.get(name); },
     isUnknown(name) { asked.add(name); return view.isUnknown(name); },
   };

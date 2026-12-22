@@ -70,7 +70,8 @@ export function pack(value, { tree = false } = {}) {
       case 'boolean': return put(item ? TRUE : FALSE);
       case 'bigint': // 车型集合的位掩码，数值不大、重复很多，按文本存一份
         put(BIGINT);
-        return put(stringId(item.toString()));
+        // 十六进制的转换与位数成正比，十进制是平方级。
+        return put(stringId(item < 0n ? item.toString() : '0x' + item.toString(16)));
       case 'object': break;
       default: throw new TypeError(`无法序列化：${typeof item}`);
     }

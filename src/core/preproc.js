@@ -36,6 +36,13 @@ export function fileMacroScope(base, changes = new Map(), { trackPositions = fal
       }
       return changes.has(name) ? changes.get(name) : base.get(name);
     },
+    /** 展开所用定义的全部出处：各车型的头文件里写法相同的宏每份都算。 */
+    sources(name, line) {
+      const def = this.get(name, line);
+      if (!def) return [];
+      const found = def === base.get(name) ? base.sources?.(name) : null;
+      return found?.length ? found : [def];
+    },
     isUnknown(name, line) {
       if (history && line !== undefined) {
         const entry = history.get(name)?.findLast(change => change.line < line);
@@ -387,6 +394,8 @@ export function preprocess(tokens, macros, file, {
     frame.chosen = taken;
     return taken;
   };
+  /** 外层已经不编译时，里面的条件怎样都不影响结果，不必再问。 */
+  const verdict = (directive, expression, line, { inactive }) => (inactive ? undefined : decide?.(directive, expression, line));
   const enterBranch = (frame, condition, line, first = false) => {
     frame.primary = isPrimary(frame, condition, line);
     if (first) balancer.openGroup(frame.primary);
@@ -523,7 +532,7 @@ export function preprocess(tokens, macros, file, {
           uncertain,
         });
       } else {
-        const truth = decide?.(dir, n, tk.line);
+        const truth = verdict(dir, n, tk.line, state);
         frames.push({ parent: state, expr: dir === 'ifdef' ? n : `!${n}`, inactive: truth === false, definitelyTaken: truth === true });
       }
       enterBranch(frames.at(-1), condition, tk.line, true);
@@ -541,7 +550,7 @@ export function preprocess(tokens, macros, file, {
           uncertain: decision === undefined,
         });
       } else {
-        const truth = decide?.(dir, rest, tk.line) ?? literalCondition(rest);
+        const truth = verdict(dir, rest, tk.line, state) ?? literalCondition(rest);
         frames.push({ parent: state, expr: rest.replace(/\s+/g, ' '), inactive: truth === false, definitelyTaken: truth === true });
       }
       enterBranch(frames.at(-1), rest, tk.line, true);
@@ -562,7 +571,7 @@ export function preprocess(tokens, macros, file, {
             frame.uncertain ||= decision === undefined;
           }
         } else {
-          const truth = frame.definitelyTaken ? false : decide?.(dir, rest, tk.line) ?? literalCondition(rest);
+          const truth = frame.definitelyTaken ? false : verdict(dir, rest, tk.line, frame.parent) ?? literalCondition(rest);
           frame.inactive = truth === false;
           frame.definitelyTaken ||= truth === true;
         }

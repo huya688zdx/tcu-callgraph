@@ -20,6 +20,7 @@ import { collectDispatchDeclarations, collectEnumValues, findDispatchWrites, fin
 import { expandSeq } from '../preproc.js';
 import { callNestingTokens, hasNestedCall } from '../detect-tasks.js';
 import { decodeSource } from '../source-files.js';
+import { content } from './builtin-variants.js';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -221,14 +222,14 @@ function variableMentions(bodyTokens) {
 const INDIRECT = new Set(['unknown', 'fnptr_indexed', 'fnptr_ptr']);
 const typeDependent = call => call.parenthesized || call.requiresTypes || call.ifDeclared || call.unlessDeclared;
 
+const sourcesOf = (macros, name, line) => (macros.sources ? macros.sources(name, line) : [macros.get(name, line)].filter(Boolean));
+
 /** 标出调用的宏定义来源、求值次序分组和周期证据。类型未定的调用等链接时定案。 */
 export function annotateCalls(record, body, macros, { settled = false } = {}) {
   const { fn, calls } = record;
   for (const call of calls) {
-    call.macroDefinitions = (call.macroChain || []).map((name) => {
-      const def = macros.get(name, call.line);
-      return def ? `header::${def.file}::${name}` : null;
-    }).filter(Boolean);
+    call.macroDefinitions = (call.macroChain || []).flatMap(name =>
+      sourcesOf(macros, name, call.line).map(def => `header::${def.file}::${name}`));
   }
   record.taskEvidence = collectTaskEvidence(fn, body, macros, calls);
   // 嵌套判断只看括号和它前面的名字，不必留下整个函数体。
@@ -309,36 +310,85 @@ export function mergeParts(record, space) {
     ({ ...call, orderGroup: groups.get(call.orderGroup), ...(worlds !== present && { worlds }) }));
 }
 
-/** 一组世界里展开出来的函数调用和文件作用域的分派表。 */
-export function extractPart({ worlds, tokens, scope }, rel, imports) {
-  const { enumValues } = collectEnumValues(tokens, scope, imports);
-  const functions = new Map(), pendingFields = [];
+/** 两次展开时看到的宏定义是否相同，连同宏体里会继续展开的名字。 */
+function sameMacros(a, b) {
+  const known = new Map();
+  let positional;
+  const same = (name, line, open) => {
+    if (open.has(name)) return true;
+    open.add(name);
+    positional ||= a.changes.has(name) || b.changes.has(name);
+    const def = a.get(name, line);
+    return content(def) === content(b.get(name, line)) && !(def?.body || []).some(token => token.t === 'id' && !same(token.v, line, open));
+  };
+  return (name, line) => {
+    if (known.has(name)) return known.get(name);
+    positional = false;
+    const result = same(name, line, new Set());
+    // 本文件自己定义的宏与位置有关，不记住结论。
+    if (!positional) known.set(name, result);
+    return result;
+  };
+}
+
+const sameBinding = (a = [], b = []) => a.length === b.length &&
+  a.every(({ token, value }, i) => value === b[i].value && token.line === b[i].token.line && token.col === b[i].token.col);
+
+/** 函数体、用到的宏和枚举都相同时，提取出的调用也必然相同。 */
+function unchangedIn(main, scope, bindings) {
+  const sameMacro = sameMacros(main.scope, scope), sameEnum = new Map();
+  const unchanged = (name, line) => {
+    if (!sameEnum.has(name)) sameEnum.set(name, sameBinding(main.bindings.get(name), bindings.get(name)));
+    return sameEnum.get(name) && sameMacro(name, line);
+  };
+  return (fn, body) => {
+    const known = main.records.get(fn.name)?.fn, from = known?.bodyStart + 1;
+    return known?.line === fn.line && known.bodyEnd - from === body.length && known.params.join() === fn.params.join() && body.every((token, i) => {
+      const { v, line, col, cond } = main.tokens[from + i];
+      return token.v === v && token.line === line && token.col === col && token.cond === cond && (token.t !== 'id' || unchanged(v, line));
+    });
+  };
+}
+const SAME = Symbol('与主记录相同');
+
+/**
+ * 一组世界里展开出来的函数调用和文件作用域的分派表。没有受影响的函数不再扫描，记作 SAME。
+ * @param {{tokens:Array,scope:object,enumValues:object,bindings:Map,records:Map}} main 主记录用的 token、宏作用域和枚举，以及各函数的主记录
+ */
+export function extractPart({ worlds, tokens, scope }, rel, imports, main) {
+  const { enumValues, bindings } = collectEnumValues(tokens, scope, imports);
+  const functions = new Map(), pendingFields = [], unchanged = unchangedIn(main, scope, bindings);
   for (const fn of findFunctions(tokens, rel)) {
     if (functions.has(fn.name)) continue;
     const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd), record = { fn, calls: [] };
+    if (unchanged(fn, body)) {
+      functions.set(fn.name, SAME);
+      continue;
+    }
     scanCalls(body, { macros: scope, enumValues, params: fn.params }, record.calls);
     annotateCalls(record, body, scope);
     functions.set(fn.name, record);
   }
   const tables = [...findFnPtrTables(tokens, rel, { macros: scope, pendingFields, enumValues })]
-    .map(([name, table]) => ({ name, table, text: tableText({ tokens, scope }, table) }));
+    .map(([name, table]) => ({ name, table, text: tableText({ tokens, scope, enumValues }, table) }));
   return { worlds, functions, tables, initializers: pendingFields.map(pending => withEnums(pending, enumValues)) };
 }
 
-/** 初始化式里的宏也可能随变体指向不同函数，内容一致的表只保留一份。 */
-function tableText({ tokens, scope }, table) {
+/** 初始化式里的宏和用作下标的枚举也可能随变体不同，内容一致的表只保留一份。 */
+function tableText({ tokens, scope, enumValues }, table) {
   let open = tokens.indexOf(table.declaration);
   while (tokens[open].v !== '{') open++;
-  return expandSeq(tokens.slice(open, matchBrace(tokens, open)), scope).map(token => token.v).join(' ');
+  return expandSeq(tokens.slice(open, matchBrace(tokens, open)), scope)
+    .map(token => (token.t === 'id' && enumValues.has(token.v, token) ? `${token.v}=${enumValues.get(token.v, token)}` : token.v)).join(' ');
 }
 
-/** 把各组世界的提取结果并入主记录。main 是主记录用的 token 和宏作用域。 */
+/** 把各组世界的提取结果并入主记录。main 见 extractPart。 */
 export function addVariantParts(facts, main, parts, space) {
   for (const record of facts.functions) {
-    record.parts = parts.flatMap(({ worlds, functions }) => {
-      const part = functions.get(record.fn.name);
-      return part ? [{ worlds, ...part }] : [];
-    });
+    const found = parts.map(({ worlds, functions }) => ({ worlds, part: functions.get(record.fn.name) }));
+    if (found.every(({ part }) => part === SAME)) continue;
+    const { fn, calls, unsettled } = record, same = { fn, calls, taskEvidence: null, ...(unsettled && { unsettled }) };
+    record.parts = found.flatMap(({ worlds, part }) => (part ? [{ worlds, ...(part === SAME ? same : part) }] : []));
     if (!record.unsettled && !record.parts.some(part => part.unsettled)) mergeParts(record, space);
   }
   const versions = new Map(), kept = new Set(facts.tables);
@@ -383,11 +433,11 @@ export const tokenEnums = { has: (_, token) => 'enum' in token, get: (_, token) 
  * @param {{taskDefs:object,bytes:number}} input lexSource 的结果
  * @param {{tokens:Array,includes:Array}} result 预处理结果
  * @param {object} macros 本文件的宏作用域，未定义的名字向外查头文件宏表
- * @param {Array<{line:number,values:Map}>} imports 各 include 带入的枚举值
+ * @param {object} known collectEnumValues 的结果，含各 include 带入的枚举值
  */
-export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, includes }, macros, imports,
+export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, includes }, macros, known,
   { dispatchPolicy = 'expand', pruneInactive = false } = {}) {
-  const { enumValues, fileValues } = collectEnumValues(tokens, macros, imports);
+  const { enumValues, fileValues } = known;
   const typedefs = findTypedefs(tokens, macros, enumValues);
   const facts = {
     rel, isHeader, bytes, includes,

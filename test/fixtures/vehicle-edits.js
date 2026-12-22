@@ -28,12 +28,12 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
   // ---------------- 状态 ----------------
   const newVehicle = () => ({
     id: ++serial, lookup: r.pick(LIBS), step: r.pick(LIBS), op: r.pick(LIBS), gears: r.int(9), slot: r.int(2), enumSlot: r.int(2),
-    fast: r.chance(0.5), limiter: r.chance(0.5) ? r.pick(LIBS) : null, extra: r.chance(0.4) ? r.pick(LIBS) : null, hook: r.pick(['Veh_Main', 'Veh_Mode']),
+    direct: r.chance(0.5), fast: r.chance(0.5), limiter: r.chance(0.5) ? r.pick(LIBS) : null, extra: r.chance(0.4) ? r.pick(LIBS) : null, hook: r.pick(['Veh_Main', 'Veh_Mode']),
     functions: new Map(FUNCTIONS.filter(name => REQUIRED.has(name) || r.chance(0.8)).map(name => [name, vehicleBody()])), pad: {},
   });
-  const VEHICLE_KINDS = ['local', 'shared', 'shared', 'lookup', 'step', 'own', 'table', 'common', 'call', 'limiter', 'mode', 'number'];
+  const VEHICLE_KINDS = ['local', 'shared', 'shared', 'lookup', 'step', 'own', 'table', 'common', 'call', 'limiter', 'mode', 'number', 'derived', 'slots'];
   const COMMON_KINDS = ['shared', 'shared', 'shared', 'peer', 'lookup', 'wrapped', 'switch', 'choose', 'fast', 'extra', 'limiter', 'ops', 'table', 'hook',
-    'selected', 'commonTable', 'call', 'feature', 'paste', 'mode', 'number'];
+    'selected', 'commonTable', 'call', 'feature', 'paste', 'mode', 'number', 'enumTable', 'derived', 'slots'];
   const newStatement = kinds => ({ kind: r.pick(kinds), a: r.int(1000), b: r.int(1000) });
   function vehicleBody() { return Array.from({ length: 1 + r.int(4) }, () => newStatement(VEHICLE_KINDS)); }
   const commonBody = () => Array.from({ length: 2 + r.int(4) }, () => newStatement(COMMON_KINDS));
@@ -59,6 +59,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
       () => { v.limiter = v.limiter ? null : r.pick(LIBS); }, () => { v.extra = v.extra ? null : r.pick(LIBS); }])(); },
     车型头文件的数值() { someVehicle().gears = r.int(99); },
     车型头文件的枚举() { someVehicle().enumSlot ^= 1; },
+    车型改为经公共头文件取得配置() { const v = someVehicle(); v.direct = !v.direct; },
     车型头文件的开关() { const v = someVehicle(); v.fast = !v.fast; },
     车型的编号() { someVehicle().id = r.chance(0.5) ? 1 + r.int(4) : ++serial; },
     公共头文件的宏() { r.pick([() => { state.call = r.pick(LIBS); }, () => { state.limiter = r.pick(LIBS); }, () => { state.wrapper = r.pick(['VEH_LOOKUP', 'VEH_STEP_OF']); }])(); },
@@ -113,6 +114,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     // 条件里的宏在各车型都一样时与车型无关，解析器照旧保留全部分支。
     const varies = key => new Set(vehicles.map(name => of(name)[key])).size > 1, decided = varies('id');
     const modules = [...state.modules.keys()], fastKnown = vehicles.some(name => of(name).fast);
+    const lookups = [];
     const runOf = v => ({ first: 'Veh_Main', second: 'Veh_Mode' })[state.runFirst ? 'first' : 'second'];
     const limiterOf = v => v.limiter ?? state.limiter;
     const wrapped = v => (state.wrapper === 'VEH_LOOKUP' ? v.lookup : v.step);
@@ -132,14 +134,19 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
           const name = (mine || FUNCTIONS)[a % (mine || FUNCTIONS).length];
           return line(`    ${name}(x);`, () => [name]);
         }
-        case 'lookup': return line('    VEH_LOOKUP(x);', each(v => v.lookup));
+        case 'lookup': lookups.push(calls.length); return line('    VEH_LOOKUP(x);', each(v => v.lookup));
         case 'step': return line('    VEH_STEP(x, 1);', each(v => v.step));
         case 'own': return branch(`#if VEH_ID == ${own.id}`, lib, 'Common_Idle', () => true);
         case 'table': return line(`    g_VehTable[${own ? 'VEH_ENUM_SLOT' : 'VEH_SLOT'}](x);`, each(v => ['Veh_Mode', 'Veh_Only'][own ? v.enumSlot : v.slot]), srcOf);
+        // 枚举值各车型不同：公共代码直接用，或经公共头文件里由车型的宏、枚举算出的枚举用。
+        case 'enumTable': return line('    g_VehTable[VEH_ENUM_SLOT](x);', each(v => ['Veh_Mode', 'Veh_Only'][v.enumSlot]), srcOf);
+        case 'derived': return a % 2 ? line('    g_VehTable[MACRO_SLOT](x);', each(v => ['Veh_Mode', 'Veh_Only'][v.slot]), srcOf)
+          : line('    g_VehTable[OTHER_SLOT](x);', each(v => ['Veh_Mode', 'Veh_Only'][1 - v.enumSlot]), srcOf);
+        case 'slots': return line(`    g_CommonSlots[${a % 2}](x);`, each(v => (v.enumSlot === a % 2 ? 'Veh_Main' : 'Common_Idle')));
         case 'common': case 'peer': { const name = `${modules[a % modules.length]}_f${b % 2}`; return line(`    ${name}(x);`, () => [name]); }
         case 'call': return line('    COMMON_CALL(x);', () => [state.call]);
         case 'limiter': return line('    VEH_LIMITER(x);', each(limiterOf));
-        case 'wrapped': return line('    DO_LOOKUP(x + 1);', each(wrapped));
+        case 'wrapped': if (state.wrapper === 'VEH_LOOKUP') lookups.push(calls.length); return line('    DO_LOOKUP(x + 1);', each(wrapped));
         case 'switch': return branch(`#if VEH_ID == ${1 + a % 5}`, lib, 'Common_Idle', v => v.id === 1 + a % 5);
         case 'choose': {
           const [first, second] = [1 + a % 4, 1 + b % 4], either = decided || varies('slot');
@@ -172,14 +179,15 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     open('common/lib/lib.h', null, state.pad.header).add('#ifndef LIB_H', '#define LIB_H', ...LIBS.map(name => `int ${name}(int x, int y);`),
       ...['Common_Idle', ...FUNCTIONS, ...modules.flatMap(module => [`${module}_f0`, `${module}_f1`])].map(name => `int ${name}(int x);`),
       `typedef struct { ${(state.runFirst ? members.reverse() : members).join(' ')} } VehOps;`, 'typedef int (*VehFn)(int);',
-      'extern const VehOps g_VehOps;', 'extern const VehFn g_VehTable[2];', 'extern int (*g_Hook)(int);', 'extern int g_VehMode;', '#endif');
+      'extern const VehOps g_VehOps;', 'extern const VehFn g_VehTable[2];', 'extern const VehFn g_CommonSlots[2];', 'extern int (*g_Hook)(int);', 'extern int g_VehMode;', '#endif');
     // 条件和包装都取决于排在后面的车型头文件；VEH_LIMITER 是可以被车型顶替的缺省值。
     open('common/app/select.h', null, state.pad.header).add('#ifndef SELECT_H', '#define SELECT_H', '#include "veh_cfg.h"', `#define COMMON_FEATURE ${state.feature}`,
       `#define DO_LOOKUP(x) ${state.wrapper}(x)`, '#define VEH_STEP_OF(x) VEH_STEP((x), 2)', `#define COMMON_CALL(x) ${state.call}((x), COMMON_SLOT)`,
       '#define VEH_CAT2(a, b) a##b', '#define VEH_CAT(a, b) VEH_CAT2(a, b)',
       '#ifndef VEH_LIMITER', `#define VEH_LIMITER(x) ${state.limiter}((x), 9)`, '#endif',
       `#if VEH_ID == ${state.selectId}`, '#define SELECTED_STEP Lib_Mul', '#else', '#define SELECTED_STEP Lib_Rate', '#endif',
-      `enum { COMMON_SLOT = ${state.slot} };`, '#endif');
+      `enum { COMMON_SLOT = ${state.slot} };`, 'enum { MACRO_SLOT = VEH_SLOT, OTHER_SLOT = 1 - VEH_ENUM_SLOT };', '#endif');
+    open('common/app/slots.c').add('#include "select.h"', 'const VehFn g_CommonSlots[2] = { [VEH_ENUM_SLOT] = Veh_Main, [OTHER_SLOT] = Common_Idle };');
     const table = open('common/app/table.c');
     table.add('#include "lib.h"', 'int (*g_Hook)(int);', `const VehFn g_CommonTable[2] = { ${state.table.join(', ')} };`);
 
@@ -192,7 +200,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
       const mine = [...v.functions.keys()];
       for (const [module, list] of Object.entries(SHARED)) {
         const file = open(srcOf(name, module), name, v.pad.source);
-        file.add('#include "veh_cfg.h"', '#include "select.h"', 'static int s_state;');
+        file.add(...(v.direct ? ['#include "veh_cfg.h"'] : []), '#include "select.h"', 'static int s_state;');
         if (module === 'ctrl') file.add(`int g_VehMode = ${v.id};`);
         file.define('local_step', null, { isStatic: true });
         if (module === 'ctrl') file.define('Veh_Only');
@@ -235,6 +243,9 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
       /** 这次构建里写 g_VehMode 的函数，以及它所写的那个变量定义在哪。 */
       writers: name => new Set(accesses.filter(({ vehicle }) => lives(vehicle, name)).map(({ from }) => from)),
       variableFile: name => srcOf(name),
+      /** 这次构建里展开 VEH_LOOKUP 的位置，以及定义它的头文件。 */
+      lookups: name => new Set(lookups.map(i => calls[i]).filter(({ vehicle }) => lives(vehicle, name)).map(({ from, line }) => `${from}:${line}`)),
+      headerFile: name => pathsOf(name).inc,
     };
   }
   return { random: r, edits, build, layout };

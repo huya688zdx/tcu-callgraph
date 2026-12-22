@@ -7,8 +7,9 @@ export function headerSymbols(parsed, resolveCallees, callableNames, headerMacro
   for (const p of parsed) {
     if (!p.isHeader) continue;
     const definitions = new Map([...p.macroChanges].filter(([, def]) => def));
+    const shared = p.macroScopes ? null : [fileMacroScope(p.profileScope || headerMacros, definitions)];
     // 公共头文件里的包装宏在各车型下可能展开到不同函数，逐组取并集。
-    const contexts = (p.macroScopes || [p.profileScope || headerMacros]).map(base => fileMacroScope(base, definitions));
+    const contextsOf = m => shared || p.macroScopes(m).map(base => fileMacroScope(base, definitions));
     const wrappedNames = (m, context) => {
       let callable = m;
       let expanded = expandSeq(m.body, context);
@@ -30,7 +31,7 @@ export function headerSymbols(parsed, resolveCallees, callableNames, headerMacro
       const calls = invocations.get(id) || [];
       // 数值和表达式宏不会展开成单个函数名，寄存器头文件里绝大多数是这种。
       if (m.params === null && !calls.length && !/^[A-Za-z_$\u0080-\uffff]/.test(m.raw)) continue;
-      const wrapped = contexts.map(context => wrappedNames(m, context))
+      const wrapped = contextsOf(m).map(context => wrappedNames(m, context))
         .filter(({ alias }) => alias === undefined || callableNames.has(alias) || calls.length);
       if (!wrapped.length) continue;
       let names = [...new Set(wrapped.flatMap(({ alias, names }) => (alias === undefined ? names : [alias])))];

@@ -628,7 +628,7 @@ export function collectEnumValues(tokens, macros = null, imports = []) {
     i = close;
   }
   importBefore(Infinity);
-  return { enumValues, fileValues };
+  return { enumValues, fileValues, bindings };
 }
 
 /** 解析常量整数索引（如 0, 0x02, ENUM_A + 1, A << 1），含未知运行时符号则返回 null */

@@ -148,8 +148,55 @@ test('车型头文件里的枚举下标、内联函数和写入分派表都按�
   assert.deepEqual(targets('app/run.c::Run', 'direct'), [['vehicle/Z144/inc/veh.h::Veh_Inline', 'Z144'], ['vehicle/Z155/inc/veh.h::Veh_Inline', 'Z155']]);
   const dispatched = targets('app/run.c::Run', 'fnptr');
   assert.deepEqual(dispatched.filter(([to]) => to.endsWith('Handler')), [['vehicle/Z144/ctrl.c::Handler', 'Z144'], ['vehicle/Z155/ctrl.c::Handler', 'Z155']]);
-  // 公共代码里的下标因车型而异，至多列为本车型的候选，不会配成 Z144 的下标加 Z155 的表。
-  for (const [to, variant] of dispatched) assert.ok(to.startsWith(`vehicle/${variant}/`), to);
+  // 公共代码里的下标因车型而异，每个车型各按自己的下标取自己的表。
+  assert.deepEqual(dispatched.filter(([to]) => !to.endsWith('Handler')), [['vehicle/Z144/ctrl.c::Step_A', 'Z144'], ['vehicle/Z155/ctrl.c::Step_B', 'Z155']]);
+});
+
+test('因车型而异的枚举值经公共头文件传给车型和公共代码，由它们算出的枚举同样按车型求值', async (t) => {
+  const files = {
+    'common/ops.h': '#include "veh.h"\ntypedef void (*Fn)(void);\nenum { DERIVED = 1 - VEH_SLOT };\n#if VEH_ID == 1\nenum { BY_SWITCH = 1 };\n#else\nenum { BY_SWITCH = 0 };\n#endif\n',
+    'common/run.c': `#include "ops.h"
+void Off(void) {}
+const Fn g_own[2] = { [VEH_SLOT] = Step_A, [DERIVED] = Off };
+void Run(void)
+{
+    g_table[DERIVED]();
+    g_table[BY_SWITCH]();
+    g_own[0]();
+}
+`,
+  };
+  for (const [v, slot, id] of [['Z144', 0, 1], ['Z155', 1, 2], ['Z166', 1, 1]]) {
+    files[`vehicle/${v}/veh.h`] = `#define VEH_ID ${id}\nenum { VEH_SLOT = ${slot} };\n`;
+    files[`vehicle/${v}/ctrl.c`] = '#include "ops.h"\nvoid Step_A(void) {}\nvoid Step_B(void) {}\nconst Fn g_table[2] = { Step_A, Step_B };\nvoid Local(void) { g_table[VEH_SLOT](); }\n';
+  }
+  const model = await buildIndex(writeProject(project(files), t));
+  const targets = (from, line) => model.edges.filter(e => e.from === from && e.kind === 'fnptr' && (!line || e.line === line))
+    .map(e => `${e.to.split('/').at(-1).split('::')[1]} ${e.resolution} ${(e.variants || []).join('/')}`).sort();
+  for (const [v, step] of [['Z144', 'Step_A'], ['Z155', 'Step_B'], ['Z166', 'Step_B']]) assert.deepEqual(targets(`vehicle/${v}/ctrl.c::Local`), [`${step} exact `], v);
+  assert.deepEqual(targets('common/run.c::Run', 6), ['Step_A exact Z155', 'Step_A exact Z166', 'Step_B exact Z144']);
+  assert.deepEqual(targets('common/run.c::Run', 7), ['Step_A exact Z155', 'Step_B exact Z144', 'Step_B exact Z166']);
+  assert.deepEqual(targets('common/run.c::Run', 8), ['Off exact Z155/Z166', 'Step_A exact Z144']);
+});
+
+test('公共头文件里的包装宏列出各车型的目标，写法相同的宏在每个车型的头文件里都有使用者', async (t) => {
+  const files = {
+    'common/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\n',
+    'common/sel.h': '#include "veh.h"\n#define DO_LOOKUP(x) VEH_LOOKUP(x)\n#define UNUSED_WRAPPER(x) VEH_LOOKUP(x)\n',
+    'common/app.c': '#include "sel.h"\nint App(int x) { return DO_LOOKUP(x) + VEH_STEP(x) + Veh_Main(x); }\n',
+  };
+  for (const [v, lib] of [['Z144', 'Lib_A'], ['Z155', 'Lib_B'], ['Z166', 'Lib_B']]) {
+    files[`vehicle/${v}/veh.h`] = `#define VEH_LOOKUP(x) ${lib}(x)\n#define VEH_STEP(x) Lib_A(x)\n`;
+    files[`vehicle/${v}/ctrl.c`] = '#include "veh.h"\nint Veh_Main(int x) { return x; }\n';
+  }
+  const model = await buildIndex(writeProject(project(files), t));
+  const symbol = id => model.headerSymbols.find(s => s.id === id);
+  for (const name of ['DO_LOOKUP', 'UNUSED_WRAPPER']) assert.deepEqual(symbol(`header::common/sel.h::${name}`).targetIds.toSorted(), ['common/lib.c::Lib_A', 'common/lib.c::Lib_B'], name);
+  for (const v of ['Z144', 'Z155', 'Z166']) for (const name of ['VEH_LOOKUP', 'VEH_STEP']) {
+    const uses = model.headerEdges.filter(e => e.to === `header::vehicle/${v}/veh.h::${name}`);
+    assert.deepEqual(uses.map(e => e.from), ['common/app.c::App'], `${v} ${name}`);
+    assert.ok(!uses[0].variants || uses[0].variants.includes(v), `${v} ${name} ${uses[0].variants}`);
+  }
 });
 
 test('静态库里个别重名函数、彼此直接调用的目录仍是普通模块', () => {
