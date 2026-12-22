@@ -5,9 +5,9 @@
  * 点「展开」或跳到那一问就看到全文，最新的一条从不收。很长的对话里离得远的回答先占位，靠近时再填。
  */
 import { t } from '../i18n.js';
-import { questionScope } from './ai-answers.js';
 import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
+import { questionScope, readableQuestion } from './ai-history.js';
 import { icon } from './ai-icons.js';
 import { createPlaces } from './ai-places.js';
 import { splitAnswer } from './ai-post.js';
@@ -18,14 +18,6 @@ import { codeRows } from './ai-source.js';
 const NEAR = '900px 0px';
 /** 占位的高度：问候一样短的回答也有一行；结论每行约这么多字、每行这么高。 */
 const LINE = 26, LEAD_CHARS = 24, SPARE = 70;
-
-/** 命令写成人话。/flow 后面有内容时标题就是那段内容。 */
-export function readableQuestion(message) {
-  const text = String(message.show || message.text || ''), [, command, rest = ''] = /^(\/[a-z]+)(?:\s+([^]*))?$/i.exec(text.trim()) || [];
-  if (!command) return { text };
-  const key = `ai.cmd.${command.slice(1).toLowerCase()}`, meaning = t(key);
-  return { command, text: rest.trim() || (meaning === key ? text : meaning) };
-}
 
 /**
  * root、wrap、outline、ruler：见 ai-places.js。

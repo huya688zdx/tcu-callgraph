@@ -85,7 +85,7 @@ export function fitChips(widths, { width, gap, rows, more, lead = 0 }) {
 }
 
 /** 一格里最多写几个标记，更多的写成 +n。 */
-const MAX_TAGS = 4;
+export const MAX_TAGS = 4;
 const tagEl = tag => h('span.tag', null, tag);
 /** 名字：一条线、一对函数写两个，各自缩短。max：最多几个字符。 */
 export function chipName({ name, ends, icon: mark }, max) {

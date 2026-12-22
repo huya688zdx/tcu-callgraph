@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { openThread } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { shiftId, taskId, threeVehicles, toolBench } from './fixtures/ai-tool-bench.js';
 
@@ -41,7 +42,7 @@ async function answersPage(t, { width = 1400, height = 800 } = {}) {
   await browser.waitFor("document.querySelector('.ai-msg-text .sym')");
   const key = (name, vk) => browser.pressKey({ key: name, code: name, vk });
   const thread = async (id) => {
-    await browser.evaluate(`aiChatSelect.value = '${id}'; aiChatSelect.dispatchEvent(new Event('change'))`);
+    await browser.evaluate(openThread(id));
     await browser.waitFor("document.querySelector('.ai-msg-text .sym')");
   };
   /** 正文里每个指代：写出来的车型、文字、读屏文字里说在不在画布上。 */
@@ -82,7 +83,7 @@ test('源码就地展开：引用的行、未提交的旧行、所在函数；Es
   const { browser, key, thread } = page;
   const src = n => `document.querySelectorAll('.ai-msg-text .src')[${n}]`;
   const rows = () => browser.evaluate("[...document.querySelectorAll('.ex .cl')].map(r => [r.className, r.children[0].textContent, r.children[1].textContent.trim()])");
-  await browser.evaluate(`aiMessages.scrollTop = 30; ${src(0)}.focus({ preventScroll: true }); ${src(0)}.click()`);
+  await browser.evaluate(`aiMessages.scrollTop = 20; ${src(0)}.focus({ preventScroll: true }); ${src(0)}.click()`);
   await browser.waitFor("document.querySelectorAll('.ex .cl').length > 5");
   const shown = await rows();
   assert.deepEqual(shown.filter(([kind]) => kind !== 'cl'), [['cl del', '6', 'g_Ratio = g_Slip + gear + 1;'], ['cl ins on', '6', 'g_Ratio = g_Slip + gear + 7;']]);
@@ -105,7 +106,7 @@ test('源码就地展开：引用的行、未提交的旧行、所在函数；Es
     await key('Escape', 27);
     assert.deepEqual(await browser.evaluate("[document.querySelectorAll('.ex').length, document.activeElement.className, aiDrawer.classList.contains('show')]"), [left, 'src' + (left === 1 ? ' cell' : ''), true]);
   }
-  assert.equal(await browser.evaluate('aiMessages.scrollTop'), 30, '收起后回到原来的位置');
+  assert.equal(await browser.evaluate('aiMessages.scrollTop'), 20, '收起后回到原来的位置');
 
   // 同名文件先选是哪一个，再在同一个框里打开。
   await thread('all');

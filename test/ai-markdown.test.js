@@ -117,8 +117,8 @@ async function prosePage(t) {
   const browser = await launchCdp({ url: srv.baseUrl });
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view)');
-  await browser.evaluate(`aiBtn.click(); document.querySelector('[data-ai-tab="chat"]').click()`);
-  await browser.waitFor('aiChatSelect.options.length > 0 && aiMessages.clientWidth > 0'); // 对话读完以后才不会再动消息区
+  await browser.evaluate(`aiBtn.click(); aiSettingsBack.click()`);
+  await browser.waitFor('Boolean(aiThreads.dataset.thread) && aiMessages.clientWidth > 0'); // 对话读完以后才不会再动消息区
   await browser.evaluate(`(async () => {
     const { createProse } = await import('/lib/ai-prose.js'), { createSymbolBook } = await import('/lib/ai-symbols.js');
     const definitions = ${JSON.stringify(DEFINITIONS)};

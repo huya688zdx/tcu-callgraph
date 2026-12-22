@@ -77,6 +77,72 @@
   .spin { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: ax-spin .9s linear infinite; }
 }
 
+/* ---------- 顶栏 40 px ---------- */
+.ax.head {
+  z-index: auto; display: flex; flex: none; align-items: center; gap: 2px; box-sizing: border-box; height: 40px; padding: 0 6px; border-bottom: 1px solid var(--line);
+
+  .cur { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 6px; border-radius: var(--r); color: var(--ink2); }
+  .cur:hover { background: var(--wash); }
+  .cur > .ai-icon { flex: none; width: 12px; height: 12px; color: var(--ink3); }
+  .ib { color: var(--ink3); }
+  input { flex: 1 1 100%; box-sizing: border-box; min-width: 0; height: 28px; margin: 0 4px; padding: 0 8px; border: 1px solid var(--act); border-radius: var(--r); background: var(--paper); font-size: 14px; font-weight: 600; }
+  .chgst { flex: none; height: 26px; padding: 0 7px; border-radius: var(--r); color: var(--edit); font-size: 12px; }
+  .chgst:hover { background: var(--edit-bg); }
+}
+
+/* ---------- 覆盖页：对话列表、设置 ---------- */
+.ax.sheet, #aiDrawer > #aiSettingsSheet { position: absolute; z-index: 6; inset: 0; display: flex; flex-direction: column; background: var(--paper); }
+#aiDrawer > #aiSettingsSheet[hidden] { display: none; }
+.ax {
+  .sh { display: flex; flex: none; align-items: center; gap: 4px; box-sizing: border-box; height: 40px; padding: 0 8px 0 6px; border-bottom: 1px solid var(--line); }
+  .sh h2 { flex: 1; min-width: 0; margin: 0 6px; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .sh h2 .mut { margin-left: 8px; font-weight: 400; }
+  .tabs { display: flex; flex: none; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+  .tabs button { height: 34px; padding: 0 8px; border-bottom: 2px solid transparent; color: var(--ink2); }
+  .tabs button[aria-selected=true] { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+
+  .sc { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  .find { display: flex; flex: none; align-items: center; gap: 6px; box-sizing: border-box; height: 32px; margin: 10px 12px 6px; padding: 0 10px; border: 1px solid var(--line2); border-radius: var(--r); }
+  .find:focus-within { border-color: var(--act); box-shadow: 0 0 0 1px var(--act); }
+  .find > .ai-icon { flex: none; color: var(--ink3); }
+  .find input { flex: 1; min-width: 0; height: 28px; padding: 0; border: 0; background: none; outline: none; }
+  .flt { display: flex; flex: none; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px; }
+  .flt button { height: 24px; padding: 0 8px; border-radius: 12px; color: var(--ink2); font-size: 12px; }
+  .flt button:hover { background: var(--wash); }
+  .flt button[aria-pressed=true] { background: var(--ink2); color: #FFFFFF; }
+  .gh { position: sticky; z-index: 1; top: 0; padding: 8px 14px 2px; background: var(--paper); color: var(--ink3); font-size: 12px; }
+  .tr { position: relative; display: flex; }
+  .op { display: block; flex: 1; box-sizing: border-box; min-width: 0; padding: 6px 14px 7px; }
+  .op:focus-visible { outline-offset: -2px; }
+  .tr:is(:hover, :focus-within) { background: var(--ground); }
+  .tr.on { background: var(--act-bg); box-shadow: inset 3px 0 var(--act); }
+  .t1, .t2 { display: flex; gap: 10px; }
+  .t1 .el { flex: 1; }
+  .t1 .num { flex: none; font-size: 12px; }
+  .tr.on .t1 .el { font-weight: 600; }
+  .t2 { overflow: hidden; color: var(--ink3); font-size: 12px; line-height: 18px; }
+  .t2 > span { display: inline-flex; flex: none; align-items: center; gap: 4px; }
+  .t2 > .bk { flex: 0 1 auto; min-width: 0; }
+  .t2 .tag { color: var(--ink2); line-height: 18px; }
+  .t2 .edit { color: var(--edit); }
+  .t2 .bad { color: var(--bad); }
+  .t2 :is(.run, .ask), .t2:is(.run, .ask) { color: var(--act); }
+  .t3 { display: block; overflow: hidden; color: var(--ink2); font-size: 12px; line-height: 18px; text-overflow: ellipsis; }
+  .tr > .acts { position: absolute; top: 4px; right: 8px; gap: 0; border-radius: var(--r); background: var(--ground); opacity: 0; }
+  .tr:hover > .acts, .tr > .acts:focus-within { opacity: 1; }
+  .tr > input { flex: 1; box-sizing: border-box; min-width: 0; height: 32px; margin: 7px 10px; padding: 0 8px; border: 1px solid var(--act); border-radius: var(--r); background: var(--paper); }
+  .ask1 { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 14px; background: var(--ground); font-size: 12px; }
+  .ask1 .grow { flex-basis: 180px; }
+  .none { padding: 18px var(--pad); }
+  .none p { margin: 0 0 12px; color: var(--ink2); }
+  .undobar { position: absolute; inset: auto 0 0; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line2); background: var(--paper); }
+
+  .here.finding { gap: 6px; background: var(--spot); }
+  .here.finding b { font-weight: 600; }
+}
+::highlight(ai-find) { background: #FFF0B3; }
+::highlight(ai-hit) { background: #E3B930; color: #23231F; }
+
 /* ---------- 主体：目录 | 正文 | 标尺（就是滚动条） ---------- */
 .ax.body {
   position: relative; display: flex; flex: 1; min-height: 0;
@@ -646,7 +712,7 @@
   .ax.dock :is(.offer, .ai-followups) { gap: 10px; }
 }
 @container ax (max-width: 359px) {
-  .ax.body { --pad: 12px; }
+  .ax:is(.body, .sheet) { --pad: 12px; }
 }
 @container ax (max-width: 439px) {
   .ax.dock .model > .ai-icon { display: none; }
@@ -655,6 +721,7 @@
 @container ax (min-width: 600px) {
   .ax.body > .outline { display: block; }
   .ax.body .here:not(.finding) { display: none; }
+  .ax.sheet.side { right: auto; width: 340px; border-right: 1px solid var(--line2); box-shadow: 8px 0 24px rgba(35, 35, 31, .12); }
 }
 
 /* ---------- 画布上唯一的一条提示：标着什么、怎样回去、怎样取消 ---------- */
@@ -687,7 +754,7 @@
 @media (pointer: coarse) {
   .ax .ib { min-width: 36px; min-height: 36px; }
   .ax .mark { opacity: 1; }
-  .ax :is(.code .cp, .qa, .end .acts, .here .side) { opacity: 1; }
+  .ax :is(.code .cp, .qa, .end .acts, .here .side, .tr > .acts) { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ax *, .ax *::before, .ax *::after { animation: none !important; transition: none !important; }

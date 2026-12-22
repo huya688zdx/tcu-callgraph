@@ -84,7 +84,7 @@ test('Chromium 三语解释按钮、追问与草稿把本次意图传到本地�
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view?.projectId)');
   await browser.evaluate('aiBtn.click()');
-  await browser.waitFor("aiModel.value === 'fixture' && aiChatSelect.options.length > 0");
+  await browser.waitFor("aiModel.value === 'fixture' && Boolean(aiThreads.dataset.thread)");
   await browser.evaluate(`import('/lib/api.js').then(({api}) => {
     const send = api.aiChat;
     window.intentRequests = [];

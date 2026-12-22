@@ -16,7 +16,7 @@ export async function eventPage(t, { threads, width = 1400, height = 900 } = {})
     await browser.waitFor('window.__cg?.view?.nodes.length > 2', { timeoutMs: 30000 });
     await ev('aiBtn.click()');
     await browser.waitFor("aiModel.value === 'mock'");
-    await ev("document.querySelector('[data-ai-tab=chat]').click()");
+    await ev("aiSettingsBack.click()");
   };
   await open();
   const settled = async (what = 'aiMessages') => { for (let last = '', now; (now = await ev(`${what}.innerHTML`)) !== last; last = now) await new Promise(resolve => setTimeout(resolve, 150)); };

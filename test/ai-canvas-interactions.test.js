@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { launchServer } from '../scripts/lib/server.mjs';
+import { openThread } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
 test('另存同名不覆盖，连续提交只创建一个检查点并保留下一条草稿', async t => {
@@ -267,7 +268,7 @@ test('浏览器悬停 AI 链路节点时只为对应画布节点描边，离开�
   await br.evaluate("document.getElementById('aiNewChat').click()");
   await br.waitFor("!document.querySelector('.ai-chain-node')");
   assert.deepEqual(await outlines(main), [false]);
-  await br.evaluate("const sel = document.getElementById('aiChatSelect'); sel.value = 'hover'; sel.dispatchEvent(new Event('change'))");
+  await br.evaluate(openThread('hover'));
   await moveTo('.ai-chain-title');
   await moveTo(first);
   assert.deepEqual(await outlines(main), [true]);

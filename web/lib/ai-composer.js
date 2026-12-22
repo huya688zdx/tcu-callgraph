@@ -7,7 +7,7 @@
  */
 import { t } from '../i18n.js';
 import { createAttachments, MAX_FILES, MAX_IMAGES, boxesOnCanvas, captureBox, captureView } from './ai-attachments.js';
-import { chipLabels, chipName, createChip, describeChip, fitChips, groupChips } from './ai-chips.js';
+import { chipLabels, chipName, createChip, describeChip, fitChips, groupChips, MAX_TAGS } from './ai-chips.js';
 import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
@@ -36,7 +36,7 @@ const button = (label, onclick, { ic, kind = '', ...attrs } = {}) => h('button.b
  *   config() models() pickModel(id) pickEffort(level) efforts() settings()
  *   usage() usageBody() | restored() dropRestored() 出错后放回来的问题 | lastQuestion()
  *   followups() 上一条回答建议的问题 | send(文字, 选项) stop() | command(命令)
- *   search(文字, 每类几个) | locate(项) highlight(项, 是否) | openImage(图) | moreRoom() 输入区变高变矮以后
+ *   search(文字, 每类几个) | locate(项) highlight(项, 是否) | openImage(图) | still(画) 输入区重画时正文停在原处
  */
 export function createComposer({ panel, popovers, answers, commands, host }) {
   const $ = id => document.getElementById(id);
@@ -72,7 +72,8 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     if (message && !acts && !bad && !keep) { const mine = message; timer = setTimeout(() => { if (message === mine) notice(null); }, STAY); }
   }
   const say = value => (typeof value === 'function' ? value() : value);
-  function renderNotice() {
+  const renderNotice = () => host.still(paintNotice);
+  function paintNotice() {
     const usage = host.usage(), typed = input.value.trim(), full = !message && usage.percent >= 90 && typed && !host.running() && !/^[/@]\S*$/.test(typed);
     const restored = !message && !full && host.restored()?.accessMode === 'read' ? { text: () => t('ai.recovery.readDraft'), ic: 'lock' } : null, now = message || restored, had = noticeEl.contains(document.activeElement);
     noticeEl.hidden = !now && !full;
@@ -101,7 +102,8 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     };
     if (job.edit) needEdit(job.label, go); else go();
   }
-  function renderOffer() {
+  const renderOffer = () => host.still(paintOffer);
+  function paintOffer() {
     // 带入以后不再写名字，只留对它的常用问题；带入了几个就不替读者猜是问哪一个。
     const key = selectionKey(candidate), mine = has(key), on = key && !dismissed.has(key) && !(mine && pinned.length > 1) && !host.running() && !(low() && input.value);
     offerEl.hidden = !on;
@@ -134,7 +136,8 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     if (option.edit) needEdit(option.label, go); else go();
   }
   /** 放得下几条写几条，其余收进「另 n 个」。有事等着决定、正在回答、正在提示别的时不出现。 */
-  function renderNext() {
+  const renderNext = () => host.still(paintNext);
+  function paintNext() {
     const list = host.running() || !noticeEl.hidden || !offerEl.hidden || (low() && input.value) ? [] : host.followups().slice(0, DEF.next);
     nextEl.hidden = !list.length;
     if (!list.length) { put(nextEl); return; }
@@ -177,11 +180,14 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   }
   const toggle = h('button.tx.all', { type: 'button', id: 'aiContextToggle', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => openList() });
 
-  function renderChips() {
+  const renderChips = () => host.still(paintChips);
+  function paintChips() {
     const n = pinned.length + attachments.size;
     chipsEl.hidden = !n;
     if (!n) { for (const { element } of chips.values()) element.remove(); chips.clear(); put(chipsEl); return; }
-    const narrow = width() < NARROW, max = Math.max(12, Math.min(44, Math.floor((chipsEl.clientWidth - 150) / 6.6)));
+    const narrow = width() < NARROW, room = Math.floor((chipsEl.clientWidth - 150 - (intent && !narrow ? 60 : 0)) / 6.6);
+    // 标记先占位置，名字用剩下的：最前面一格再长，也要给「+n」留出地方。
+    const maxOf = labels => Math.max(12, Math.min(44, room - labels.slice(0, MAX_TAGS).reduce((sum, label) => sum + (label.tag ? label.tag.length + 1 : 0), 0)));
     const cells = [
       ...groupChips(pinned, labelsOf(pinned), selectionKey).map(group => ({ ...group, pinned: group.items.every(item => item._pinned),
         title: [...group.items.map((item, i) => [captionOf(item), item.kind === 'node' && group.labels[i].name !== item.id ? item.id.replace(/^var::/, '') : ''].filter(Boolean).join('\n')), t(group.items.every(item => item._pinned) ? 'ai.chip.pinned' : 'ai.chip.once'), t('ai.chip.keys')].join('\n') })),
@@ -202,7 +208,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
       }
       const chip = chips.get(cell.key);
       chip.cell = cell;
-      chip.update({ ...cell, max, removeLabel: t('ai.pin.remove', { caption: cell.labels.map(label => [label.tag, label.name].filter(Boolean).join(' ')).join(t('ai.prose.comma')) }) });
+      chip.update({ ...cell, max: maxOf(cell.labels), removeLabel: t('ai.pin.remove', { caption: cell.labels.map(label => [label.tag, label.name].filter(Boolean).join(' ')).join(t('ai.prose.comma')) }) });
       chip.element.hidden = false;
       return chip.element;
     });
@@ -219,7 +225,6 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     toggle.setAttribute('aria-label', t('ai.attached.all', { n }));
     toggle.hidden = n < 2 && !attachments.files.length;
     syncFocus();
-    host.moreRoom();
   }
   chipsEl.addEventListener('keydown', (event) => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key], list = focusable(), at = list.indexOf(document.activeElement);
@@ -315,7 +320,8 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
 
   /* ---------- 底部一行 ---------- */
 
-  function renderFoot() {
+  const renderFoot = () => host.still(paintFoot);
+  function paintFoot() {
     const running = host.running(), typed = Boolean(input.value.trim()), usage = host.usage(), w = width(), narrow = w < NARROW, { model } = host.config(), configured = host.configured();
     const locked = host.restored()?.accessMode === 'read', edit = !locked && mode === 'edit', set = (el, text) => { if (el.textContent !== text) el.textContent = text; };
     dock.classList.toggle('editing', edit);
@@ -348,7 +354,6 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     set(sendBtn.lastElementChild, running ? t('ai.steer') : '');
     sendBtn.title = t(running ? 'ai.steerHint' : 'ai.send.hint');
     sendBtn.setAttribute('aria-label', sendBtn.title);
-    host.moreRoom();
   }
   function setMode(next) {
     if (mode === next) return;

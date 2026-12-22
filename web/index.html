@@ -1037,47 +1037,17 @@
     #app:has(> #aiDrawer.show) > :is(header, main, #left, #right) { visibility: hidden; }
     #aiDrawer.show ~ #right { display: block; }
     #aiDrawer.show { position: fixed; inset: 0; z-index: 45; height: 100dvh; border: 0; }
-    .ai-resize-handle, .ai-close-x { display: none; }
+    .ai-resize-handle { display: none; }
     .ai-canvas-label { display: inline; }
-    #aiDrawer.show .ai-drawer-close { min-width: fit-content; width: auto; padding-inline: 8px; font-size: 12px; }
+    #aiDrawerClose { width: auto; padding-inline: 8px; font-size: 12px; }
+    #aiDrawerClose .ai-icon { display: none; }
   }
   #aiDrawer .ai-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
   #aiDrawer .ai-scroll::-webkit-scrollbar-track { background: transparent; }
   #aiDrawer .ai-scroll::-webkit-scrollbar-thumb { background: rgba(44, 44, 42, 0.16); border-radius: 999px; }
   #aiDrawer .ai-scroll::-webkit-scrollbar-thumb:hover { background: rgba(44, 44, 42, 0.3); }
-
-  .ai-drawer-head {
-    display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 10px 6px 12px;
-    border-bottom: 1px solid #ECEAE3; background: var(--bg-subtle); flex-shrink: 0;
-  }
-  .ai-drawer-head h2 {
-    margin: 0; font-size: 13px; font-weight: 600; color: #1F1F1D;
-    display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; letter-spacing: -.01em;
-  }
   /* 图标在 16px 网格上绘制，按整像素或半像素对齐显示，颜色跟随所在文字。 */
   .ai-icon { flex: none; width: 16px; height: 16px; display: block; }
-  .ai-drawer-head h2 > .ai-icon { color: #185FA5; }
-  .ai-tabs {
-    display: inline-flex; align-items: center; gap: 2px; margin-left: auto;
-    padding: 3px; border-radius: 9px; background: rgba(31, 31, 29, 0.055);
-  }
-  #aiDrawer .ai-tab {
-    height: 24px; padding: 0 10px; font-size: 11.5px; font-weight: 500; border-radius: 7px;
-    border: 0; background: transparent; color: #66645E;
-    transition: background .14s ease, color .14s ease, box-shadow .14s ease;
-  }
-  #aiDrawer .ai-tab:hover:not(.on) { color: #2C2C2A; background: rgba(255, 255, 255, 0.55); }
-  #aiDrawer .ai-tab.on {
-    background: #FFFFFF; color: #1F1F1D; font-weight: 600;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
-  }
-  #aiDrawer .ai-drawer-close {
-    flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
-    display: inline-flex; align-items: center; justify-content: center;
-    background: transparent; font-size: 18px; line-height: 1; color: #78766E;
-    transition: background .14s ease, color .14s ease;
-  }
-  #aiDrawer .ai-drawer-close:hover { background: rgba(31, 31, 29, 0.07); color: #1F1F1D; }
 
   .ai-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #FFFFFF; }
   .ai-pane[hidden] { display: none; }
@@ -1233,44 +1203,6 @@
     animation: cgSpin 0.8s linear infinite; flex: none;
   }
   @keyframes cgSpin { to { transform: rotate(360deg); } }
-  .ai-chat-bar {
-    display: flex; align-items: center; gap: 5px; padding: 7px 12px;
-    border-bottom: 1px solid #F0EEE8; background: #FFFFFF; flex-wrap: nowrap; flex-shrink: 0;
-  }
-  .ai-project-tag {
-    flex: 0 0 auto; font-size: 11px; font-weight: 500; color: #185FA5;
-    background: #EEF5FC; border: 1px solid #D8E7F6; border-radius: 6px;
-    padding: 2px 7px; max-width: min(38%, 18em); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .ai-chat-bar > .fsel { flex: 0 1 auto; min-width: 0; }
-  .ai-chat-bar > .fsel > button { max-width: 100%; }
-  .ai-chat-bar .fsel-btn > span { overflow: hidden; text-overflow: ellipsis; }
-  #aiDrawer .fsel:has(> select[hidden]) { display: none; }
-  .ai-chat-bar select, #aiRenameInput {
-    flex: 1; min-width: 0; height: 28px; font-size: 12px; color: #2C2C2A;
-    border: 1px solid #E4E2DA; border-radius: 7px; background: #FAF9F6; padding: 0 8px;
-    outline: none; transition: border-color .14s ease, background .14s ease, box-shadow .14s ease;
-  }
-  .ai-chat-bar select:hover { background: #F5F4EE; border-color: #D5D2C7; }
-  .ai-chat-bar select:focus, #aiRenameInput:focus {
-    background: #FFFFFF; border-color: #185FA5; box-shadow: 0 0 0 3px rgba(24, 95, 165, 0.1);
-  }
-  #aiRenameInput[hidden] { display: none; }
-  #aiDrawer .ai-chat-bar button {
-    flex: 0 0 auto; height: 28px; padding: 0 8px; font-size: 11.5px; border-radius: 7px;
-    border: 1px solid transparent; background: transparent; color: #5F5E5A;
-    transition: background .14s ease, border-color .14s ease, color .14s ease;
-  }
-  #aiDrawer #aiNewChat {
-    border-color: #E4E2DA; background: #FFFFFF; color: #2C2C2A; font-weight: 500;
-  }
-  #aiDrawer #aiNewChat:hover { background: #F4F3EE; border-color: #D3D1C7; }
-  #aiDrawer #aiNewChat { display: inline-flex; align-items: center; gap: 3px; padding: 0 8px 0 5px; }
-  .ai-chat-bar .ai-icon { width: 15px; height: 15px; }
-  #aiDrawer :is(#aiRenameChat, #aiDeleteChat) { display: inline-flex; align-items: center; justify-content: center; width: 28px; padding: 0; color: #66645E; }
-  #aiDrawer #aiRenameChat:hover:not(:disabled) { background: #F4F3EE; color: #242422; }
-  #aiDrawer #aiDeleteChat:hover:not(:disabled) { background: #FDECEC; color: #B42318; }
-  #aiDrawer .ai-chat-bar button:disabled { opacity: .38; cursor: default; }
 
   #aiPaneGuide .ai-scroll { padding: 14px; display: grid; gap: 10px; align-content: start; }
   .ai-guide-card {
@@ -1285,20 +1217,9 @@
   }
 
   @container ai-drawer (max-width: 480px) {
-    .ai-drawer-head {
-      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px;
-    }
-    .ai-tabs { grid-row: 2; grid-column: 1 / -1; margin: 0; flex-wrap: wrap; }
-    #aiDrawer .ai-tab { flex: 1 0 auto; padding-inline: 6px; }
-    .ai-drawer-close { grid-row: 1; grid-column: 2; }
     #aiAccessMode { grid-area: mode; justify-self: start; }
     .ai-banner { flex-wrap: wrap; }
     .ai-banner > span:first-child { flex: 1 1 12em; overflow-wrap: anywhere; }
-  }
-  @container ai-drawer (max-width: 380px) {
-    .ai-chat-bar { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
-    .ai-project-tag { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
-    .ai-chat-bar > .fsel > button { width: 100%; justify-content: space-between; }
   }
 </style>
 <link rel="stylesheet" href="./assistant.css">
@@ -1784,26 +1705,17 @@
 
   <div id="aiDrawer" aria-label="AI 助手" data-i18n-aria-label="ai.assistantTitle">
     <div id="aiResizeHandle" class="ai-resize-handle" title="左右拖动调整 AI 助手宽度（双击恢复默认）" data-i18n-title="ai.resizeHint" aria-label="调整 AI 助手宽度" data-i18n-aria-label="ai.resize" role="separator" aria-orientation="vertical" tabindex="0"></div>
-    <div class="ai-drawer-head">
-      <h2><i data-ai-icon="spark"></i><span data-i18n="ai.assistantTitle">AI 助手</span></h2>
-      <div class="ai-tabs" role="tablist">
-        <button type="button" class="ai-tab on" data-ai-tab="chat" data-i18n="ai.tabChat">对话助手</button>
-        <button type="button" class="ai-tab" data-ai-tab="api" data-i18n="ai.tabApi">直连 API</button>
-        <button type="button" class="ai-tab" data-ai-tab="mcp" data-i18n="ai.tabMcp">外部 MCP</button>
-        <button type="button" class="ai-tab" data-ai-tab="guide" id="aiGuideTab" data-i18n="ai.tabGuide">指南</button>
-      </div>
-      <button type="button" id="aiDrawerClose" class="ai-drawer-close" aria-label="返回画布" data-i18n-aria-label="ai.showCanvas"><span class="ai-close-x" aria-hidden="true">&times;</span><span class="ai-canvas-label" data-i18n="ai.showCanvas">返回画布</span></button>
-    </div>
+    <header class="ax head" id="aiHead">
+      <button type="button" class="cur" id="aiThreads" aria-haspopup="dialog" aria-expanded="false" aria-controls="aiThreadSheet"><span class="el"></span><i data-ai-icon="chevron"></i></button>
+      <input type="text" id="aiRenameInput" aria-label="对话名称" data-i18n-aria-label="ai.threads.name" maxlength="80" hidden>
+      <span class="grow"></span>
+      <button type="button" class="chgst num" id="aiChanges" aria-haspopup="dialog" aria-expanded="false" title="这个对话对画布的改动" data-i18n-title="ai.changes.title" hidden></button>
+      <button type="button" class="ib" id="aiNewChat" title="新对话 Alt+N" data-i18n-title="ai.threads.newHint" aria-label="新对话 Alt+N" data-i18n-aria-label="ai.threads.newHint"><i data-ai-icon="add"></i></button>
+      <button type="button" class="ib" id="aiSettings" aria-haspopup="dialog" aria-expanded="false" title="设置和说明" data-i18n-title="ai.sheet.settingsHint" aria-label="设置和说明" data-i18n-aria-label="ai.sheet.settingsHint"><i data-ai-icon="sliders"></i></button>
+      <button type="button" class="ib" id="aiDrawerClose" title="收起助手 Ctrl+I" data-i18n-title="ai.sheet.close" aria-label="返回画布" data-i18n-aria-label="ai.showCanvas"><i data-ai-icon="remove"></i><span class="ai-canvas-label" data-i18n="ai.showCanvas">返回画布</span></button>
+    </header>
 
     <section class="ai-pane" id="aiPaneChat">
-      <div class="ai-chat-bar">
-        <span class="ai-project-tag" id="aiProjectTag" title="按工程隔离保存对话" data-i18n-title="ai.projectHint" data-i18n="timeline.kindProject">工程</span>
-        <select id="aiChatSelect" aria-label="切换历史对话" data-i18n-aria-label="ai.switchChat"></select>
-        <input type="text" id="aiRenameInput" aria-label="对话名称" data-i18n-aria-label="ai.chatName" maxlength="80" hidden>
-        <button type="button" id="aiNewChat" title="新建对话" data-i18n-title="ai.newChatHint" ><i data-ai-icon="add"></i><span data-i18n="ai.newChat">新建</span></button>
-        <button type="button" id="aiRenameChat" title="重命名当前对话" data-i18n-title="ai.renameChat" aria-label="重命名当前对话" data-i18n-aria-label="ai.renameChat" aria-controls="aiRenameInput" disabled><i data-ai-icon="edit"></i></button>
-        <button type="button" id="aiDeleteChat" title="删除当前对话" data-i18n-title="ai.deleteChatHint" aria-label="删除当前对话" data-i18n-aria-label="ai.deleteChatHint"><i data-ai-icon="trash"></i></button>
-      </div>
       <div id="aiSetupBanner" class="ai-banner" hidden>
         <span data-i18n="ai.setupMissing">尚未配置本地模型 API 地址或模型名</span>
         <button type="button" id="aiGoConfig" data-i18n="ai.configure">去配置</button>
@@ -1857,6 +1769,15 @@
       </div>
     </div>
 
+    <section id="aiSettingsSheet" role="dialog" aria-label="设置" data-i18n-aria-label="ai.sheet.settings" hidden>
+    <div class="ax">
+      <div class="sh"><button type="button" class="ib" id="aiSettingsBack" title="回到对话 Esc" data-i18n-title="ai.sheet.back" aria-label="回到对话 Esc" data-i18n-aria-label="ai.sheet.back"><i data-ai-icon="prev"></i></button><h2 data-i18n="ai.sheet.settings">设置</h2></div>
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" data-ai-tab="model" aria-controls="aiPaneApi" data-i18n="ai.sheet.model">模型</button>
+        <button type="button" role="tab" data-ai-tab="mcp" aria-controls="aiPaneMcp" data-i18n="ai.sheet.mcp">外部程序</button>
+        <button type="button" role="tab" data-ai-tab="guide" aria-controls="aiPaneGuide" data-i18n="ai.sheet.guide">标记和快捷键</button>
+      </div>
+    </div>
     <section class="ai-pane" id="aiPaneApi" hidden>
       <div class="ai-scroll">
         <div class="ai-form">
@@ -1974,6 +1895,7 @@
           </ul>
         </div>
       </div>
+    </section>
     </section>
   </div>
 

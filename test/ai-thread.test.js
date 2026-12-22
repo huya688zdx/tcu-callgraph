@@ -115,7 +115,7 @@ test('改过画布的回执在结论下面：改了什么、没做成什么；�
   await browser.waitFor("/程序重启过/.test(document.querySelector('.ai-change')?.textContent)");
   assert.equal(await ev("document.querySelector('.ai-change .r1').textContent"), '画布已改：加入 5 个、2 条标签');
   await ev(`import('/lib/api.js').then(({ api }) => { api.aiUndoState = async ids => { await new Promise(resolve => { window.answer = resolve; }); return { ok: true, projectId: __cg.view.projectId, states: { 'change-9': 'ready' } }; }; api.aiUndoChangeset = async () => ({ ok: true, canvasChanged: false }); aiNewChat.click(); })`);
-  await ev("aiChatSelect.value = [...aiChatSelect.options].find(option => !option.selected).value; aiChatSelect.dispatchEvent(new Event('change'))");
+  await ev("aiThreads.click(); document.querySelector('.tr:not(.on) .op').click()");
   await browser.waitFor("Boolean(window.answer) && document.querySelector('.ai-change')");
   await ev('answer()');
   await browser.waitFor("document.querySelector('.ai-undo-btn')?.disabled === false");
@@ -227,4 +227,28 @@ test('依据写明读过几处、有几个没读；改过源码的标出来；�
     const wide = await ev("(right => [...document.querySelectorAll('#aiMessages *')].filter(el => el.getClientRects().length && el.getBoundingClientRect().right > right + 1 && !el.closest('svg, .sr')).map(el => el.className + ' ' + el.textContent.slice(0, 40)))(aiMessages.getBoundingClientRect().right)");
     assert.deepEqual([wide, await ev('aiMessages.scrollWidth <= aiMessages.clientWidth + 1')], [[], true], `${width} ${lang}`);
   }
+});
+
+test('选中、带入、提示让输入区变高变矮，正在读的那一问停在原处', async t => {
+  const page = await eventPage(t, { threads: [{ id: 'one', title: '长', updatedAt: 1, messages: Array.from({ length: 4 }, (_, i) => turn(i + 1)).flat() }] });
+  if (!page) return;
+  const { browser, ev } = page, top = () => ev("(q => Math.round(q.getBoundingClientRect().top - aiMessages.getBoundingClientRect().top))(document.querySelector('.ai-msg.user[data-turn=\"4\"]'))");
+  const rest = () => new Promise(resolve => setTimeout(resolve, 200));
+  await rest();
+  assert.equal(await top(), 0);
+  const heights = new Set();
+  const pick = i => `(n => document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id: n.id, name: n.name, file: n.file, nodeKind: 'fn' } })))(__cg.view.nodes[${i}])`;
+  for (const act of [pick(0), 'aiPinSelection.click()', pick(1), 'aiPinSelection.click()', `${pick(2)}; aiPinSelection.click()`, "aiPromptInput.value = 'a\\nb\\nc\\nd'; aiPromptInput.dispatchEvent(new Event('input'))", "aiPromptInput.value = ''; aiPromptInput.dispatchEvent(new Event('input'))", 'aiContextToggle.click(); aiClearContext.click()']) {
+    await ev(act);
+    await rest();
+    assert.equal(await top(), 0, act);
+    heights.add(await ev('aiMessages.clientHeight'));
+  }
+  assert.ok(heights.size > 2, '输入区的高度确实变过');
+  await browser.evaluate('aiMessages.scrollTop -= 200');
+  await rest();
+  const before = await top();
+  await ev(pick(3));
+  await rest();
+  assert.equal(await top(), before, '读到一半也不动');
 });

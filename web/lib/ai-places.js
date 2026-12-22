@@ -40,7 +40,7 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
 
   /* ---------- 位置条和下方的提示 ---------- */
 
-  let bar = null, tail = null;
+  let bar = null, tail = null, paused = false; // paused：位置条让给查找
   function paintBar(n, list) {
     if (bar?.dataset.n === String(n) && bar.dataset.of === String(list.length)) return;
     bar?.remove();
@@ -73,8 +73,11 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     timer = 0;
     if (!root.clientHeight) return;
     // 输入区刚变高变矮：浏览器可能已经把滚动位置压到了底，先放回原来读的地方再量。
-    if (root.clientHeight !== seen) {
-      fit();
+    // 读者没有滚动、上面的内容却变高变矮了（名字后来才查到车型），也一样。
+    const grown = root.clientHeight !== seen;
+    if (grown) fit();
+    if (following) root.scrollTop = root.scrollHeight;
+    else if (grown || root.scrollTop === anchor?.y) {
       const at = anchor && questionOf(anchor.n);
       if (at) root.scrollTop = at.offsetTop + anchor.off;
     }
@@ -105,12 +108,13 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     let at = tops[0];
     for (const top of tops) if (top[1] <= y + 8) at = top;
     const n = at?.[0] || 0, titled = !at || at[1] + at[2] > y + 6;
-    anchor = at ? { n, off: y - at[1] } : null;
+    const el = at && questionOf(n); // 上面刚补上的回答还没量过，这里要用现在的位置
+    anchor = el ? { n, off: y - el.offsetTop, y } : null;
     if (current !== n) {
       current = n;
       for (const item of outline.children) { if (Number(item.dataset.go) === n) item.setAttribute('aria-current', 'true'); else item.removeAttribute('aria-current'); }
     }
-    paintBar(titled ? 0 : n, turns());
+    paintBar(titled || paused ? 0 : n, turns());
     paintTail(y, seen);
   }
 
@@ -163,6 +167,16 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
       if (el) root.scrollTop = el.offsetTop + to.off;
       changed();
     },
+    /** 输入区重画时行数会来回变，中间那一下浏览器会把滚动位置压到底：画完放回原处。 */
+    still(paint) {
+      if (!root.clientHeight) return paint();
+      const y = root.scrollTop, out = paint();
+      if (root.clientHeight !== seen) fit();
+      if (root.scrollTop !== y) root.scrollTop = y;
+      changed();
+      return out;
+    },
+    pause(on) { paused = on; here(); },
     get following() { return following; },
     get current() { return current; },
   };

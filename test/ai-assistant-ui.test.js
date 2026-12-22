@@ -118,8 +118,8 @@ async function assistantPage(t, reply, { width = 1400, height = 900 } = {}) {
   const open = async () => {
     await browser.waitFor('Boolean(window.__cg?.view)');
     await browser.evaluate('aiBtn.click()');
-    await browser.waitFor("aiModel.value === 'mock' && aiChatSelect.options.length > 0");
-    await browser.evaluate(`document.querySelector('[data-ai-tab="chat"]').click()`);
+    await browser.waitFor("aiModel.value === 'mock' && Boolean(aiThreads.dataset.thread)");
+    await browser.evaluate(`aiSettingsBack.click()`);
   };
   await open();
   await browser.evaluate("import('/lib/hooks.js').then(({ hooks }) => hooks.loadView(['main.c::main'], { up: 0, down: 1 }))");
@@ -375,10 +375,10 @@ test('首次配置：结果紧挨按钮可见，保存后回到对话并保留�
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view)');
   await browser.evaluate('aiBtn.click()');
-  await browser.waitFor('!aiPaneApi.hidden && !aiSetupIntro.hidden');
-  await browser.evaluate(`document.querySelector('[data-ai-tab="chat"]').click(); aiPromptInput.value = '先写好的问题'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
+  await browser.waitFor('!aiSettingsSheet.hidden && !aiPaneApi.hidden && !aiSetupIntro.hidden');
+  await browser.evaluate(`aiSettingsBack.click(); aiPromptInput.value = '先写好的问题'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
   const visible = id => browser.evaluate(`(() => { const r = ${id}.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return Boolean(${id}.textContent) && ${id}.contains(hit); })()`);
-  assert.equal(await browser.evaluate('aiPaneApi.hidden'), false);
+  assert.equal(await browser.evaluate('aiSettingsSheet.hidden'), false);
   assert.equal(await visible('aiApiStatus'), true, '缺少配置的提示要看得见');
   await browser.evaluate("aiBaseUrl.value = 'http://127.0.0.1:1/v1'; aiModel.value = 'x'; aiTestConn.click()");
   await browser.waitFor("!aiTestConn.disabled && aiApiStatus.classList.contains('err')");
@@ -387,7 +387,7 @@ test('首次配置：结果紧挨按钮可见，保存后回到对话并保留�
   await browser.evaluate(`aiBaseUrl.value = 'http://127.0.0.1:${llm.address().port}/v1'; aiModel.value = 'local-27b'; aiTestConn.click()`);
   await browser.waitFor("!aiTestConn.disabled && !aiApiStatus.classList.contains('err')");
   await browser.evaluate('aiSaveApi.click()');
-  await browser.waitFor('!aiPaneChat.hidden');
+  await browser.waitFor('aiSettingsSheet.hidden');
   assert.deepEqual(await browser.evaluate('[aiPromptInput.value, document.activeElement.id, aiSetupBanner.hidden]'), ['先写好的问题', 'aiPromptInput', true]);
 });
 

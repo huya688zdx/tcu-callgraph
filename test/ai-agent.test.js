@@ -14,7 +14,7 @@ import {
   runAiAgent,
 } from '../src/core/ai-agent.js';
 import { launchServer } from '../scripts/lib/server.mjs';
-import { clickFollowup, clickJob, followupTexts } from './fixtures/ai-actions.js';
+import { clickFollowup, clickJob, followupTexts, openThread } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
 test('runAiAgent：当前附件超过输入预算时提示缩小行范围，并在发送前停止', async () => {
@@ -157,7 +157,7 @@ test('e2e：窄窗口下 AI 助手的停止和引导按钮完整可点击', asyn
   await browser.waitFor('Boolean(window.__cg?.view)');
   await browser.evaluate(`(async () => {
     document.getElementById('aiBtn').click();
-    document.querySelector('[data-ai-tab="chat"]').click();
+    aiSettingsBack.click();
     await document.fonts.ready;
   })()`);
 
@@ -465,7 +465,7 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       const selectFile = path => document.dispatchEvent(new CustomEvent('cg:selection-changed', {
         detail: { kind: 'file', path },
       }));
-      document.querySelector('[data-ai-tab="chat"]').click();
+      aiSettingsBack.click();
       selectFile('can.c');
       document.getElementById('aiPinSelection').click();
       pickPairFlow(main);
@@ -511,7 +511,7 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       const pick = (id, file) => document.dispatchEvent(new CustomEvent('cg:selection-changed', {
         detail: { kind: 'node', id, file },
       }));
-      document.querySelector('[data-ai-tab="chat"]').click();
+      aiSettingsBack.click();
       document.getElementById('aiNewChat').click();
       pick(${JSON.stringify(root)}, 'main.c');
       document.getElementById('aiPromptInput').value = '未附着前直接提问';
@@ -558,7 +558,7 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       await browser.waitFor("Boolean(window.__cg?.view) && !document.getElementById('aiDrawer').classList.contains('show')");
       await browser.evaluate("document.getElementById('aiBtn').click()");
       await browser.waitFor("document.getElementById('aiModel').value === 'mock-layout'");
-      await browser.evaluate(`document.querySelector('[data-ai-tab="chat"]').click()`);
+      await browser.evaluate(`aiSettingsBack.click()`);
     };
     const countBefore = requests.length;
     await openChat();
@@ -2186,7 +2186,7 @@ test('e2e：双击已选两点连线不误切其他共线、输入框动态建�
   // 2. 输入框的提示不冒充建议，Tab 离开输入框；视图截图缩略图预览
   const uiResult = await browser.evaluate(`(async () => {
     document.getElementById('aiBtn').click();
-    document.querySelector('[data-ai-tab="chat"]').click();
+    aiSettingsBack.click();
     const input = document.getElementById('aiPromptInput');
     const placeholder = input.placeholder;
     input.focus();
@@ -3993,8 +3993,7 @@ test('刷新后恢复的撤销跟随原消息，继续提问和重开会话后�
   assert.equal(history.at(-1).changeset, undefined);
   await br.send('Page.reload'); await open();
   await br.waitFor("Boolean(document.querySelector('.ai-msg.assistant .ai-undo-btn'))");
-  await br.evaluate(`aiNewChat.click(); aiChatSelect.value = ${JSON.stringify(saved.activeId)};
-    aiChatSelect.dispatchEvent(new Event('change'));`);
+  await br.evaluate(`aiNewChat.click(); ${openThread(saved.activeId)}`);
   await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
 
@@ -4154,13 +4153,12 @@ test('浏览器修改模式连续发送保持生效，切回只读后阻止画�
   assert.equal(await mode(), 'false');
   assert.equal(await send(4), 2);
   assert.deepEqual(await bookmarks(), ['access-mode-3', 'access-mode-2']);
-  const oldChat = await br.evaluate("document.getElementById('aiChatSelect').value");
+  const oldChat = await br.evaluate('aiThreads.dataset.thread');
   await arm();
   await br.evaluate("document.getElementById('aiNewChat').click()");
   assert.equal(await mode(), 'false');
   await arm();
-  await br.evaluate(`const select = document.getElementById('aiChatSelect');
-    select.value = ${JSON.stringify(oldChat)}; select.dispatchEvent(new Event('change'))`);
+  await br.evaluate(openThread(oldChat));
   assert.equal(await mode(), 'false');
 });
 

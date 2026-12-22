@@ -19,3 +19,5 @@ export const followupTexts = `(() => {
   more.click();
   return [...shown, ...rest];
 })()`;
+/** 从对话列表里打开一个对话。 */
+export const openThread = id => `aiThreads.click(); document.querySelector('.op[data-thread="${id}"]').click()`;

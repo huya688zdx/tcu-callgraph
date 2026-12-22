@@ -97,6 +97,7 @@ test('停止和出错：没做完的步骤标成已停止，已经查到的路�
   await browser.waitFor("aiStopChat.hidden && document.querySelector('.figs')");
   await ev("document.querySelector('.logh').click()");
   assert.match(await line(), /^查了 2 步(，\d+ 秒)?$/);
+  await browser.waitFor("document.querySelector('.ai-steps .tag')"); // 车型标记要问过服务端才有
   assert.deepEqual(await rows(), ['ok | 追踪上游 | x223Shift_Calc() | 到 Task_10ms，2 次调用', 'stop | 读取源码 | lib.c | 已停止']);
   const [thread] = (await (await fetch(srv.baseUrl + '/api/ai/chats')).json()).threads, saved = thread.messages.at(-1);
   assert.deepEqual([saved.stopped, saved.error ?? false, saved.chains.length, saved.tools.map(step => step.outcome)], [true, false, 1, ['ok', 'stop']]);

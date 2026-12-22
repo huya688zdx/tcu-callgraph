@@ -5,6 +5,7 @@
  * 一段正文怎样画见 ai-prose.js。这里不发消息、不改对话，也不移动画布以外的焦点。
  */
 import { getLang, t } from '../i18n.js';
+import { questionScope } from './ai-history.js';
 import { fitNames, forgetNames, learnNames, measureNames, settleNames } from './ai-names.js';
 import { icon } from './ai-icons.js';
 import { codeOf, createProse, keysIn } from './ai-prose.js';
@@ -15,13 +16,6 @@ import { isMarked } from './ai-overlay.js';
 import { api } from './api.js';
 import { draw } from './render.js';
 import { state } from './state.js';
-
-/** 这一问的对象在哪些文件里。旧对话没有逐项记录，从当时的说明文字里取完整路径。 */
-export function questionScope(question) {
-  const ids = (question?.sentContext || []).map(item => item.id);
-  const parts = [...ids, question?.selectionSummary].filter(Boolean).join('\n').split(/\s+|↔|->|→|[，、；：（）「」()"'`]/);
-  return [...new Set(parts.filter(part => part.includes('/') || part.includes('::')))];
-}
 
 /** 服务端一次最多说明这么多。 */
 const NAMES_PER_CALL = 60;

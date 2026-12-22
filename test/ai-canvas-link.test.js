@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { openThread } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { shiftId, taskId, threeVehicles, toolBench } from './fixtures/ai-tool-bench.js';
 
@@ -73,11 +74,11 @@ test('回到原文：滚回点出它的那句话并取得焦点；换了对话�
   assert.equal(await near(), false);
   await press('text');
   assert.equal(await near(), true);
-  await ev("aiChatSelect.value = 'two'; aiChatSelect.dispatchEvent(new Event('change'))");
+  await ev(openThread('two'));
   await browser.waitFor("!document.querySelector('.go')");
   assert.ok(await ev('__cg.aiOverlay'), '换对话不取消画布上的标记');
   await press('text');
-  await browser.waitFor("aiChatSelect.value === 'one'");
+  await browser.waitFor("aiThreads.dataset.thread === 'one'");
   assert.equal(await near(), true, '重画过的对话里按标的是哪一处找到同一个按钮');
   assert.equal(await ev("document.querySelector('.go').getAttribute('aria-pressed')"), 'true');
 });
@@ -98,6 +99,7 @@ test('缺的节点由用户自己加上，加完能撤回；历史画面里不�
   await press('undo');
   await browser.waitFor(`__cg.view.nodes.length === ${before.length}`, { timeoutMs: 30000 });
   assert.deepEqual(await onCanvas(), before);
+  await new Promise(resolve => setTimeout(resolve, 400)); // 撤回收尾时提示条还会再画一次
   await ev("import('/lib/state.js').then(async m => { m.state.at = 5; document.dispatchEvent(new CustomEvent('cg:ai-overlay-changed')); m.state.at = 0; })");
   assert.deepEqual([(await bar())[1], await ev("document.querySelector('#aiOverlayFloat .mut').textContent")], ['camera text off', '2 个不在这个画面里']);
 });

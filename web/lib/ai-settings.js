@@ -7,23 +7,26 @@
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, sanitizeCodeAttachments } from './ai-code-attachments.js';
-import { createAnswers, questionScope } from './ai-answers.js';
+import { createAnswers } from './ai-answers.js';
 import { createCanvasLink } from './ai-canvas-link.js';
 import { DEF } from './ai-defaults.js';
+import { createFind } from './ai-find.js';
 import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay.js';
 import { createPopovers } from './ai-popover.js';
-import { createPost, splitAnswer } from './ai-post.js';
+import { changesOf, changeWords, createPost, splitAnswer } from './ai-post.js';
 import { api, clientId } from './api.js';
 import { describeChip } from './ai-chips.js';
 import { createComposer } from './ai-composer.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
 import { createFigures } from './ai-figure.js';
+import { plainText, questionScope, readableQuestion, titleOf } from './ai-history.js';
 import { hydrateIcons } from './ai-icons.js';
 import { h } from './ai-dom.js';
 import { createLogs } from './ai-log.js';
 import { fromSaved, selectionKey, summarizeContext } from './ai-scope.js';
 import { settleSteps } from './ai-steps.js';
 import { createThread } from './ai-thread.js';
+import { createThreads } from './ai-threads.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { createUndo } from './ai-undo.js';
 import { formatTokens, usageBody } from './ai-usage.js';
@@ -31,7 +34,7 @@ import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
-import { confirmDialog, esc, isModalOpen } from './modal.js';
+import { esc, isModalOpen } from './modal.js';
 import { draw } from './render.js';
 import { edgeKey, state } from './state.js';
 
@@ -41,20 +44,15 @@ hydrateIcons(drawer);
 const resizeHandle = document.getElementById('aiResizeHandle');
 const closeBtn = document.getElementById('aiDrawerClose');
 const tabs = [...document.querySelectorAll('[data-ai-tab]')];
+const settingsSheet = document.getElementById('aiSettingsSheet');
+const settingsBtn = document.getElementById('aiSettings');
 const panes = {
-  chat: document.getElementById('aiPaneChat'),
-  api: document.getElementById('aiPaneApi'),
+  model: document.getElementById('aiPaneApi'),
   mcp: document.getElementById('aiPaneMcp'),
   guide: document.getElementById('aiPaneGuide'),
 };
 
 // 对话区 DOM
-const projectTagEl = document.getElementById('aiProjectTag');
-const chatSelectEl = document.getElementById('aiChatSelect');
-const newChatBtn = document.getElementById('aiNewChat');
-const renameChatBtn = document.getElementById('aiRenameChat');
-const renameInputEl = document.getElementById('aiRenameInput');
-const deleteChatBtn = document.getElementById('aiDeleteChat');
 const setupBanner = document.getElementById('aiSetupBanner');
 const setupIntroEl = document.getElementById('aiSetupIntro');
 const goConfigBtn = document.getElementById('aiGoConfig');
@@ -97,21 +95,14 @@ const PROMPTS = [
   { title: 'ai.prompt.flow.title', text: 'ai.prompt.flow.text' },
 ];
 const NEW_THREAD_TITLE = '新对话';
-const GIT_THREAD_TITLE = 'Git 改动分析';
-const LABELS_THREAD_TITLE = '补全 TASK / 顺序标签';
-const BUILD_DIAG_THREAD_TITLE = '构建配置诊断';
-// 自动标题沿用已有存储值，仅在显示时翻译。
-const GENERIC_THREAD_TITLES = new Map([
-  [NEW_THREAD_TITLE, 'ai.thread.new'], [GIT_THREAD_TITLE, 'ai.thread.git'],
-  [LABELS_THREAD_TITLE, 'ai.thread.labels'], [BUILD_DIAG_THREAD_TITLE, 'ai.thread.build'],
-]);
+// 以前自动起的名字存成了中文，显示时翻译。
+const OLD_TITLES = new Map([[NEW_THREAD_TITLE, 'ai.thread.new'], ['Git 改动分析', 'ai.cmd.git'], ['补全 TASK / 顺序标签', 'ai.cmd.labels'], ['构建配置诊断', 'ai.cmd.build']]);
 
+/** 读者改过的名字照用；否则是第一问。更早的内容没有保存时，用当时存下的名字。 */
 function displayThreadTitle(thread) {
   if (thread.customTitle) return thread.title;
-  const key = GENERIC_THREAD_TITLES.get(thread.title || NEW_THREAD_TITLE);
-  if (key) return t(key);
-  return thread.title.replace(/^(画布|标签)(?= · )/, prefix =>
-    prefix === '画布' ? t('timeline.kindCanvas') : t('ai.thread.labelPrefix'));
+  const first = thread.omittedMessages ? null : thread.messages.find(message => message.role === 'user'), key = OLD_TITLES.get(thread.title || NEW_THREAD_TITLE);
+  return (first && titleOf(first)) || (key ? t(key) : thread.title.replace(/^(画布|标签)(?= · )/, prefix => t(prefix === '画布' ? 'timeline.kindCanvas' : 'ai.thread.labelPrefix')));
 }
 
 const BOOKMARK_COMMAND = '/bookmark';
@@ -168,13 +159,6 @@ const FOLLOWUPS = new Map([
   ]],
 ]);
 
-const TITLE_SOURCES = [
-  { name: 'get_git_changes', prefix: 'Git', symbols: ['changedFunctions', 'changedVars'], paths: ['changedFiles'] },
-  { name: 'add_to_canvas', prefix: '画布', symbols: ['functions', 'roots', 'vars'], paths: ['includePaths'] },
-  { name: 'apply_labels', prefix: '标签', symbols: ['edgeKeys'] },
-  { name: 'remove_from_canvas', prefix: '画布', symbols: ['removed', 'functions'], paths: ['excludePaths'] },
-];
-
 let apiConfigLoad = null;
 let showApiOnOpen = false;
 let mcpLevel = 'readonly';
@@ -199,7 +183,6 @@ let chatProjectId = null;
 let chatProjectName = '';
 let chatThreads = []; // [{ id, title, customTitle?, bookmarkId?, bookmarkName?, updatedAt, messages }]
 let activeChatId = '';
-let renamingThread = null;
 let activeAbort = null;
 let pendingSteer = null;
 let compacting = null;
@@ -213,60 +196,6 @@ function isCanvasDragging() {
     state.panning || state.dragBox || state.dragNode || state.dragSeg ||
     state.dragLabel || state.resizeBox || state.marquee
   );
-}
-
-function toolTitleSubject(tool, { prefix, symbols, paths = [] }) {
-  const digest = typeof tool.digest === 'string' ? tool.digest : '';
-  const fields = tool.digest && typeof tool.digest === 'object' ? tool.digest
-    : Object.fromEntries(Array.from(
-      digest.matchAll(/(?:^|\s)(\w+)=(.*?)(?=\s+\w+=|$)/gs),
-      ([, key, value]) => [key, value],
-    ));
-  const fieldText = (key) => {
-    const value = fields[key];
-    if (typeof value === 'string') return value;
-    if (!Array.isArray(value)) return '';
-    return value.map(item => typeof item === 'string' ? item : item?.id || item?.name || item?.file || item?.path).join(', ');
-  };
-  const plainDigest = Object.keys(fields).length ? ''
-    : (digest.startsWith(tool.name) ? digest.slice(tool.name.length) : digest);
-  const summary = [tool.summary, plainDigest].filter(Boolean).join(' ');
-  const symbolRefs = (text) => Array.from(text.matchAll(/::([A-Za-z_]\w*)\b(?!::|[./\\…])/gu), match => match[1]);
-  const symbol = symbols.map(key => {
-    const first = fieldText(key).split(', ', 1)[0].trim();
-    const refs = symbolRefs(first);
-    return (key === 'edgeKeys' ? refs.at(-1) : refs[0]) || first.match(/^[A-Za-z_]\w*$/u)?.[0];
-  }).find(Boolean) || symbolRefs(summary)[0]
-    || summary.match(/(?:函数|符号|画布)\s*[:：]?\s*["“「`]?([A-Za-z_]\w*)\b/u)?.[1]
-    || summary.match(/\b[A-Za-z][A-Za-z\d]*(?:_[A-Za-z\d]+)+\b(?![./\\…])/u)?.[0];
-  const vehicle = [...symbols.map(fieldText), ...paths.map(fieldText), summary].join(' ').match(/\bz\d+\b/iu)?.[0];
-  const subjects = [...new Set([vehicle, symbol].filter(value => value && value !== tool.name))];
-  if (!subjects.length) return '';
-  const label = String(fields.fromGit) === 'true' ? 'Git' : prefix;
-  const title = label + ' · ' + subjects.join(' / ');
-  if (title.length <= 20) return title;
-  const compact = label + ' · ' + subjects.join('/');
-  return compact.length <= 20 ? compact : compact.slice(0, 19) + '…';
-}
-
-function deriveThreadTitle(prompt, tools = []) {
-  for (const source of TITLE_SOURCES) {
-    const tool = tools.findLast(item => item.name === source.name && item.ok !== false);
-    const title = tool && toolTitleSubject(tool, source);
-    if (title) return title;
-  }
-  if (prompt === t('ai.quickPrompt.git') || prompt === '/git') return GIT_THREAD_TITLE;
-  if (prompt === t('ai.quickPrompt.labels') || prompt === '/labels') return LABELS_THREAD_TITLE;
-  if (prompt === t('ai.quickPrompt.build')) return BUILD_DIAG_THREAD_TITLE;
-  const request = String(prompt ?? '').trim()
-    .replace(/^(?:(?:请(?:你)?(?:帮我)?|帮我|麻烦(?:帮我|你)?|能否)\s*[，,:：]?\s*)+/u, '');
-  if (/^(?:先)?(?:调用|调)\s*`?get_git_changes\b/iu.test(request)) return GIT_THREAD_TITLE;
-  if (/^(?:立即)?补全当前画布.*\bTASK\b.*(?:コール順|顺序)/isu.test(request)) return LABELS_THREAD_TITLE;
-  if (/^(?:先)?(?:调用|调)\s*`?inspect_build_config\b/iu.test(request)) return BUILD_DIAG_THREAD_TITLE;
-  const subject = request
-    .replace(/^(?:(?:查看当前|(?:先)?(?:调用|调)\s*`?[A-Za-z_]\w*`?(?:\([^)]*\))?)[\s，、。:：,；;]*)+/u, '')
-    .split(/[。！？!?；;\n]/u, 1)[0].trim().replace(/\s+/g, ' ');
-  return [...subject].slice(0, 16).join('');
 }
 
 function newThreadObject(title = NEW_THREAD_TITLE, bm = state.activeBookmark) {
@@ -333,38 +262,7 @@ function persistChats(projectId = chatProjectId, changed = [chatThreads.find(thr
   });
 }
 
-function finishThreadRename(save) {
-  const thread = renamingThread;
-  if (!thread) return;
-  const title = renameInputEl.value.trim().slice(0, renameInputEl.maxLength).trimEnd();
-  renamingThread = null;
-  renameInputEl.hidden = true;
-  chatSelectEl.hidden = false;
-  renameChatBtn.disabled = chatProjectId == null;
-  if (!save || !title || title === renameInputEl.defaultValue || thread.id !== activeChatId || !chatThreads.includes(thread) ||
-      chatProjectId !== (state.view?.projectId ?? chatProjectId)) return;
-  thread.title = title;
-  thread.customTitle = true;
-  renderChatBar();
-  persistChats();
-}
-
-function renderChatBar() {
-  if (renamingThread && (renamingThread.id !== activeChatId || !chatThreads.includes(renamingThread))) {
-    finishThreadRename(false);
-  }
-  renameChatBtn.disabled = chatProjectId == null || Boolean(renamingThread);
-  if (projectTagEl) {
-    projectTagEl.textContent = chatProjectName ? t('ai.projectName', { name: chatProjectName }) : t('timeline.kindProject');
-    projectTagEl.title = chatProjectName ? t('ai.currentProject', { name: chatProjectName }) : t('ai.projectHint');
-  }
-  if (chatSelectEl) {
-    chatSelectEl.innerHTML = chatThreads.map((th) =>
-      `<option value="${esc(th.id)}"${th.id === activeChatId ? ' selected' : ''}>${esc(displayThreadTitle(th))} (${th.messages.length})</option>`
-    ).join('');
-  }
-  if (deleteChatBtn) deleteChatBtn.disabled = chatThreads.length <= 1 && !(activeThread().messages.length);
-}
+const renderChatBar = () => threads.render();
 
 function messageContext(message) {
   const parts = [];
@@ -550,7 +448,15 @@ const talk = createThread({
   act: { edit: message => prefillPrompt(message.text), copy: copyText, openImage: image => openImageLightbox(image.dataUrl, image.label) },
   marked: () => { const at = state.aiOverlay?.origin; return at?.threadId === activeChatId && at.el?.isConnected && at.el !== messagesEl && messagesEl.contains(at.el) ? at.el : null; },
 });
-answers.onNames(() => { post.namesChanged(messagesEl); });
+answers.onNames(() => { post.namesChanged(messagesEl); if (threads.isOpen) threads.render(); });
+/** 从搜索结果进来以后，在正文里标出每一处命中。 */
+const find = createFind({
+  root: messagesEl, wrap: messagesEl.parentElement, reach: talk.reach, onChange: () => talk.places.pause(find.active),
+  turnsWith(word) {
+    let n = 0;
+    return activeThread().messages.flatMap((message) => { if (message.role === 'user') n++; return plainText(message.role === 'user' ? readableQuestion(message).text : message.text).toLowerCase().includes(word) ? [n] : []; });
+  },
+});
 document.addEventListener('cg:ai-overlay-changed', () => { post.refresh(messagesEl); talk.places.changed(); });
 /** 现在能不能发新的一问。 */
 const idleNow = () => !activeAbort && !compacting && chatProjectId === (state.view?.projectId ?? chatProjectId);
@@ -583,7 +489,7 @@ function backToText({ origin, key, nodeIds }) {
     openThread(origin.threadId);
   }
   if (!drawer.classList.contains('show')) void showDrawer();
-  setTab('chat');
+  closeSettings();
   const boxes = () => [...messagesEl.querySelectorAll(`.ai-msg[data-turn="${origin.turn}"]`)];
   talk.reach(origin.turn);
   const box = boxes().at(-1), names = nodeIds.length === 1 ? `.sym[data-ai-sym="${CSS.escape(nodeIds[0])}"], ` : '';
@@ -979,11 +885,25 @@ function ensurePanelStyle() {
   document.head.append(style);
 }
 
-function setTab(name) {
+/** 设置盖在对话上面，对话留在原处。tab：model 模型 | mcp 外部程序 | guide 标记和快捷键。 */
+function openSettings(tab = 'model') {
   showApiOnOpen = false;
-  for (const tab of tabs) tab.classList.toggle('on', tab.dataset.aiTab === name);
-  for (const [key, pane] of Object.entries(panes)) if (pane) pane.hidden = key !== name;
-  if (name === 'chat') talk.places.changed();
+  popovers.close();
+  threads.close();
+  settingsSheet.hidden = false;
+  settingsBtn.setAttribute('aria-expanded', 'true');
+  for (const el of tabs) { const on = el.dataset.aiTab === tab; el.setAttribute('aria-selected', String(on)); el.tabIndex = on ? 0 : -1; }
+  for (const [key, pane] of Object.entries(panes)) pane.hidden = key !== tab;
+}
+/** 没有打开时返回 false，Esc 留给别的层。back：焦点回到打开它的按钮。 */
+function closeSettings(back = false) {
+  showApiOnOpen = false;
+  if (settingsSheet.hidden) return false;
+  settingsSheet.hidden = true;
+  settingsBtn.setAttribute('aria-expanded', 'false');
+  if (back) settingsBtn.focus({ preventScroll: true });
+  talk.places.changed();
+  return true;
 }
 
 function syncModelPicker() {
@@ -1340,7 +1260,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   if (!llmConfig.baseUrl || !llmConfig.model) {
     // 问题留在输入框里，配置好就能发。
     if (rawText != null && !inputEl.value) inputEl.value = options.show || rawInput;
-    setTab('api');
+    openSettings('model');
     setApiStatus(() => t('ai.api.required'), true);
     return;
   }
@@ -1356,7 +1276,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   const turnId = crypto.randomUUID?.() ?? `turn_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
   if (!thread.customTitle && thread.title === NEW_THREAD_TITLE) {
-    thread.title = deriveThreadTitle(rawInput) || NEW_THREAD_TITLE;
+    thread.title = titleOf({ text: rawInput, show: options.show }) || NEW_THREAD_TITLE;
   }
   const historySnapshot = options.original?.history ?? chatHistory(turnMessages);
 
@@ -1506,9 +1426,6 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   };
   const commitAssistantMsg = ({ tools = collectedTools, ...entry }) => {
     if (!isCurrent()) return;
-    if ((entry.completed || entry.questionOptions) && !thread.customTitle && GENERIC_THREAD_TITLES.has(thread.title)) {
-      thread.title = deriveThreadTitle('', tools) || thread.title;
-    }
     delete userEntry.pendingTurn;
     const saved = {
       role: 'assistant',
@@ -1844,7 +1761,7 @@ function showDrawer(showSetup = false) {
         syncApiForm();
       }
       prefetchModelsForQuickPicker();
-      if (showApiOnOpen && (!llmConfig.baseUrl || !llmConfig.model)) setTab('api');
+      if (showApiOnOpen && (!llmConfig.baseUrl || !llmConfig.model)) openSettings('model');
     }).finally(() => { apiConfigLoad = null; });
     void api.mcpConfig().catch(() => null).then((config) => {
       if (config) {
@@ -1870,7 +1787,7 @@ document.addEventListener('cg:ask-ai', async (event) => {
   const projectId = state.view?.projectId;
   const threadId = activeChatId;
   const configLoad = showDrawer();
-  setTab('chat');
+  closeSettings();
   composer.input.focus({ preventScroll: true });
   if (typeof prompt !== 'string' || !prompt.trim()) return;
   await configLoad;
@@ -1932,7 +1849,7 @@ function carryOver() {
   if (draft) composer.fill(draft);
   setChatStatus(() => t('ai.usage.carried', { n: composer.pinned.length }));
 }
-const openModelSettings = () => { setTab('api'); (llmConfig.baseUrl ? modelEl : baseUrlEl).focus(); };
+const openModelSettings = () => { openSettings('model'); (llmConfig.baseUrl ? modelEl : baseUrlEl).focus(); };
 
 const composer = createComposer({
   panel: drawer, popovers, answers, commands: commandList,
@@ -1944,14 +1861,14 @@ const composer = createComposer({
     pickEffort: (level) => { if (level !== (llmConfig.reasoningEffort || 'default')) void saveQuickConfig({ reasoningEffort: level }, () => t('ai.effortSwitched', { effort: t(EFFORT_KEYS[level]) })); },
     settings: openModelSettings,
     usage: currentUsage, compact: () => { popovers.close(); void compactChat(); }, carry: carryOver,
-    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: Boolean(activeAbort || compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); setTab('api'); contextWindowEl.focus(); } } }); },
+    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: Boolean(activeAbort || compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); openSettings('model'); contextWindowEl.focus(); } } }); },
     restored: () => (restoredTurn?.threadId === activeChatId && restoredTurn?.projectId === chatProjectId ? restoredTurn : null),
     edited() { const { value } = composer.input; if (restoredTurn && (!value || (restoredTurn.retryOf && value.trim() !== restoredTurn.draft))) restoredTurn = null; },
     lastQuestion: () => activeThread().messages.findLast(message => message.role === 'user')?.text || '',
     followups, send: (text, { context, ...options } = {}) => sendPrompt(text, context ?? composer.context(), options), stop: stopAnswer, command: runCommand,
     search: (text, limit) => api.aiSearch(text, limit), locate: locateItem, highlight: highlightItem,
     openImage: image => openImageLightbox(image.dataUrl, `${image.label} (${image.width}×${image.height})`),
-    moreRoom: () => talk.places.changed(), say,
+    still: paint => talk.places.still(paint), say,
   },
 });
 
@@ -1968,7 +1885,10 @@ document.addEventListener('cg:project-changed', () => {
   stopCamAnim();
   setAiOverlay(null);
   showEmptyChat();
-  finishThreadRename(false);
+  threads.stopRename(false);
+  threads.close();
+  closeSettings();
+  find.end();
   answers.forget();
   undo.clear();
   talk.forget();
@@ -1985,7 +1905,7 @@ document.addEventListener('cg:project-changed', () => {
   chatThreads = [];
   setActiveChat('');
   composer.foot();
-  renameChatBtn.disabled = true;
+  renderChatBar();
   pendingSteer = null;
   compacting?.abort();
   compacting = null;
@@ -1996,74 +1916,75 @@ document.addEventListener('cg:project-changed', () => {
   if (drawer?.classList.contains('show')) void loadProjectChats({ force: true });
 });
 
-function openThread(id) {
-  pendingSteer = null;
-  if (activeAbort) activeAbort.abort();
-  setActiveChat(id);
-  renderChatBar();
-  renderThreadMessages();
-  persistChats();
+function openThread(id, { n = 0, query = '' } = {}) {
+  if (id !== activeChatId) {
+    pendingSteer = null;
+    if (activeAbort) activeAbort.abort();
+    setActiveChat(id);
+    renderChatBar();
+    renderThreadMessages();
+    persistChats();
+  }
+  if (n) { talk.places.go(n, { jump: true }); find.start(query, n); }
 }
-if (chatSelectEl) chatSelectEl.addEventListener('change', () => openThread(chatSelectEl.value));
 function startNewThread() {
   pendingSteer = null;
   if (activeAbort) activeAbort.abort();
-  const th = newThreadObject();
-  chatThreads.unshift(th);
+  // 已经有一个空对话就用它，不再多建一个。
+  let th = chatThreads.find(thread => !thread.messages.length);
+  if (!th) chatThreads.unshift(th = newThreadObject()); else if (th.id !== activeChatId) th.updatedAt = Date.now();
   setActiveChat(th.id);
   renderChatBar();
   renderThreadMessages();
-  persistChats();
+  persistChats(chatProjectId, [th]);
   composer.input.focus();
 }
-
-if (newChatBtn) newChatBtn.addEventListener('click', startNewThread);
-renameChatBtn.addEventListener('click', () => {
-  if (renamingThread || chatProjectId == null || chatProjectId !== (state.view?.projectId ?? chatProjectId)) return;
-  renamingThread = activeThread();
-  renameInputEl.defaultValue = renameInputEl.value = displayThreadTitle(renamingThread);
-  chatSelectEl.hidden = true;
-  renameInputEl.hidden = false;
-  renameChatBtn.disabled = true;
-  renameInputEl.focus();
-  renameInputEl.select();
-});
-renameInputEl.addEventListener('blur', () => finishThreadRename(true));
-renameInputEl.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== 'Escape') return;
-  e.stopPropagation();
-  if (e.isComposing) return;
-  e.preventDefault();
-  finishThreadRename(e.key === 'Enter');
-  renameChatBtn.focus();
-});
-if (deleteChatBtn) deleteChatBtn.addEventListener('click', async () => {
-  const th = activeThread();
-  const targetId = th?.id;
-  if (!targetId) return;
-  if (th.messages.length) {
-    const ok = await confirmDialog({
-      title: t('ai.deleteChat'),
-      message: t('ai.deleteConfirm', { name: displayThreadTitle(th), n: th.messages.length }),
-      okText: t('ai.deleteChat'),
-      danger: true,
-    });
-    if (!ok || activeChatId !== targetId) return;
-  }
-  pendingSteer = null;
-  if (activeAbort) activeAbort.abort();
-  chatThreads = chatThreads.filter((x) => x.id !== targetId);
+/** 从列表里拿掉一个对话；正在看的就换到最近的一个。 */
+function removeThread(thread) {
+  if (chatProjectId == null || !chatThreads.includes(thread)) return false;
+  if (thread.id === activeChatId) { pendingSteer = null; activeAbort?.abort(); }
+  chatThreads = chatThreads.filter(item => item !== thread);
   if (!chatThreads.length) chatThreads.push(newThreadObject());
-  setActiveChat(chatThreads[0].id);
+  if (thread.id === activeChatId) {
+    setActiveChat(chatThreads.toSorted((a, b) => b.updatedAt - a.updatedAt)[0].id);
+    renderThreadMessages();
+  }
   renderChatBar();
-  renderThreadMessages();
   persistChats();
+  return true;
+}
+/** 名字和标记之外，列表里用到的都从保存的消息里算。 */
+const threads = createThreads({
+  panel: drawer, popovers,
+  host: {
+    threads: () => chatThreads, active: () => chatThreads.find(thread => thread.id === activeChatId), title: displayThreadTitle, running: thread => Boolean(activeAbort) && thread.id === activeChatId,
+    project: () => chatProjectName, ready: () => chatProjectId != null && chatProjectId === (state.view?.projectId ?? chatProjectId), open: openThread, create: startNewThread, remove: removeThread, stop: stopAnswer,
+    rename(thread, title) { Object.assign(thread, { title, customTitle: true }); renderChatBar(); persistChats(chatProjectId, [thread]); },
+    restore(thread, at) { chatThreads.splice(at, 0, thread); renderChatBar(); persistChats(chatProjectId, [thread]); },
+    changes: () => {
+      let n = 0;
+      return (chatThreads.find(thread => thread.id === activeChatId)?.messages || []).flatMap((message) => {
+        if (message.role === 'user') n++;
+        if (!message.changeset?.id) return [];
+        const { id } = message.changeset;
+        return [{ n, words: changeWords(changesOf(message).total) || t('ai.change.plain'), state: undo.of(id).state, undo: () => void undo.run(id) }];
+      });
+    },
+    go: (n) => { talk.places.go(n, { jump: true }); const el = messagesEl.querySelector(`.ai-msg.assistant[data-turn="${n}"] .ai-change`); if (el) reveal(el, el.querySelector('button')); },
+    tagOf: id => answers.about(id).tag,
+  },
 });
+document.getElementById('aiNewChat').addEventListener('click', startNewThread);
 
-if (btn) btn.addEventListener('click', () => {
-  if (drawer.classList.contains('show')) closeDrawer();
-  else void showDrawer(true);
-});
+const toggleDrawer = () => { if (drawer.classList.contains('show')) closeDrawer(); else void showDrawer(true); };
+btn.addEventListener('click', toggleDrawer);
+document.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing || e.key.toLowerCase() !== 'i' || isModalOpen()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  toggleDrawer();
+  if (drawer.classList.contains('show')) composer.input.focus({ preventScroll: true });
+}, true); // 助手里的按键不往外传，所以在传下去之前接住
 if (closeBtn) closeBtn.addEventListener('click', closeDrawer);
 // 隔离抽屉内按键事件，防止 F / Delete / Esc 误触画布快捷键
 if (drawer) drawer.addEventListener('keydown', (e) => {
@@ -2072,19 +1993,28 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
   if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
-  if (popovers.close(true)) return;
+  if (popovers.close(true) || threads.close(true) || closeSettings(true)) return;
   // 一次收一层，最后才是画布上的标记。Esc 从不收起助手：多按一下就把正在读的回答关掉了。
-  if (answers.closeSource()) return;
+  if (answers.closeSource() || find.end()) return;
   clearAiOverlay();
 });
 drawer.addEventListener('keydown', (e) => {
-  if (e.isComposing || panes.chat.hidden) return;
+  if (e.isComposing || !settingsSheet.hidden) return;
   if (e.ctrlKey && !e.altKey && e.key === '.') { if (activeAbort) { e.preventDefault(); stopAnswer(); composer.input.focus({ preventScroll: true }); } return; }
   if (!e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); talk.places.step(e.key === 'ArrowUp' ? -1 : 1); } else if (e.key.toLowerCase() === 'a' && composer.candidate) { e.preventDefault(); composer.attachCandidate(); composer.input.focus({ preventScroll: true }); }
+  if (e.key.toLowerCase() === 'k') { e.preventDefault(); threads.toggle(); } else if (e.key.toLowerCase() === 'n') { e.preventDefault(); threads.close(); startNewThread(); } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); talk.places.step(e.key === 'ArrowUp' ? -1 : 1); } else if (e.key.toLowerCase() === 'a' && composer.candidate) { e.preventDefault(); composer.attachCandidate(); composer.input.focus({ preventScroll: true }); }
 });
-for (const tab of tabs) tab.addEventListener('click', () => setTab(tab.dataset.aiTab));
-if (goConfigBtn) goConfigBtn.addEventListener('click', () => setTab('api'));
+for (const tab of tabs) tab.addEventListener('click', () => openSettings(tab.dataset.aiTab));
+tabs[0].parentElement.addEventListener('keydown', (e) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+  openSettings(next.dataset.aiTab);
+  next.focus();
+});
+settingsBtn.addEventListener('click', () => { if (closeSettings()) return; openSettings('model'); tabs[0].focus({ preventScroll: true }); });
+document.getElementById('aiSettingsBack').addEventListener('click', () => closeSettings(true));
+if (goConfigBtn) goConfigBtn.addEventListener('click', openModelSettings);
 
 // 空白页的快捷任务
 for (const quick of document.querySelectorAll('[data-ai-quick]')) {
@@ -2175,7 +2105,7 @@ if (saveApiBtn) saveApiBtn.addEventListener('click', async () => {
     setApiStatus(() => t('ai.api.saved'));
     if (firstSetup && llmConfig.baseUrl && llmConfig.model) {
       // 首次配置完成就回到对话，之前写好的问题还在输入框里。
-      setTab('chat');
+      closeSettings();
       setChatStatus(() => t('ai.api.readyChat'));
       composer.input.focus({ preventScroll: true });
     }
