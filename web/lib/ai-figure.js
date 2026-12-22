@@ -1,0 +1,330 @@
+/**
+ * 回答下面的调用路径和读写关系。
+ *
+ * 一处一个标题行，先列几条关键的，旁边总有「查看全部」；要核对调用位置时逐层画开。
+ * 图里的每个名字、每个调用位置都能点，整张图或其中一条可以标在画布上，再点一次取消。
+ * 怎样把服务端送来的一条条链路合成图见 ai-chains.js，默认列多少见 ai-defaults.js。
+ */
+import { t } from '../i18n.js';
+import { drawingsOf, isVar } from './ai-chains.js';
+import { DEFAULTS } from './ai-defaults.js';
+import { h, iconButton, put } from './ai-dom.js';
+import { icon } from './ai-icons.js';
+import { nameEl, settleNames, shortName } from './ai-names.js';
+import { isMarked, overlayKey, tourKey } from './ai-overlay.js';
+import { onCanvas, sourceEl, symbolEl } from './ai-refs.js';
+import { periodText } from './period-text.js';
+import { state } from './state.js';
+
+const bare = id => id.replace(/^var::/, '');
+const unique = list => [...new Set(list)];
+
+/**
+ * about(id)：名字、种类、车型标记、所在周期。link：画布联动。originOf(元素)：在对话的哪里。
+ * tracePaths(id)：现在的工程里通向 id 的全部任务路径。onResize()：内容高度变了。
+ */
+export function createFigures({ thread, about, onNames, link, originOf, tracePaths, onResize }) {
+  const modes = new Map(); // 第几问、哪张图 → 'closed' | 'list' | 'all' | 'tree'，重画对话后保持
+  const cards = new WeakMap(); // 元素 → { figure, paint, sync }
+
+  /* ---------- 名字 ---------- */
+
+  /** 旧对话里的函数可能已经不在工程里，名字从当时的记录取。 */
+  function itemOf(figure, id) {
+    const item = about(id), then = figure.steps.get(id);
+    return item.missing && then ? { ...item, name: then.name || item.name, file: then.file || item.file, line: then.line || 0 } : item;
+  }
+  const oneTag = (figure, ids) => { const tags = unique(ids.map(id => itemOf(figure, id).tag).filter(Boolean)); return tags.length === 1 ? tags[0] : ''; };
+  const tagsOf = (figure, ids) => unique(ids.map(id => itemOf(figure, id).tag).filter(Boolean)).sort();
+  /** 几款车里同一个名字写一次，点开先选；只有一个就直接是它。 */
+  function nameButton(figure, ids, options) {
+    const items = unique(ids).map(id => itemOf(figure, id)), one = items.length === 1 ? items[0] : null;
+    const button = symbolEl({ one, list: items, count: items.length }, { plain: true, ...options });
+    button.classList.add('ai-chain-node');
+    return button;
+  }
+  const plainName = (figure, id) => { const item = itemOf(figure, id); return shortName(item.name, 34) + (item.kind === 'var' ? '' : '()'); };
+  /** 标题里的名字，宽度变化时自己重取写法。used：同一行里别的字占掉的宽度。 */
+  const nameIn = (figure, id, options) => { const item = itemOf(figure, id); return h('span.mono', null, nameEl(item.name, { call: item.kind !== 'var', px: 12, ...options })); };
+  /** 「谁调用了 {name}」：名字用等宽字，其余照译文的语序。 */
+  const titled = (key, figure, id) => t(key, { name: '\n' }).split('\n').flatMap((part, i) => (i ? [nameIn(figure, id, { px: 13, used: 150 }), part] : [part]));
+
+  /* ---------- 先列哪几条 ---------- */
+
+  /** 函数名都一样的几条（几款车各一条）算一条。画布上的、和问题同一款车的、周期短的在前。 */
+  function keyPaths(figure) {
+    const groups = Map.groupBy(figure.paths, path => path.ids.map(id => itemOf(figure, id).name).join('\n'));
+    const home = oneTag(figure, figure.scope);
+    const value = ([first, ...rest]) => first.ids.filter(onCanvas).length / first.ids.length * 4 + (home && [first, ...rest].some(path => oneTag(figure, path.ids) === home) ? 2 : 0) +
+      5000 / Math.min(...(about(first.ids[0]).periods || []).map(period => period.us || Infinity), 1e8);
+    const ranked = [...groups.values()].map(group => ({ group, value: value(group) })).sort((a, b) => b.value - a.value || a.group[0].ids.length - b.group[0].ids.length).map(item => item.group);
+    // 同一个起点已经列过一条时，先让别的起点。
+    const starts = new Set(), head = ranked.filter(([path]) => { const name = itemOf(figure, path.ids[0]).name, fresh = !starts.has(name); starts.add(name); return fresh; });
+    return [...head, ...ranked.filter(group => !head.includes(group))];
+  }
+  /** 写入在前；读取里先列和写入不在同一个周期的，跨周期才有风险。 */
+  function keyAccess(figure) {
+    const group = ids => [...Map.groupBy(ids, id => itemOf(figure, id).name).values()];
+    const periods = ids => unique(ids.flatMap(id => (about(id).periods || []).map(period => period.us)));
+    const writes = new Set(periods(figure.writers)), apart = ids => (periods(ids).some(us => !writes.has(us)) ? 0 : 1);
+    return { writers: group(figure.writers), readers: group(figure.readers).sort((a, b) => apart(a) - apart(b) || b.length - a.length) };
+  }
+
+  /* ---------- 行 ---------- */
+
+  const arrow = () => h('span.arw', { 'aria-hidden': 'true' }, '→');
+  const tagEls = tags => (tags.length ? h('span.tags', null, tags.map(tag => h('span.tag', null, tag))) : null);
+
+  /** 一条路径一行。whole：每一层都写；否则只写两端，中间有几层点开看。几款车合写时 group 有多条。 */
+  function pathRow(figure, group, whole) {
+    const [{ ids }] = group, at = i => group.map(path => path.ids[i]), all = group.flatMap(path => path.ids), tag = tagsOf(figure, all);
+    // 都通向同一个函数时标题里已经有它，这里写到直接调用它的那一个。
+    const end = figure.kind === 'call' && figure.sink && figure.paths.length > 1 && ids.length > 2 ? ids.length - 2 : ids.length - 1;
+    // 整条属于一款车时标记写在行首一次；一条路径跨了两款车，才逐个写。
+    const line = h('span.flow'), apart = group.length === 1 && tag.length > 1;
+    const name = i => nameButton(figure, at(i), { max: 32, tag: apart, square: false });
+    const write = (full) => {
+      // 只隔着一层时写「1 层」省不下地方，直接写出来。
+      const hops = full ? ids.map((_, i) => i) : end < 3 ? Array.from({ length: end + 1 }, (_, i) => i) : [0, end];
+      put(line, apart ? null : tagEls(tag), hops.map((i, n) => h('span.hop', null, n ? arrow() : null,
+        n && i - hops[n - 1] > 1 ? [h('button.tx.mid', { type: 'button', title: t('ai.fig.betweenHint', { names: ids.slice(1, end).map(id => plainName(figure, id)).join(' → ') }),
+          onclick: () => { write(true); settleNames(line); line.querySelectorAll('.sym')[1]?.focus({ preventScroll: true }); onResize(); } }, t('ai.fig.between', { n: end - 1 })), arrow()] : null,
+        name(i))));
+    };
+    write(whole);
+    const maybe = group.some(path => path.possible);
+    const mark = { action: 'highlight', kind: figure.kind === 'flow' ? 'data' : 'path', nodeIds: unique(all), edgeKeys: unique(group.flatMap(path => path.edgeKeys)), from: ids[0], to: ids.at(-1) };
+    return h('div.kr', null, line, maybe ? maybeEl('ai.fig.maybeHint') : null, h('span.grow'), figure.paths.length > 1 ? markButton(mark) : null);
+  }
+  const maybeEl = hint => h('span.maybe', { title: t(hint) }, icon('help', true), t('ai.fig.maybe'));
+
+  function accessRow(figure, role, ids) {
+    const [id] = ids, line = figure.sites.get([id, figure.variable, role].join('\n')), item = itemOf(figure, id);
+    const periods = periodText(ids.flatMap(one => about(one).periods || []));
+    return h('div.kr.acc', null, h('span.role', null, t(role === 'writers' ? 'ai.fig.write' : 'ai.fig.read')),
+      h('span.flow', null, tagEls(tagsOf(figure, ids)), nameButton(figure, ids, { max: 30, tag: false, square: false })), h('span.grow'),
+      ids.length === 1 && line ? siteEl(item, line) : null, h('span.pd', null, periods));
+  }
+
+  /** 调用或读写的位置：写出文件名和行号，点了就地展开源码。 */
+  const siteEl = (item, line) => {
+    const el = sourceEl({ one: { file: item.file, tag: '' } }, { line });
+    el.classList.add('site');
+    return el;
+  };
+  function sites(figure, edge) {
+    const caller = itemOf(figure, edge.from);
+    if (!edge.lines.length || !caller.file) return h('span.mut', null, t('ai.fig.noSite'));
+    const more = edge.lines.slice(3);
+    return [edge.lines.slice(0, 3).map(line => siteEl(caller, line)), more.length ? h('span.mut', { title: more.join(', ') }, `+${more.length}`) : null,
+      edge.possible === true ? maybeEl('ai.fig.maybeSite') : null];
+  }
+
+  /** 第 i 行左边第 depth 层还有没有后面的兄弟，决定竖线要不要往下延伸。 */
+  function continues(rows, i, depth) {
+    for (const row of rows.slice(i + 1)) {
+      if (row.depth < depth) return false;
+      if (row.depth === depth && rows[row.parent]?.depth < depth) return true;
+    }
+    return false;
+  }
+  /** 逐层画开：函数一行，两个函数之间是调用位置。被几处调用的只展开一次，别处写「见上」。 */
+  function treeRows(figure) {
+    const { rows } = figure, tag = oneTag(figure, figure.nodes);
+    const guide = kind => h('i.g' + kind), before = (i, n) => Array.from({ length: n }, (_, d) => guide(continues(rows, i, d + 1) ? '.v' : ''));
+    return rows.flatMap((row, i) => {
+      const { depth, edge } = row, branch = edge && rows[row.parent].depth < depth, cycle = row.again && t(row.loop ? 'ai.fig.loop' : 'ai.fig.again');
+      const item = itemOf(figure, row.id);
+      return [edge ? h('div.lk', { 'data-from': edge.from, 'data-to': edge.to }, branch ? [before(i, depth - 1), guide('.v')] : [before(i, depth), guide('.v.dn')], sites(figure, edge)) : null,
+        h('div.fr', { 'data-row': row.id }, branch ? [before(i, depth - 1), guide('.t' + (continues(rows, i, depth) ? '.v' : '.end'))] : before(i, depth),
+          nameButton(figure, [row.id], { tag: !tag, used: depth * 14 + 62 }), h('span.inf', null, cycle || (edge ? '' : periodText(item.periods))))];
+    });
+  }
+
+  /* ---------- 标在画布上 ---------- */
+
+  function markButton(overlay) {
+    const key = overlayKey(overlay.nodeIds, overlay.edgeKeys);
+    const button = iconButton('target', t('ai.mark.mark'), () => link.toggle({ ...overlay, key, origin: originOf(button) }), { class: 'mark', 'data-overlay-key': key, 'aria-pressed': 'false' });
+    return button;
+  }
+  const overlayOf = figure => ({
+    action: 'highlight', kind: figure.kind === 'call' ? 'path' : 'data', key: figure.key, nodeIds: figure.nodes, edgeKeys: figure.edgeKeys, variable: figure.variable,
+    ...(figure.kind === 'call' && figure.source && figure.sink && { from: figure.source, to: figure.sink }),
+    ...(figure.kind === 'call' && !(figure.source && figure.sink) && { label: figure.name() }),
+    ...(figure.kind === 'flow' && { label: `${plainName(figure, figure.source)} → ${plainName(figure, figure.sink)}` }),
+  });
+
+  /* ---------- 一张图 ---------- */
+
+  function titleOf(figure) {
+    const { kind, scope, sink, source, paths } = figure, only = scope.length === 1 ? bare(scope[0]) : null, asked = id => id && bare(id) === only;
+    if (kind === 'tour') return t('ai.mark.tour');
+    if (kind === 'data') return asked(figure.variable) ? t('ai.fig.access') : titled('ai.fig.accessOf', figure, figure.variable);
+    if (kind === 'flow') return t('ai.fig.flow');
+    if (paths.length > 1 && sink) return asked(sink) ? t('ai.fig.callers') : titled('ai.fig.callersOf', figure, sink);
+    if (paths.length > 1 && source) return asked(source) ? t('ai.fig.callees') : titled('ai.fig.calleesOf', figure, source);
+    return t(paths.length > 1 ? 'ai.fig.calls' : 'ai.fig.path');
+  }
+  const countOf = ({ kind, writers, readers, paths, cut, tour }) => (kind === 'data' ? t('ai.fig.rw', { w: writers.length, r: readers.length })
+    : kind === 'tour' ? t('ai.fig.steps', { n: tour.steps.length })
+      : paths.length > 1 ? t(cut ? 'ai.fig.pathsCut' : 'ai.fig.paths', { n: paths.length }) : '');
+
+  /** 只有一条路径、又收着时，写明是从哪到哪、哪款车。 */
+  const endsOf = (figure) => {
+    const { ids } = figure.paths[0], tag = oneTag(figure, ids);
+    return [tag ? h('span.tag', null, tag) : null, nameIn(figure, ids[0], { max: 22 }), ' → ', nameIn(figure, ids.at(-1), { used: 170 + Math.min(24, itemOf(figure, ids[0]).name.length) * 6.6 })];
+  };
+
+  function cardEl(figure, turn) {
+    const el = h('section.ai-chain-card', { 'data-fig': figure.key });
+    let mode, live, tour; // 画出来的样子
+    const place = `${turn} ${figure.key}`, now = () => modes.get(place) || (figure.first ? 'list' : 'closed');
+    const set = (next) => { modes.set(place, next); paint(); onResize(); };
+
+    function body() {
+      if (figure.kind === 'tour') return null;
+      if ((tour || mode === 'tree') && figure.rows && figure.rows.length <= DEFAULTS.tree) return h('div.figb', null, treeRows(figure));
+      if (figure.kind === 'data') {
+        const all = mode === 'all' && { writers: figure.writers.map(id => [id]), readers: figure.readers.map(id => [id]) };
+        const { writers, readers } = all || keyAccess(figure), n = figure.writers.length + figure.readers.length, cut = !all && n >= DEFAULTS.access.from;
+        return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? writers.slice(0, DEFAULTS.access.writers) : writers).map(ids => accessRow(figure, 'writers', ids)),
+          (cut ? readers.slice(0, DEFAULTS.access.readers) : readers).map(ids => accessRow(figure, 'readers', ids)));
+      }
+      const groups = mode === 'all' ? figure.paths.map(path => [path]) : keyPaths(figure), cut = mode !== 'all' && groups.length >= DEFAULTS.paths.from;
+      return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? groups.slice(0, DEFAULTS.paths.keep) : groups).map(group => pathRow(figure, group, figure.paths.length === 1)));
+    }
+    /** 还有多少没列出来。工程里通向这个函数的任务比回答带来的多时，向工程要全部。 */
+    function rest() {
+      if (figure.kind === 'data') { const n = figure.writers.length + figure.readers.length; return n >= DEFAULTS.access.from ? t('ai.fig.viewAccess', { n }) : ''; }
+      if (figure.kind === 'tour') return '';
+      if (figure.tasks) return t('ai.fig.viewTasks', { n: figure.tasks });
+      const groups = keyPaths(figure);
+      return groups.length >= DEFAULTS.paths.from || groups.length < figure.paths.length ? t('ai.fig.viewPaths', { n: figure.paths.length }) : '';
+    }
+    async function viewAll(button) {
+      if (figure.tasks) {
+        button.disabled = true;
+        button.lastChild.textContent = t('ai.fig.loading');
+        const paths = await tracePaths(figure.sink).catch(() => null);
+        if (paths?.length) {
+          const chains = paths.map(({ ids, edgeKeys, possible }) => ({ kind: 'call', edgeKeys, possible, steps: ids.map(id => ({ id })) }));
+          const [full] = drawingsOf({ chains }).drawings;
+          Object.assign(figure, { rows: full.rows, paths: full.paths, nodes: full.nodes, edgeKeys: full.edgeKeys, cut: full.cut, tasks: 0, current: true });
+          figure.key = el.dataset.fig = overlayKey(full.nodes, full.edgeKeys);
+        }
+      }
+      set('all');
+    }
+
+    function actions(on) {
+      const out = [], act = (key, label, onclick, attrs = {}) => out.push(h('button.tx', { type: 'button', 'data-fb': key, onclick, ...attrs }, h('span', null, label)));
+      const all = figure.nodes.length, more = mode === 'all' ? '' : rest();
+      if (more) act('l', more, event => void viewAll(event.currentTarget), { class: 'all' });
+      else if (mode === 'all') act('l', t('ai.fig.less'), () => set('list'));
+      if (figure.rows && figure.rows.length <= DEFAULTS.tree && !tour) act('s', t(mode === 'tree' ? 'ai.fig.sitesOff' : 'ai.fig.sites'), () => set(mode === 'tree' ? 'list' : 'tree'), { 'aria-pressed': String(mode === 'tree') });
+      if (on) act('h', live ? t('ai.mark.unmark') : on === all ? t('ai.mark.mark') : t('ai.fig.markSome', { n: on }), () => link.toggle({ ...overlayOf(figure), origin: originOf(el) }),
+        { class: 'can', 'data-overlay-key': figure.key, 'aria-pressed': String(live), title: on < all ? t('ai.mark.absentHere', { n: all - on }) : null });
+      else if (all && all <= DEFAULTS.addable) act('a', t('ai.fig.add'), () => void link.addAndMark({ ...overlayOf(figure), origin: originOf(el) }), { title: t('ai.fig.addHint') });
+      if (live) {
+        const playing = state.aiOverlay.action === 'play_flow';
+        act('p', t(playing ? 'ai.fig.stop' : figure.kind === 'call' ? 'ai.fig.play' : 'ai.fig.playData'),
+          () => link.toggle({ ...state.aiOverlay, action: playing ? 'highlight' : 'play_flow' }), { class: 'play', 'aria-pressed': String(playing) });
+      }
+      if (figure.tour) act('tour', tour ? t('ai.fig.tourEnd') : t('ai.fig.tour', { n: figure.tour.steps.length }), () => (tour ? link.clear() : link.startTour(figure.tour, originOf(el))),
+        { class: 'tour1', title: figure.tour.steps.map((step, i) => `${i + 1}. ${step.title}`).join('\n') });
+      return out.length ? h('div.ai-chain-actions', null, out) : null;
+    }
+
+    /** 内容不变时只换状态：哪些在画布上、标着没有、导览到第几步。 */
+    function sync() {
+      const on = figure.nodes.filter(onCanvas).length, wasTour = tour;
+      live = isMarked(figure.key);
+      tour = Boolean(figure.tour) && state.aiOverlay?.kind === 'tour' && isMarked(tourKey(figure.tour));
+      if (tour !== wasTour) { paint(); return; }
+      const step = tour ? new Set(state.aiOverlay.nodeIds) : null;
+      el.classList.toggle('live', live);
+      el.classList.toggle('tour', tour);
+      for (const row of el.querySelectorAll('.fr')) {
+        row.classList.toggle('off', !onCanvas(row.dataset.row));
+        row.classList.toggle('cur', Boolean(step?.has(row.dataset.row)));
+      }
+      for (const row of el.querySelectorAll('.lk')) row.classList.toggle('on', (live || Boolean(step?.has(row.dataset.from) && step.has(row.dataset.to))) && onCanvas(row.dataset.from) && onCanvas(row.dataset.to));
+      for (const button of el.querySelectorAll('.mark')) {
+        const pressed = isMarked(button.dataset.overlayKey);
+        button.setAttribute('aria-pressed', String(pressed));
+        button.title = button.ariaLabel = t(pressed ? 'ai.mark.unmark' : 'ai.mark.mark');
+        button.closest('.kr').classList.toggle('live', pressed);
+      }
+      const old = el.querySelector(':scope > .ai-chain-actions'), focus = old?.contains(document.activeElement) && document.activeElement.dataset.fb;
+      const next = mode === 'closed' ? null : actions(on);
+      if (old && next) old.replaceWith(next); else if (next) el.append(next); else old?.remove();
+      if (focus) (next?.querySelector(`[data-fb="${focus}"]`) || next?.querySelector('button'))?.focus({ preventScroll: true });
+    }
+    function paint() {
+      const focus = el.contains(document.activeElement) && (document.activeElement.dataset.fb || (document.activeElement.matches('.ai-chain-title') ? 'title' : 'row'));
+      mode = now();
+      tour = Boolean(figure.tour) && state.aiOverlay?.kind === 'tour' && isMarked(tourKey(figure.tour));
+      const count = countOf(figure) || (mode === 'closed' && figure.paths ? endsOf(figure) : ''), title = h('span.ti', null, figure.version ? h('span.tag', null, t('ai.fig.' + figure.version)) : null, h('b', null, titleOf(figure)), count ? h('span.mut', null, count) : null);
+      const fixed = figure.kind === 'tour';
+      put(el, fixed ? h('div.ai-chain-title', null, title) : h('button.ai-chain-title', { type: 'button', 'aria-expanded': String(mode !== 'closed'), onclick: () => set(mode === 'closed' ? 'list' : 'closed') }, title, icon('chevron', true)));
+      if (mode !== 'closed') {
+        el.append(...[figure.same ? h('p.mut', null, t('ai.fig.same')) : figure.current ? h('p.mut', null, t('ai.fig.current')) : null, body()].filter(Boolean));
+      }
+      sync();
+      if (focus) (el.querySelector(`[data-fb="${focus}"]`) || el.querySelector('.ai-chain-title')).focus({ preventScroll: true });
+      if (el.isConnected) settleNames(el);
+    }
+    cards.set(el, { figure, paint, sync });
+    paint();
+    return el;
+  }
+
+  /* ---------- 一条回答的全部图 ---------- */
+
+  /** 默认列出内容的那一张：问的对象所在的，其次是在画布上最多的。 */
+  function choose(figures, scope) {
+    const about = new Set(scope.map(bare)), value = figure => (figure.kind === 'call' ? 4 : 0) + (figure.nodes.some(id => about.has(bare(id))) ? 8 : 0) + figure.nodes.filter(onCanvas).length / (figure.nodes.length || 1);
+    return [...figures].sort((a, b) => value(b) - value(a)).slice(0, DEFAULTS.drawings);
+  }
+  /** 追踪这个函数时工程里一共有多少个任务会到它；比图里的多时返回总数。 */
+  function moreTasks(drawing, tools = []) {
+    if (drawing.kind !== 'call' || !drawing.sink) return 0;
+    const step = tools.findLast(tool => (tool.op || tool.name) === 'trace_upstream' && tool.ids?.length === 1 && tool.ids[0] === drawing.sink && tool.total);
+    return step?.total > new Set(drawing.paths.map(path => path.ids[0])).size ? step.total : 0;
+  }
+
+  /** 把 message 的图画进 box，已有的换掉。scope 是这一问的对象，turn 用来记住展开状态。 */
+  function render(box, message, { scope = [], turn = 0 } = {}) {
+    const { drawings, steps } = drawingsOf(message), presentation = message.presentation?.steps?.length ? message.presentation : null;
+    /** 读写在函数的哪一行：函数、变量、读还是写 → 行号。 */
+    const lines = new Map((message.chains || []).flatMap(chain => (chain?.steps || []).slice(1).flatMap((step, i) => {
+      const { id } = chain.steps[i];
+      return step.at ? [[(isVar(step.id) ? [id, step.id, 'writers'] : [step.id, id, 'readers']).join('\n'), step.at]] : [];
+    })));
+    const figures = drawings.map(drawing => ({ ...drawing, scope, steps, sites: lines, tasks: moreTasks(drawing, message.tools), key: overlayKey(drawing.nodes, drawing.edgeKeys) }));
+    if (!figures.length && presentation) figures.push({ kind: 'tour', nodes: [], edgeKeys: [], scope, steps, key: 'tour' });
+    if (figures.length && presentation) figures[0].tour = presentation;
+    box.querySelector(':scope > .figs')?.remove();
+    if (!figures.length) return null;
+    const first = choose(figures, scope);
+    for (const figure of figures) {
+      figure.first = first.includes(figure);
+      figure.name = () => `${[titleOf(figure)].flat().map(part => part.textContent ?? part).join('')} ${countOf(figure)}`.trim();
+    }
+    return h('div.figs.ax', null, figures.map(figure => cardEl(figure, turn)));
+  }
+
+  const each = (run) => { for (const el of thread.querySelectorAll('.ai-chain-card')) { const card = cards.get(el); if (card) run(card); } };
+  document.addEventListener('cg:ai-overlay-changed', () => each(card => card.sync()));
+  document.addEventListener('callgraph:langchange', () => each(card => card.paint()));
+  onNames(keys => each(({ figure, paint }) => { if (figure.nodes.some(id => keys.has(id))) paint(); }));
+
+  return {
+    render,
+    /** 画布内容变了：哪些在画布上要重算。 */
+    syncCanvas: () => each(card => card.sync()),
+    /** 这条回答的图里全部编号，打开对话前一起问清名字。 */
+    idsIn: message => unique((message.chains || []).flatMap(chain => (chain?.steps || []).map(step => step?.id)).filter(Boolean)),
+  };
+}

@@ -3074,8 +3074,8 @@ test('浏览器切换工程清理导览并隔离之前发出的视觉响应', as
   await br.waitFor('Boolean(window.__cg?.view?.projectId && window.appStream)');
   const oldId = await br.evaluate('window.__cg.view.projectId');
   await br.evaluate("document.getElementById('aiBtn').click()");
-  await br.waitFor("document.querySelector('.ai-pres-card button') && document.getElementById('aiModel').value === 'mock'");
-  await br.evaluate("document.querySelector('.ai-pres-card button').click(); document.querySelector('.ai-chain-node').dispatchEvent(new MouseEvent('mouseenter'))");
+  await br.waitFor("document.querySelector('.ai-chain-actions [data-fb=tour]') && document.getElementById('aiModel').value === 'mock'");
+  await br.evaluate("document.querySelector('.ai-chain-actions [data-fb=tour]').click(); document.querySelector('.ai-chain-node').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))");
   const visual = '({ hud: !document.querySelector("#aiPresentationHud").hidden, guide: window.__cg.presentation?.title ?? null, overlay: window.__cg.aiOverlay?.action ?? null, hover: window.__cg.aiHover?.nodeId ?? null })';
   const shown = { hud: true, guide: guide.title, overlay: 'highlight', hover: id };
   const cleared = { hud: false, guide: null, overlay: null, hover: null };
@@ -3480,7 +3480,10 @@ test('浏览器分步导览按当前步骤绘制，退出后可独立播放动�
   });
 
   await send('分步导览');
-  await br.waitFor("window.__cg.presentation?.steps.length === 3 && document.getElementById('aiStopChat').hidden");
+  // 导览不自己开始，也不移动镜头，由读者点「逐步看」。
+  await br.waitFor("document.querySelector('.ai-chain-actions [data-fb=tour]') && document.getElementById('aiStopChat').hidden");
+  assert.equal(await br.evaluate('window.__cg.presentation'), null);
+  await br.evaluate("document.querySelector('.ai-chain-actions [data-fb=tour]').click()");
   await stage('首步', ids[0], '1/3', [true, false]);
   await br.evaluate("document.getElementById('aiPresNext').click()");
   await stage('下一步', ids[1], '2/3', [true, true]);
@@ -3646,7 +3649,9 @@ void parallel(void){ a(); wide(); }`);
     await br.waitFor('document.getElementById("aiModel").value === "mock"');
     await br.evaluate("document.getElementById('aiPromptInput').value='显示本轮下游'; document.getElementById('aiPromptInput').dispatchEvent(new Event('input')); document.getElementById('aiSendChat').click()");
     await br.waitFor('document.querySelectorAll(".ai-chain-card").length > 0 && !document.getElementById("aiSendChat").classList.contains("steering")');
-    const visible = await br.evaluate("[...document.querySelectorAll('.ai-chain-card')].filter(c => c.getBoundingClientRect().height > 0).map(c => [...c.querySelectorAll('.ai-chain-node')].map(n => n.title.split(' ')[0]).join('/')).sort()");
+    // 两条路径从同一个入口出发，合成一张图，一条一行。
+    assert.equal(await br.evaluate("document.querySelectorAll('.ai-chain-card').length"), 1);
+    const visible = await br.evaluate("[...document.querySelectorAll('.ai-chain-card .kr')].filter(c => c.getBoundingClientRect().height > 0).map(c => [...c.querySelectorAll('.ai-chain-node')].map(n => n.title.split(' ')[0]).join('/')).sort()");
     assert.deepEqual(visible, ['graph.c::entry/graph.c::a/graph.c::b','graph.c::entry/graph.c::leaf']);
   });
 });

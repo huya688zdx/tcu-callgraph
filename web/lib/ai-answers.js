@@ -20,7 +20,7 @@ import { state } from './state.js';
 export function questionScope(question) {
   const ids = (question?.sentContext || []).map(item => item.id);
   const parts = [...ids, question?.selectionSummary].filter(Boolean).join('\n').split(/\s+|↔|->|→|[，、；：（）「」()"'`]/);
-  return [...new Set(parts.map(part => part.replace(/^(?:var|header)::/, '')).filter(part => part.includes('/') || part.includes('::')))];
+  return [...new Set(parts.filter(part => part.includes('/') || part.includes('::')))];
 }
 
 /** 服务端一次最多说明这么多。 */
@@ -31,9 +31,9 @@ const covers = (part, file, line) => part.file === file && (line || part.startLi
  * thread：消息的滚动容器，panel：整个助手。
  * messages()：正在看的对话的全部消息。
  * markSymbol(id, 点的位置)、markPath(overlay, 点的位置)：标在画布上，再点一次取消。
- * report(取文字, 是否出错)：给读者的一句话。onGrow()：正文自己变高了。onPeek()：读者展开或收起了源码。
+ * report(取文字, 是否出错)：给读者的一句话。onGrow()：正文自己变高了。onPeek()：读者展开或收起了源码。onCanvasChange()：画布上的内容换了。
  */
-export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, onGrow, onPeek }) {
+export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, onGrow, onPeek, onCanvasChange }) {
   const proses = new WeakMap(); // 正文元素 → createProse
   const owners = new WeakMap(); // 正文元素 → 这条回答的消息，读过的源码记在上面
 
@@ -72,7 +72,7 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
 
   /* ---------- 源码 ---------- */
 
-  const ownerOf = el => owners.get(el.closest('.ai-msg-text'));
+  const ownerOf = el => owners.get(el.closest('.ai-msg')?.querySelector('.ai-msg-text'));
   const peek = createSourcePeek({
     thread,
     /** 现在的源码；读不到时退回回答当时读到的那一段。 */
@@ -158,6 +158,7 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
     nodes = state.view?.nodes;
     count = nodes?.length;
     markCanvas(thread);
+    onCanvasChange?.();
   });
   document.addEventListener('callgraph:langchange', () => { relabelRefs(thread); syncWays(); });
 
@@ -171,6 +172,8 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
   }
 
   return {
+    /** 指着的名字要从页面上消失了。 */
+    unring: () => ring(null),
     about,
     /** 等到这些编号都问清楚。 */
     known: ids => book.want(ids.flatMap(id => readRef(id)?.keys || [])),
@@ -184,9 +187,9 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
     },
     /** 回答写完、有了保存下来的消息。 */
     own: (root, message) => owners.set(root, message),
-    /** 打开对话前先问清名字，第一眼看到的就是最终样子；问得太久就先画。ahead：别的对话里的，只是提前打听。 */
-    prepare: (texts, { ahead = false, patience = 250 } = {}) =>
-      Promise.race([book.want(texts.flatMap(keysIn), { ahead }), new Promise(resolve => setTimeout(resolve, patience))]),
+    /** 打开对话前先问清名字，第一眼看到的就是最终样子；问得太久就先画。ids：正文以外用到的编号。ahead：别的对话里的，只是提前打听。 */
+    prepare: (texts, { ids = [], ahead = false, patience = 250 } = {}) =>
+      Promise.race([book.want([...texts.flatMap(keysIn), ...ids.flatMap(id => readRef(id)?.keys || [])], { ahead }), new Promise(resolve => setTimeout(resolve, patience))]),
     layout,
     /** 收起最后展开的一处源码；没有时返回 false。 */
     closeSource: () => peek.close(),

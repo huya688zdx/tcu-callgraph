@@ -41,7 +41,7 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openSymbo
 
   /** 展开在这句话所在的块后面；列表项里排在文字之后、下一级列表之前。 */
   function insert(at, box) {
-    const host = at.closest('li, tr, p, blockquote, h3, h4') || at.parentElement;
+    const host = at.closest('li, tr, p, blockquote, h3, h4, .kr, .lk, .fr') || at.parentElement;
     if (host.matches('tr')) {
       const row = h('tr.exr', null, h('td', { colspan: host.children.length }, box));
       host.after(row);

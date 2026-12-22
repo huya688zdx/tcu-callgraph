@@ -4316,15 +4316,17 @@ export const server = http.createServer(async (req, res) => {
             };
           };
           const structuredChains = [];
-          const addChain = (side, version, direction, path, edgeKeys, possible) => {
+          // maybe：每一段是不是候选。界面据此标出是哪一段，不把整条路径都说成不确定。
+          const addChain = (side, version, direction, path, edgeKeys, maybe) => {
             if (path.length < 2 || structuredChains.length >= 8) return;
+            const possible = maybe.some(Boolean);
             const first = toChainStep(side, path[0]), last = toChainStep(side, path.at(-1));
             const label = COMPARISON ? '[' + version + '] ' : '';
             structuredChains.push({
               id: `${direction}:${first.id}->${last.id}:${structuredChains.length}`,
               title: label + (possible ? tr('chain.possible') : '') + (direction === 'down' ? tr('chain.down') : '') + `${first.name} → ${last.name}`,
               kind: 'call', ...(COMPARISON ? { traceVersion: version } : {}), ...(possible ? { possible: true } : {}),
-              steps: path.map((nid, i) => toChainStep(side, nid, i ? 'call' : undefined)), edgeKeys,
+              steps: path.map((nid, i) => toChainStep(side, nid, i ? (maybe[i - 1] ? 'possible' : 'call') : undefined)), edgeKeys,
             });
           };
           const trace = (side, version, id) => {
@@ -4332,7 +4334,7 @@ export const server = http.createServer(async (req, res) => {
               : traceToTasks(side, id, { limit });
             const keyFor = edge => evidenceEdgeKey(edge, version, COMPARISON);
             for (const chain of tr.upstreamChains.slice(0, 4)) {
-              addChain(side, version, 'up', chain.path, chain.edges.map(keyFor), chain.edges.some(possibleCall));
+              addChain(side, version, 'up', chain.path, chain.edges.map(keyFor), chain.edges.map(possibleCall));
             }
             const callers = (side._index?.inAdj?.get(id) || []).filter((e) => isCallEvidence(e) && !overlay.deleted.nodes[e.from]);
             const callees = direction === 'up' ? [] : (side._index?.outAdj?.get(id) || [])
@@ -4344,7 +4346,7 @@ export const server = http.createServer(async (req, res) => {
             const downstreamPaths = [], seenPaths = new Set();
             let reachedEnds = 0, truncated = callers.length > 20 || callees.length > 20 || tr.totalTasks > 20;
             if (direction === 'down' || direction === 'both') {
-              const stack = [{ node: id, path: [id], edgeKeys: [], possible: false }];
+              const stack = [{ node: id, path: [id], edgeKeys: [], maybe: [] }];
               while (stack.length && downstreamPaths.length < 12 && reachedEnds < 200) {
                 const cur = stack.shift();
                 const outs = (side._index?.outAdj?.get(cur.node) || [])
@@ -4354,14 +4356,14 @@ export const server = http.createServer(async (req, res) => {
                     // 同一条路径的多个调用点各有链路卡，但只占一个路径名额。
                     const reached = cur.path.join('\n');
                     if (!seenPaths.has(reached)) { seenPaths.add(reached); downstreamPaths.push(cur.path); }
-                    if (++reachedEnds <= 4) addChain(side, version, 'down', cur.path, cur.edgeKeys, cur.possible);
+                    if (++reachedEnds <= 4) addChain(side, version, 'down', cur.path, cur.edgeKeys, cur.maybe);
                   }
                   continue;
                 }
                 if (outs.length > 6) truncated = true;
                 for (const e of outs.slice(0, 6)) {
                   stack.push({ node: e.to, path: [...cur.path, e.to], edgeKeys: [...cur.edgeKeys, keyFor(e)],
-                    possible: cur.possible || possibleCall(e) });
+                    maybe: [...cur.maybe, Boolean(possibleCall(e))] });
                 }
               }
               if (stack.length) truncated = true;
@@ -5400,7 +5402,8 @@ export const server = http.createServer(async (req, res) => {
               id: `df:${k}:${chains.length}`,
               title: `${toChainStep(e.from).name} → ${toChainStep(e.to).name}`,
               kind: 'dataflow',
-              steps: [toChainStep(e.from), toChainStep(e.to, 'var')],
+              // at：在函数的哪一行读写。
+              steps: [toChainStep(e.from), { ...toChainStep(e.to, 'var'), ...(e.line > 0 && { at: e.line }) }],
             });
           }
           return {

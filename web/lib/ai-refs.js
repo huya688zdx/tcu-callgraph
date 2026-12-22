@@ -34,16 +34,19 @@ function describeSymbol(button) {
   return t('ai.ref.symbol', { kind: kindName(kind), name: [tag, name].filter(Boolean).join(' '), where: t(onCanvas(id) ? 'ai.ref.onCanvas' : 'ai.ref.offCanvas') });
 }
 
-/** 函数或变量。found 来自名册；cell：表格里按单词换行，不省略；plain：清单里没有底色的一种，能用满一行。 */
-export function symbolEl(found, { cell = false, plain = false } = {}) {
+/**
+ * 函数或变量。found 来自名册；cell：表格里按单词换行，不省略；plain：清单里没有底色的一种，能用满一行，或最多 max 个字符。
+ * tag、square：车型标记和方块，别处已经写明时不写。used：同一行里旁边占掉的宽度。
+ */
+export function symbolEl(found, { cell = false, plain = false, tag: tagged = true, square = true, max = 0, used = 0 } = {}) {
   const item = found.one || found.list[0], many = found.one ? 0 : found.count, call = item.kind !== 'var';
-  const tag = many ? h('span.tag.x', null, `×${many}`) : tagEl(item.tag);
+  const tag = !tagged ? null : many ? h('span.tag.x', null, `×${many}`) : tagEl(item.tag);
   const button = h('button.sym.ai-sym-link' + (cell ? '.cell' : plain ? '.pl' : '') + (!many && isMarked(item.id) ? '.live' : ''), {
     type: 'button', 'data-ai-sym': many ? item.name : item.id, 'data-name': item.name, 'data-kind': item.kind,
     'data-tag': many ? null : item.tag || null, 'data-many': many || null,
-  }, many ? null : h('i.mk' + (call ? '' : '.var') + (onCanvas(item.id) ? '.on' : '')), tag,
+  }, many || !square ? null : h('i.mk' + (call ? '' : '.var') + (onCanvas(item.id) ? '.on' : '')), tag,
   cell ? h('span.nmw', null, breakable(item.name), call ? '()' : '')
-    : nameEl(item.name, { call, inText: !plain, px: plain ? 12 : 13, used: MARK + PADDING + (tag ? TAG : 0) }));
+    : nameEl(item.name, { call, inText: !plain, px: plain ? 12 : 13, max, used: used + MARK + PADDING + (tag ? TAG : 0) }));
   button.ref = found;
   labelRef(button);
   return button;

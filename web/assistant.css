@@ -194,6 +194,71 @@
   .cl.on, .cl.on > i { background: var(--spot); }
   .cl.on > i { color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--spot-line); }
 }
+/* ---------- 回答下面的调用路径和读写关系：没有外框，标题一行，下面几条关键的 ---------- */
+.ax.figs {
+  margin-top: 18px;
+
+  .ai-chain-card + .ai-chain-card { margin-top: 6px; }
+  .ai-chain-card.live { box-shadow: inset 2px 0 var(--live-line); padding-left: 10px; }
+  .ai-chain-title { display: flex; align-items: center; gap: 4px; max-width: 100%; min-height: 24px; }
+  .ai-chain-title > .ai-icon { flex: none; color: var(--ink3); rotate: -90deg; }
+  .ai-chain-title[aria-expanded=true] > .ai-icon { rotate: 0deg; }
+  .ai-chain-title b { font-weight: 600; }
+  .ai-chain-title .mut { margin-left: 8px; font-size: 12px; }
+  .ai-chain-title .tag { margin-right: 6px; font-family: var(--ui); }
+  .ti { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.ai-chain-title:hover b { text-decoration: underline; text-underline-offset: 3px; }
+  p.mut { margin: 0; font-size: 12px; }
+
+  .ai-chain-actions { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 2px; }
+  .ai-chain-actions .tx { min-height: 24px; font-size: 12px; }
+  .live .can, .play, .tour .tour1 { color: var(--live); }
+
+  /* 一条路径、一处读写一行 */
+  .figk { font-size: 12px; }
+  .figk.all { max-height: 320px; overflow: auto; scrollbar-width: thin; border-block: 1px solid var(--line); }
+  .kr { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; }
+  .flow { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; }
+  .hop { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+  .tags { display: inline-flex; flex: none; gap: 6px; }
+  .arw { flex: none; color: var(--ink3); }
+  .tx.mid { color: var(--ink3); text-decoration: underline dotted var(--line2); text-underline-offset: 3px; }
+  .role { flex: none; min-width: 16px; color: var(--ink3); }
+  .pd { flex: none; color: var(--ink3); }
+  .maybe { display: inline-flex; flex: none; align-items: center; gap: 3px; color: var(--ink2); }
+  .mark { align-self: center; width: 24px; height: 20px; opacity: 0; }
+  .kr:hover .mark, .mark:focus-visible, .mark[aria-pressed=true] { opacity: 1; }
+  .mark[aria-pressed=true] { background: var(--live-bg); color: var(--live); }
+  :is(.ai-chain-card.live, .kr.live) .kr .sym .nm, .kr.live .sym .nm { color: var(--live); }
+  .src.site { height: 20px; margin: 0; font-size: 12px; line-height: 20px; color: var(--ink3); }
+  .src.site .ai-icon { display: none; }
+  .src.site .f { text-decoration-color: var(--line2); }
+  .src.site:hover { color: var(--act); }
+
+  /* 逐层画开：线都画在 14 px 宽的格子里，调用位置写在两个函数之间的线旁边 */
+  .figb { padding: 2px 0 6px; font-size: 12px; }
+  .fr, .lk { display: flex; align-items: center; }
+  .fr { height: 22px; border-radius: 3px; }
+  .fr:hover { background: var(--ground); }
+  .fr.off .nm { color: var(--ink3); }
+  .fr.cur { background: var(--live-bg); }
+  .fr .sym.pl { gap: 7px; }
+  .inf { flex: none; margin-left: auto; padding-left: 8px; color: var(--ink3); }
+  .lk { gap: 0 6px; height: 18px; }
+  .lk :is(.src, .mut, .maybe) { height: 18px; font-size: 12px; line-height: 18px; }
+  .g { --c: #5F7F5F; position: relative; flex: none; width: 14px; height: 100%; margin: 0 3px 0 -3px; }
+  .lk .g { margin-right: -3px; }
+  .live .g, .lk.on .g { --c: var(--live-line); }
+  .g.v::before, .g.end::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; border-left: 1.5px solid var(--c); }
+  .g.end::before { bottom: 50%; }
+  .g.dn::before { bottom: 1px; }
+  .g.dn::after { content: ""; position: absolute; left: 3.25px; bottom: 0; border: 3.5px solid transparent; border-top: 5px solid var(--c); border-bottom: 0; }
+  .g.t::after { content: ""; position: absolute; left: 6px; right: -1px; top: 50%; margin-top: -.75px; border-top: 1.5px solid var(--c); }
+}
+@container ax (max-width: 379px) {
+  .ax.figs .kr .pd { display: none; }
+}
+
 /* ---------- 画布上唯一的一条提示：标着什么、怎样回去、怎样取消 ---------- */
 .ax.cv-slot {
   display: grid; justify-items: center; max-width: 100%; pointer-events: none;
@@ -222,6 +287,7 @@
 @keyframes ax-flash { 0%, 40% { background-color: var(--live-bg); } }
 @media (pointer: coarse) {
   .ax .ib { min-width: 36px; min-height: 36px; }
+  .ax .mark { opacity: 1; }
   .ax .code .cp { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -235,6 +301,8 @@
     .mk.on { background: CanvasText; }
     .sym:not(.cell), .pc { border: 1px solid; }
     .sym.live { outline: 2px solid Highlight; }
+    .ai-chain-card.live, .fr.cur { outline: 2px solid Highlight; }
+    .g::before, .g::after { forced-color-adjust: none; }
     .cl.on { outline: 2px solid Highlight; outline-offset: -2px; }
   }
 }

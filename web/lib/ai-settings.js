@@ -7,12 +7,14 @@
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
-import { createAnswers } from './ai-answers.js';
+import { createAnswers, questionScope } from './ai-answers.js';
 import { createCanvasLink } from './ai-canvas-link.js';
-import { clearAiOverlay, isMarked, overlayKey, setAiOverlay, showTourStep } from './ai-overlay.js';
+import { DEFAULTS } from './ai-defaults.js';
+import { clearAiOverlay, setAiOverlay } from './ai-overlay.js';
 import { api, clientId } from './api.js';
 import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
+import { createFigures } from './ai-figure.js';
 import { hydrateIcons, icon, setIconText } from './ai-icons.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { focusBox, stopCamAnim } from './camera.js';
@@ -728,6 +730,7 @@ const answers = createAnswers({
   markSymbol: (id, el) => link.markOne(id, originOf(el)), markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
   // 正在看展开的源码时，新到的文字不把它推走。
   onPeek: () => { stickToBottom = isNearBottom(messagesEl); },
+  onCanvasChange: () => figures.syncCanvas(),
 });
 
 /* ---------- 和画布之间的来回 ---------- */
@@ -741,6 +744,23 @@ const turnOf = (messages, message) => messages.slice(0, messages.indexOf(message
 const link = createCanvasLink({
   single: singlePane, about: answers.about, known: answers.known, report: setChatStatus,
   showCanvas: revealCanvas, openAssistant: () => void showDrawer(), backToText,
+});
+
+const figures = createFigures({
+  thread: messagesEl, about: answers.about, onNames: answers.onNames, link, originOf, onResize: followChatScroll,
+  /** 现在的工程里每个任务怎样到达这个函数，一页一页取完。 */
+  async tracePaths(id) {
+    const paths = [];
+    for (let offset = 0; offset !== null;) {
+      const result = await api.traceToTasks(id, { offset, limit: DEFAULTS.page });
+      if (!result?.ok) throw new Error(result?.error);
+      for (const { path, edges } of result.upstreamChains) {
+        if (path.length > 1) paths.push({ ids: path, edgeKeys: edges.map(edge => edge.edgeKey), possible: edges.some(edge => edge.inferred || (edge.kind === 'fnptr' && edge.resolution !== 'exact')) });
+      }
+      offset = result.nextOffset;
+    }
+    return paths;
+  },
 });
 
 /** 回到点出这次高亮的那句话，焦点也回去。对话重画过时按标的是哪一处重新找。 */
@@ -1939,140 +1959,11 @@ function renderSubagentCards(box, subagents, before = null) {
   }
 }
 
-function chainEdgeKeys(chain, nodeIds) {
-  if (chain.edgeKeys?.length) return chain.edgeKeys;
-  // 旧版单边导览卡把完整调用点键存在 id 中，其他旧链路只保留了端点。
-  if (chain.id?.startsWith('pres_edge:')) return [chain.id.slice('pres_edge:'.length)];
-  return nodeIds.slice(1).map((to, i) => {
-    const from = nodeIds[i];
-    return chain.kind === 'dataflow' && from.startsWith('var::') ? `${to}->${from}` : `${from}->${to}`;
-  });
-}
-
-/** 卡片按钮跟随画布上实际生效的高亮，从别处取消或换掉时也一致。 */
-function syncOverlayButtons(root = messagesEl) {
-  for (const button of root.querySelectorAll('.ai-chain-actions [data-overlay-key]')) {
-    const flow = button.dataset.action === 'play_flow', on = isMarked(button.dataset.overlayKey) && state.aiOverlay.action === button.dataset.action;
-    button.setAttribute('aria-pressed', String(on));
-    button.title = t(flow ? (on ? 'ai.animateOff' : 'ai.animateHint') : (on ? 'ai.highlightOff' : 'ai.highlightHint'));
-  }
-}
-
-function clearChainHover(nodeId) {
-  if (nodeId && state.aiHover?.nodeId === nodeId) {
-    state.aiHover = null;
-    draw();
-  }
-}
-
-function renderChainCards(box, chains) {
-  if (!Array.isArray(chains) || !chains.length) return;
-  // 流式回复会分批送来链路，接在已有卡片之后才能保持模型给出的先后。
-  let previous = [...box.querySelectorAll(':scope > .ai-chain-card')].at(-1) || box.querySelector('.ai-msg-text');
-  for (const chain of chains.slice(0, 6)) {
-    const steps = Array.isArray(chain?.steps) ? chain.steps : [];
-    if (!steps.length) continue;
-    const card = document.createElement('div');
-    card.className = 'ai-chain-card';
-    // 严格分离点击区：卡片主体不绑点击，头部只放链路级操作，节点芯片只聚焦单节点。
-    const head = document.createElement('div');
-    head.className = 'ai-chain-head';
-    const title = document.createElement('span');
-    title.className = 'ai-chain-title';
-    setIconText(title, chain.kind === 'dataflow' ? 'flow' : 'edge', chain.title || t('ai.chain'));
-    const actions = document.createElement('span');
-    actions.className = 'ai-chain-actions';
-
-    const nodeIds = steps.map((s) => s.id).filter(Boolean);
-    const edgeKeys = chainEdgeKeys(chain, nodeIds);
-
-    const overlayButton = (action, iconName, label) => {
-      // 按内容而不是按卡片识别：重新渲染对话后，同一条链路的按钮仍显示为已按下。
-      const key = overlayKey(nodeIds, edgeKeys), flow = chain.kind === 'dataflow';
-      const button = document.createElement('button');
-      button.type = 'button';
-      setIconText(button, iconName, t(label));
-      button.dataset.overlayKey = key;
-      button.dataset.action = action;
-      button.addEventListener('click', (e) => {
-        e.stopPropagation();
-        link.toggle({ action, key, nodeIds, edgeKeys, kind: nodeIds.length < 2 ? 'one' : flow ? 'data' : 'path', from: nodeIds[0], to: nodeIds.at(-1), label: chain.title, origin: originOf(button) });
-      });
-      return button;
-    };
-    const hlBtn = overlayButton('highlight', 'spark', 'ai.highlight');
-    const flowBtn = overlayButton('play_flow', 'play', 'ai.animate');
-
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    setIconText(addBtn, 'add', t('ai.addChain'));
-    addBtn.title = t('ai.addChainHint');
-    addBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const targetIds = nodeIds.slice(0, 6);
-      void sendPrompt(t('ai.addChainPrompt', { ids: targetIds.join(', ') }), undefined, { accessMode: 'edit' });
-    });
-
-    actions.append(hlBtn, flowBtn, addBtn);
-    head.append(title, actions);
-
-    const body = document.createElement('div');
-    body.className = 'ai-chain-steps';
-    steps.forEach((step, idx) => {
-      if (idx > 0) {
-        const arr = document.createElement('span');
-        arr.className = 'ai-chain-arrow';
-        arr.append(icon(step.edgeKind === 'var' ? 'pair' : 'edge'));
-        body.appendChild(arr);
-      }
-      const nodeBtn = document.createElement('button');
-      nodeBtn.type = 'button';
-      nodeBtn.className = 'ai-chain-node';
-      const isVar = String(step.id || '').startsWith('var::');
-      setIconText(nodeBtn, isVar ? 'var' : 'fn', step.name || step.id);
-      nodeBtn.title = `${step.id}${step.file ? ` (${step.file}${step.line ? `:${step.line}` : ''})` : ''}`;
-      nodeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        link.markOne(step.id, originOf(nodeBtn));
-      });
-      nodeBtn.addEventListener('mouseenter', () => {
-        if (!step.id) return;
-        state.aiHover = { nodeId: step.id };
-        draw();
-      });
-      nodeBtn.addEventListener('mouseleave', () => clearChainHover(step.id));
-      body.appendChild(nodeBtn);
-    });
-    card.append(head, body);
-    if (previous) previous.after(card);
-    else box.appendChild(card);
-    previous = card;
-  }
-  syncOverlayButtons(box);
-}
-
-function renderPresCard(box, pres) {
-  if (!pres?.steps?.length) return;
-  const card = document.createElement('div');
-  card.className = 'ai-pres-card';
-  const head = document.createElement('div');
-  head.className = 'ai-pres-head';
-  const title = document.createElement('span');
-  title.textContent = t('ai.walkthroughTitle', { title: pres.title || t('ai.walkthroughDefault'), n: pres.steps.length });
-  const startBtn = document.createElement('button');
-  startBtn.type = 'button';
-  startBtn.textContent = t('ai.startWalkthrough');
-  startBtn.addEventListener('click', () => link.startTour(pres, originOf(startBtn)));
-  head.append(title, startBtn);
-  const ol = document.createElement('ol');
-  ol.className = 'ai-pres-steps';
-  for (const s of pres.steps.slice(0, 8)) {
-    const li = document.createElement('li');
-    li.textContent = [s.title, s.summary].filter(Boolean).join(' · ');
-    ol.appendChild(li);
-  }
-  card.append(head, ol);
-  box.appendChild(card);
+/** 调用路径、读写关系和导览的入口，画在回答下面；重画时换掉旧的。 */
+function renderFigures(box, message, question) {
+  const el = figures.render(box, message, { scope: questionScope(question), turn: Number(box.dataset.turn) || 0 });
+  if (!el) return;
+  (box.querySelector('.ai-source-list') || box.querySelector('.ai-msg-text')).after(el);
 }
 
 function renderHealthCard(box, report) {
@@ -2285,8 +2176,7 @@ function buildMessage(m, th) {
   box.prepend(txt);
   renderEvidence(box, m.evidence);
   showThinking(box, txt, m.thinking, m.thinkingSeconds);
-  if (Array.isArray(m.chains) && m.chains.length) renderChainCards(box, m.chains);
-  if (m.presentation) renderPresCard(box, m.presentation);
+  renderFigures(box, m, th.messages[th.messages.indexOf(m) - 1]);
   if (m.healthReport) renderHealthCard(box, m.healthReport);
   if (m.changeset) renderChangesetUndo(box, m.changeset);
   if (m.recovery) renderRecovery(box, m, th);
@@ -2331,7 +2221,7 @@ function showEarlierMessages() {
 function renderThreadMessages({ preserveStatus = false } = {}) {
   if (!messagesEl) return;
   answers.reset();
-  clearChainHover(state.aiHover?.nodeId); // 替换消息 DOM 不会触发旧芯片的 mouseleave。
+  answers.unring(); // 替换消息 DOM 不会触发 mouseout。
   const th = activeThread();
   renderTelemetry(th);
   updateChatControls();
@@ -2402,11 +2292,12 @@ async function loadProjectChats({ force = false } = {}) {
     const res = await api.aiChats();
     if (gen !== chatGeneration || mutation !== chatMutation || !res?.ok) return;
     // 先问清要打开的对话里提到的名字，其余对话的随后问，切换时就不用等。
-    const texts = threads => threads.flatMap(thread => thread.messages.filter(m => m.role === 'assistant').map(m => m.text || ''));
+    const answered = threads => threads.flatMap(thread => thread.messages.filter(m => m.role === 'assistant'));
+    const prepare = (threads, options) => answers.prepare(answered(threads).map(m => m.text || ''), { ids: answered(threads).flatMap(figures.idsIn), ...options });
     const saved = Array.isArray(res.threads) ? res.threads : [];
-    await answers.prepare(texts(saved.filter(thread => thread.id === res.activeId)));
+    await prepare(saved.filter(thread => thread.id === res.activeId));
     if (gen !== chatGeneration || mutation !== chatMutation) return;
-    void answers.prepare(texts(saved), { ahead: true });
+    void prepare(saved, { ahead: true });
     const projectId = res.projectId ?? currentId;
     if (projectId !== chatProjectId) composerAccess = 'read';
     const previousThreads = projectId === chatProjectId ? chatThreads : [];
@@ -3155,6 +3046,9 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
         error: !stopped,
         ...(!stopped && received ? { partial: true } : {}),
         ...(changeset ? { changeset } : {}),
+        // 停下或中断以前已经查到的路径照样留着。
+        ...(collectedChains.length ? { chains: collectedChains } : {}),
+        ...(collectedPresentation ? { presentation: collectedPresentation } : {}),
         recovery: {
           turnId, mode: accessMode,
           state: changeset ? 'changed' : status.canRetry ? 'safe' : 'unknown',
@@ -3163,6 +3057,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       });
       interruptedInputs.set(entry, { images, attachments, uiContext, history: historySnapshot, files, stagedImages });
       if (!isVisible()) return;
+      renderFigures(ui.box, entry, userEntry);
       if (changeset) renderChangesetUndo(ui.box, changeset);
       renderRecovery(ui.box, entry, thread);
       if (!messagesEl.contains(ui.box)) renderThreadMessages();
@@ -3267,15 +3162,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       for (const ch of ev.chains) {
         if (ch && !collectedChains.some((x) => x.id === ch.id)) collectedChains.push(ch);
       }
-      renderChainCards(ui.box, ev.chains);
-      dirtyScroll = true;
-      scheduleStreamPaint();
     } else if (ev.type === 'presentation' && ev.presentation) {
       collectedPresentation = ev.presentation;
-      renderPresCard(ui.box, ev.presentation);
-      showTourStep(ev.presentation, 0, originOf(ui.box));
-      dirtyScroll = true;
-      scheduleStreamPaint();
     } else if (ev.type === 'health_report' && ev.report) {
       collectedHealthReport = ev.report;
       renderHealthCard(ui.box, ev.report);
@@ -3340,6 +3228,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       if (finalChangeset?.id) renderChangesetUndo(ui.box, finalChangeset);
       const saved = commitAssistantMsg(entry);
       if (saved && isVisible()) {
+        renderFigures(ui.box, saved, userEntry);
         if (!messagesEl.contains(ui.box)) renderThreadMessages();
         else if (Array.isArray(saved.questionOptions)) renderQuestion(ui.text, saved, thread);
         else renderFollowups(ui.box, saved, thread);
@@ -4080,8 +3969,6 @@ if (saveApiBtn) saveApiBtn.addEventListener('click', async () => {
     saveApiBtn.disabled = false;
   }
 });
-
-document.addEventListener('cg:ai-overlay-changed', () => syncOverlayButtons());
 
 document.addEventListener('callgraph:langchange', () => {
   syncApiKeyHint();

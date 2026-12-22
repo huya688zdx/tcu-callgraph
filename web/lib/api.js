@@ -152,6 +152,7 @@ export const api = {
   tree: () => get('/api/tree'),
   search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
+  traceToTasks: (id, { offset = 0, limit = 50 } = {}) => get(`/api/trace-to-task?id=${encodeURIComponent(id)}&offset=${offset}&limit=${limit}`),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {
     const query = new URLSearchParams({ id, version, expandMacros: expandMacros ? '1' : '0',
       projectId, comparisonId: comparisonId ?? '' });

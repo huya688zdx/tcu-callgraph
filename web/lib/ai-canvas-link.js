@@ -244,6 +244,7 @@ export function createCanvasLink({ single, about, known, showCanvas, backToText,
       if (here.length && (single.matches || !here.every(id => boxInViewport(nodeOf(id))))) centre();
       announce();
     },
+    clear() { clearAiOverlay(); announce(); },
     /** 单窗里离开了助手、又回来了。 */
     left(value) { left = value; paint(); },
     paint,

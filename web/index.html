@@ -1832,41 +1832,16 @@
   .ai-subagent-meta { font-family: var(--font-mono); font-size: 10.5px; color: #547A9E; margin-top: 2px; }
   .ai-subagent-body { margin-top: 4px; color: #2C2C2A; line-height: 1.5; }
 
-  .ai-chain-card {
-    margin: 8px 0; border: 1px solid #D4E1EE; border-radius: 10px; background: #FAFCFF; overflow: hidden;
-  }
-  .ai-chain-head {
-    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
-    padding: 6px 9px; background: #F0F6FC; border-bottom: 1px solid #E1ECF7;
-  }
-  .ai-chain-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 11.5px; font-weight: 600; color: #0C447C; }
-  .ai-chain-actions .ai-icon, .ai-chain-node .ai-icon, .ai-undo-btn .ai-icon { width: 13px; height: 13px; }
-  #aiDrawer :is(.ai-chain-actions button, .ai-chain-node, .ai-undo-btn) { display: inline-flex; align-items: center; gap: 4px; }
-  .ai-chain-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-  #aiDrawer .ai-chain-actions button {
-    height: 22px; padding: 0 7px; font-size: 11px; border-radius: 6px;
-    border: 1px solid #C4D9EE; background: #FFFFFF; color: #185FA5;
-  }
-  #aiDrawer .ai-chain-actions button:hover { background: #E6F1FB; }
-  #aiDrawer .ai-chain-actions button[aria-pressed="true"] { background: #185FA5; border-color: #185FA5; color: #FFFFFF; }
-  .ai-chain-steps {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 8px 9px;
-  }
-  #aiDrawer .ai-chain-node {
-    height: auto; padding: 2px 7px; border-radius: 6px; font-family: var(--font-mono); font-size: 11.5px;
-    border: 1px solid #CCE0F5; background: #FFFFFF; color: #0C447C;
-  }
-  #aiDrawer .ai-chain-node:hover { background: #DCECFB; border-color: #7DB2E4; }
-  .ai-chain-arrow { color: #78889A; }
+  #aiDrawer .ai-undo-btn { display: inline-flex; align-items: center; gap: 4px; }
+  .ai-undo-btn .ai-icon { width: 13px; height: 13px; }
 
-  .ai-pres-card, .ai-health-card {
+  .ai-health-card {
     margin: 8px 0; padding: 8px 10px; border-radius: 10px;
     border: 1px solid #D3E1F0; background: #F6FAFE; font-size: 12px;
   }
-  .ai-pres-head, .ai-health-head {
+  .ai-health-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: #124B71;
   }
-  .ai-pres-steps { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 4px; font-size: 11.5px; color: #3D3C38; }
   .ai-health-issues { display: grid; gap: 5px; margin-top: 7px; }
   .ai-health-issue {
     padding: 6px 8px; border-radius: 7px; border: 1px solid #E5E7EB; background: #FFFFFF; font-size: 11.5px;
@@ -1912,7 +1887,7 @@
     #aiAccessMode { grid-area: mode; justify-self: start; }
     #aiAttachShot { grid-area: attach; }
     .ai-composer-actions { grid-area: actions; justify-self: end; }
-    .ai-banner, .ai-chain-head, .ai-pres-head, #aiBookmarkBanner .ai-bm-banner-actions { flex-wrap: wrap; }
+    .ai-banner, #aiBookmarkBanner .ai-bm-banner-actions { flex-wrap: wrap; }
     .ai-banner > span:first-child { flex: 1 1 12em; overflow-wrap: anywhere; }
   }
   /* 窄面板里附件按钮只留图标，名称由按钮的无障碍标签和提示给出。 */

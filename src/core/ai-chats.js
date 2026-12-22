@@ -97,6 +97,7 @@ const sanitizeChainList = (rawChains) => (Array.isArray(rawChains) ? rawChains :
     file: String(s?.file || '').slice(0, MAX_ID),
     line: Number(s?.line) || 0,
     ...(s?.edgeKind ? { edgeKind: String(s.edgeKind).slice(0, 24) } : {}),
+    ...(counted(s?.at) ? { at: s.at } : {}),
   })).filter((s) => s.id),
 })).filter((ch) => ch.steps.length);
 const sanitizePresentation = (raw) => {
