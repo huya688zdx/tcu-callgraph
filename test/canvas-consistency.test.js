@@ -119,6 +119,22 @@ test('标签页隐藏期间的重绘不占用位图内存，回到前台后画�
   assert.deepEqual(sizes, [true, 0, true]);
 });
 
+test('旧存档里没改过的选中色跟随新的默认值，改过的保留；之后只存改过的项', async (t) => {
+  const ctx = await open(t);
+  if (!ctx) return;
+  const { page, run } = ctx;
+  const full = `const flat = (o, p = '') => Object.entries(o).flatMap(([k, v]) => typeof v === 'object' ? flat(v, p + k + '.') : [[p + k, v]]); const old = { ...Object.fromEntries(flat(T.THEME)), 'node.selected': '#185FA5', 'fill.existing': '#abcdef' };`;
+  await run(`${full} localStorage.setItem('cg.theme.v1', JSON.stringify(old));`);
+  const theme = async () => { await page.send('Page.reload'); await pause(300); await page.waitFor('Boolean(window.__cg?.view)'); return page.evaluate(`import('/lib/state.js').then(({ THEME }) => [THEME.node.selected.toLowerCase(), THEME.fill.existing])`); };
+  assert.deepEqual(await theme(), ['#0b2e6b', '#abcdef']);
+  await page.evaluate(`document.getElementById('styleBtn').click()`);
+  await page.waitFor(`document.querySelector('#styleBody [data-flag="node.fnDash"][value="false"], #styleBody [data-flag="node.fnDash"]')`);
+  await page.evaluate(`[...document.querySelectorAll('#styleBody [data-flag="node.fnDash"]')].find(b => b.value === 'false').click()`);
+  assert.deepEqual(await page.evaluate(`JSON.parse(localStorage.getItem('cg.theme.v1'))`), { version: 2, 'node.fnDash': false, 'fill.existing': '#abcdef' });
+  await page.evaluate(`localStorage.setItem('cg.theme.v1', JSON.stringify({ version: 2, 'node.selected': '#185fa5' }))`);
+  assert.deepEqual(await theme(), ['#185fa5', '#CCFFCC'], '新存档里的旧蓝色是用户自己选的');
+});
+
 test('删除还没存完就按撤销，做完后照样恢复', async (t) => {
   const ctx = await open(t);
   if (!ctx) return;

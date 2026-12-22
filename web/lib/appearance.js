@@ -119,9 +119,11 @@ const PRESETS = [
   },
 ];
 
+/** 只存用户改过的项：没动过的跟着程序的默认值走，以后默认配色调整时不会被旧存档锁住。 */
 function persist() {
+  const defaults = Object.fromEntries(flatten(DEFAULTS)), same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(flatten(THEME))));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ version: 2, ...Object.fromEntries(flatten(THEME).filter(([path, value]) => !same(value, defaults[path]))) }));
   } catch {
     /* 存不进去（隐私模式等）不影响当次会话 */
   }
@@ -701,7 +703,12 @@ resetButton?.addEventListener('click', () => {
 // 启动恢复：在首次画图之前把已存颜色写回 THEME
 try {
   const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-  if (saved && typeof saved === 'object') applyTheme(saved);
+  if (saved && typeof saved === 'object') {
+    // 旧存档把没改过的项也一并存下：选中色仍是当时的默认值就跟随新默认，否则选中和「被调用」会是同一种蓝。
+    if (!saved.version && String(saved['node.selected']).toLowerCase() === '#185fa5') delete saved['node.selected'];
+    delete saved.version;
+    applyTheme(saved);
+  }
 } catch {
   /* 坏数据当没配过 */
 }
