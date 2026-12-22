@@ -259,6 +259,46 @@ ISR(IsrA) { run(); }
   assert.equal(find(graph, 'g_tbl[1].enter(1);', 'call').callees[0].name, 'Enter_B');
 });
 
+test('排版：入口在最上面，除循环回边外连线都向下，方框互不重叠', async t => {
+  const model = buildIndex(project(t, { 'app.c': `int busy(int level, int *input) {
+  int total = 0;
+  while (level > 0) {
+    switch (input[level]) {
+      case 1: total += level; break;
+      case 2: total += 2; break;
+      default: total--; break;
+    }
+    do { total++; } while (total < level);
+    if (total > 9 && input[0]) goto done;
+    level--;
+  }
+done:
+  return total;
+}
+` }));
+  const graph = await chart(model, 'busy');
+  const at = new Map(graph.nodes.map(node => [node.id, node]));
+  assert.equal(Math.min(...graph.nodes.map(node => node.y)), graph.nodes[0].y);
+  const back = graph.edges.filter(edge => at.get(edge.to).y <= at.get(edge.from).y);
+  assert.deepEqual([...new Set(back.map(edge => at.get(edge.to).text))].sort(), ['total++;', 'while (level > 0)']);
+  for (const [i, a] of graph.nodes.entries()) for (const b of graph.nodes.slice(i + 1)) {
+    assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.text} 压住 ${b.text}`);
+  }
+});
+
+test('长条件在 && 后面换行，不把比较式拆开；三行写不下时有省略号，完整源码保留', async t => {
+  const model = buildIndex(project(t, { 'app.c': `int f(int *state) {
+  if (state[0] != ERROR_ALPHA && state[1] != ERROR_BETA && state[2] == 0) return 1;
+  if (first_long_condition_name(state) && second_long_condition_name(state) && third_long_condition_name(state) && fourth_long_condition_name(state) && fifth_name(state)) return 2;
+  return 0;
+}
+` }));
+  const [first, second] = (await chart(model, 'f')).nodes.filter(node => node.kind === 'decision');
+  assert.deepEqual(first.lines, ['if (state[0] != ERROR_ALPHA &&', 'state[1] != ERROR_BETA && state[2] == 0)']);
+  assert.match(second.lines.at(-1), /…$/);
+  assert.ok(second.code.includes('fifth_name'));
+});
+
 test('HTTP 接口返回正交折线坐标和分支标签，校验节点、同源与工程身份', async t => {
   const files = Object.fromEntries(fs.readdirSync(sample).filter(file => /\.[ch]$/.test(file))
     .map(file => [file, fs.readFileSync(path.join(sample, file))]));

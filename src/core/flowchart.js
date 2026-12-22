@@ -625,24 +625,32 @@ function buildGraph(body, fn, model, signature, originalOf) {
 
 const DISPLAY_LINE_WIDTH = 46;
 
-function displayLineLength(chars) {
+function displayLineLength(chars, clauses = true) {
   if (chars.length <= DISPLAY_LINE_WIDTH) return chars.length;
+  // 长条件优先在 && / || / 逗号之后换行，比较式不会从中间断开；其次才是普通空格和括号。
+  const head = chars.slice(0, DISPLAY_LINE_WIDTH + 1).join('');
+  const clause = Math.max(head.lastIndexOf('&& ') + 2, head.lastIndexOf('|| ') + 2, head.lastIndexOf(', ') + 1);
+  if (clauses && clause > 24 && Array.from(head).length === head.length) return clause;
   const space = chars.lastIndexOf(' ', DISPLAY_LINE_WIDTH);
-  return space > 16 ? space : DISPLAY_LINE_WIDTH;
+  if (space > 16) return space;
+  const bracket = Math.max(chars.lastIndexOf('(', DISPLAY_LINE_WIDTH - 1), chars.lastIndexOf(',', DISPLAY_LINE_WIDTH - 1)) + 1;
+  return bracket > 16 ? bracket : DISPLAY_LINE_WIDTH;
 }
 
-function displayLines(text) {
+function displayLines(text, clauses = true) {
   const lines = [];
   for (const original of text.split('\n')) {
     let remaining = Array.from(original);
     while (remaining.length > DISPLAY_LINE_WIDTH && lines.length < 3) {
-      const split = displayLineLength(remaining);
+      const split = displayLineLength(remaining, clauses);
       lines.push(remaining.slice(0, split).join(''));
       remaining = remaining.slice(split);
       if (remaining[0] === ' ') remaining.shift();
     }
     if (lines.length < 3) lines.push(remaining.join(''));
     else {
+      // 三行放不下时改回逐词填满，能多显示一些是一些。
+      if (clauses) return displayLines(text, false);
       lines[2] += '…';
       break;
     }
@@ -650,8 +658,29 @@ function displayLines(text) {
   return lines;
 }
 
+/** 阅读次序：先走 ON / 顺序边再走 OFF，循环头在循环体之前。排版按它断开回边，入口才会留在最上面。 */
+function readingOrder(nodes, edges) {
+  const outgoing = new Map(nodes.map(node => [node.id, []]));
+  for (const edge of edges) outgoing.get(edge.from).push(edge.to);
+  const seen = new Set(), finished = [];
+  for (const { id: root } of nodes) {
+    if (seen.has(root)) continue;
+    seen.add(root);
+    const stack = [{ id: root, rest: outgoing.get(root).slice() }];
+    while (stack.length) {
+      const { id, rest } = stack.at(-1);
+      // 逆后序会把后访问的排前面，所以从最后一条边开始。
+      const to = rest.pop();
+      if (to === undefined) { finished.push(id); stack.pop(); }
+      else if (!seen.has(to)) { seen.add(to); stack.push({ id: to, rest: outgoing.get(to).slice() }); }
+    }
+  }
+  return new Map(finished.reverse().map((id, i) => [id, i]));
+}
+
 async function layout({ nodes, edges }) {
-  const children = nodes.map(node => {
+  const order = readingOrder(nodes, edges);
+  const children = nodes.toSorted((a, b) => order.get(a.id) - order.get(b.id)).map(node => {
     node.lines = displayLines(node.text);
     const lines = node.diffLines?.map(line => line.map(({ text }) => text).join('')) ?? node.lines;
     const textWidth = lines.reduce((width, line) => {
@@ -676,8 +705,9 @@ async function layout({ nodes, edges }) {
     id: 'flowchart', children,
     layoutOptions: {
       'elk.algorithm': 'layered', 'elk.direction': 'DOWN', 'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.spacing.nodeNode': '60', 'elk.layered.spacing.nodeNodeBetweenLayers': '70',
-      'elk.layered.spacing.edgeNodeBetweenLayers': '24',
+      'elk.spacing.nodeNode': '40', 'elk.layered.spacing.nodeNodeBetweenLayers': '48',
+      'elk.spacing.edgeNode': '20', 'elk.layered.spacing.edgeNodeBetweenLayers': '20',
+      'elk.layered.cycleBreaking.strategy': 'MODEL_ORDER', 'elk.layered.considerModelOrder.strategy': 'PREFER_NODES',
       'elk.padding': '[top=32,left=32,bottom=32,right=32]',
     },
     edges: edges.map(edge => ({
@@ -1033,7 +1063,7 @@ function addCallInputs(hash, index, fn) {
 export function flowchartCacheHash(model, fn, { version = 'after', expandMacros = false, fnChange = 'existing',
   otherModel = null, otherFn = null, otherSourceText, sourceRoot, otherSourceRoot } = {}) {
   const h = createHash('sha1');
-  h.update(`fc-v6\0${version}\0${expandMacros ? 1 : 0}\0${fnChange}\0`);
+  h.update(`fc-v7\0${version}\0${expandMacros ? 1 : 0}\0${fnChange}\0`);
   // 目录对照的两侧可映射到同一份工程文件，在本次调用内共用文件状态。
   const fileStats = otherModel ? new Map() : undefined;
   function fileInputs(graphModel, graphFn, graphRoot) {
