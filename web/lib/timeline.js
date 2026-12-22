@@ -446,6 +446,9 @@ restoreBtn?.addEventListener('click', async () => {
 
 exitBtn?.addEventListener('click', exitReview);
 
+const saveHint = document.getElementById('tlSaveHint');
+let savingCheckpoint = false;
+let savedCheckpoint = '';
 function syncTimelineControls() {
   if (scopeBookmarkWrap) {
     scopeBookmarkWrap.hidden = !state.activeBookmark;
@@ -459,7 +462,11 @@ function syncTimelineControls() {
     }
   }
   if (checkpointBtn) {
-    checkpointBtn.disabled = state.at > 0 || !!state.view?.comparison || !state.roots.length;
+    const readOnly = state.at > 0 || !!state.view?.comparison;
+    checkpointBtn.disabled = savingCheckpoint || readOnly || !state.roots.length;
+    checkpointInput.disabled = readOnly;
+    if (saveHint) saveHint.textContent = readOnly ? t('timeline.readHint') :
+      savedCheckpoint ? t('timeline.savedName', {name: savedCheckpoint}) : t('timeline.saveHint');
   }
 }
 
@@ -468,6 +475,7 @@ window.addEventListener('cg:bookmark-changed', () => {
 });
 
 btn?.addEventListener('click', () => {
+  savedCheckpoint = '';
   openModal('timelineModal');
   syncTimelineControls();
   load();
@@ -479,23 +487,31 @@ scopeBookmarkCheck?.addEventListener('change', () => {
 });
 
 async function submitCheckpoint() {
-  if (state.at > 0 || state.view?.comparison || !state.roots.length || !checkpointBtn) return;
-  checkpointBtn.disabled = true;
-  const name = checkpointInput?.value.trim() || t('timeline.defaultCheckpoint', { time: hhmm(Date.now()) });
+  if (savingCheckpoint || state.at > 0 || state.view?.comparison || !state.roots.length || !checkpointBtn) return;
+  savingCheckpoint = true;
+  savedCheckpoint = '';
+  syncTimelineControls();
+  const project = state.view?.projectId;
+  const draft = checkpointInput.value;
+  const name = draft.trim() || t('timeline.defaultCheckpoint', { time: hhmm(Date.now()) });
   try {
     const r = await api.saveCheckpoint(name, currentViewScope(), state.activeBookmark
       ? { bookmarkId: state.activeBookmark.id, bookmarkName: state.activeBookmark.name }
       : {});
     if (!r?.ok) throw new Error(r?.error || t('timeline.checkpointFailed'));
-    if (checkpointInput) checkpointInput.value = '';
+    if (state.view?.projectId !== project) return;
+    savedCheckpoint = name;
+    if (checkpointInput.value === draft) checkpointInput.value = '';
     await load();
   } catch (err) {
-    alert(err.message || t('timeline.checkpointFailed'));
+    if (state.view?.projectId === project) alert(err.message || t('timeline.checkpointFailed'));
   } finally {
+    savingCheckpoint = false;
     syncTimelineControls();
   }
 }
 
+document.addEventListener('callgraph:langchange', syncTimelineControls);
 checkpointBtn?.addEventListener('click', submitCheckpoint);
 checkpointInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) submitCheckpoint();

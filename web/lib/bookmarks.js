@@ -60,6 +60,9 @@ function feedback(message, error = false) {
 async function render() {
   if (!listEl) return;
   refreshPending = false;
+  const readOnly = !!(state.at || state.view?.comparison);
+  saveBtn.disabled = readOnly || writing;
+  nameInput.disabled = readOnly;
   const seq = ++renderSeq;
   const projectId = state.view?.projectId;
   const isCurrent = () => seq === renderSeq && state.view?.projectId === projectId;
@@ -153,7 +156,9 @@ async function render() {
     const update = row.querySelector('.bm-update');
     const rename = row.querySelector('.bm-rename');
     const remove = row.querySelector('.bm-delete');
-    rename.disabled = state.at > 0 || !!state.view?.comparison;
+    rename.disabled = remove.disabled = readOnly;
+    update.disabled = readOnly || !state.roots.length;
+    update.title = t('bookmark.updateTarget', { name: b.name });
     row.addEventListener('click', async (event) => {
       const button = event.target.closest('button');
       if ((button && button !== open) || open.disabled || row.querySelector('.bm-rename-input')) return;
@@ -312,12 +317,19 @@ async function saveUpdateByBookmark(bookmark, button) {
 }
 
 function save(name, button) {
+  if (state.at || state.view?.comparison) return;
   if (!name) return feedback(t('bookmark.needName'), true);
   if (!state.roots.length) return feedback(t('bookmark.noRoot'), true);
   return write(button, 'bookmark.failed', async () => {
-    const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name });
+    // 另存只创建；更新已有范围必须走携带 revision 的更新入口。
+    const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name, createOnly: true });
     if (!reply?.isCurrent()) return;
     const { result, fingerprint } = reply;
+    if (result?.status === 409) {
+      nameInput.focus();
+      nameInput.select();
+      throw new Error(t('bookmark.duplicateName'));
+    }
     if (!result?.ok) throw new Error(result?.error);
     if (result.bookmark) {
       const bm = result.bookmark;
@@ -335,7 +347,7 @@ function save(name, button) {
     }
     if (button !== saveBtn) return t('bookmark.updated');
     if (nameInput.value.trim() === name) nameInput.value = '';
-    return t(result.overwritten ? 'bookmark.overwritten' : 'bookmark.saved');
+    return t('bookmark.saved');
   });
 }
 
@@ -346,6 +358,7 @@ btn?.addEventListener('click', () => {
   feedback('');
   render();
   nameInput?.focus();
+  nameInput?.select();
 });
 saveBtn?.addEventListener('click', saveCurrent);
 nameInput?.addEventListener('keydown', (e) => {

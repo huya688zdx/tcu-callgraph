@@ -6,6 +6,46 @@ import os from 'node:os';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
+test('另存同名不覆盖，连续提交只创建一个检查点并保留下一条草稿', async t => {
+  try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  const post = (route, data) => fetch(srv.baseUrl + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+  }).then(r => r.json());
+  const {bookmark} = await post('/api/bookmarks', {name:'基线', roots:['adc.c::Adc_Init']});
+  const br = await launchCdp({url:srv.baseUrl});
+  t.after(() => br.close());
+  await br.waitFor('Boolean(window.__cg?.view)');
+  await br.evaluate(`(async()=>{
+    const {state} = await import('/lib/state.js');
+    state.roots=['main.c::Task_Shift'];
+    document.getElementById('bookmarkBtn').click();
+    document.getElementById('bookmarkName').value='基线';
+    document.getElementById('bookmarkSave').click();
+  })()`);
+  await br.waitFor("document.getElementById('bookmarkFeedback').textContent.includes('名称已存在')");
+  const {list}=await fetch(srv.baseUrl+'/api/bookmarks').then(r=>r.json());
+  assert.deepEqual(list.map(b=>[b.id,b.revision,b.roots]),[[bookmark.id,bookmark.revision,bookmark.roots]]);
+  await br.evaluate(`(async()=>{
+    (await import('/lib/modal.js')).closeModal();
+    const {api} = await import('/lib/api.js');
+    const save=api.saveCheckpoint;
+    const gate=new Promise(resolve=>{window.resumeCheckpoint=resolve});
+    window.nSaved=0;
+    api.saveCheckpoint=async (...args)=>{window.nSaved++;await gate;return save(...args)};
+    document.getElementById('timelineBtn').click();
+    const field=document.getElementById('tlCheckpointInput');
+    field.value='进度一';
+    document.getElementById('tlCheckpointBtn').click();
+    field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    field.value='下一步';
+    window.resumeCheckpoint();
+  })()`);
+  await br.waitFor("document.getElementById('tlSaveHint').textContent.includes('进度一')");
+  assert.deepEqual(await br.evaluate("[window.nSaved,document.getElementById('tlCheckpointInput').value]"),[1,'下一步']);
+});
+
 test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t => {
   try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
   const srv = await launchServer();

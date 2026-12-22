@@ -955,6 +955,8 @@
     border-radius: 8px; background: #F4F8FC; color: #124B71; font-size: 12px;
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere;
   }
+  .save-hint { margin: 0; padding: 6px 14px; font-size: 12px; line-height: 1.45; color: #495966; overflow-wrap: anywhere; }
+  #tlSaveHint { border-bottom: 1px solid #e3e7ea; }
   .bm-summary-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
   .bm-summary-actions button { height: 24px; padding: 0 8px; font-size: 11.5px; }
   .bm.is-active { border-color: #8FC0EB; background: #F4F9FE; }
@@ -2042,7 +2044,7 @@
       </div>
       <div id="reviewBar" class="review-bar">
         <span id="reviewText" aria-live="polite"></span>
-        <button id="reviewRestore" class="primary" data-i18n="timeline.restore">恢复到此</button>
+        <button id="reviewRestore" class="primary" data-i18n="timeline.restore">恢复为最新</button>
         <button id="reviewExit" data-i18n="timeline.exit">回到最新</button>
       </div>
     </div>
@@ -2399,9 +2401,10 @@
       <label id="tlScopeBookmarkWrap" hidden><input type="checkbox" id="tlScopeBookmark"> <span data-i18n="timeline.currentBookmark">仅当前书签</span></label>
       <div class="tl-cp-box">
         <input id="tlCheckpointInput" type="text" maxlength="80" placeholder="输入检查点名称（可选），如「核对完周期入口」…" data-i18n-ph="bookmark.checkpointPlaceholder">
-        <button id="tlCheckpointBtn" type="button" data-i18n="bookmark.checkpoint">打检查点</button>
+        <button id="tlCheckpointBtn" type="button" data-i18n="bookmark.checkpoint">保存检查点</button>
       </div>
     </div>
+    <p class="save-hint" id="tlSaveHint" role="status"></p>
     <div class="modal-body" id="timelineList"></div>
   </div>
 
@@ -2411,11 +2414,12 @@
       <button class="modal-close" data-close="bookmarkModal" aria-label="关闭" data-i18n-aria-label="common.close">&times;</button>
     </div>
     <div id="bookmarkSummary" class="bm-summary"></div>
+    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存入口、深度、分组和变量范围。修改已有书签请点对应行的“更新”。</p>
     <div class="modal-body" id="bookmarkList"></div>
     <div id="bookmarkFeedback" class="bm-feedback" role="status"></div>
     <div class="modal-foot">
       <input id="bookmarkName" type="text" placeholder="给当前视图起个名字，如「换挡链路」" data-i18n-ph="bookmark.placeholder">
-      <button id="bookmarkSave" class="primary" data-i18n="bookmark.save">保存当前视图</button>
+      <button id="bookmarkSave" class="primary" data-i18n="bookmark.save">另存为新书签</button>
     </div>
   </div>
 
