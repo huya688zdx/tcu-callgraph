@@ -1,7 +1,7 @@
 import { collectArgs } from './lexer.js';
 import { matchBrace, statementEnd } from './extract.js';
 import { numericConstant, scheduleConfig, unwrap } from './tcu-schedule.js';
-import { exclusive, linkTargets, variantIndex, variantsOf } from './variants.js';
+import { exclusive, linkTargets, nodeWorlds, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
 
 // 任务名给出标称周期。沿整个工程的调用图传播，条件调用只表示可能运行于该任务。
 const cache = new WeakMap();
@@ -426,6 +426,7 @@ export function taskPeriods(model) {
   const cached = cache.get(model);
   if (cached && cached.df === model._df && cached.index === model._index) return cached.contexts;
   const collected = new Map();
+  const space = variantsOf(model), { byId } = model._index;
   const tasks = projectTasks(model);
   const byEntry = new Map();
   for (const task of tasks) {
@@ -474,20 +475,24 @@ export function taskPeriods(model) {
   }
 
   function propagate(id, source) {
-    const queue = [{ id, source, once: !!source && !incomingCalls.has(id) && byEntry.get(id)?.length === 1 }];
-    const seen = new Set();
+    const queue = [{ id, source, once: !!source && !incomingCalls.has(id) && byEntry.get(id)?.length === 1, worlds: nodeWorlds(space, byId.get(id)) }];
+    const seen = new Map();
     for (let i = 0; i < queue.length; i++) {
       const { id, source, once } = queue[i];
       const key = JSON.stringify([id, source?.us, source?.kind, !!source?.dividers, once]);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // 车型互斥：同一周期经 Z144 到达的公共函数，不会因此带上 Z155 的下游。
+      const worlds = queue[i].worlds & ~(seen.get(key) || 0n);
+      if (!worlds) continue;
+      seen.set(key, (seen.get(key) || 0n) | worlds);
+      const fn = byId.get(id);
       if (source) {
         if (!collected.has(id)) collected.set(id, []);
-        collected.get(id).push(source);
+        collected.get(id).push(worlds === nodeWorlds(space, fn) ? source : { ...source, variants: space.keys(worlds) });
       }
-      const fn = model._index.byId.get(id);
       for (const edge of model._index.outAdj.get(id) || []) {
         if (!callKinds.has(edge.kind) || edge.headerReference) continue;
+        const onward = stepWorlds(space, worlds, edge, byId.get(edge.to));
+        if (!onward) continue;
         const gates = gatesByFn.get(id)?.get(`${edge.line}:${edge.col}`) || [];
         if (gates.some(gate => gate.impossible)) continue;
         let us = source?.us, tick;
@@ -507,7 +512,7 @@ export function taskPeriods(model) {
         const nextOnce = once && edge.onceWhenGatesMatch === true && evidence.length === gates.length &&
           incomingCalls.get(edge.to) === 1 && !byEntry.has(edge.to);
         if (!evidence.length) {
-          if (source) queue.push({ id: edge.to, source, once: nextOnce });
+          if (source) queue.push({ id: edge.to, source, once: nextOnce, worlds: onward });
           continue;
         }
         // 已有独立入口提供同一周期时，避免把主循环的 tick 再当成一个任务。
@@ -515,7 +520,7 @@ export function taskPeriods(model) {
         const base = source ?? { task: tick.id, kind: tick.kind, source: tick.source };
         const prior = base.dividers || [];
         if (prior.some(item => item.file === fn.file && item.line === edge.line && item.col === edge.col)) continue;
-        queue.push({ id: edge.to, once: nextOnce, source: { ...base, us, dividers: [...prior, ...evidence] } });
+        queue.push({ id: edge.to, once: nextOnce, worlds: onward, source: { ...base, us, dividers: [...prior, ...evidence] } });
       }
     }
   }
@@ -535,21 +540,28 @@ export function taskPeriods(model) {
     propagate(task.id, { task: task.id, us: task.us, kind: task.kind, source: task.source });
   }
   const contexts = new Map([...collected].map(([id, list]) => {
-    const direct = new Map();
-    for (const c of list) if (!c.dividers && c.us) {
-      direct.set(c.kind, Math.min(c.us, direct.get(c.kind) ?? Infinity));
-    }
-    const unique = new Map();
-    for (const c of list) {
-      // 更快的无分频路径已能触发该函数；ISR 与普通任务仍是不同执行上下文。
-      if (c.dividers && c.us >= (direct.get(c.kind) ?? Infinity)) continue;
-      const key = contextKey(c);
-      if (!unique.has(key) || !c.dividers) unique.set(key, c);
-    }
-    return [id, [...unique.values()].sort(contextOrder)];
+    const direct = list.filter(c => !c.dividers && c.us);
+    // 更快的无分频路径已能触发该函数；ISR 与普通任务仍是不同执行上下文。
+    const kept = list.filter(c => !c.dividers || !direct.some(d => d.kind === c.kind && c.us >= d.us &&
+      !(space.maskOf(c.variants) & ~space.maskOf(d.variants))));
+    return [id, mergeContexts(space, kept)];
   }));
   cache.set(model, { df, index: model._index, contexts });
   return contexts;
+}
+
+/** 同一任务同一周期只留一条；只在部分车型成立的合并各自的车型。 */
+function mergeContexts(space, list) {
+  const unique = new Map();
+  for (const c of list) {
+    const key = contextKey(c), prior = unique.get(key);
+    const kept = !prior || !c.dividers ? c : prior;
+    if (space.none) { unique.set(key, kept); continue; }
+    const { variants, ...context } = kept;
+    const labels = space.keys(space.maskOf(c.variants) | (prior ? space.maskOf(prior.variants) : 0n));
+    unique.set(key, labels.length ? { ...context, variants: labels } : context);
+  }
+  return [...unique.values()].sort(contextOrder);
 }
 
 export function periodLabels(contexts) {
@@ -560,8 +572,9 @@ export function periodLabels(contexts) {
 export function nodeTaskPeriods(model, node, contexts = taskPeriods(model)) {
   if (node.kind !== 'var') return contexts.get(node.id) || [];
   const peers = new Set([...(model._df?.readers.get(node.id) || []), ...(model._df?.writers.get(node.id) || [])]);
-  return [...new Map([...peers].flatMap(id => contexts.get(id) || []).map(c => [contextKey(c), c])).values()]
-    .sort(contextOrder);
+  const list = [...peers].flatMap(id => contexts.get(id) || []), space = variantsOf(model);
+  if (!space.none) return mergeContexts(space, list);
+  return [...new Map(list.map(c => [contextKey(c), c])).values()].sort(contextOrder);
 }
 
 function crossPeriod(model, node, contexts) {
@@ -571,11 +584,24 @@ function crossPeriod(model, node, contexts) {
     const periods = (contexts.get(id) || []).filter(c => c.us || c.kind === 'isr');
     return periods.length ? [{ id, mode, periods }] : [];
   });
-  const writers = peers(df.writers, 'writes'), readers = peers(df.readers, 'reads');
   const signature = c => `${c.kind === 'isr' ? 'isr' : 'task'}:${c.us}`;
-  const wp = writers.flatMap(peer => peer.periods), rp = readers.flatMap(peer => peer.periods);
-  const rates = new Set([...wp, ...rp].map(signature));
-  if (!wp.length || !rp.length || rates.size < 2) return null;
+  let writers = peers(df.writers, 'writes'), readers = peers(df.readers, 'reads');
+  let wp = writers.flatMap(peer => peer.periods), rp = readers.flatMap(peer => peer.periods);
+  // 周期不同的读写要出现在同一个车型里才构成跨周期访问。
+  const space = variantsOf(model);
+  const worldsOf = (c, id) => nodeWorlds(space, model._index.byId.get(id)) & space.maskOf(c.variants);
+  const masks = new Set([...writers, ...readers].flatMap(peer => peer.periods.map(c => worldsOf(c, peer.id))));
+  const crossing = splitWorlds(space.all, masks).filter((part) => {
+    const present = list => list.flatMap(peer => peer.periods.filter(c => worldsOf(c, peer.id) & part));
+    const w = present(writers), r = present(readers);
+    return w.length && r.length && new Set([...w, ...r].map(signature)).size > 1;
+  }).reduce((mask, part) => mask | part, 0n);
+  if (!crossing) return null;
+  if (!space.none) {
+    const within = list => list.map(peer => ({ ...peer, periods: peer.periods.filter(c => worldsOf(c, peer.id) & crossing) })).filter(peer => peer.periods.length);
+    writers = within(writers); readers = within(readers);
+    wp = writers.flatMap(peer => peer.periods); rp = readers.flatMap(peer => peer.periods);
+  }
   const values = periods => [...new Set(periods.map(c => c.us).filter(us => us > 0))].sort((a, b) => a - b);
   const hasIsr = periods => periods.some(c => c.kind === 'isr');
   const protectedAccess = [...writers, ...readers].every(({ id, mode }) => {
@@ -592,6 +618,11 @@ export function withTaskPeriods(nodes, model, comparison) {
   const current = taskPeriods(after);
   const previous = comparison && taskPeriods(comparison.beforeModel);
   const entries = new Set(projectTasks(comparison?.afterModel || model).map(t => t.id));
+  // 两个周期分属不同车型时，函数在任何一次构建里都不是多周期。
+  const space = variantsOf(after);
+  const together = (periods, differ) => periods.some((a, i) => periods.some((b, j) => i < j && differ(a, b) &&
+    (space.maskOf(a.variants) & space.maskOf(b.variants) & taskWorlds(a) & taskWorlds(b))));
+  const taskWorlds = c => nodeWorlds(space, after._index.byId.get(c.task));
   if (comparison) for (const task of projectTasks(comparison.beforeModel)) entries.add(task.id);
   return nodes.map(n => {
     if (n.headerSymbol || (n.kind === 'var' && !comparison && !after._df)) return n;
@@ -600,8 +631,8 @@ export function withTaskPeriods(nodes, model, comparison) {
     const cross = n.kind === 'var' && crossPeriod(after, n, current);
     return { ...n, taskEntry: entries.has(n.id), taskPeriods: periods,
       ...(n.kind === 'var' ? (cross ? { crossPeriod: cross } : {}) : {
-        isIsr, multiRate: new Set(periods.map(c => c.us).filter(Boolean)).size > 1 ||
-          (isIsr && periods.some(c => c.kind !== 'isr' && c.us > 0)),
+        isIsr, multiRate: together(periods, (a, b) => a.us && b.us && a.us !== b.us) ||
+          (isIsr && together(periods, (a, b) => (a.kind === 'isr') !== (b.kind === 'isr') && (a.kind === 'isr' ? b : a).us > 0)),
       }),
       ...(previous ? { previousTaskPeriods: nodeTaskPeriods(comparison.beforeModel, n, previous) } : {}),
     };

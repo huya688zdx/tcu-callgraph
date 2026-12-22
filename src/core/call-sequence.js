@@ -47,7 +47,8 @@ export function callSequence(model, id) {
   for (const call of model._index.outAdj.get(id) || []) {
     if (!call.orderGroup || !callKinds.has(call.kind)) continue;
     const index = call.orderGroup - 1;
-    (groups[index] ||= []).push({ to: call.to, name: call.callee, line: call.line, cond: call.cond });
+    (groups[index] ||= []).push({ to: call.to, name: call.callee, line: call.line, cond: call.cond,
+      ...(call.variants && { variants: call.variants, siteId: call.siteId }) });
   }
   sequences.set(id, groups);
   return groups;
@@ -56,20 +57,25 @@ export function callSequence(model, id) {
 /**
  * 按同一调用者内各被调函数首次出现的位置连续编号（1..K）。
  * - 重复调用只记录第一次出现，不额外占号，也不追加重复序号；
+ * - 同一处调用在各车型下的候选共用一个序号，后面的调用不因车型多而跳号；
  * - 若传入 visibleTargets（当前画布中的节点集合），只对画布中可见的被调函数编号。
  */
 export function callNumbers(groups, visibleTargets = null) {
   const byTarget = new Map();
   if (!groups.length) return byTarget;
+  const bySite = new Map();
+  let count = 0;
   for (const calls of groups) {
     if (!calls) continue;
-    for (const { to } of calls) {
+    for (const { to, siteId, variants } of calls) {
       if (visibleTargets && !visibleTargets.has(to)) continue;
       if (!byTarget.has(to)) {
-        byTarget.set(to, [String(byTarget.size + 1)]);
+        const number = variants && bySite.get(siteId) || String(++count);
+        byTarget.set(to, [number]);
+        if (variants) bySite.set(siteId, number);
       }
     }
   }
-  if (byTarget.size < 2) byTarget.clear();
+  if (count < 2) byTarget.clear();
   return byTarget;
 }

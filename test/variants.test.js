@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildIndex, rebuildIndex } from '../src/core/index.js';
+import { buildIndex, dataflowOf, findPaths, rebuildIndex, search, stats, subgraph } from '../src/core/index.js';
+import { callNumbers, callSequence } from '../src/core/call-sequence.js';
+import { taskPeriods, withTaskPeriods } from '../src/core/task-periods.js';
+import { traceToTasks } from '../src/core/task-trace.js';
 import { detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
 import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
@@ -137,4 +140,79 @@ test('源码轮廓的外部函数清单与完整解析一致', async () => {
   const tricky = outlineSource('extern "C" {\nFUNC(void, CODE) Can_Init(void) { Can_Reset(); }\n}\n__attribute__((used)) int A(void) { return 0; }\nint B(void) __attribute__((noinline));\nint (*tbl[2])(void) = { A, B };\nstatic int C(void) { return 0; }\n#if X\nint D(int a) {\n#else\nint D(long a) {\n#endif\n  if (a) { }\n}\nint E(void) { return "}{"[0]; }');
   assert.deepEqual([...tricky.defined], ['Can_Init', 'A', 'D', 'E']);
   assert.ok(tricky.called.has('Can_Reset'));
+});
+
+// 公共调度 → 车型实现 → 公共库 → 车型实现，专门引诱遍历从一个车型串到另一个车型。
+const zigzag = {
+  'os/task.c': 'void Veh_Main(void);\nvoid Idle(void);\nvoid Task_10ms(void) { Idle(); Veh_Main(); Idle2(); }\nvoid Task_5ms(void) { Z155_Fast(); }\nvoid Idle(void) {}\nvoid Idle2(void) {}',
+  'lib/lib.c': 'int g_shared = 0;\nvoid Lib_Step(void) { Cal_Fill(); }\nvoid Lib_Leaf(void) { g_shared = 1; }',
+  'vehicle/Z144/ctrl.c': 'int g_mode = 1;\nvoid Veh_Main(void) { Lib_Step(); g_mode = 2; }\nvoid Only_Z144(void) { Lib_Leaf(); g_shared = 2; }',
+  'vehicle/Z155/ctrl.c': 'int g_mode = 1;\nvoid Veh_Main(void) { g_mode = 2; }\nvoid Z155_Fast(void) { Lib_Step(); }\nvoid Read_Z155(void) { int x = g_shared; }',
+  'vehicle/Z144/cal.c': 'void Cal_Fill(void) { Lib_Leaf(); }', 'vehicle/Z155/cal.c': 'void Cal_Fill(void) { Veh_Main(); }',
+};
+const functionsOf = view => view.nodes.map(n => n.id).filter(id => !id.startsWith('var::')).sort();
+
+test('展开、路径和任务追踪不会从一个车型串到另一个车型', async (t) => {
+  const model = await buildIndex(writeProject(project(zigzag), t)), space = model._index.variants;
+  const only = value => space.select({ vehicle: value });
+  const down = (root, worlds) => functionsOf(subgraph(model, root, { down: 6, worlds, includeVariables: false }));
+  // 未选车型时公共函数列出两个车型的实现，但从 Z144 出发经公共库只会回到 Z144。
+  assert.deepEqual(down('lib/lib.c::Lib_Step'), ['lib/lib.c::Lib_Leaf', 'lib/lib.c::Lib_Step', 'vehicle/Z144/cal.c::Cal_Fill', 'vehicle/Z155/cal.c::Cal_Fill', 'vehicle/Z155/ctrl.c::Veh_Main']);
+  assert.deepEqual(down('vehicle/Z144/ctrl.c::Veh_Main'), ['lib/lib.c::Lib_Leaf', 'lib/lib.c::Lib_Step', 'vehicle/Z144/cal.c::Cal_Fill', 'vehicle/Z144/ctrl.c::Veh_Main']);
+  assert.deepEqual(down('lib/lib.c::Lib_Step', only('Z155')), ['lib/lib.c::Lib_Step', 'vehicle/Z155/cal.c::Cal_Fill', 'vehicle/Z155/ctrl.c::Veh_Main']);
+  // 明确打开的函数不受所选车型限制。
+  assert.deepEqual(down('vehicle/Z144/ctrl.c::Veh_Main', only('Z155')), down('vehicle/Z144/ctrl.c::Veh_Main'));
+
+  assert.deepEqual(findPaths(model, 'os/task.c::Task_10ms', 'vehicle/Z155/cal.c::Cal_Fill'), []);
+  assert.equal(findPaths(model, 'os/task.c::Task_5ms', 'vehicle/Z155/cal.c::Cal_Fill').length, 1);
+  // Z155 的 Cal_Fill 只能由 5ms 任务到达；10ms 任务要经过 Z144 的 Veh_Main 才能到 Lib_Step。
+  assert.deepEqual(traceToTasks(model, 'vehicle/Z155/cal.c::Cal_Fill').upstreamChains.map(c => c.path),
+    [['os/task.c::Task_5ms', 'vehicle/Z155/ctrl.c::Z155_Fast', 'lib/lib.c::Lib_Step', 'vehicle/Z155/cal.c::Cal_Fill']]);
+  const chains = traceToTasks(model, 'lib/lib.c::Lib_Step').upstreamChains;
+  assert.deepEqual(chains.map(c => [c.taskId, c.variants]), [['os/task.c::Task_5ms', ['Z155']], ['os/task.c::Task_10ms', ['Z144']]]);
+  assert.deepEqual(traceToTasks(model, 'lib/lib.c::Lib_Step', { worlds: only('Z144') }).upstreamTasks.map(task => task.name), ['Task_10ms']);
+
+  const periods = taskPeriods(model), rates = id => (periods.get(id) || []).map(p => p.us / 1000);
+  assert.deepEqual(rates('vehicle/Z155/cal.c::Cal_Fill'), [5]);
+  assert.deepEqual(rates('vehicle/Z144/cal.c::Cal_Fill'), [10]);
+  const [step] = withTaskPeriods([{ id: 'lib/lib.c::Lib_Step', name: 'Lib_Step', file: 'lib/lib.c' }], model);
+  assert.deepEqual(step.taskPeriods.map(p => [p.us / 1000, p.variants]), [[5, ['Z155']], [10, ['Z144']]]);
+  assert.equal(step.multiRate, false, '两个周期分属两个车型，不是多周期函数');
+});
+
+test('同一处调用在各车型的候选共用序号，扇出、调用数和环按一次构建计', async (t) => {
+  const model = await buildIndex(writeProject(project({ ...zigzag,
+    // Z144：Loop_A → Lib_Loop；Z155：Loop_B → Loop_A。合起来看成环，单独哪个车型都不成环。
+    'lib/loop.c': 'void Lib_Loop(void) { Loop_B(); }', 'vehicle/Z144/loop.c': 'void Loop_A(void) { Lib_Loop(); }\nvoid Loop_B(void) {}',
+    'vehicle/Z155/loop.c': 'void Loop_A(void) {}\nvoid Loop_B(void) { Loop_A(); }',
+  }), t));
+  const numbers = callNumbers(callSequence(model, 'os/task.c::Task_10ms'));
+  assert.deepEqual(Object.fromEntries(numbers), { 'os/task.c::Idle': ['1'], 'vehicle/Z144/ctrl.c::Veh_Main': ['2'], 'vehicle/Z155/ctrl.c::Veh_Main': ['2'], 'os/task.c::Idle2': ['3'] });
+  assert.deepEqual([...callNumbers(callSequence(model, 'os/task.c::Task_10ms'), new Set(['vehicle/Z155/ctrl.c::Veh_Main', 'os/task.c::Idle2'])).values()], [['1'], ['2']]);
+  const s = stats(model);
+  assert.equal(s.maxFanOut, 3);
+  assert.equal(s.maxFanOutFn, 'os/task.c::Task_10ms');
+  const calls = model.edges.filter(e => e.kind !== 'var');
+  assert.equal(calls.length - (s.calls - model.edges.filter(e => e.kind === 'var').length), 3, 'Veh_Main、Cal_Fill、Loop_B 三处调用各有两个实现');
+  assert.deepEqual(s.cycleGroups, []);
+  for (const e of calls.filter(e => e.variants)) assert.match(e.siteId, /^.+::\w+@\d+:\d+$/);
+});
+
+test('搜索把同名实现排在一起，车型再多也不挤掉别的名字', async (t) => {
+  const files = { 'common/cal.c': 'int Cal_Zero(void) { return 0; }\nint Cal_Last(void) { return 0; }' };
+  const vehicles = Array.from({ length: 12 }, (_, i) => `V${i + 10}`);
+  for (const v of vehicles) files[`car/${v}/cal/a.c`] = 'int Cal_Aaa(void) { return 1; }\nint Cal_Bbb(void) { return 2; }\nint Cal_Ccc(void) { return 3; }';
+  const model = await buildIndex(writeProject(project(files), t)), space = model._index.variants;
+  const names = list => [...new Set(list.map(fn => fn.name))];
+  const found = search(model, 'Cal_', 5);
+  assert.deepEqual(names(found).sort(), ['Cal_Aaa', 'Cal_Bbb', 'Cal_Ccc', 'Cal_Last', 'Cal_Zero']);
+  assert.equal(found.length, 3 * 12 + 2, '一组只占一个名额，组内实现全部列出');
+  for (const name of ['Cal_Aaa', 'Cal_Bbb']) {
+    const at = found.flatMap((fn, i) => (fn.name === name ? [i] : []));
+    assert.equal(at.at(-1) - at[0] + 1, at.length, `${name} 连续排列`);
+  }
+  const active = search(model, 'Cal_Aaa', 5, { worlds: space.select({ car: 'V15' }) });
+  assert.equal(active[0].file, 'car/V15/cal/a.c');
+  assert.equal(active.length, 12);
+  assert.deepEqual(search(model, 'v13 cal_b').map(fn => fn.id), ['car/V13/cal/a.c::Cal_Bbb']);
 });

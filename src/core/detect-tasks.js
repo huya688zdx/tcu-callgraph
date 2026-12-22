@@ -232,11 +232,15 @@ export function detectTasks(model, from = null, options = {}) {
       continue;
     }
     // 每个被调函数只记录首次调用，后续重复调用不占序号。
-    const byTarget = new Map();
+    const byTarget = new Map(), bySite = new Map();
+    let count = 0;
     for (const e of calls) {
       let group = byTarget.get(e.to);
       if (!group) {
-        group = { edge: e, order: byTarget.size + 1, firstLine: e.line };
+        // 同一处调用在各车型下的候选共用一个序号。
+        const order = e.variants && bySite.get(e.siteId) || ++count;
+        if (e.variants) bySite.set(e.siteId, order);
+        group = { edge: e, order, firstLine: e.line };
         byTarget.set(e.to, group);
       }
       // 与 subgraph 的代表边规则一致，保证建议能匹配当前画布。
