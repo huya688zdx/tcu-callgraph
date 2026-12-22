@@ -11,7 +11,7 @@ import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
 import { MAX_CODE_ATTACHMENT_CHARS, sanitizeCodeAttachments } from '../../web/lib/ai-code-attachments.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit, IMAGE_TOKENS, MESSAGE_TOKENS, tokenWeight } from '../../web/lib/ai-tokens.js';
 import { renderToolOutput } from './ai-tool-view.js';
-import { createContentReader, extractThinkingAndText, flattenContent, mergeFunctionDelta, parsePromptToolCalls as parseTextCalls, readAnswer,
+import { createContentReader, extractThinkingAndText, flattenContent, mergeFunctionDelta, parsePromptToolCalls as parseTextCalls, providerMessage, readAnswer,
   safeJsonParse, sanitizeSuggestions } from './ai-reply.js';
 export { estimateTokens, extractThinkingAndText, sanitizeSuggestions };
 
@@ -855,9 +855,10 @@ function buildSystemPrompt(role, promptToolMode, toolDefs, tr) {
 /** 从纯文本回复里提取工具调用，默认接受全部工具名。 */
 export const parsePromptToolCalls = (text, allowedNames = TOOL_NAME_SET, options) => parseTextCalls(text, allowedNames, options);
 
+/** 只认提到工具、函数调用或消息角色的报错。模型名、温度等参数写错时改用兼容模式没有用，还会盖住真正的原因。 */
 export function isToolUnsupportedError(status, bodyText) {
   if (![400, 404, 422, 500, 501].includes(status)) return false;
-  return /tool|function|role|schema|choice|unsupported|unrecognized|not\s+supported|not\s+allowed|invalid_request/i.test(String(bodyText || ''));
+  return /\btools?\b|tool[_-]?(?:choice|calls?|use)|function[ _-]?call|\bfunctions\b|\broles?\b/i.test(String(bodyText || ''));
 }
 
 export function isReasoningUnsupportedError(status, bodyText) {
@@ -933,7 +934,7 @@ async function withResponseReader(body, signal, read) {
   }
 }
 
-async function readResponseText(res, signal) {
+async function readResponseText(res, signal, onProgress = () => {}) {
   if (!res.body?.getReader) return res.text();
   return withResponseReader(res.body, signal, async (reader) => {
     const decoder = new TextDecoder();
@@ -942,6 +943,7 @@ async function readResponseText(res, signal) {
       const { done, value } = await reader.read();
       signal.throwIfAborted();
       if (done) return text + decoder.decode();
+      onProgress();
       text += decoder.decode(value, { stream: true });
     }
   });
@@ -1018,10 +1020,15 @@ async function fetchJson(url, options, fetchImpl, { timeoutMs = DEFAULT_TIMEOUT_
       const json = await readStream(res.body, requestSignal, resetTimeout);
       return { ok: true, status: res.status, json };
     }
-    const text = await readResponseText(res, requestSignal);
+    const text = await readResponseText(res, requestSignal, resetTimeout);
     requestSignal.throwIfAborted();
     let json = null;
     try { json = JSON.parse(text); } catch { /* 非 JSON 错误体 */ }
+    // 有的中转把事件流标成 JSON 或纯文本，或者不理会 stream:false，正文开头仍看得出来。
+    if (!json && res.ok && /^\s*(?:data|event|id|retry)?:/.test(text)) {
+      const read = readStream ?? ((stream, streamSignal, onProgress) => readChatStream(stream, streamSignal, () => {}, () => {}, onProgress, tr));
+      json = await read(new Response(text).body, requestSignal, resetTimeout);
+    }
     return { ok: res.ok, status: res.status, text, json, retryAfter: res.headers?.get?.('retry-after') };
   };
   resetTimeout();
@@ -1084,7 +1091,7 @@ async function readChatStream(body, signal, onDelta, onChunk, onProgress, tr) {
     }
     let chunk;
     try { chunk = JSON.parse(data); } catch { throw new Error(tr('api.sseJson')); }
-    if (chunk?.error) throw new Error(chunk.error.message || tr('api.streamError'));
+    if (chunk?.error) throw new Error(providerMessage(chunk) || tr('api.streamError'));
     usage = chunk?.usage ?? usage;
     const choice = chunk?.choices?.find((item, index) => item && (item.index ?? index) === 0);
     if (!choice) return;
@@ -1225,7 +1232,7 @@ export async function listModels(config, { fetchImpl = fetch, signal = null, lan
     headers: authHeaders(config.apiKey),
   }, fetchImpl, { timeoutMs: 15_000, signal, tr });
   if (!res.ok) {
-    const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
+    const rawMsg = providerMessage(res.json) || res.text || `HTTP ${res.status}`;
     const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 200);
     throw new Error([tr('api.listFail', { msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
   }
@@ -1256,13 +1263,14 @@ export async function testConnection(config, { fetchImpl = fetch, signal = null,
     body: JSON.stringify(body),
   }, fetchImpl, { timeoutMs: 30_000, signal, tr });
   if (!res.ok) {
-    const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
+    const rawMsg = providerMessage(res.json) || res.text || `HTTP ${res.status}`;
     const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 240);
     throw new Error([tr('api.connectFail', { code: res.status, msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
   }
   const message = res.json?.choices?.[0]?.message;
   if (!res.json || !Array.isArray(res.json.choices) || !message) {
-    throw new Error(tr('api.invalidChat'));
+    const detail = scrubSecret(providerMessage(res.json), config.apiKey).slice(0, 240);
+    throw new Error(detail ? tr('api.connectFail', { code: res.status, msg: detail }) : tr('api.invalidChat'));
   }
   const { text } = extractThinkingAndText(message.content ?? '', message.reasoning_content ?? '');
   return { ok: true, latencyMs: Date.now() - started, model: res.json.model || config.model, reply: text.slice(0, 80) };
@@ -1614,6 +1622,9 @@ export async function runAiAgent(options) {
     return await runTurn({ ...options, onEvent }, toolLog, finalize);
   } catch (error) {
     await finalize(true);
+    // 事件流里的报错也可能把密钥原样带回来。
+    const key = options.config?.apiKey;
+    if (key && error?.message?.includes(key)) throw new Error(scrubSecret(error.message, key));
     throw error;
   }
 }
@@ -1894,7 +1905,8 @@ async function runTurn({
         step--;
         continue;
       }
-      if (config.toolMode === 'auto' && activeMode === 'tools' && !switchedToPrompt && isToolUnsupportedError(res.status, res.text)) {
+      const reason = [res.json?.error?.param, providerMessage(res.json)].filter(Boolean).join(' ') || res.text;
+      if (config.toolMode === 'auto' && activeMode === 'tools' && !switchedToPrompt && isToolUnsupportedError(res.status, reason)) {
         switchedToPrompt = true;
         activeMode = 'prompt';
         // 保留已执行的工具结果并转换为纯对话格式，绝不丢弃历史导致重复执行写工具。
@@ -1906,14 +1918,17 @@ async function runTurn({
         step--;
         continue;
       }
-      const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
+      const rawMsg = providerMessage(res.json) || res.text || `HTTP ${res.status}`;
       const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 260);
       throw new Error([tr('modelError', { code: res.status, msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
     }
 
     const choice = res.json?.choices?.[0];
     const msg = choice?.message;
-    if (!msg) throw new Error(tr('missingResponse'));
+    if (!msg) {
+      const detail = scrubSecret(providerMessage(res.json), config.apiKey).slice(0, 260);
+      throw new Error(detail ? tr('modelError', { code: res.status, msg: detail }) : tr('missingResponse'));
+    }
     metrics.finish(res.json);
     const finishReason = choice.finish_reason;
     const promptTokens = res.json.usage?.prompt_tokens;

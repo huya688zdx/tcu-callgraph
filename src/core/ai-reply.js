@@ -145,3 +145,12 @@ export function mergeFunctionDelta(target, delta) {
     if (typeof delta?.[field] === 'string') target[field] = (target[field] || '') + delta[field];
   }
 }
+
+/** 取出接口报错里给人看的那一句：字符串、{ message } 和 FastAPI 的 detail 列表都有。 */
+export function providerMessage(json) {
+  const error = json?.error || json?.detail || json?.message;
+  if (!error) return '';
+  if (typeof error === 'string') return error;
+  if (Array.isArray(error)) return error.map(item => typeof item === 'string' ? item : [item?.loc?.join?.('.'), item?.msg ?? item?.message].filter(Boolean).join(': ')).join('; ');
+  return typeof error.message === 'string' && error.message ? error.message : JSON.stringify(error);
+}

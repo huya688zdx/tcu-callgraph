@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compactConversation, runAiAgent } from '../src/core/ai-agent.js';
+import { compactConversation, isToolUnsupportedError, runAiAgent, testConnection } from '../src/core/ai-agent.js';
 
 const config = { baseUrl: 'http://localhost/v1', model: 'mock', toolMode: 'auto', maxTokens: 2048, contextWindow: 32768 };
 const frame = value => `data: ${typeof value === 'string' ? value : JSON.stringify(value)}\n\n`;
@@ -31,6 +31,49 @@ async function converse(replies, options = {}) {
   const outputs = (requests.at(-1)?.messages || []).filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
   return { result, error, executed, requests, events, outputs };
 }
+
+test('接口用状态 200 返回的错误说明真正原因，密钥始终隐去', async () => {
+  const apiKey = 'sk-SECRET123456';
+  for (const [reply, pattern] of [
+    [Response.json({ error: { message: 'insufficient_quota: 余额不足', code: 402 } }), /insufficient_quota: 余额不足/],
+    [Response.json({ error: 'model overloaded' }), /model overloaded/],
+    [sse([{ error: 'model overloaded' }]), /model overloaded/],
+    [sse([{ error: { message: 'bad key ' + apiKey } }]), /bad key \*\*\*/],
+    [sse([delta({ content: '半句' }), { error: { message: 'bad key ' + apiKey } }]), /bad key \*\*\*/],
+    [Response.json({ detail: [{ loc: ['body', 'temperature'], msg: 'must be 1' }] }, { status: 422 }), /body\.temperature: must be 1/],
+  ]) {
+    const { error, events } = await converse([reply], { config: { apiKey } });
+    assert.match(error.message, pattern);
+    assert.ok(!JSON.stringify([error.message, events]).includes(apiKey));
+  }
+  await assert.rejects(testConnection({ ...config, apiKey }, { fetchImpl: async () => Response.json({ error: { message: 'no balance ' + apiKey } }) }), /no balance \*\*\*/);
+  // 事件流的内容类型写错，或者不理会 stream:false，内容仍能读出来。
+  for (const type of ['application/json', 'text/plain']) {
+    const { result, events } = await converse([sse([delta({ content: '答' }), delta({ content: '案' }), delta({}, 'stop'), '[DONE]'], type)]);
+    assert.equal(result.answer, '答案');
+    assert.equal(events.filter(event => event.type === 'text_delta').map(event => event.delta).join(''), '答案');
+  }
+  const tested = await testConnection(config, { fetchImpl: async () => sse([delta({ content: '你好' }), delta({}, 'stop'), '[DONE]']) });
+  assert.equal(tested.reply, '你好');
+});
+
+test('只有提到工具或消息角色的报错才换成兼容模式，其他报错直接说明', async () => {
+  for (const [status, body, expected] of [
+    [400, 'The model `m` does not exist', false], [400, "Unsupported value: 'temperature' does not support 0.2 with this model", false],
+    [400, "Unsupported parameter: 'max_tokens' is not supported with this model", false], [500, 'Internal server error in function worker', false],
+    [400, 'invalid_request_error', false], [422, 'response_format schema is not allowed', false],
+    [400, 'registry.ollama.ai/library/gemma3 does not support tools', true], [400, '"auto" tool choice requires --enable-auto-tool-choice', true],
+    [500, 'tools param requires --jinja flag', true], [400, 'Function calling is not enabled for this model', true],
+    [400, "'tool' is not one of ['system', 'assistant', 'user']", true], [500, 'Conversation roles must alternate user/assistant', true],
+    [400, 'Unrecognized request argument supplied: functions', true], [429, 'tools', false],
+  ]) assert.equal(isToolUnsupportedError(status, body), expected, body);
+  const failed = await converse([Response.json({ error: { type: 'invalid_request_error', message: "Unsupported value: 'temperature' does not support 0.2", param: 'temperature' } }, { status: 400 })]);
+  assert.match(failed.error.message, /temperature/);
+  assert.deepEqual([failed.requests.length, failed.events.filter(event => event.type === 'fallback').length], [1, 0]);
+  // FastAPI 把整个请求附在报错里，不能因为请求里有 tools 就误判。
+  const echoed = await converse([Response.json({ detail: [{ loc: ['body', 'temperature'], msg: 'too low', input: { tools: [] } }] }, { status: 422 })]);
+  assert.equal(echoed.requests.length, 1);
+});
 
 test('放不下全部历史时保留压缩摘要，并告诉模型略去了多少条', async () => {
   const para = '换挡控制在 10 毫秒任务里读取输入轴转速并计算目标油压。'.repeat(130);
