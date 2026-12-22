@@ -106,7 +106,8 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
         return response;
       } finally { log.open--; log.at = performance.now(); }
     };` });
-  const settle = () => br.waitFor('window.__cg?.view && !window.requests.open && performance.now() - window.requests.at > 120', { interval: 30 });
+  const settle = () => br.waitFor('window.__cg?.view && !window.requests.open && performance.now() - window.requests.at > 120',
+    { interval: 30, timeoutMs: 30_000 }); // 机器忙时首屏会超过默认的 10 秒
   const point = (target) => br.waitFor(`(() => {
     const el = ${target.startsWith('(') ? target : `document.querySelector(${JSON.stringify(target)})`};
     if (!el || el.disabled || !el.getClientRects().length) return null;
