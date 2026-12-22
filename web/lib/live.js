@@ -378,11 +378,9 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: groupMode !== 'flat' });
       state.vars = new Set(saved.vars || []);
       state.hiddenVars = new Set(saved.hiddenVars || []);
-      state.activeBookmark = saved.activeBookmark || null;
       els.groupMode.checked = state.group;
       els.layoutGroupSelect.value = state.groupMode;
     }
-    hooks.syncBookmarkBadge?.();
     let empty = !!saved && (saved.empty || (!saved.roots?.length && !saved.expansions?.length));
     if (!root && !saved) {
       const project = await api.project().catch(() => null);
@@ -391,7 +389,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true });
+      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, binding: saved?.activeBookmark ?? null });
     if (superseded()) return { status: 'superseded' };
     if (!view || view.error || !Array.isArray(view.nodes)) {
       return { status: 'error', error: view?.error || t('app.noView') };
