@@ -410,8 +410,22 @@ function leadsOut(node, number, end, sides, leads, obstacles, fare, few = false)
   return out;
 }
 
-/** 两端节点在障碍里的序号 */
-const endsOf = ({ ka, kb }, obstacles) => [obstacles.numberOf.lastIndexOf(ka), obstacles.numberOf.lastIndexOf(kb)];
+/** 找路时撞到过的障碍的序号，下次一开始就避开；开头是两端的节点 */
+const metBy = (it, obstacles) => it.met ||= [obstacles.numberOf.lastIndexOf(it.ka), obstacles.numberOf.lastIndexOf(it.kb)];
+
+/** 把两端之间最直接的几条路（两种直角、两种中间拐弯）会撞到的障碍先放进来：它们四周的通道也进了网格，标价时可选的走廊更多 */
+function scout(it, obstacles) {
+  const met = metBy(it, obstacles), known = new Set(met), centre = (n) => [n.x + n.w / 2, n.y + n.h / 2], p = centre(it.a), q = centre(it.b);
+  const add = (_, index) => {
+    if (known.has(index)) return;
+    known.add(index);
+    met.push(index);
+  };
+  for (const axis of [0, 1]) for (const at of [p[1 - axis], q[1 - axis], (p[1 - axis] + q[1 - axis]) / 2]) {
+    obstacles.eachBlocker(axis, at, Math.min(p[axis], q[axis]), Math.max(p[axis], q[axis]), -1, -1, add);
+  }
+  it.scouted = true;
+}
 
 /**
  * 在障碍之间找最便宜的一条路，从 starts 之一出、由 goals 之一进；不通时返回 null。
@@ -442,8 +456,7 @@ function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart,
     }
     return lanes.length ? lanes : null;
   };
-  it.met ||= endsOf(it, obstacles); // 找路时撞到过的障碍，下次一开始就避开
-  const route = cheapestRoute(obstacles, starts, goals, it.met, { ...fare, clashes: apart ? clashes : null });
+  const route = cheapestRoute(obstacles, starts, goals, metBy(it, obstacles), { ...fare, clashes: apart ? clashes : null });
   return route && { points: whole(route), area: route.area };
 }
 
@@ -456,11 +469,7 @@ export function fairRoute(it, obstacles, routes, fare) {
   const out = (leads, few) => [leadsOut(it.a, it.ka, 0, sides(it.e.fromSide), leads, obstacles, fare, few), leadsOut(it.b, it.kb, 1, sides(it.e.toSide), leads, obstacles, fare, few)];
   const find = ([starts, goals]) => routeThroughGaps(it, starts, goals, { obstacles, routes, self: -2 }, true, fare);
   it.leads ||= out(LEADS, true);
-  // 先不看别的线找一遍，把挡路的障碍一次补齐：标价比找路贵得多，它们四周的通道也进了网格，可选的走廊更多
-  if (!it.met && fare.price && it.leads[0].length && it.leads[1].length) {
-    it.met = endsOf(it, obstacles);
-    cheapestRoute(obstacles, it.leads[0], it.leads[1], it.met, { turn: fare.turn });
-  }
+  if (fare.price && !it.scouted) scout(it, obstacles);
   return find(it.leads) || (routes.hasForeign(it.style) && fare.limit === Infinity ? find(out(EVERY_LEAD)) : null);
 }
 
