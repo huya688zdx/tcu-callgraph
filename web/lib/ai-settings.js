@@ -604,7 +604,7 @@ contextBadge.addEventListener('click', () => { if (usagePinned) hideUsageDetails
 let usageFrame = 0;
 /** 输入、附加和移除都会改变占用，合并到下一帧更新一次。 */
 function refreshUsage() {
-  if (usageFrame) return;
+  if (usageFrame || !drawer.classList.contains('show')) return;
   usageFrame = requestAnimationFrame(() => { usageFrame = 0; renderContextBadge(); });
 }
 
@@ -1153,6 +1153,8 @@ const describedIds = item => (item.kind === 'file' ? [item.containerKind === 'di
 
 /** 名称是否与工程里的其他定义重复要问服务端。芯片先显示，标记到达后再补。 */
 async function loadTwinLabels() {
+  // 抽屉关着时每次点选画布都会更新候选，这时不必打扰服务端，打开后再查。
+  if (!drawer.classList.contains('show')) return;
   const wanted = [...pinnedSelections, canvasSelection].filter(Boolean).flatMap(describedIds).filter(id => !twinLabels.has(id));
   if (!wanted.length) return;
   const projectId = state.view?.projectId;
@@ -3517,6 +3519,8 @@ function showDrawer(showSetup = false) {
   btn.setAttribute('aria-expanded', 'true');
   if (singlePane.matches) closeBtn.focus({ preventScroll: true });
   showApiOnOpen = showSetup;
+  // 关闭期间积累的芯片在可见后才量得出宽度。
+  renderSelectionBar();
   followChatScroll();
   void loadProjectChats();
   if (!apiConfigLoad) {
