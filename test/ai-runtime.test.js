@@ -33,6 +33,19 @@ test('token 估算与六个常用分词器的平均值相差不超过两成', ()
   assert.equal(estimateTokens(undefined), 0);
 });
 
+test('token 估算：连写长标识符、整行符号、半角片假名和俄文', () => {
+  // 参考值是 Qwen3 与 Gemma 分词器计数的平均值。
+  const names = ['getoilpressuretarget', 'clutchslipdetectioncounter', 'torqueconverterlockupstate', 'inputshaftspeedfiltered'];
+  for (const [expected, text, tolerance] of [
+    [8.5, 'calculatetransmissionoutputshaftspeedfiltered', 0.3], [10.5, 'SHIFTSCHEDULEADAPTATIONUPPERLIMIT', 0.2],
+    [234, Array.from({ length: 40 }, (_, i) => names[i % 4]).join('\n'), 0.2], [329, Array.from({ length: 40 }, (_, i) => names[i % 4].toUpperCase()).join('\n'), 0.2],
+    [17, '/' + '*'.repeat(400) + '/', 0.3], [200, 'ｱｲｳｴｵ'.repeat(40), 0.1], [95, 'Переключение передач управляет давлением'.repeat(10), 0.4],
+  ]) {
+    const ratio = estimateTokens(text) / expected;
+    assert.ok(Math.abs(ratio - 1) <= tolerance, `${ratio.toFixed(2)} ${text.slice(0, 24)}`);
+  }
+});
+
 test('同一步的独立查询并行执行，结果仍按原顺序交回', async () => {
   const requests = [];
   let running = 0, peak = 0;
