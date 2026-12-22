@@ -373,7 +373,7 @@ function dimensionsOf(sites, files) {
 
 const NONE = Object.freeze({
   none: true, dimensions: [], all: 1n,
-  tag: () => '', mask: () => 1n, keys: () => [], maskOf: () => 1n, select: () => 1n, size: () => 0,
+  tag: () => '', family: file => file, mask: () => 1n, keys: () => [], maskOf: () => 1n, select: () => 1n, size: () => 0,
 });
 const indexes = new WeakMap();
 
@@ -390,7 +390,7 @@ export function variantIndex(variants) {
     const masks = values.map(() => 0n);
     for (let world = 0; world < count; world++) masks[Math.floor(world / stride) % values.length] |= 1n << BigInt(world);
     values.forEach((label, i) => labels.set(label, { d, mask: masks[i] }));
-    for (const [dir, i] of dirs) push(entries, dir, { d, label: values[i], mask: masks[i] });
+    for (const [dir, i] of dirs) push(entries, dir, { d, dir, label: values[i], mask: masks[i] });
     stride *= values.length;
   });
 
@@ -404,7 +404,10 @@ export function variantIndex(variants) {
       if (end === -1) break;
     }
     const hits = found.filter(Boolean);
-    const place = { tag: hits.map(hit => hit.label).join('/'), mask: hits.reduce((mask, hit) => mask & hit.mask, all), size: hits.length };
+    const segments = dir.split('/');
+    for (const hit of hits) segments[hit.dir.split('/').length - 1] = '*';
+    const place = { tag: hits.map(hit => hit.label).join('/'), mask: hits.reduce((mask, hit) => mask & hit.mask, all), size: hits.length,
+      family: segments.join('/') };
     byDir.set(dir, place);
     return place;
   };
@@ -440,6 +443,8 @@ export function variantIndex(variants) {
     none: false, dimensions, all, keys,
     /** 文件所在的变体，如 "Z144" 或 "Z144/hw1"；公共代码为空串。 */
     tag: file => locate(file || '').tag,
+    /** 把车型目录换成 * 的路径，各车型的同一份文件得到同一个值。 */
+    family: file => `${locate(file || '').family}/${(file || '').slice((file || '').lastIndexOf('/') + 1)}`,
     mask: file => locate(file || '').mask,
     size: file => locate(file || '').size,
     maskOf: list => (list?.length ? list.reduce((mask, key) => mask | maskOfKey(key), 0n) : all),
@@ -467,6 +472,27 @@ export function stepWorlds(space, worlds, edge, node) {
   if (edge.foreign) return target;
   return worlds & space.maskOf(edge.variants) & target;
 }
+
+/** 把世界按若干集合细分，每一份对每个集合要么全在内、要么全在外。 */
+export function splitWorlds(worlds, masks) {
+  let parts = [worlds];
+  for (const mask of masks) parts = parts.flatMap(part => [part & mask, part & ~mask].filter(Boolean));
+  return parts;
+}
+
+/** 调用次数。同一处调用在各变体下的候选只算一次。 */
+export function countCalls(edges) {
+  const sites = new Set();
+  let count = 0;
+  for (const edge of edges) {
+    if (!edge.variants) count++;
+    else if (!sites.has(edge.siteId)) { sites.add(edge.siteId); count++; }
+  }
+  return count;
+}
+
+/** 统计扇入扇出时的身份：各车型的同名函数是同一个函数的几份实现。 */
+export const relationKey = (space, node, id) => (!space.none && node && space.size(node.file) ? `~${node.name}` : id);
 
 /** 同名候选能否视为一个符号在不同变体里的实现。 */
 export const exclusive = (space, nodes) => nodes.every((a, i) => nodes.every((b, j) => i >= j || !(nodeWorlds(space, a) & nodeWorlds(space, b))));

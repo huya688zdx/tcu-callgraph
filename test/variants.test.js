@@ -1,9 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectVariants, outlineSource, variantIndex } from '../src/core/variants.js';
-import { LAYOUTS, modularProject, random, variantProject } from './fixtures/variant-project.js';
+import { buildIndex, rebuildIndex } from '../src/core/index.js';
+import { detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
+import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
 const detect = files => detectVariants([...files.keys()].map(rel => ({ rel, isHeader: rel.endsWith('.h') })), ({ rel }) => outlineSource(files.get(rel)));
+const callsOf = model => new Set(model.edges.filter(e => e.kind !== 'var' && !e.to.startsWith('ext::')).map(e => `${e.from}->${e.to}:${e.line}`));
+/** 生成器里的车型名对应到识别出的维度取值。 */
+function select(model, world) {
+  const active = {};
+  for (const wanted of [world.vehicle, world.board].filter(Boolean)) {
+    const dimension = model.variants.dimensions.find(d => d.values.some(v => v.toLowerCase().split('_').includes(wanted.toLowerCase())));
+    assert.ok(dimension, `识别出 ${wanted}`);
+    active[dimension.id] = dimension.values.find(v => v.toLowerCase().split('_').includes(wanted.toLowerCase()));
+  }
+  return variantIndex(model.variants).select(active);
+}
+const describe = (label, actual, expected) => {
+  const extra = [...actual].filter(e => !expected.has(e)), lost = [...expected].filter(e => !actual.has(e));
+  return extra.length || lost.length ? `${label}\n多出：${extra.slice(0, 5).join('\n      ')}\n缺少：${lost.slice(0, 5).join('\n      ')}` : '';
+};
+
+test('随机多车型工程：每个车型看到的调用与单独构建该车型时逐条一致', async (t) => {
+  let checked = 0;
+  for (let seed = 1; seed <= Number(process.env.SEEDS || 60); seed++) {
+    const layout = LAYOUTS[seed % LAYOUTS.length], vehicles = 2 + seed % 7, boards = seed % 4 === 0 ? 2 + seed % 3 : 0;
+    const project = variantProject({ seed, layout, vehicles, boards });
+    const model = await buildIndex(writeProject(project.files, t));
+    const label = `seed=${seed} layout=${layout} vehicles=${vehicles} boards=${boards}`;
+    assert.equal(model.variants?.dimensions.length, boards ? 2 : 1, label);
+    const union = new Set();
+    for (const world of project.worlds) {
+      const expected = project.truth(world), projected = projectModel(model, select(model, world), rebuildIndex);
+      const actual = new Set([...callsOf(projected)].filter(e => !project.auxiliary(e)));
+      assert.equal(describe(`${label} world=${world.label}`, actual, expected), '');
+      for (const edge of expected) union.add(edge);
+      checked += expected.size;
+    }
+    const all = new Set([...callsOf(model)].filter(e => !project.auxiliary(e)));
+    assert.equal(describe(`${label} 全部车型`, all, union), '');
+  }
+  assert.ok(checked > 5000, `检查了 ${checked} 条调用`);
+});
+
 const project = (entries) => new Map(Object.entries(entries));
 const values = variants => variants?.dimensions.map(d => d.values) ?? null;
 
@@ -48,6 +87,21 @@ test('车型套硬件：两个维度各自独立，组合标签可还原', () =>
   const product = variants.dimensions.find(d => d.values.includes('a1'));
   assert.deepEqual(space.keys(space.select({ [product.id]: 'a1' })), ['a1']);
   assert.deepEqual(space.keys(space.all), []);
+});
+
+test('车型旁的公共目录是缺省实现，不是又一个车型', async (t) => {
+  const dir = writeProject(project({
+    'vehicle/common/cal.c': 'int Cal(void) { return 0; }\nint Shared(void) { return 0; }',
+    'vehicle/Z144/cal.c': 'int Cal(void) { return 1; }\nint Own(void) { return Cal(); }', 'vehicle/Z155/cal.c': 'int Cal(void) { return 2; }\nint Own(void) { return Cal(); }',
+    'vehicle/A88T/ctrl.c': 'int Ctrl(void) { return Cal(); }', 'vehicle/Z144/ctrl.c': 'int Ctrl(void) { return Cal() + Shared(); }',
+    'app/main.c': 'int main(void) { return Cal(); }',
+  }), t);
+  const model = await buildIndex(dir);
+  assert.deepEqual(values(model.variants), [['A88T', 'Z144', 'Z155']]);
+  const targets = from => model.edges.filter(e => e.from === from).map(e => [e.to, ...e.variants || []]);
+  assert.deepEqual(targets('vehicle/A88T/ctrl.c::Ctrl'), [['vehicle/common/cal.c::Cal']]);
+  assert.deepEqual(targets('vehicle/Z144/ctrl.c::Ctrl'), [['vehicle/Z144/cal.c::Cal'], ['vehicle/common/cal.c::Shared']]);
+  assert.deepEqual(targets('app/main.c::main'), [['vehicle/common/cal.c::Cal', 'A88T'], ['vehicle/Z144/cal.c::Cal', 'Z144'], ['vehicle/Z155/cal.c::Cal', 'Z155']]);
 });
 
 test('静态库里个别重名函数、彼此直接调用的目录仍是普通模块', () => {

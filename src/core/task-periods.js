@@ -1,6 +1,7 @@
 import { collectArgs } from './lexer.js';
 import { matchBrace, statementEnd } from './extract.js';
 import { numericConstant, scheduleConfig, unwrap } from './tcu-schedule.js';
+import { exclusive, linkTargets, variantIndex, variantsOf } from './variants.js';
 
 // 任务名给出标称周期。沿整个工程的调用图传播，条件调用只表示可能运行于该任务。
 const cache = new WeakMap();
@@ -298,13 +299,11 @@ export function collectTaskEvidence(fn, tokens, fileMacros, calls = []) {
     evidence.criticalAccess?.length ? { registrations: found, intervals, ...evidence } : null;
 }
 
-export function applyTaskEvidence(fn, evidence, byName) {
+export function applyTaskEvidence(fn, evidence, byName, space = variantIndex(null)) {
   if (!evidence) return;
   for (const registration of evidence.registrations) {
-    const candidates = byName.get(registration.name) || [];
-    const local = candidates.filter(f => f.file === fn.file);
-    const targets = local.length ? local : candidates.filter(f => !f.isStatic);
-    if (targets.length === 1) targets[0].taskRegistration = registration.source;
+    // 公共代码注册的任务在各车型各有实现时，每个实现都是任务入口。
+    for (const target of linkTargets(space, byName.get(registration.name) || [], fn.file)) target.taskRegistration = registration.source;
   }
   if (evidence.intervals.length) fn.taskDelays = evidence.intervals;
   if (evidence.counterIncrements.length) fn.counterIncrements = evidence.counterIncrements;
@@ -360,13 +359,15 @@ export function projectTasks(model) {
   if (catalogs.has(model)) return catalogs.get(model);
   const tasks = [];
   const config = new Map();
+  const space = variantsOf(model);
   for (const row of scheduleConfig(model).rows) {
     const candidates = model._index.byName.get(row.name) || [];
     const targets = row.file ? candidates.filter(fn => fn.file === row.file) : candidates;
-    if (targets.length !== 1) continue;
-    const id = targets[0].id;
-    if (!config.has(id)) config.set(id, []);
-    config.get(id).push(row);
+    if (targets.length > 1 && (space.none || !exclusive(space, targets))) continue;
+    for (const { id } of targets) {
+      if (!config.has(id)) config.set(id, []);
+      config.get(id).push(row);
+    }
   }
   const macros = new Map((model.macros || []).map(macro => [macro.name, macro]));
   const cmsisMillis = new Set((model.includes || [])

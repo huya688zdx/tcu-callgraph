@@ -95,7 +95,7 @@ export function parseMacroDefinition(text, file, line, cond) {
 }
 
 /** 仅用于构建配置裁剪模式的轻量 C 预处理器常量表达式求值（支持 defined、!、&&、||、==、!=、<、<=、>、>=、位/算术运算）。 */
-function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
+export function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
   const tokens = lex(exprText);
   const input = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -202,7 +202,7 @@ function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
  * @param {string} file
  */
 export function preprocess(tokens, macros, file, {
-  expand = false, pruneInactive = false, onInclude, onPragmaOnce, hasUnresolvedIncludes, onUnresolvedInclude,
+  expand = false, pruneInactive = false, onInclude, onPragmaOnce, hasUnresolvedIncludes, onUnresolvedInclude, decide,
 } = {}) {
   const out = [];
   let pending = [];
@@ -232,6 +232,11 @@ export function preprocess(tokens, macros, file, {
   };
   const isInactive = () => frames.some((f) => f.inactive);
   const isUncertain = () => frames.some((f) => f.uncertain);
+  // decide 只裁决个别条件（返回 true / false），裁决为假的分支不输出，其余分支照旧保留。
+  const decided = (dir, rest, line) => {
+    const taken = decide?.(dir, rest, line);
+    return taken === undefined ? null : { inactive: !taken, pruned: !taken, definitelyTaken: taken, chosen: taken };
+  };
   const forget = (name, line) => (macros.forget || macros.delete).call(macros, name, line);
   let cond;
 
@@ -239,7 +244,7 @@ export function preprocess(tokens, macros, file, {
     const tk = tokens[k];
 
     if (tk.t !== 'preproc') {
-      if (pruneInactive && isInactive()) continue;
+      if ((pruneInactive && isInactive()) || (decide && frames.some((f) => f.pruned))) continue;
       (expand ? pending : out).push(cond ? { ...tk, cond } : tk);
       continue;
     }
@@ -309,7 +314,7 @@ export function preprocess(tokens, macros, file, {
           uncertain,
         });
       } else {
-        frames.push({ expr: dir === 'ifdef' ? n : `!${n}` });
+        frames.push({ expr: dir === 'ifdef' ? n : `!${n}`, ...decided(dir, n, tk.line) });
       }
       cond = currentCond();
       continue;
@@ -325,7 +330,7 @@ export function preprocess(tokens, macros, file, {
           uncertain: decision === undefined,
         });
       } else {
-        frames.push({ expr: rest.replace(/\s+/g, ' '), inactive: rest === '0', definitelyTaken: rest === '1' });
+        frames.push({ expr: rest.replace(/\s+/g, ' '), inactive: rest === '0', definitelyTaken: rest === '1', ...decided(dir, rest, tk.line) });
       }
       cond = currentCond();
       continue;
@@ -345,8 +350,11 @@ export function preprocess(tokens, macros, file, {
             frame.uncertain ||= decision === undefined;
           }
         } else {
+          const choice = frame.chosen ? { inactive: true, pruned: true } : decided(dir, rest, tk.line);
           frame.inactive = frame.definitelyTaken || rest === '0';
           frame.definitelyTaken ||= rest === '1';
+          frame.pruned = false;
+          if (choice) Object.assign(frame, choice);
         }
         cond = currentCond();
       }
@@ -359,6 +367,7 @@ export function preprocess(tokens, macros, file, {
         const cur = frame.expr || '';
         frame.expr = cur.startsWith('!') ? cur.slice(1) : `!(${cur})`;
         frame.inactive = parentInactive || !!frame.definitelyTaken;
+        frame.pruned = !!frame.chosen;
         cond = currentCond();
       }
       continue;

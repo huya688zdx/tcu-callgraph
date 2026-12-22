@@ -4,6 +4,7 @@ import path from 'node:path';
 import { SRC_EXT, HDR_EXT } from './source-files.js';
 import { getParser, resolveParserForTarget } from './parsers/registry.js';
 import { normalizeGraphIR } from './parsers/ir.js';
+import { variantIndex } from './variants.js';
 export { decodeSource, listSourceFiles, scanSources } from './source-files.js';
 
 /**
@@ -26,7 +27,12 @@ export function rebuildIndex(model) {
   }
   for (const ex of externals) byId.set(ex.id, ex);
   for (const symbol of model.headerSymbols || []) byId.set(symbol.id, symbol);
-  for (const v of model.variables || []) byId.set(v.id, v);
+  const varsByName = new Map();
+  for (const v of model.variables || []) {
+    byId.set(v.id, v);
+    if (!varsByName.has(v.name)) varsByName.set(v.name, []);
+    varsByName.get(v.name).push(v);
+  }
 
   const outAdj = new Map();
   const inAdj = new Map();
@@ -52,7 +58,7 @@ export function rebuildIndex(model) {
     }
   }
 
-  model._index = { byId, byName, outAdj, inAdj, varWriters, varReaders };
+  model._index = { byId, byName, varsByName, outAdj, inAdj, varWriters, varReaders, variants: variantIndex(model.variants) };
   return model;
 }
 
