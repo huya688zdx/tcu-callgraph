@@ -246,7 +246,7 @@ export const aiTranslator = createMessageCatalog([
   ["parenthesis", "（{value}）", "（{value}）", " ({value})"],
   ["namePreview", "：{names}{more}", "：{names}{more}", ": {names}{more}"],
   ["totalItems", " 等 {n} 项", " ほか全 {n} 件", " ({n} total)"],
-  ["traced", "已追踪 {n} 个上游分支", "上流分岐 {n} 件を追跡しました", "Traced upstream branches: {n}"],
+  ["traced", "找到 {n} 条调用链路", "呼び出し経路を {n} 件確認しました", "Call paths found: {n}"],
   ["failed", "失败：{error}", "失敗：{error}", "Failed: {error}"],
   ["gitClean", "Git 工作区无 C/H 源码改动", "作業ツリーの C/H ファイルに変更はありません", "No C/H changes in the Git working tree"],
   ["gitChanged", "发现 {files} 个文件、{functions} 个变更函数", "変更ファイル {files} 件、変更関数 {functions} 件", "Changed files: {files}. Changed functions: {functions}."],

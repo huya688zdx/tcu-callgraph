@@ -151,16 +151,17 @@ export async function dataflowFor(model, fnId, dir = 'out') {
       reads: idx.readers.get(fnId)?.size || 0, truncated };
   }
 
+  let truncated = false;
   if (wantOut) {
     for (const [varId, rec] of acc.writes) {
-      if (vars.length >= MAX_VARS) break;
+      if (vars.length >= MAX_VARS) { truncated = true; break; }
       const e = emitVar(varId, rec, 'write');
       if (e) vars.push(e);
     }
   }
   if (wantIn) {
     for (const [varId, rec] of acc.reads) {
-      if (vars.length >= MAX_VARS) break;
+      if (vars.length >= MAX_VARS) { truncated = true; break; }
       const e = emitVar(varId, rec, 'read');
       if (e) vars.push(e);
     }
@@ -168,7 +169,6 @@ export async function dataflowFor(model, fnId, dir = 'out') {
 
   // 节点上限：超出时截断，保留被分析函数本身
   let list = [...nodes.values()];
-  let truncated = false;
   if (list.length > MAX_NODES) {
     list = list.slice(0, MAX_NODES);
     truncated = true;
