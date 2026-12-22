@@ -237,7 +237,8 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
   assert.ok(still.length * 2 >= first.size, `${still.length} / ${first.size} 个函数留在原位`);
   for (const step of [steps[1], steps[0]]) {
     await pressKey({ key: 'z', code: 'KeyZ', vk: 90, modifiers: 2 });
-    await waitFor(`${count} === ${step[0].length}`, slow);
+    // 按钮恢复可用才算这一步撤销完，之前再按 Ctrl+Z 会被忽略。
+    await waitFor(`${count} === ${step[0].length} && !document.getElementById('clearCanvas').disabled`, slow);
     assert.deepEqual(await shape(), step);
   }
 });
