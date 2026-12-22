@@ -80,7 +80,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
 
   await t.test('再点同一个按钮取消，画布回到原样', async () => {
     await click(button(0, 1));
-    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/◉ 高亮'], bar: '正在高亮：初始化' });
+    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/高亮'], bar: '正在高亮：初始化' });
     assert.notEqual(await pixels(), plain);
     await click(button(0, 1));
     assert.deepEqual(await seen(), idle);
@@ -90,10 +90,10 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
   await t.test('换链路或换成动画时只保留最后一个', async () => {
     await click(button(0, 1));
     await click(button(1, 1));
-    assert.deepEqual((await seen()).pressed, ['只有入口/◉ 高亮']);
+    assert.deepEqual((await seen()).pressed, ['只有入口/高亮']);
     await click(button(1, 2));
     const flow = await seen();
-    assert.deepEqual([flow.pressed, flow.bar], [['只有入口/≋ 动画'], '正在播放：只有入口']);
+    assert.deepEqual([flow.pressed, flow.bar], [['只有入口/动画'], '正在播放：只有入口']);
     await click(button(1, 2));
     assert.deepEqual(await seen(), idle);
   });
@@ -143,7 +143,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
     assert.deepEqual(await seen(), idle);
     await click('.ai-pres-card button');
     await click(button(0, 1));
-    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/◉ 高亮'], bar: '正在高亮：初始化' });
+    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/高亮'], bar: '正在高亮：初始化' });
     await escape();
   });
 
@@ -159,7 +159,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
       setLang('zh');
       return { texts, bar };
     })()`);
-    assert.deepEqual(english, { texts: ['◉ Highlight'], bar: 'Highlighted: 初始化' });
+    assert.deepEqual(english, { texts: ['Highlight'], bar: 'Highlighted: 初始化' });
     await page.evaluate("document.getElementById('aiPromptInput').focus()");
     await escape();
     await page.evaluate(`(async () => {

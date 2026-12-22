@@ -253,6 +253,33 @@ export async function quickGitDirtySummary(projectPath) {
   return { isRepo: false, dirtyFiles: [] };
 }
 
+/**
+ * 工作区相对 HEAD 的改动文件和新版行范围，只读 diff，不解析源码。
+ * 完整比较要解析两个版本，大工程需要很久；这份摘要先说明改了哪里。
+ */
+export async function quickGitHunks(projectPath) {
+  const repo = await locateRepo(projectPath);
+  if (!repo.isRepo) return null;
+  const [porcelain, diff] = await Promise.all([
+    git(repo.root, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...sourcePathspecs]),
+    git(repo.root, ['diff', '--unified=0', '--no-ext-diff', '--no-color', '--no-renames', 'HEAD', '--', ...sourcePathspecs]).catch(() => ''),
+  ]);
+  const hunks = new Map();
+  let current = null;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      const file = line.startsWith('+++ b/') ? projectSource(repo, line.slice(6).replace(/\t$/, '')) : null;
+      current = file ? [] : null;
+      if (file) hunks.set(file, current);
+    } else if (current && line.startsWith('@@')) {
+      const [, start, count = '1'] = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line) || [];
+      // 纯删除的行数为 0，位置落在删除点前一行。
+      if (start) current.push({ start: Number(start), end: Number(start) + Math.max(1, Number(count)) - 1 });
+    }
+  }
+  return workingStatus(repo, porcelain).files.map(({ file, status }) => ({ file, status, hunks: hunks.get(file) || [] }));
+}
+
 export async function inspectGitRepo(projectPath) {
   const repo = await locateRepo(projectPath);
   if (!repo.isRepo) return repo;

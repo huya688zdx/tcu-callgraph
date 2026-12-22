@@ -34,7 +34,7 @@ test('runAiAgent：附件全文优先于旧历史，每次请求都给输出和�
   const turn = { config, prompt: '查看相关函数', attachments: [{ name: 'sensor.c', content }] };
   const done = () => Response.json({ choices: [{ message: { content: '已查看。' } }] });
   const baseline = await runAiAgent({ ...turn, fetchImpl: done });
-  config.contextWindow = baseline.metrics.contextEstTokens + config.maxTokens + 1450;
+  config.contextWindow = baseline.metrics.contextEstTokens + config.maxTokens + 950;
   const requests = [];
   const result = await runAiAgent({
     ...turn,
@@ -73,7 +73,7 @@ test('runAiAgent：按历史 token 或条数限制裁剪时，完整保留最近
       text: '历史' + i + (byCount || i === 5 ? '' : '温'.repeat(3900)),
     }));
     await runAiAgent({
-      config: { baseUrl: 'http://localhost', model: 'mock', maxTokens: 1024, contextWindow: 32768 },
+      config: { baseUrl: 'http://localhost', model: 'mock', maxTokens: 1024, contextWindow: byCount ? 32768 : 20480 },
       prompt: '继续核对', history,
       fetchImpl: async (_url, { body }) => {
         const { messages } = JSON.parse(body);
@@ -283,8 +283,8 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
   assert.match(userTurnText, /<current_turn_context scope="this-turn-only">/);
   assert.ok(userTurnText.includes([
     '[本轮画布当前选中/暂存对象（共 4 项，指代最高优先级）]',
-    `1. 节点 ${root}，main.c:42`,
-    `2. 节点 ${other.id}，${other.file}`,
+    `1. 节点 ${root}，第 42 行`,
+    `2. 节点 ${other.id}`,
     `3. 连线 ${root} → ${other.id}，标签 TASK:10ms`,
     `4. 文件 ${anchor.file}`,
   ].join('\n')), userTurnText);
@@ -1916,7 +1916,7 @@ test('指代锚定防近因偏差、解释类提问禁止擅自改画布、多�
   const firstReqMsgs = seenRequests[0].messages;
   assert.match(firstReqMsgs[1].content, /\[当时画布选中：节点 b\.c::func_b\]/, '历史用户轮次应保留当时的选中锚点');
   assert.match(firstReqMsgs.at(-1).content, /\[本轮画布当前选中对象（指代最高优先级）\]/, '本轮用户消息必须紧贴注入当前选中对象');
-  assert.match(firstReqMsgs.at(-1).content, /节点 a\.c::func_a，a\.c:12/);
+  assert.match(firstReqMsgs.at(-1).content, /节点 a\.c::func_a，第 12 行/);
   assert.match(firstReqMsgs.at(-1).content, /这个函数为什么没有上游的调用链条/);
   assert.match(firstReqMsgs[0].content, /指代锚定规则|严格作用域边界/);
 

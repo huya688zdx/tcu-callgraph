@@ -9,11 +9,18 @@ import { SUPPORTED_LANGS } from '../../web/lib/message-catalog.js';
 import { aiTranslator } from './ai-messages.js';
 import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
 import { MAX_CODE_ATTACHMENT_CHARS, sanitizeCodeAttachments } from '../../web/lib/ai-code-attachments.js';
+import { estimateTokens, historyMessageChars, historyMessageLimit, IMAGE_TOKENS, MESSAGE_TOKENS, tokenWeight } from '../../web/lib/ai-tokens.js';
+import { renderToolOutput } from './ai-tool-view.js';
+export { estimateTokens };
 
 const VALID_TOOL_MODES = new Set(['auto', 'tools', 'prompt']);
 const VALID_REASONING_EFFORTS = new Set(['default', 'off', 'low', 'medium', 'high']);
 const MAX_AGENT_STEPS = 24;
 const DEFAULT_TIMEOUT_MS = 180_000;
+// 本地大模型写一段总结常需要几十秒，过短的超时只会让总结永远失败。
+const SUMMARY_TIMEOUT_MS = 90_000;
+const SUMMARY_TOKENS = 1024;
+const FACT_CHARS = 600;
 const SSE_TRAILER_TIMEOUT_MS = 1_000;
 const MAX_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 const SSE_FRAME_SEPARATOR = /(?:\r\n|\r(?!\n)|\n){2}/;
@@ -137,57 +144,16 @@ function scrubSecret(text, apiKey) {
   return out;
 }
 
-/** 保持工具返回始终为合法 JSON，按字段裁剪大文本，避免硬切片破坏 JSON 结构。 */
-function clipToolOutput(output, maxChars = 12000) {
-  let text = JSON.stringify(output);
-  if (text.length <= maxChars) return text;
-  if (output?.action === 'inspect' && Array.isArray(output.nodes)) {
-    const { nodes, groups, containers, edges, ...summary } = output;
-    const clipped = { ...summary, truncated: true, nodes: [], groups: [], containers: [], edges: [] };
-    let remaining = maxChars - JSON.stringify(clipped).length;
-    for (const [key, items] of Object.entries({ nodes, groups, containers, edges })) {
-      for (const item of items || []) {
-        const size = JSON.stringify(item).length + (clipped[key].length ? 1 : 0);
-        if (size > remaining) break;
-        clipped[key].push(item);
-        remaining -= size;
-      }
-    }
-    return JSON.stringify(clipped);
+const overheadByLanguage = new Map();
+/** 尚未发送过请求时，界面用它预估固定占用：[修改模式, 只读模式]。 */
+export function promptOverhead(language) {
+  const lang = toolsByLanguage.has(language) ? language : 'zh-CN';
+  if (!overheadByLanguage.has(lang)) {
+    const tr = aiTranslator(lang);
+    const role = estimateTokens(canvasSystemPrompt({}, tr));
+    overheadByLanguage.set(lang, { edit: role + toolSchemaTokens(toolsByLanguage.get(lang)), read: role + toolSchemaTokens(readToolsByLanguage.get(lang)) });
   }
-  // 裁剪工具结果时保留车型选择所需的目录前缀。
-  const vehicleChoice = {
-    ...(output?.needsVehicleChoice === true ? { needsVehicleChoice: true } : {}),
-    ...(Array.isArray(output?.pathBranches) ? {
-      pathBranches: output.pathBranches.map(branch => ({ prefix: typeof branch === 'string' ? branch : branch?.prefix })),
-    } : {}),
-  };
-  if (output && typeof output === 'object' && !Array.isArray(output)) {
-    const clone = { ...output, ...vehicleChoice, truncated: true };
-    if (typeof clone.source === 'string' && clone.source.length > 2000) {
-      const budget = Math.max(800, maxChars - (text.length - clone.source.length) - 120);
-      clone.source = clone.source.slice(0, budget) + '\n/* ...truncated */';
-      text = JSON.stringify(clone);
-      if (text.length <= maxChars) return text;
-    }
-    for (const key of Object.keys(clone)) {
-      if (key === 'pathBranches') continue;
-      if (Array.isArray(clone[key]) && clone[key].length > 12) {
-        clone[key] = clone[key].slice(0, 12);
-      } else if (typeof clone[key] === 'string' && clone[key].length > 1000) {
-        clone[key] = clone[key].slice(0, 1000) + '…';
-      }
-    }
-    text = JSON.stringify(clone);
-    if (text.length <= maxChars) return text;
-  }
-  const preview = {
-    ok: output?.ok !== false,
-    truncated: true,
-    ...vehicleChoice,
-  };
-  const budget = Math.max(200, maxChars - JSON.stringify(preview).length - 120);
-  return JSON.stringify({ ...preview, preview: text.slice(0, budget) });
+  return overheadByLanguage.get(lang);
 }
 
 /** 直连模型可用的画布工具。 */
@@ -547,6 +513,19 @@ const buildToolDefinitions = tr => [
 ];
 
 const toolsByLanguage = new Map(SUPPORTED_LANGS.map(lang => [lang, buildToolDefinitions(aiTranslator(lang))]));
+// 只读轮次不向模型列出会被拦截的写入工具，其余工具也只保留可用的动作。
+const READ_TURN_ACTIONS = { arrange_canvas: ['inspect'], manage_bookmarks: ['list'] };
+const readToolsByLanguage = new Map([...toolsByLanguage].map(([lang, definitions]) => [lang, definitions
+  .filter(tool => !['add_call_edge', 'add_to_canvas', 'apply_labels', 'remove_from_canvas'].includes(tool.name))
+  .map(tool => {
+    const { properties, ...schema } = tool.parameters;
+    if (READ_TURN_ACTIONS[tool.name]) return { ...tool, parameters: { ...schema, properties: {
+      action: { ...properties.action, enum: READ_TURN_ACTIONS[tool.name] } } } };
+    if (tool.name !== 'present_logic') return tool;
+    const { mode, ...rest } = properties;
+    return { ...tool, parameters: { ...schema, required: ['addToCanvas'],
+      properties: { ...rest, addToCanvas: { ...properties.addToCanvas, enum: [false] } } } };
+  })]));
 export const AGENT_TOOLS = toolsByLanguage.get('zh-CN');
 const KEEP_ALL_LABELS = new Set(SUPPORTED_LANGS.map(lang => aiTranslator(lang)('keepAll')));
 
@@ -580,43 +559,33 @@ export function toolTarget(args = {}) {
 
 const TOOL_NAME_SET = new Set(AGENT_TOOLS.map(t => t.name));
 
-function resolveAllowedToolDefs(allowedTools, language) {
+function resolveAllowedToolDefs(allowedTools, language, readTurn = false) {
   const definitions = toolsByLanguage.get(language) || AGENT_TOOLS;
-  if (!allowedTools) return definitions;
+  if (!allowedTools) return readTurn ? readToolsByLanguage.get(language) || readToolsByLanguage.get('zh-CN') : definitions;
   const set = allowedTools instanceof Set ? allowedTools : new Set(Array.isArray(allowedTools) ? allowedTools : []);
   return definitions.filter(t => set.has(t.name));
 }
 
-function tokenWeight(text) {
-  let weight = 0;
-  for (const char of String(text ?? '')) {
-    weight += char.charCodeAt(0) <= 0x7f ? 28 : 120;
+const schemaTokens = new WeakMap();
+function toolSchemaTokens(toolDefs) {
+  if (!schemaTokens.has(toolDefs)) schemaTokens.set(toolDefs, estimateTokens(JSON.stringify(openAiToolsPayload(toolDefs))));
+  return schemaTokens.get(toolDefs);
+}
+
+/** 按实际送入模板的正文估算。JSON 转义符不会发给模型，计入会让代码和多行文本偏高。 */
+function messageTokens(message) {
+  let total = MESSAGE_TOKENS + tokenWeight(message.name);
+  for (const part of Array.isArray(message.content) ? message.content : [message.content]) {
+    if (part?.type === 'image_url') total += IMAGE_TOKENS;
+    else total += tokenWeight(typeof part === 'string' ? part : part?.text);
   }
-  return weight;
+  const functions = [...(message.tool_calls || []).map(call => call.function), message.function_call].filter(Boolean);
+  for (const fn of functions) total += MESSAGE_TOKENS + tokenWeight(fn.name) + tokenWeight(fn.arguments);
+  return total;
 }
-
-export function estimateTokens(text) {
-  return Math.ceil(tokenWeight(text) / 100);
-}
-
-const TOOL_SCHEMA_TOKENS = estimateTokens(JSON.stringify(openAiToolsPayload()));
 
 export function estimateMessagesTokens(messages, includeTools = false, toolDefs = AGENT_TOOLS) {
-  const schemaTokens = !includeTools
-    ? 0
-    : toolDefs === AGENT_TOOLS
-      ? TOOL_SCHEMA_TOKENS
-      : estimateTokens(JSON.stringify(openAiToolsPayload(toolDefs)));
-  return messages.reduce((total, message) => {
-    if (!Array.isArray(message.content)) return total + 4 + estimateTokens(JSON.stringify(message));
-    let imageTokens = 0;
-    const content = message.content.map(part => {
-      if (part?.type !== 'image_url') return part;
-      imageTokens += 600;
-      return { type: 'image_url' };
-    });
-    return total + 4 + estimateTokens(JSON.stringify({ ...message, content })) + imageTokens;
-  }, schemaTokens);
+  return Math.ceil(messages.reduce((total, message) => total + messageTokens(message), includeTools ? toolSchemaTokens(toolDefs) : 0));
 }
 
 /** 仅裁剪 [start, end) 中的旧对话；移除提问时也移除它后面的回答。 */
@@ -664,8 +633,11 @@ function formatUiContextSelections(ui, tr) {
     if (!item) return '';
     if (kind === 'node') {
       const id = typeof item === 'string' ? item : item.id || item.name;
-      const source = location(item.file ?? item.path, item.line ?? item.startLine);
-      return `${item.nodeKind === 'var' ? tr('variable') : tr('node')} ${[id, source].filter(Boolean).join(tr('listSep'))}`;
+      const file = item.file ?? item.path;
+      // 完整 ID 已含文件路径，只补行号；同名定义写明是哪一个，避免换成别的车型。
+      const source = location(file && String(id).startsWith(file + '::') ? '' : file, item.line ?? item.startLine);
+      const twin = item.sameName > 1 ? tr('twin', { tag: item.variant, n: item.sameName - 1 }) : '';
+      return `${item.nodeKind === 'var' ? tr('variable') : tr('node')} ${[id, source, twin].filter(Boolean).join(tr('listSep'))}`;
     }
     if (kind === 'edge') {
       const { from, to, id, edgeKey, file, line, labels, label } = item;
@@ -1007,6 +979,49 @@ async function readResponseText(res, signal) {
   });
 }
 
+const MAX_REQUEST_RETRIES = 2;
+const RETRY_STATUS = new Set([408, 425, 429, 502, 503, 504, 529]);
+const TRANSIENT_CODES = new Set(['ECONNRESET', 'EPIPE', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']);
+const networkCode = error => error?.cause?.code ?? error?.cause?.errors?.[0]?.code ?? error?.code ?? '';
+
+function retryDelay(attempt, retryAfter) {
+  const seconds = Number(retryAfter);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(10_000, seconds * 1000) : 400 * 3 ** attempt;
+}
+
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const done = () => { signal?.removeEventListener('abort', cancel); resolve(); };
+    const timer = setTimeout(done, ms);
+    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+/** 「fetch failed」对使用者没有意义，改成能照着做的说明。 */
+function explainNetworkError(error, url, tr) {
+  const code = networkCode(error);
+  const { host } = new URL(url);
+  const key = code === 'ECONNREFUSED' || error?.cause?.message === 'bad port' ? 'api.refused'
+    : ['ENOTFOUND', 'EAI_AGAIN'].includes(code) ? 'api.unknownHost'
+      : /TLS|SSL|CERT|SIGNED/.test(code) ? 'api.tls'
+        : TRANSIENT_CODES.has(code) || ['EHOSTUNREACH', 'ENETUNREACH'].includes(code) || error?.message === 'fetch failed' ? 'api.unreachable' : '';
+  return key ? new Error(tr(key, { host, code }), { cause: error }) : error;
+}
+
+function statusHint(status, tr) {
+  if (status === 401 || status === 403) return tr('api.hintKey');
+  if (status === 404) return tr('api.hintNotFound');
+  if (status === 429) return tr('api.hintRate');
+  return status >= 500 ? tr('api.hintServer') : '';
+}
+
+/** 服务端实际窗口小于配置值时的各种报错写法。 */
+export function isContextOverflowError(status, bodyText) {
+  return [400, 413, 422, 500].includes(status) &&
+    /context[ _-]?(?:length|window|size)|maximum context|n_ctx|too many tokens|prompt is too long|input is too long|exceeds? (?:the )?(?:maximum|max|available|model).{0,40}tokens?/i.test(String(bodyText || ''));
+}
+
 async function fetchJson(url, options, fetchImpl, { timeoutMs = DEFAULT_TIMEOUT_MS, signal, readStream, tr }) {
   signal?.throwIfAborted();
   const controller = new AbortController();
@@ -1039,12 +1054,14 @@ async function fetchJson(url, options, fetchImpl, { timeoutMs = DEFAULT_TIMEOUT_
     requestSignal.throwIfAborted();
     let json = null;
     try { json = JSON.parse(text); } catch { /* 非 JSON 错误体 */ }
-    return { ok: res.ok, status: res.status, text, json };
+    return { ok: res.ok, status: res.status, text, json, retryAfter: res.headers?.get?.('retry-after') };
   };
   resetTimeout();
   try {
     // 自定义 fetch 或响应体即使未响应 AbortSignal，请求也能按时结束。
     return await Promise.race([aborted, request()]);
+  } catch (error) {
+    throw requestSignal.aborted ? error : explainNetworkError(error, url, tr);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onParentAbort);
@@ -1250,7 +1267,7 @@ async function readChatStream(body, signal, onDelta, onChunk, onProgress, tr) {
   return { choices: [{ message: msg, finish_reason: finishReason }], usage };
 }
 
-function createMetrics(config, contextEstTokens, onEvent, onReport = null) {
+function createMetrics(config, contextEstTokens, onEvent, onReport = null, context = null) {
   const startedAt = Date.now();
   let firstTokenAt = null;
   let lastReport = null;
@@ -1259,7 +1276,7 @@ function createMetrics(config, contextEstTokens, onEvent, onReport = null) {
     const rawPrompt = usage?.prompt_tokens ?? usage?.input_tokens;
     const rawCompletion = usage?.completion_tokens ?? usage?.output_tokens;
     const promptTokens = Number.isFinite(rawPrompt) ? rawPrompt : contextEstTokens;
-    const completionTokens = Number.isFinite(rawCompletion) ? rawCompletion : Math.ceil(completionEstimate / 100);
+    const completionTokens = Number.isFinite(rawCompletion) ? rawCompletion : Math.ceil(completionEstimate);
     const totalTokens = Number.isFinite(usage?.total_tokens) ? usage.total_tokens : promptTokens + completionTokens;
     const elapsedMs = now - startedAt;
     const generationMs = firstTokenAt !== null ? now - firstTokenAt : elapsedMs;
@@ -1276,6 +1293,7 @@ function createMetrics(config, contextEstTokens, onEvent, onReport = null) {
       tokPerSec,
       elapsedMs,
       estimated: !Number.isFinite(rawPrompt) || !Number.isFinite(rawCompletion),
+      ...(context && { context }),
     };
     onReport?.(payload);
     onEvent(payload);
@@ -1311,7 +1329,7 @@ export async function listModels(config, { fetchImpl = fetch, signal = null, lan
   if (!res.ok) {
     const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
     const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 200);
-    throw new Error(tr('api.listFail', { msg }));
+    throw new Error([tr('api.listFail', { msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
   }
   if (!res.json || typeof res.json !== 'object') throw new Error(tr('api.listInvalid'));
   const rawList = Array.isArray(res.json.data) ? res.json.data
@@ -1342,7 +1360,7 @@ export async function testConnection(config, { fetchImpl = fetch, signal = null,
   if (!res.ok) {
     const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
     const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 240);
-    throw new Error(tr('api.connectFail', { code: res.status, msg }));
+    throw new Error([tr('api.connectFail', { code: res.status, msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
   }
   const message = res.json?.choices?.[0]?.message;
   if (!res.json || !Array.isArray(res.json.choices) || !message) {
@@ -1522,7 +1540,9 @@ function historyContent(message, maxLength = Infinity, maxAttachmentChars = 12_0
   const metadata = details.join('\n').slice(0, maxLength);
   const textBudget = metadata ? Math.max(0, maxLength - metadata.length - 1) : maxLength;
   const files = message.role === 'user' ? sanitizeCodeAttachments(message.attachedFiles) : [];
-  return [text.slice(0, textBudget), metadata, ...formatCodeAttachments(files, tr, maxAttachmentChars)].filter(Boolean).join('\n');
+  // 截断的历史要写明，模型才不会把半段回答当成完整结论。
+  const visible = text.length > textBudget ? text.slice(0, textBudget) + '\n' + tr('historyCut', { n: text.length - textBudget }) : text;
+  return [visible, metadata, ...formatCodeAttachments(files, tr, maxAttachmentChars)].filter(Boolean).join('\n');
 }
 
 export function buildModelHistory(history, maxLength = 4000, maxAttachmentChars = 12_000, tr = aiTranslator()) {
@@ -1531,7 +1551,8 @@ export function buildModelHistory(history, maxLength = 4000, maxAttachmentChars 
   const lastAssistantIdx = filtered.findLastIndex(m => m.role === 'assistant');
   return filtered.map((m, idx) => {
     const isLatestAssistant = idx === lastAssistantIdx;
-    const content = historyContent(m, maxLength, maxAttachmentChars, {
+    // 压缩摘要代替了更早的全部消息，不按单条消息的上限截断。
+    const content = historyContent(m, m.isSummary ? Infinity : maxLength, maxAttachmentChars, {
       isLatestAssistant, tr,
       includeDetails: false,
     });
@@ -1539,47 +1560,73 @@ export function buildModelHistory(history, maxLength = 4000, maxAttachmentChars 
   }).filter(m => m.content);
 }
 
+/** 先按分隔符切词再判断，长段中文里不会反复回溯。 */
+function fileReferences(text) {
+  return (text.match(/[\p{L}\d_.:/\\$-]+/gu) || []).map(word => word.replace(/[.:/\\-]+$/, '')).filter(word => word.length <= 300 &&
+    (/\.(?:c|h|cc|cpp|hpp|arxml|oil|json)(?:::[\w$]+)?$/i.test(word) || /^z\d+$/i.test(word) || /[\w-][/\\][\w.-]/.test(word)));
+}
+
 export async function compactConversation({ config, messages, language, fetchImpl = fetch, signal = null }) {
   const tr = aiTranslator(language);
   signal?.throwIfAborted();
-  const beforeTokens = estimateMessagesTokens(messages);
+  // 保存的消息用 text 字段，按实际会发送的内容计数，前后两个数字才可比。
+  const historyTokens = list => estimateMessagesTokens(list.map(message => ({ role: message.role, content: historyContent(message, Infinity, 12_000, { tr, includeDetails: false }) })));
+  const beforeTokens = historyTokens(messages);
   if (messages.length <= 4) {
     return { ok: true, compacted: false, messages, beforeTokens, afterTokens: beforeTokens, summary: '' };
   }
   const older = messages.slice(0, -4);
-  const transcript = older.map(message => ({ role: message.role, content: historyContent(message, Infinity, 12_000, { tr }) }));
+  const contextWindow = validContextWindow(config?.contextWindow) ? config.contextWindow : DEFAULT_AI_CONFIG.contextWindow;
   const facts = [];
   const assistantNotes = [];
+  const quote = value => value.length > FACT_CHARS ? value.slice(0, FACT_CHARS) + '…' : value;
   for (const message of older) {
     const text = String(message.text ?? message.content ?? '').trim();
     if (message.role === 'user' || message.isSummary) {
-      if (text) facts.push(message.isSummary ? text.replace(/^\[(?:上下文摘要|コンテキスト要約|Context summary)\]\n/u, '') : tr('userPrefix') + text);
+      if (text) facts.push(message.isSummary ? text.replace(/^\[(?:上下文摘要|コンテキスト要約|Context summary)\]\n/u, '') : tr('userPrefix') + quote(text));
     } else if (text) {
       assistantNotes.push(text.split(/(?<=[。！？\n])/u, 1)[0].slice(0, 180));
-      const references = text.match(/[\p{L}\d_.:/\\-]+\.(?:c|h|cc|cpp|hpp|arxml|oil|json)(?:::[\w$]+)?|\b(?:z\d+|[\w.-]+(?:[/\\][\w.-]+)+)\b/giu);
-      if (references?.length) facts.push(tr('filesPrefix') + [...new Set(references)].join(tr('itemSep')));
+      const references = fileReferences(text);
+      if (references.length) facts.push(tr('filesPrefix') + [...new Set(references)].join(tr('itemSep')));
     }
     const structured = historyContent({ ...message, text: '' }, Infinity, 0, { tr });
     if (structured) facts.push(structured);
   }
+  // 摘要本身也要给后续对话留出空间，超出时先舍去最早的记录并注明条数。
+  const kept = [...new Set(facts)];
+  const factBudget = Math.floor(contextWindow * 0.25);
+  let factTokens = kept.reduce((sum, fact) => sum + tokenWeight(fact), 0), dropped = 0;
+  while (factTokens > factBudget && kept.length - dropped > 1) factTokens -= tokenWeight(kept[dropped++]);
+  if (dropped) kept.splice(0, dropped, tr('factsCut', { n: dropped }));
 
   let modelSummary = '';
   if (config?.baseUrl && config?.model) {
     try {
       const { chatUrl } = normalizeBaseUrl(config.baseUrl, tr);
+      // 逐级缩短单条记录，直到整份记录放得进模型窗口。
+      const summaryBudget = contextWindow - SUMMARY_TOKENS - estimateTokens(tr('compact')) - 64;
+      let transcript = [], tokens = Infinity;
+      for (const limit of [Infinity, 6000, 3000, 1500, 600, 200]) {
+        transcript = older.map(message => ({ role: message.role, content: historyContent(message, limit, Math.min(limit, 12_000), { tr }) }));
+        tokens = estimateTokens(JSON.stringify(transcript));
+        if (tokens <= summaryBudget) break;
+      }
+      // 最短的写法仍放不下时，优先交代较近的内容。
+      while (tokens > summaryBudget && transcript.length > 1) tokens -= estimateTokens(JSON.stringify(transcript.shift()));
+      const content = JSON.stringify(transcript);
       const res = await fetchJson(chatUrl, {
         method: 'POST',
         headers: authHeaders(config.apiKey),
         body: JSON.stringify({
           model: config.model,
           stream: false,
-          max_tokens: 768,
+          max_tokens: SUMMARY_TOKENS,
           messages: [
             { role: 'system', content: tr('compact') },
-            { role: 'user', content: JSON.stringify(transcript) },
+            { role: 'user', content },
           ],
         }),
-      }, fetchImpl, { timeoutMs: 8_000, signal, tr });
+      }, fetchImpl, { timeoutMs: SUMMARY_TIMEOUT_MS, signal, tr });
       if (res.ok) modelSummary = extractThinkingAndText(res.json?.choices?.[0]?.message?.content).text;
     } catch {
       signal?.throwIfAborted();
@@ -1587,9 +1634,72 @@ export async function compactConversation({ config, messages, language, fetchImp
     }
   }
   const notes = modelSummary || [...new Set(assistantNotes)].map(note => tr('assistantPrefix') + note).join('\n');
-  const summary = [...new Set(facts), notes].filter(Boolean).join('\n') || tr('emptyHistory');
+  const summary = [...kept, notes].filter(Boolean).join('\n') || tr('emptyHistory');
   const compacted = [{ role: 'assistant', text: tr('summaryHeader') + '\n' + summary, isSummary: true }, ...messages.slice(-4)];
-  return { ok: true, compacted: true, summary, messages: compacted, beforeTokens, afterTokens: estimateMessagesTokens(compacted) };
+  return { ok: true, compacted: true, byModel: Boolean(modelSummary), summary, messages: compacted, beforeTokens, afterTokens: historyTokens(compacted) };
+}
+
+// 只问原因或含义的提问不应顺手改画布。三种语言各有一套问法和操作动词。
+const EXPLAIN = [
+  /为什么|为何|啥原因|什么原因|怎么(?:回事|没|不|会|连)|是不是|有没有|干嘛的|做什么|是什么|什么关系|含义|解释|说明一下|分析(?:一下|下)|看一下|帮我看|查一下|如何连接/u,
+  /なぜ|どうして|何で|とは何|何ですか|何をして|どういう|どのように|意味|説明して|教えて|解説|調べて|確認して/u,
+];
+const EXPLAIN_EN = /^(?:please\s+)?(?:why\b|what\s+(?:is|are|does|do)\b|how\s+(?:does|do|is|are)\b|explain\b|describe\b)/i;
+const EDIT = [
+  /(?:加入|加到|加上|添加到|放进|拉进|推上|画到|画出来|画一下|构图|组图|补齐|补全|补边|补上|连上|连起来|连线|连接|修复|修正|修改|修一下|改一下|改好|移除|删除|去掉|剔除|清理|清空|标注|打标|加标签|写标签|移动|挪到|对齐|排布|排版|排列|整理|重排|调整位置|重置|恢复布局|拆分|分组|替换|保存书签|存为书签|新建书签|加变量|加上游|加下游|展开|呈现|展示|导览|检查点)/u,
+  /(?:追加|削除|外して|消して|修正|直して|補完|つなげ|接続して|付けて|移動|揃えて|整列|並べ|整理|リセット|分割|グループ化|置き換え|保存|図に(?:して|表示)|配置して)/u,
+];
+const EDIT_EN = /^(?:(?:please|then|also|and|now|can you|could you)\s+)*(?:add|put|remove|delete|drop|fix|repair|connect|label|tag|annotate|move|align|arrange|tidy|lay\s?out|reset|split|group|replace|save|bookmark|expand|highlight)\b/i;
+const NEGATED = /不要|别|无需|不用|しないで|不要です|\b(?:don't|do not|without|no need)\b/iu;
+const CLAUSES = /[，,。！？!?；;、\n]|\.\s|(?:然后|顺便|顺手|并且|并(?=把|将|请|帮我))|(?:してから|その後)|\b(?:and|then)\b/iu;
+
+export function readIntent(userText) {
+  const asks = text => EXPLAIN.some(pattern => pattern.test(text));
+  const explaining = asks(userText) || EXPLAIN_EN.test(userText);
+  if (!explaining) return { explaining, hasEditIntent: EDIT.some(pattern => pattern.test(userText)) || EDIT_EN.test(userText) };
+  // 一句解释中也可能出现“连接、删除”等动词。混合请求只接受另一条明确的操作指令。
+  const hasEditIntent = userText.split(CLAUSES).some(part => {
+    const clause = part.trim();
+    if (!clause || asks(clause) || NEGATED.test(clause)) return false;
+    return (/^(?:请|帮我|给我|直接|把|将|补齐|补全|补上|修复|删除|添加到|呈现)/u.test(clause) && EDIT[0].test(clause)) ||
+      (EDIT[1].test(clause) && /(?:て|ください|お願い|たい|する)/u.test(clause)) || EDIT_EN.test(clause);
+  });
+  return { explaining, hasEditIntent };
+}
+
+const NARRATION_CHARS = 200;
+const MAX_PARALLEL_TOOLS = 6;
+/** 互不影响的查询可以同时执行；提问、子调查和视觉动作仍按顺序独占。 */
+function canRunTogether({ name, arguments: args }) {
+  return SUBAGENT_READONLY_TOOLS.has(name) || (name === 'manage_bookmarks' && args?.action === 'list') ||
+    (name === 'arrange_canvas' && args?.action === 'inspect');
+}
+
+const sortedJson = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+  ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item);
+
+const isProvisional = output => Boolean(output?.preliminary || output?.variablesPending || output?.varAccessPending ||
+  output?.items?.some?.(isProvisional));
+
+/** 查询可能正在等变量分析，取消时立即返回，不等它结束。 */
+function abandonOnAbort(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    if (signal.aborted) return cancel();
+    signal.addEventListener('abort', cancel, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+  });
+}
+
+/** 按原顺序交回结果，同时最多运行 limit 个。返回的承诺不会拒绝。 */
+function startLimited(items, limit, run) {
+  const slots = [];
+  return items.map((item, index) => {
+    const started = (index < limit ? Promise.resolve() : slots[index - limit]).then(() => run(item));
+    slots.push(started.then(() => {}));
+    return started;
+  });
 }
 
 /** 运行直连模型的工具调用闭环，支持自动从标准 tools 平滑降级到旧版纯对话模式。 */
@@ -1615,6 +1725,7 @@ async function runTurn({
   history = [],
   context = {},
   executeTool,
+  readState = () => [],
   onEvent = () => {},
   fetchImpl = fetch,
   signal = null,
@@ -1636,28 +1747,20 @@ async function runTurn({
     ...config,
     contextWindow: validContextWindow(config.contextWindow) ? config.contextWindow : DEFAULT_AI_CONFIG.contextWindow,
   };
-  const activeToolDefs = resolveAllowedToolDefs(
-    allowedTools ?? (isSubagent ? SUBAGENT_READONLY_TOOLS : null), context.language,
-  );
-  const activeToolNames = new Set(activeToolDefs.map(t => t.name));
+  const toolFilter = allowedTools ?? (isSubagent ? SUBAGENT_READONLY_TOOLS : null);
+  const activeToolDefs = resolveAllowedToolDefs(toolFilter, context.language, context.accessMode === 'read');
+  // 只读轮次仍受理未列出的写入请求，由执行端说明如何切换到修改模式。
+  const activeToolNames = new Set(resolveAllowedToolDefs(toolFilter, context.language).map(t => t.name));
   const role = systemPromptOverride || canvasSystemPrompt(context, tr);
   const rolePrompt = context.accessMode === 'read' ? role + '\n' + tr('turn.readOnlyRole') : role;
 
   let activeMode = config.toolMode === 'prompt' ? 'prompt' : 'tools';
   const historyBudget = Math.floor(config.contextWindow * 0.65);
   const historyAttachmentChars = Math.min(MAX_CODE_ATTACHMENT_CHARS, Math.floor(historyBudget / 3));
-  const cleanHistory = buildModelHistory(history, 4000, historyAttachmentChars, tr);
-  trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget, cleanHistory.length - 20);
-  const asksForExplanation = /为什么|为何|啥原因|什么原因|怎么(?:回事|没|不|会|连)|是不是|有没有|干嘛的|做什么|是什么|什么关系|含义|解释|说明一下|分析(?:一下|下)|看一下|帮我看|查一下|如何连接/u;
-  const explaining = asksForExplanation.test(userText) ||
-    /^(?:why\b|what\s+(?:is|are|does|do)\b|how\s+(?:does|do)\b|explain\b|describe\b)/i.test(userText);
-  const editVerb = /(?:加入|加到|加上|添加到|放进|拉进|推上|画到|画出来|画一下|构图|组图|补齐|补全|补边|补上|连上|连起来|连线|连接|修复|修正|修改|修一下|改一下|改好|移除|删除|去掉|剔除|清理|清空|标注|打标|加标签|写标签|移动|挪到|对齐|排布|排版|排列|整理|重排|调整位置|重置|恢复布局|拆分|分组|替换|保存书签|存为书签|新建书签|加变量|加上游|加下游|展开|呈现|展示|导览|检查点)/u;
-  // 一句解释中也可能出现“连接、删除”等动词。混合请求只接受另一条明确的操作指令。
-  const hasEditIntent = explaining
-    ? userText.split(/[，,。！？!?；;\n]|(?:然后|顺便|顺手|并且|并(?=把|将|请|帮我))/u).some(clause =>
-      !asksForExplanation.test(clause) && /^(?:请|帮我|给我|直接|把|将|补齐|补全|补上|修复|删除|添加到|呈现)/u.test(clause.trim()) &&
-      editVerb.test(clause) && !/不要|别|无需|不用/u.test(clause))
-    : editVerb.test(userText);
+  const cleanHistory = buildModelHistory(history, historyMessageChars(config.contextWindow), historyAttachmentChars, tr);
+  trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget,
+    cleanHistory.length - historyMessageLimit(config.contextWindow));
+  const { explaining, hasEditIntent } = readIntent(userText);
   const hasProblemReport = /(?:有点问题|有问题|不对|错了|漏了|少了|缺了|没连上|没加上|乱了|重了|重叠|挤在一起)/u.test(userText);
   const readOnlyQuestion = context.readOnly === true || (explaining && !hasEditIntent);
   const hasSelectionContext = formatUiContextSelections(context.uiContext, tr).selections.length > 0;
@@ -1697,6 +1800,7 @@ async function runTurn({
     userMessage,
   ];
   const allThoughts = [];
+  const narration = [];
   const collectedChains = [];
   const seenChainIds = new Set();
   let latestPresentation = null;
@@ -1704,18 +1808,88 @@ async function runTurn({
   let switchedToPrompt = false;
   let reasoningDegraded = false;
   let streamMode = 'stream_usage';
-  let emptyThinkRetries = 0;
+  let emptyThinkRetries = 0, overflowRetries = 0;
   let lastMetrics = null;
   const recordMetrics = (m) => { lastMetrics = m; };
   const reasoningPayload = buildReasoningPayload(config.reasoningEffort);
   const maxTokens = config.maxTokens ?? DEFAULT_AI_CONFIG.maxTokens;
   // 输出上限为 0 时由模型决定输出长度，至少留出一个生成 token。
   const inputBudget = config.contextWindow - Math.max(1, maxTokens);
-  const fitRequestHistory = (request) => {
-    const tokens = estimateMessagesTokens(request.messages, Boolean(request.tools), activeToolDefs);
+  // 接口报过实际用量后按比例修正估算；只往多里修正，避免超出窗口。
+  let tokenScale = 1;
+  // 本轮工具结果按执行顺序登记。窗口不够时先把较早的换成摘要，再压缩最近一步。
+  const work = [];
+  const shrinkWork = (request, excess) => {
+    const latest = work.at(-1)?.step;
+    const resize = (part, text) => {
+      if (text.length >= part.text.length) return;
+      const before = messageTokens(part.message);
+      part.text = text;
+      part.message.content = part.message.render();
+      excess -= before - messageTokens(part.message);
+    };
+    for (const part of work) {
+      if (excess <= 0) return;
+      if (part.step === latest) break;
+      part.dropped = true;
+      resize(part, JSON.stringify({ ok: part.ok, omitted: true, digest: part.digest, note: tr('resultDropped') }));
+    }
+    const last = work.filter(part => part.step === latest);
+    for (let round = 0; round < 3 && excess > 0; round++) {
+      const chars = last.reduce((sum, part) => sum + part.text.length, 0);
+      const keep = 1 - Math.min(0.9, (excess * 1.1) / Math.max(1, last.reduce((sum, part) => sum + tokenWeight(part.text), 0)));
+      if (chars < 1200) return;
+      for (const part of last) resize(part, part.render(Math.max(600, Math.floor(part.text.length * keep))));
+    }
+  };
+  const countTokens = request => Math.ceil(estimateMessagesTokens(request.messages, Boolean(request.tools), activeToolDefs) * tokenScale);
+  const fitRequest = (request) => {
+    const tokens = countTokens(request);
+    if (tokens <= inputBudget) return tokens;
+    // 先移除本轮之前的消息，附件全文和已执行工具的调用/返回配对始终保留。
+    trimOldTurns(request.messages, 1, request.messages.indexOf(userMessage), (tokens - inputBudget) / tokenScale);
+    const rest = countTokens(request);
+    if (rest <= inputBudget) return rest;
+    shrinkWork(request, (rest - inputBudget) / tokenScale);
+    return countTokens(request);
+  };
+  const selectionTokens = estimateTokens(buildTurnUserText('', context.uiContext, [], tr));
+  const codeTokens = estimateTokens(formatCodeAttachments(attachments, tr).join('\n'));
+  /** 供界面说明窗口被什么占用；各项之和等于本次请求的估算输入。 */
+  const describeInput = (request, total) => {
     const turnStart = request.messages.indexOf(userMessage);
-    // 只移除本轮之前的消息，保留附件全文和已执行工具的调用/返回配对。
-    return tokens - trimOldTurns(request.messages, 1, turnStart, tokens - inputBudget);
+    const scaled = value => Math.round(value * tokenScale);
+    const parts = {
+      system: scaled(messageTokens(request.messages[0]) + (request.tools ? toolSchemaTokens(activeToolDefs) : 0)),
+      history: scaled(estimateMessagesTokens(request.messages.slice(1, turnStart))),
+      selection: scaled(selectionTokens),
+      code: scaled(codeTokens),
+      images: imagesDegraded ? 0 : scaled(images.length * IMAGE_TOKENS),
+      tools: scaled(estimateMessagesTokens(request.messages.slice(turnStart + 1))),
+    };
+    return { ...parts, question: Math.max(0, total - Object.values(parts).reduce((sum, value) => sum + value, 0)),
+      reserved: Math.max(0, maxTokens), window: config.contextWindow, historyMessages: turnStart - 1 };
+  };
+  const requestModel = async (body, { onDelta, onChunk, onProgress, timeoutMs } = {}) => {
+    for (let attempt = 0; ; attempt++) {
+      let started = false, retryAfter = null;
+      try {
+        const res = await fetchJson(chatUrl, {
+          method: 'POST', headers: authHeaders(config.apiKey), body: JSON.stringify(body),
+        }, fetchImpl, { signal, tr, ...(timeoutMs && { timeoutMs }),
+          ...(onDelta && { readStream: (stream, requestSignal, resetTimeout) => readChatStream(stream, requestSignal,
+            (...args) => { started = true; onDelta(...args); }, (...args) => { started = true; onChunk(...args); }, resetTimeout, tr) }),
+        });
+        if (!RETRY_STATUS.has(res.status) || attempt >= MAX_REQUEST_RETRIES) return res;
+        retryAfter = res.retryAfter;
+      } catch (error) {
+        signal?.throwIfAborted();
+        // 已经收到正文后断开时交给界面保留片段并提供重试，不在这里悄悄重来。
+        if (started || attempt >= MAX_REQUEST_RETRIES || !TRANSIENT_CODES.has(networkCode(error.cause ?? error))) throw error;
+      }
+      onEvent({ type: 'status', text: tr('api.retrying', { n: attempt + 1, max: MAX_REQUEST_RETRIES }) });
+      await pause(retryDelay(attempt, retryAfter), signal);
+    }
   };
   const requestDefaults = {
     model: config.model,
@@ -1732,6 +1906,7 @@ async function runTurn({
       ok: true,
       answer: normalizeLineBreaks(answer).trim(),
       ...(question ? { awaitingUser: true, ...question } : {}),
+      ...(narration.length && !question ? { narration } : {}),
       ...(suggestions.length ? { suggestions } : {}),
       ...(collectedChains.length ? { chains: collectedChains.slice(0, 12) } : {}),
       ...(latestPresentation ? { presentation: latestPresentation } : {}),
@@ -1747,6 +1922,8 @@ async function runTurn({
     return result;
   }
 
+  const reads = new Map();
+  let readStateSeen = [];
   let step = 0;
   for (; step < maxSteps; step++) {
     signal?.throwIfAborted();
@@ -1760,7 +1937,7 @@ async function runTurn({
       ...(streamMode === 'stream_usage' ? { stream_options: { include_usage: true } } : {}),
     };
 
-    const inputTokens = fitRequestHistory(reqBody);
+    const inputTokens = fitRequest(reqBody);
     if (inputTokens > inputBudget) {
       const reason = tr('budget', {
         tokens: inputTokens, budget: Math.max(0, inputBudget),
@@ -1769,20 +1946,25 @@ async function runTurn({
       if (!toolLog.length) throw new Error(reason);
       return await finish(`${reason}\n${tr('logPrefix')}${toolLog.map(tool => tool.summary).join(tr('stepSep'))}`);
     }
-    const metrics = createMetrics(config, inputTokens, onEvent, recordMetrics);
-    const res = await fetchJson(chatUrl, {
-      method: 'POST',
-      headers: authHeaders(config.apiKey),
-      body: JSON.stringify(reqBody),
-    }, fetchImpl, {
-      signal, tr,
-      readStream: (body, requestSignal, resetTimeout) => readChatStream(body, requestSignal,
-        (channel, delta) => {
-          if (channel !== 'tool') onEvent({ type: channel + '_delta', step: step + 1, delta });
-        }, metrics.chunk, resetTimeout, tr),
+    const metrics = createMetrics(config, inputTokens, onEvent, recordMetrics, describeInput(reqBody, inputTokens));
+    const res = await requestModel(reqBody, {
+      onDelta: (channel, delta) => {
+        if (channel !== 'tool') onEvent({ type: channel + '_delta', step: step + 1, delta });
+      },
+      onChunk: metrics.chunk,
     });
     signal?.throwIfAborted();
 
+    if (!res.ok && isContextOverflowError(res.status, res.text)) {
+      // 服务端的实际窗口更小：按更高的估算重新裁剪，仍放不下时说明怎样调整。
+      if (overflowRetries++ < 2) {
+        tokenScale *= 1.35;
+        onEvent({ type: 'status', text: tr('api.refit') });
+        step--;
+        continue;
+      }
+      throw new Error(tr('api.contextFull', { window: config.contextWindow }));
+    }
     if (!res.ok) {
       if ([400, 422].includes(res.status)) {
         const error = res.json?.error;
@@ -1813,13 +1995,16 @@ async function runTurn({
         activeMode = 'prompt';
         // 保留已执行的工具结果并转换为纯对话格式，绝不丢弃历史导致重复执行写工具。
         messages = convertMessagesToPromptMode(messages, rolePrompt, activeToolDefs, tr);
+        // 工具结果已并入新的对话消息，不再单独压缩。
+        work.length = 0;
+        reads.clear();
         onEvent({ type: 'fallback', text: tr('fallbackTools') });
         step--;
         continue;
       }
       const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
       const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 260);
-      throw new Error(tr('modelError', { code: res.status, msg }));
+      throw new Error([tr('modelError', { code: res.status, msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
     }
 
     const choice = res.json?.choices?.[0];
@@ -1827,6 +2012,10 @@ async function runTurn({
     if (!msg) throw new Error(tr('missingResponse'));
     metrics.finish(res.json);
     const finishReason = choice.finish_reason;
+    const promptTokens = res.json.usage?.prompt_tokens;
+    if (Number.isFinite(promptTokens)) {
+      tokenScale = Math.max(tokenScale, Math.min(1.6, tokenScale * promptTokens / inputTokens));
+    }
 
     const { thinking, text: rawText } = extractThinkingAndText(msg.content ?? '', msg.reasoning_content ?? msg.reasoning ?? msg.thinking ?? '');
     const { text, suggestions, toolText } = readAnswer(rawText);
@@ -1920,6 +2109,11 @@ async function runTurn({
       return await finish(question, [], { question, options, allowCustom });
     }
 
+    // 较长的过程说明往往就是用户要的解释，随最终回复一起保留；过渡短句只在执行时显示。
+    if (text.length >= NARRATION_CHARS && !(callStyle === 'prompt' && !/<tool_call>/i.test(toolText))) {
+      narration.push(normalizeLineBreaks(text));
+      onEvent({ type: 'narration', step: step + 1, text: narration.at(-1) });
+    }
     // 把模型本轮输出加入历史（确保 tool_calls 数量与后续 role:tool 回复一一对应）
     if (callStyle === 'tool_calls' && activeMode === 'tools') {
       messages.push({ role: 'assistant', content: msg.content ?? '', tool_calls: boundedToolCalls });
@@ -1929,36 +2123,31 @@ async function runTurn({
       messages.push({ role: 'assistant', content: text || JSON.stringify(calls) });
     }
 
-    const promptResults = [];
-    for (const call of calls) {
-      signal?.throwIfAborted();
-      onEvent({ type: 'tool_start', callId: call.id, name: call.name, arguments: call.arguments, target: toolTarget(call.arguments) });
-      signal?.throwIfAborted();
-      let output;
+    const promptMessage = callStyle === 'prompt' || activeMode !== 'tools'
+      ? { role: 'user', content: '' } : null;
+    const promptParts = [];
+    if (promptMessage) {
+      Object.defineProperty(promptMessage, 'render', { value: () => `${promptParts.map(part =>
+        `${tr('toolOutput', { name: part.name })}\n${part.text}`).join('\n\n')}\n${tr('continue')}` });
+    }
+    const runCall = async (call) => {
       try {
         if (!activeToolNames.has(call.name)) {
-          output = { ok: false, error: TOOL_NAME_SET.has(call.name) ? tr('unavailableTool', { name: call.name }) : tr('unknownTool', { name: call.name }) };
-        } else if (!isSubagent && readOnlyQuestion && isCanvasWriteTool(call)) {
-          output = {
-            ok: false,
-            blocked: true,
-            error: tr('explainBlock'),
-          };
-        } else if (!isSubagent && (unanchoredDeictic || (hasProblemReport && !hasEditIntent && !hasSelectionContext)) && isCanvasWriteTool(call)) {
-          output = {
-            ok: false,
-            blocked: true,
-            error: tr('targetBlock'),
-          };
-        } else {
-          output = await executeTool(call.name, call.arguments || {});
+          return { ok: false, error: TOOL_NAME_SET.has(call.name) ? tr('unavailableTool', { name: call.name }) : tr('unknownTool', { name: call.name }) };
         }
+        if (!isSubagent && readOnlyQuestion && isCanvasWriteTool(call)) return { ok: false, blocked: true, error: tr('explainBlock') };
+        if (!isSubagent && (unanchoredDeictic || (hasProblemReport && !hasEditIntent && !hasSelectionContext)) && isCanvasWriteTool(call)) {
+          return { ok: false, blocked: true, error: tr('targetBlock') };
+        }
+        return await executeTool(call.name, call.arguments || {});
       } catch (err) {
-        output = { ok: false, error: String(err?.message || err) };
+        return { ok: false, thrown: true, error: String(err?.message || err) };
       }
-      signal?.throwIfAborted();
-      let cleanOutput = output;
-      if (output && typeof output === 'object' && !Array.isArray(output)) {
+    };
+    const commitResult = (call, output, repeatOf) => {
+      const { thrown, ...visible } = output && typeof output === 'object' && !Array.isArray(output) ? output : {};
+      let cleanOutput = thrown ? visible : output;
+      if (!repeatOf && output && typeof output === 'object' && !Array.isArray(output)) {
         const pushChain = (chain) => {
           if (!chain || typeof chain !== 'object') return;
           const cid = String(chain.id || `${chain.title || ''}:${(chain.steps || []).map(s => s.id).join('->')}`);
@@ -1985,36 +2174,82 @@ async function runTurn({
           for (const ev of output._events) {
             if (ev && typeof ev === 'object' && ev.type && !isSubagent) onEvent(ev);
           }
-          const { _events, ...rest } = output;
+          const { _events, ...rest } = cleanOutput;
           cleanOutput = rest;
         }
       }
-      const summary = summarizeToolResult(call.name, cleanOutput, tr);
+      const summary = (repeatOf ? tr('repeatedSummary') : '') + summarizeToolResult(call.name, cleanOutput, tr);
       const digest = summarizeToolDigest(call.name, call.arguments, cleanOutput, tr);
       const blocked = Boolean(cleanOutput?.blocked);
       const access = isReadOnlyAiTool(call.name, call.arguments) ? 'read' : 'edit';
       const target = toolTarget(call.arguments);
-      const evidence = evidenceForTool(call.name, cleanOutput);
+      const evidence = repeatOf ? [] : evidenceForTool(call.name, cleanOutput);
       toolLog.push({ name: call.name, arguments: call.arguments, access, target, ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
       onEvent({ type: 'tool_end', callId: call.id, name: call.name, access, target,
         ...(evidence.length ? { evidence } : {}), ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
 
       const layoutBudget = Math.max(12000, Math.min(72000, config.contextWindow * 2));
-      const clipped = clipToolOutput(cleanOutput, call.name === 'arrange_canvas' ? layoutBudget : 12000);
-      if (callStyle === 'tool_calls' && activeMode === 'tools') {
-        messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: clipped });
-      } else if (callStyle === 'function_call' && activeMode === 'tools') {
-        messages.push({ role: 'function', name: call.name, content: clipped });
+      const maxChars = call.name === 'arrange_canvas' ? layoutBudget : Math.max(12000, Math.min(40000, Math.floor(config.contextWindow / 4)));
+      const hint = tr('more.' + call.name);
+      const render = limit => renderToolOutput(call.name, cleanOutput, { maxChars: limit, hint: hint.startsWith('more.') ? tr('more.other') : hint });
+      const part = { name: call.name, step, ok: cleanOutput?.ok !== false, digest, render,
+        // 原结果仍完整留在上下文时只说明重复，已被压缩的重新给出全文。
+        text: repeatOf && !repeatOf.dropped
+          ? JSON.stringify({ ok: cleanOutput?.ok !== false, repeated: true, note: tr('repeatedCall', { name: call.name }) }) : render(maxChars) };
+      if (promptMessage) {
+        part.message = promptMessage;
+        promptParts.push(part);
+        promptMessage.content = promptMessage.render();
       } else {
-        promptResults.push(`${tr('toolOutput', { name: call.name })}\n${clipped}`);
+        part.message = callStyle === 'tool_calls'
+          ? { role: 'tool', tool_call_id: call.id, name: call.name, content: part.text }
+          : { role: 'function', name: call.name, content: part.text };
+        Object.defineProperty(part.message, 'render', { value: () => part.text });
+        messages.push(part.message);
       }
-    }
+      work.push(part);
+      return part;
+    };
 
-    if (callStyle === 'prompt' || activeMode !== 'tools') {
-      messages.push({
-        role: 'user',
-        content: `${promptResults.join('\n\n')}\n${tr('continue')}`,
-      });
+    if (promptMessage) messages.push(promptMessage);
+    for (let first = 0; first < calls.length;) {
+      let last = first + 1;
+      if (canRunTogether(calls[first])) while (last < calls.length && canRunTogether(calls[last])) last++;
+      const batch = calls.slice(first, last);
+      first = last;
+      signal?.throwIfAborted();
+      const current = readState();
+      if (readStateSeen.length !== current.length || current.some((value, i) => value !== readStateSeen[i])) {
+        reads.clear();
+        readStateSeen = current;
+      }
+      const jobs = [], fresh = [];
+      for (const call of batch) {
+        onEvent({ type: 'tool_start', callId: call.id, name: call.name, arguments: call.arguments, target: toolTarget(call.arguments) });
+        // 相同参数的查询在画布和源码未变时只执行一次。
+        const key = canRunTogether(call) && activeToolNames.has(call.name) ? call.name + sortedJson(call.arguments) : '';
+        const known = key && reads.get(key);
+        const job = { call, known };
+        if (!known) {
+          fresh.push(job);
+          if (key) reads.set(key, job);
+          job.key = key;
+        }
+        jobs.push(job);
+      }
+      signal?.throwIfAborted();
+      const outputs = startLimited(fresh, MAX_PARALLEL_TOOLS, job => runCall(job.call));
+      fresh.forEach((job, i) => { job.output = outputs[i]; });
+      for (const job of jobs) {
+        const source = job.known || job;
+        const output = await (canRunTogether(job.call) ? abandonOnAbort(source.output, signal) : source.output);
+        signal?.throwIfAborted();
+        // 抛错多为瞬时故障，暂定结果等后台算完会变，再次请求时都重新执行。
+        if (source.key && (output?.thrown || isProvisional(output))) reads.delete(source.key);
+        const part = commitResult(job.call, output, job.known ? source.part : null);
+        if (!job.known || source.part?.dropped) source.part = part;
+      }
+      if (batch.some(call => !isReadOnlyAiTool(call.name, call.arguments))) reads.clear();
     }
   }
 
@@ -2031,14 +2266,10 @@ async function runTurn({
       };
       let metrics, res;
       do {
-        const inputTokens = fitRequestHistory(request);
+        const inputTokens = fitRequest(request);
         if (inputTokens > inputBudget) break;
-        metrics = createMetrics(config, inputTokens, onEvent, recordMetrics);
-        res = await fetchJson(chatUrl, {
-          method: 'POST',
-          headers: authHeaders(config.apiKey),
-          body: JSON.stringify(request),
-        }, fetchImpl, { timeoutMs: 15_000, signal, tr });
+        metrics = createMetrics(config, inputTokens, onEvent, recordMetrics, describeInput(request, inputTokens));
+        res = await requestModel(request, { timeoutMs: SUMMARY_TIMEOUT_MS });
       } while (!res.ok && degradeImages(res));
       if (res?.ok) {
         summaryMessage = res.json?.choices?.[0]?.message;
