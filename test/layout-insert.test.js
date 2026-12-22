@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
+import { launchServer } from '../scripts/lib/server.mjs';
 import { layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { FRESH_RATIO, insertIntoLayout, priceOf } from '../src/core/layout-insert.js';
 import { placeCanvas } from '../src/core/placement.js';
@@ -135,4 +137,38 @@ test('经过布线的新增：没动过的连线原样保留，只补新增和�
     if (k === 30) assert.deepEqual(await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) }), after);
   }
   assert.ok(stayed.sort((a, b) => a - b)[2] >= 24, `留在原位的函数数 ${stayed}`);
+});
+
+test('无头浏览器：连续新增两个函数再逐个撤销，每一步都回到当时的画面', async (t) => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer({ target: 'samples/demo' });
+  t.after(() => srv.close());
+  const page = await launchCdp({ url: `${srv.baseUrl}/` });
+  t.after(() => page.close());
+  const { evaluate, waitFor, pressKey } = page, count = '__cg.view.nodes.length';
+  const shape = async () => JSON.parse(await evaluate(`JSON.stringify([__cg.view.nodes.map(n => [n.id, n.x, n.y]).sort(), __cg.view.edges.map(e => [e.from, e.to, e.points]), __cg.view.groups.map(g => [g.id, g.x, g.y, g.w, g.h]).sort(), __cg.view.width, __cg.view.height])`));
+  await waitFor('__cg.view?.projectId');
+  await evaluate("import('/lib/hooks.js').then(({ hooks }) => { hooks.loadView(['main.c::main'], { up: 0, down: 2 }); })");
+  await waitFor(`${count} > 8`);
+  const hidden = await evaluate(`(async () => {
+    const shown = new Set(__cg.view.nodes.map(n => n.id)), ids = [], walk = n => { for (const f of n.functions || []) if (!shown.has(f.id)) ids.push(f.id); for (const c of n.children || []) walk(c); };
+    walk(await (await fetch('/api/tree')).json());
+    return ids.slice(0, 2);
+  })()`);
+  assert.equal(hidden.length, 2);
+  const steps = [await shape()];
+  for (const id of hidden) {
+    const before = steps.at(-1)[0].length;
+    await evaluate(`import('/lib/hooks.js').then(({ hooks }) => { hooks.addFunction(${JSON.stringify(id)}); })`);
+    await waitFor(`${count} === ${before + 1}`);
+    steps.push(await shape());
+  }
+  // 已有函数至多整体让开，新增之后仍能认出原来的画面。
+  const first = new Map(steps[0][0].map(([id, x, y]) => [id, [x, y]])), still = steps[2][0].filter(([id, x, y]) => first.get(id)?.[0] === x && first.get(id)?.[1] === y);
+  assert.ok(still.length * 2 >= first.size, `${still.length} / ${first.size} 个函数留在原位`);
+  for (const step of [steps[1], steps[0]]) {
+    await pressKey({ key: 'z', code: 'KeyZ', vk: 90, modifiers: 2 });
+    await waitFor(`${count} === ${step[0].length}`);
+    assert.deepEqual(await shape(), step);
+  }
 });
