@@ -19,13 +19,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { directoriesOf, listedVehicles } from './listed-vehicles.js';
 import { isGenericName, parseProjectDef, plainName } from './project-def.js';
 import { decodeSource } from './source-files.js';
-import { codeIn, codeOf, isBackupDir, isBackupFile, isCopyName, nameKey, sameClass, sameLetters, sameStyle, similarCodes } from './vehicle-names.js';
+import { codeIn, codeOf, isBackupDir, isBackupFile, isCopyName, nameKey, remembered, sameClass, sameLetters, sameStyle, similarCodes } from './vehicle-names.js';
 
 export const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
 export const isHostSimFile = (file) => /(^|\/)(host|sim|simulator|pc|posix|win32)(\/|_|-)/i.test(file);
 const auxiliary = (file) => isTestFile(file) || isHostSimFile(file);
 /** 测试桩、仿真副本和备份：产品代码另有一份定义时不与它相争。 */
-export const isSpareFile = file => auxiliary(file) || isBackupFile(file);
+export const isSpareFile = remembered(file => auxiliary(file) || isBackupFile(file));
 /** 目录名本身就说明不是车型：测试、仿真、备份、生成的目录和公共缺省实现。 */
 const notVehicle = name => auxiliary(name + '/') || isCopyName(name) || FALLBACK_DIR.test(name);
 // 车型目录旁边的公共实现是各车型的缺省值，不是又一个车型。
@@ -720,7 +720,7 @@ export function variantIndex(variants) {
   /** 文件存在于哪些世界：自己的车型，减去有另一份文件顶替它的车型。 */
   const owners = new Map((replaced ?? []).map(([common, ...own]) => [common, own])), live = new Map();
   const maskOfFile = (file) => {
-    if (!owners.has(file)) return locate(file).mask;
+    if (!owners.size || !owners.has(file)) return locate(file).mask;
     if (!live.has(file)) live.set(file, owners.get(file).reduce((mask, own) => mask & ~locate(own).mask, locate(file).mask));
     return live.get(file);
   };
@@ -734,8 +734,8 @@ export function variantIndex(variants) {
       for (const hit of entries.get(end === -1 ? path : path.slice(0, end)) || []) found[hit.d] ??= hit;
       if (end === -1) break;
     }
-    const hits = found.filter(Boolean);
-    const segments = path.split('/');
+    if (!found.length) return { tag: '', mask: all, size: 0, family: path, at: [] };
+    const hits = found.filter(Boolean), segments = path.split('/');
     for (const hit of hits) segments[hit.dir.split('/').length - 1] = '*';
     return { tag: hits.map(hit => hit.label).join('/'), mask: hits.reduce((mask, hit) => mask & hit.mask, all), size: hits.length,
       family: segments.join('/'), at: hits.map(hit => hit.dir.split('/').length - 1) };

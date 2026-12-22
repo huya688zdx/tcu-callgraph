@@ -5,6 +5,19 @@
  * 10ms、v2、can1 这类周期、版本和序号到处都有，两条路径碰巧都有也不说明什么。
  */
 
+/** 同一条路径在识别和链接时要问很多遍，答案只看文字，记下来。 */
+export function remembered(decide) {
+  const known = new Map();
+  return (text) => {
+    let answer = known.get(text);
+    if (answer === undefined) {
+      if (known.size > 200_000) known.clear();
+      known.set(text, answer = decide(text));
+    }
+    return answer;
+  };
+}
+
 // 绝大多数名字是 ASCII，不必归一化。
 const folded = text => (/^[\x20-\x7e]*$/.test(text) ? text : String(text).normalize('NFKC')).toLowerCase();
 const wordsOf = text => folded(text).split(/[\s_\-.]+/).filter(Boolean);
@@ -42,12 +55,12 @@ function codeSpan(words) {
 export const codeOf = text => codeSpan(wordsOf(text))?.code ?? '';
 
 /** 文件名或目录名里的代号，连同它在原文中的写法和去掉它以后的名字：ctrl_X3-6 → { code: x3_6, text: X3-6, rest: ctrl }。 */
-export function codeIn(name) {
+export const codeIn = remembered((name) => {
   const words = [...name.matchAll(/[^\s_\-.]+/g)], span = codeSpan(words.map(([word]) => folded(word)));
   if (!span) return null;
   const last = words[span.end - 1], start = words[span.first].index, end = last.index + last[0].length;
   return { code: span.code, text: name.slice(start, end), rest: nameKey(`${name.slice(0, start)} ${name.slice(end)}`) };
-}
+});
 
 /** 写法相近，像是同一套命名：X3-6 与 X2-8-1、Z144 与 A88T 相近，与 tja1043、can1 不同。 */
 export function similarCodes(a, b) {
@@ -67,7 +80,8 @@ const BACKUP = /^(?:old|bak|backup|bkup|copy|orig|original|archived?|obsolete|de
 const BACKUP_TEXT = /备份|副本|旧版|拷贝|废弃|コピー|バックアップ|旧$/;
 const isBackupName = name => BACKUP_TEXT.test(name) || wordsOf(name).some(word => BACKUP.test(word));
 /** 放在 ctrl_old/、backup/ 这样的目录里。 */
-export const isBackupDir = file => file.split('/').slice(0, -1).some(isBackupName);
+const isBackupPath = remembered(directory => directory.split('/').some(isBackupName));
+export const isBackupDir = file => file.includes('/') && isBackupPath(file.slice(0, file.lastIndexOf('/')));
 /** 旧版本、备份和另存的一份。文件名只看两头：ctrl_old.c、old_ctrl.c 是，mem_copy_fast.c 不是。 */
 export const isBackupFile = (file) => {
   if (isBackupDir(file)) return true;

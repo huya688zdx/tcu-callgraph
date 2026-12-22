@@ -33,7 +33,7 @@ function includedHeaders(paths, includes, space) {
     if (!direct.has(file)) return 0n;
     if (!closure.has(file)) {
       const entries = direct.get(file);
-      const key = [...entries].map(([rel, worlds]) => `${rel}\0${worlds}`).sort().join('\n');
+      const key = [...entries].map(([rel, worlds]) => (worlds === space.all ? rel : `${rel}\0${worlds}`)).sort().join('\n');
       if (!byIncludes.has(key)) {
         const reached = new Map(entries), pending = [...entries];
         for (const [included, worlds] of pending) for (const [nested, at] of direct.get(included) || []) {
@@ -288,7 +288,8 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     return [...groups].map(([item, mask]) => ({ item, worlds: mask }));
   };
   // 外部定义的链接结果按名字和世界记住：各车型互斥时对任何产品文件都一样，否则再看调用者的位置。
-  const knownLinks = new Map();
+  // 名字 → 世界 → 结果；取舍要看调用者在哪里时另以 choiceScope 区分。
+  const knownLinks = new Map(), scopedLinks = new Map();
   /** 几份候选里按世界各选出链接得到的：说不清是哪一份的标 ambiguous，凭较弱的依据没有列出的记在 aside。 */
   const chooseIn = (name, candidates, worldsOf, worlds, fromFile) => {
     const rivals = new Set(), asides = new Map();
@@ -326,16 +327,19 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     if (all.length === 1 && !all[0].isStatic && !(worlds & ~fnWorlds(all[0]))) return [{ id: all[0].id, worlds }];
     const external = `ext::${name}`;
     const present = f => fnWorlds(f) & worlds & (!f.isStatic ? space.all : headerPaths.has(f.file) ? includedIn(fromFile, f.file) : 0n);
-    const product = !isSpareFile(fromFile), anywhere = `${worlds}\0${name}`;
-    const statics = all.some(f => f.isStatic);
-    if (!statics && all.length > 1 && product && knownLinks.has(anywhere)) return knownLinks.get(anywhere);
-    const here = `${anywhere}\0${all.length > 1 ? choiceScope(fromFile) : ''}`;
-    if (!statics && all.length > 1 && knownLinks.has(here)) return knownLinks.get(here);
+    const product = !isSpareFile(fromFile), reusable = all.length > 1 && !all.some(f => f.isStatic);
+    let here;
+    if (reusable) {
+      const known = product && knownLinks.get(name)?.get(worlds);
+      if (known) return known;
+      here = `${worlds}\0${name}\0${choiceScope(fromFile)}`;
+      if (scopedLinks.has(here)) return scopedLinks.get(here);
+    }
     // 别的文件里的静态函数与这里无关，除非它在某个车型的头文件里而这里包含了它。
     const elsewhere = all.some(f => !f.isStatic || (headerPaths.has(f.file) && includesHeader(fromFile, f.file)));
     // 产品代码只要在某个车型里有真实定义，就不拿测试桩或备份去填其余车型的空缺。
     let reach = present;
-    if (!space.none && product && all.some(f => !f.isStatic && !isSpareFile(f.file))) {
+    if (!space.none && product && all.some(f => isSpareFile(f.file)) && all.some(f => !f.isStatic && !isSpareFile(f.file))) {
       const covered = all.reduce((mask, f) => (isSpareFile(f.file) ? mask : mask | present(f)), 0n);
       reach = f => (isSpareFile(f.file) ? present(f) & covered : present(f));
     }
@@ -352,7 +356,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     }
     const missing = links.reduce((open, link) => open & ~link.worlds, worlds);
     if (missing) links.push({ id: external, worlds: missing, ...(elsewhere && !space.none ? { absent: true } : {}) });
-    if (!statics && all.length > 1) knownLinks.set(product && !chosen ? anywhere : here, links);
+    if (reusable && product && !chosen) {
+      if (!knownLinks.has(name)) knownLinks.set(name, new Map());
+      knownLinks.get(name).set(worlds, links);
+    } else if (reusable) scopedLinks.set(here, links);
     return links;
   };
   const linksInProject = (name, file) => resolveCallees(name, file).some(({ id }) => !id.startsWith('ext::'));

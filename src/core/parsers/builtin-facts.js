@@ -44,6 +44,11 @@ export function headerResolver(paths, space) {
     let open = worlds;
     for (const group of candidates(entry)) {
       if (!open) break;
+      if (group.length === 1) {
+        const at = space.mask(group[0]) & open;
+        if (at) { found.push({ rel: group[0], worlds: at }); open &= ~at; }
+        continue;
+      }
       const masks = group.map(rel => space.mask(rel) & open);
       let once = 0n, twice = 0n;
       for (const mask of masks) { twice |= once & mask; once |= mask; }
