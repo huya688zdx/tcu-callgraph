@@ -40,9 +40,10 @@ class SourceFile {
 
 /**
  * @param {{seed:number, vehicles?:number, layout?:string, boards?:number, missing?:number}} options
- * boards 大于 0 时再加一个与车型无关的硬件维度；missing 是某车型缺某个函数的概率。
+ * boards 大于 0 时再加一个与车型无关的硬件维度；missing 是某车型缺某个函数的概率；
+ * typedefTables 决定函数指针数组用 typedef 还是直接声明；compiled 按真实编译器求条件。
  */
-export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0, missing = 0.15 } = {}) {
+export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0, missing = 0.15, typedefTables = seed % 2 === 0, compiled = false } = {}) {
   const rnd = random(seed);
   const names = rnd.shuffle(NAMES).slice(0, vehicles);
   const hardware = ['hw1', 'hw2', 'hw3', 'hw4'].slice(0, boards);
@@ -56,6 +57,7 @@ export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0,
   const headerOf = name => ({ top: `vehicle/${name}/inc/veh_cfg.h`, root: `${name}/inc/veh_cfg.h`, nested: `config/${name.toLowerCase()}/veh_cfg.h`,
     deep: `src/app/product/${name}/inc/veh_cfg.h`, affixed: `config/${name}/veh_cfg.h` })[layout];
 
+  const arrayOf = name => (typedefTables ? `const VehFn ${name}[2]` : `int (* const ${name}[2])(int)`);
   const files = new Map(), tags = new Map(), definitions = [], calls = [], accesses = [];
   const open = (rel, tag = {}) => { const file = new SourceFile(rel); files.set(rel, file); tags.set(rel, tag); return file; };
   const worlds = names.flatMap(vehicle => (boards ? hardware : [null]).map(board => ({ vehicle, board, label: [vehicle, board].filter(Boolean).join('/') })));
@@ -68,7 +70,7 @@ export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0,
     slot: rnd.int(2),
   }]));
   // 没有一个车型定义的开关可能来自编译参数，解析器照旧保留条件里的调用。
-  const fastKnown = [...config.values()].some(item => item.fast);
+  const fastKnown = compiled || [...config.values()].some(item => item.fast);
   const has = new Map(names.map(name => [name, new Set(SLOTS.flatMap(slot => slot.fns).filter((fn) => ['Veh_Main', 'Veh_ModeJudge'].includes(fn) || !rnd.chance(missing)))]));
   // 所有车型都没有的函数只剩测试桩，那是另一条规则。
   for (const fn of SLOTS.flatMap(slot => slot.fns)) if (![...has.values()].some(set => set.has(fn))) has.get(names[0]).add(fn);
@@ -87,11 +89,13 @@ export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0,
     return line;
   };
   for (const name of looked) define(lib, name, { params: 'int x, int y' });
-  define(lib, 'Common_Idle', { params: 'void' });
+  define(lib, 'Common_Idle', {});
 
   const shared = [...new Set(SLOTS.flatMap(slot => slot.fns))];
-  open('common/lib/lib.h').add('#ifndef LIB_H', '#define LIB_H', ...looked.map(n => `int ${n}(int x, int y);`), 'int Common_Idle(void);',
-    'typedef struct { int (*init)(int); int (*run)(int); } VehOps;', 'extern const VehOps g_VehOps;', 'extern int (* const g_VehTable[2])(int);',
+  const modules = Array.from({ length: 4 + rnd.int(3) }, (_, i) => `mod${i}`);
+  const prototypes = ['Common_Idle', ...shared, ...BOARD_FNS, ...modules.flatMap(module => [0, 1, 2].map(i => `${module}_f${i}`))];
+  open('common/lib/lib.h').add('#ifndef LIB_H', '#define LIB_H', ...looked.map(n => `int ${n}(int x, int y);`), ...prototypes.map(n => `int ${n}(int x);`),
+    'typedef int (*VehFn)(int);', 'typedef struct { int (*init)(int); int (*run)(int); } VehOps;', 'extern const VehOps g_VehOps;', `extern ${arrayOf('g_VehTable')};`,
     'extern int (*g_Hook)(int);', 'extern int g_VehMode;', '#endif');
   // 公共头文件里的包装宏与随车型选择的别名，条件取决于排在后面的车型头文件。
   open('common/app/select.h').add('#ifndef SELECT_H', '#define SELECT_H', '#include "veh_cfg.h"', '#define DO_LOOKUP(x) VEH_LOOKUP(x)',
@@ -128,7 +132,7 @@ export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0,
       define(file, own, { body: from => call(file, from, `    ${mine[0] || 'local_step'}(x);`, mine[0] || 'local_step') });
       if (slot.file === 'veh_ctrl.c') {
         const ops = [mine[0], 'Veh_Main'], table = ['Veh_ModeJudge', own];
-        file.add('', `const VehOps g_VehOps = { ${ops.join(', ')} };`, `int (* const g_VehTable[2])(int) = { ${table.join(', ')} };`);
+        file.add('', `const VehOps g_VehOps = { ${ops.join(', ')} };`, `${arrayOf('g_VehTable')} = { ${table.join(', ')} };`);
         config.get(name).ops = ops;
         config.get(name).table = table;
         define(file, 'Veh_Install', { params: 'void', body: () => { file.add(`    g_Hook = ${hook};`); } });
@@ -138,17 +142,16 @@ export function variantProject({ seed, vehicles = 3, layout = 'top', boards = 0,
   for (const hw of hardware) {
     const file = open(`board/${hw}/drv/hw.c`, { board: hw });
     file.add('#include "lib.h"');
-    for (const fn of BOARD_FNS) define(file, fn, { body: (from) => { if (rnd.chance(0.5)) call(file, from, '    Common_Idle();', 'Common_Idle'); } });
+    for (const fn of BOARD_FNS) define(file, fn, { body: (from) => { if (rnd.chance(0.5)) call(file, from, '    Common_Idle(x);', 'Common_Idle'); } });
   }
 
-  const modules = Array.from({ length: 4 + rnd.int(3) }, (_, i) => `mod${i}`);
   const hookFile = open('common/app/hook.c');
   hookFile.add('#include "lib.h"', 'int (*g_Hook)(int);');
   const commonTable = [rnd.pick(['Veh_Main', 'Veh_ModeJudge']), 'Common_Idle'];
-  hookFile.add(`int (* const g_CommonTable[2])(int) = { ${commonTable.join(', ')} };`);
+  hookFile.add(`${arrayOf('g_CommonTable')} = { ${commonTable.join(', ')} };`);
   for (const [m, module] of modules.entries()) {
     const file = open(`common/app/${module}/${module}_main.c`);
-    file.add('#include "select.h"', `extern int (* const g_CommonTable[2])(int);`);
+    file.add('#include "select.h"', `extern ${arrayOf('g_CommonTable')};`);
     for (let i = 0; i < 3; i++) define(file, `${module}_f${i}`, { body: (from) => {
       for (let k = 2 + rnd.int(4); k > 0; k--) {
         const kind = rnd.int(12), tick = names[rnd.int(names.length)];

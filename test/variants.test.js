@@ -73,12 +73,13 @@ test('同一车型出现在各模块下属于一个维度，目录名可带共�
     'shift/z144/map.c': 'int Shift_Map(void) { return 1; }', 'shift/z155/map.c': 'int Shift_Map(void) { return 2; }',
     'clutch/cal_z144/fill.c': 'int Fill(void) { return 1; }', 'clutch/cal_z155/fill.c': 'int Fill(void) { return 2; }',
     // 只有一个车型才有的目录靠名字归入同一取值。
-    'torque/z155/extra.c': 'int Torque_Extra(void) { return 0; }', 'app/main.c': 'int main(void) { return 0; }',
+    'torque/z155/extra.c': 'int Torque_Extra(void) { return 0; }', 'torque/drv_z144/own.c': 'int Drv_Own(void) { return 0; }', 'app/main.c': 'int main(void) { return 0; }',
   }));
   assert.deepEqual(values(variants), [['z144', 'z155']]);
   const space = variantIndex(variants);
   assert.equal(space.tag('clutch/cal_z144/fill.c'), 'z144');
   assert.equal(space.tag('torque/z155/extra.c'), 'z155');
+  assert.equal(space.tag('torque/drv_z144/own.c'), 'z144');
   assert.equal(space.tag('app/main.c'), '');
   assert.equal(space.mask('shift/z144/map.c') & space.mask('clutch/cal_z155/fill.c'), 0n);
 });
@@ -319,5 +320,25 @@ test('公共调度表和任务注册登记的函数，各车型的实现都是�
   for (const v of ['Z144', 'Z155']) {
     assert.deepEqual(periods.get(`vehicle/${v}/a.c::Veh_Slow`)?.map(p => p.us), [100000]);
     assert.ok(model._index.byId.get(`vehicle/${v}/a.c::Veh_Bg`).taskRegistration);
+  }
+});
+
+const clang = (await import('../src/core/parsers/clang-parser.js')).detectClang();
+
+test('Clang 引擎与内置引擎得到同样的车型划分、调用和变量读写', { skip: clang.ok ? false : clang.reason }, async (t) => {
+  for (let seed = 1; seed <= Number(process.env.CLANG_SEEDS || 4); seed++) {
+    const generated = variantProject({ seed, layout: LAYOUTS[seed % LAYOUTS.length], vehicles: 2 + seed % 3, boards: seed % 4 === 0 ? 2 : 0, typedefTables: true, compiled: true });
+    const dir = writeProject(generated.files, t);
+    const model = await buildIndex(dir, null, null, { parserId: 'clang-ast' });
+    assert.deepEqual(model.warnings, [], `seed=${seed}`);
+    assert.deepEqual(model.variants, (await buildIndex(dir)).variants);
+    for (const world of generated.worlds) {
+      const projected = projectModel(model, select(model, world), rebuildIndex);
+      const actual = new Set([...callsOf(projected)].filter(e => !generated.auxiliary(e)));
+      assert.equal(describe(`seed=${seed} ${world.label}`, actual, generated.truth(world)), '');
+      const own = model.variables.find(v => v.name === 'g_VehMode' && v.file === generated.variableFile(world));
+      const touching = new Set(model.edges.filter(e => e.kind === 'var' && e.to === own.id).map(e => e.from));
+      assert.equal(describe(`seed=${seed} ${world.label} 变量`, touching, generated.readers(world)), '');
+    }
   }
 });

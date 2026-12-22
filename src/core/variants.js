@@ -324,12 +324,14 @@ function dimensionsOf(sites, files) {
     const entries = new Map();
     for (const { parent, values, names: own } of group) values.forEach((value, i) => entries.set(parent + value, index.get(own[i])));
 
-    // 其他位置的同名目录：至少两个取值并列，或名字足够独特（出现处以变体目录为主、或带数字）。
+    // 其他位置的同名目录（可带前后缀，如 cal_z144）：至少两个取值并列，或名字足够独特（出现处以变体目录为主、或带数字）。
     const elsewhere = new Map();
     for (const dir of ordered) {
-      const slash = dir.lastIndexOf('/'), name = dir.slice(slash + 1).toLowerCase();
-      if (!index.has(name) || entries.has(dir) || auxiliary(name + '/')) continue;
-      push(elsewhere, dir.slice(0, slash + 1), [dir, name]);
+      const slash = dir.lastIndexOf('/'), own = dir.slice(slash + 1).toLowerCase();
+      if (entries.has(dir) || auxiliary(own + '/')) continue;
+      const parts = index.has(own) ? [own] : own.split(/[_\-. ]+/).filter(part => index.has(part));
+      if (parts.length !== 1) continue;
+      push(elsewhere, dir.slice(0, slash + 1) + own.replace(parts[0], '*'), [dir, parts[0]]);
     }
     const seen = Map.groupBy(group.flatMap(site => site.names), name => name);
     const lone = Map.groupBy([...elsewhere.values()].filter(list => list.length === 1).flat(), ([, name]) => name);
