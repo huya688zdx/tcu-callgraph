@@ -109,7 +109,10 @@ test('工程里的任务比回答带来的多时写明总数，点「查看全�
 test('旧对话：没有行号的写明没有记录，已经删掉的函数按当时的名字显示；任何文字都不当成标记；窄窗不溢出', async t => {
   const gone = 'old/gone.c::Old_Gone', bad = '<img src=x onerror=alert(1)>';
   const long = 'vehicle/x223/app/shift.c::Shift_CalcDownshiftInterruptTorqueCompensationRatioWithAVeryLongTailName';
-  const page = await figurePage(t, { threads: [{ id: 'old', title: '旧', updatedAt: 1, messages: [{ role: 'user', text: '问' }, { role: 'assistant', text: '答', chains: [
+  const page = await figurePage(t, { threads: [{ id: 'old', title: '旧', updatedAt: 1, messages: [
+    { role: 'user', text: '导览' }, { role: 'assistant', text: '两处', chains: [{ id: 'c', kind: 'call', steps: [{ id: 'common/fan.c::Fan_Root' }, { id: 'common/fan.c::Fan_Leaf0' }] }, { id: 'd', kind: 'call', steps: [{ id: TASK }, { id: MAIN }] }],
+      presentation: { title: '走一遍', steps: [{ title: '入口', nodeIds: [TASK] }, { title: '主函数', nodeIds: [MAIN] }] } },
+    { role: 'user', text: '问' }, { role: 'assistant', text: '答', chains: [
     { id: 'a', title: 'x', kind: 'call', steps: [{ id: TASK, name: 'Task_10ms' }, { id: gone, name: bad, file: 'old/gone.c' }, { id: long, name: long.split('::')[1] }] },
     { id: 'b', title: 'y', kind: 'dataflow', steps: [{ id: long }, { id: 'var::g_Slip' }] },
   ] }] }] });
@@ -117,6 +120,8 @@ test('旧对话：没有行号的写明没有记录，已经删掉的函数按�
   const { ev, read, press, settled, size } = page;
   await settled();
   assert.equal(await ev("document.querySelectorAll('.figs img').length"), 0);
+  assert.deepEqual(await ev("[...document.querySelector('.figs').children].map(el => [el.querySelector('.ai-chain-title').getAttribute('aria-expanded'), el.querySelector('[data-fb=tour]')?.textContent ?? null])"),
+    [['false', null], ['true', '逐步看，2 步']], '导览挂在它经过的那张图上，那张图先展开');
   assert.ok((await read()).rows[0].includes(`${bad}()`));
   await press('s');
   assert.deepEqual((await read()).rows.filter(row => /记录/.test(row)), ['调用位置未记录', '调用位置未记录']);

@@ -305,10 +305,13 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     })));
     const figures = drawings.map(drawing => ({ ...drawing, scope, steps, sites: lines, tasks: moreTasks(drawing, message.tools), key: overlayKey(drawing.nodes, drawing.edgeKeys) }));
     if (!figures.length && presentation) figures.push({ kind: 'tour', nodes: [], edgeKeys: [], scope, steps, key: 'tour' });
-    if (figures.length && presentation) figures[0].tour = presentation;
     box.querySelector(':scope > .figs')?.remove();
     if (!figures.length) return null;
-    const first = choose(figures, scope);
+    // 导览挂在经过它最多的那张图上；那张图先展开，「逐步看」才看得见。
+    const stops = new Set((presentation?.steps || []).flatMap(step => step.nodeIds || [])), passed = figure => figure.nodes.filter(id => stops.has(id)).length;
+    const host = presentation && [...figures].sort((a, b) => passed(b) - passed(a))[0];
+    if (host) host.tour = presentation;
+    const first = host ? [host] : choose(figures, scope);
     for (const figure of figures) {
       figure.first = first.includes(figure);
       figure.name = () => `${[titleOf(figure)].flat().map(part => part.textContent ?? part).join('')} ${countOf(figure)}`.trim();
