@@ -489,10 +489,12 @@ test('统计脚本只输出数字：没有任何文件、目录、函数或车�
   assert.deepEqual(listing(), before, '工程目录原样不动');
   assert.deepEqual(fs.readdirSync(temporary), [], '临时数据库已删除');
 
-  const { openMs, ...counts } = result;
+  const { openMs, filesReparsedAfterEdit, ...counts } = result;
   assert.deepEqual(counts, { files: 5, functions: 9, duplicateFunctionNames: 1, unreadFiles: 0, vehicleDimensions: 1, vehiclesByDirectory: [4],
     projectDef: { files: 1, sections: 2, rowsInFile: 6, vehicleRows: 5, rowsWithDirectory: 4, keyColumn: 0, columns: 5, dimension: 0, directoriesNotListed: 1 }, callsWithTargetPerVehicle: 2 });
   assert.ok(openMs.cold > 0 && openMs.cached >= 0, '第二次命中缓存');
+  assert.ok(openMs.edited > 0);
+  assert.equal(filesReparsedAfterEdit, 1, '改一个源文件只重新提取它自己');
   const leaves = value => (value && typeof value === 'object' ? Object.values(value).flatMap(leaves) : [value]);
   assert.ok(leaves(result).every(Number.isFinite), '值全部是数字');
   for (const name of ['zq', path.basename(dir), 'soft', 'general', 'F21']) assert.ok(!(stdout + stderr).toLowerCase().includes(name.toLowerCase()), name);
