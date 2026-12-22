@@ -473,6 +473,21 @@ export function stepWorlds(space, worlds, edge, node) {
   return worlds & space.maskOf(edge.variants) & target;
 }
 
+/** 图遍历用的已访问记录：同一节点只为新增的世界再走一次，返回 0n 表示不必或不能前往。 */
+export function variantWalk(model) {
+  const space = variantsOf(model), { byId } = model._index, reached = new Map();
+  const enter = (id, worlds) => {
+    const fresh = worlds & ~(reached.get(id) || 0n);
+    if (fresh) reached.set(id, (reached.get(id) || 0n) | fresh);
+    return fresh;
+  };
+  return {
+    start: (id, worlds) => enter(id, nodeWorlds(space, byId.get(id)) & (worlds ?? space.all)),
+    step: (worlds, edge, id) => stepWorlds(space, worlds, edge, byId.get(id)),
+    next: (worlds, edge, id) => enter(id, stepWorlds(space, worlds, edge, byId.get(id))),
+  };
+}
+
 /** 把世界按若干集合细分，每一份对每个集合要么全在内、要么全在外。 */
 export function splitWorlds(worlds, masks) {
   let parts = [worlds];
@@ -587,6 +602,31 @@ export function projectModel(model, worlds, rebuildIndex) {
 // ---------------- 显示 ----------------
 
 const tail = (file, n) => file.split('/').slice(-n).join('/');
+
+/** 界面和 AI 列出车型时用的概况。 */
+export function describeVariants(model, active = {}) {
+  const space = variantsOf(model);
+  if (space.none) return { dimensions: [], common: null };
+  const count = (nodes, field) => {
+    const totals = new Map();
+    let common = 0;
+    for (const node of nodes) {
+      const tag = space.tag(node[field]);
+      if (!tag) common++;
+      else for (const label of tag.split('/')) totals.set(label, (totals.get(label) || 0) + 1);
+    }
+    return { of: label => totals.get(label) || 0, common };
+  };
+  const functions = count(model.functions, 'file'), files = count(model.files, 'rel');
+  return {
+    dimensions: space.dimensions.map(({ id, name, values, entries }) => ({
+      id, name, active: values.includes(active?.[id]) ? active[id] : null,
+      values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value),
+        directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
+    })),
+    common: { functions: functions.common, files: files.common },
+  };
+}
 
 /**
  * 同名节点之间靠什么区分：variant 是车型标签，place 是能区分的最短路径。

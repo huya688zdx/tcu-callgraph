@@ -74,7 +74,7 @@ export async function dataflowFor(model, fnId, dir = 'out') {
   const periods = taskPeriods(model);
   // 经公共变量连起来的两端也要能出现在同一个车型里。
   const space = variantsOf(model), here = nodeWorlds(space, variable || fn);
-  const coexists = id => (nodeWorlds(space, model._index.byId.get(id)) & here) !== 0n;
+  const coexists = id => space.none || (model._index.byId.has(id) && (nodeWorlds(space, model._index.byId.get(id)) & here) !== 0n);
   const emitVar = (varId, rec, mode) => {
     const def = idx.byId.get(varId);
     if (!def) return null;

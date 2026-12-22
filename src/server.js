@@ -50,6 +50,8 @@ import { detectClang, fileKey, findCompileCommands } from './core/parsers/clang-
 import { readBuildConfigFile, resolveBuildFile, scanBuildConfig, summarizeCproject, summarizeDotProject } from './core/build-inspect.js';
 import { discoverBuildProfiles, materializeCompileCommands, selectProfileSourceFiles } from './core/build-config.js';
 import { resolveBuildProfileOptions } from './core/build-profile-options.js';
+import { countCalls, describeVariants, distinguish, exclusive, nodeWorlds, projectModel, variantWalk, variantsOf } from './core/variants.js';
+import { hasStaleVariables, variableRemapper } from './core/remap-symbols.js';
 import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
 import {
@@ -822,6 +824,47 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
   return { list: remaining, page, overlay: { ...next, manualNodes: manualNodesMap(remaining) } };
 }
 
+const variantSignatureKey = projectId => 'variants.ids.' + projectId;
+const variantSignature = model => JSON.stringify(model.variants?.dimensions.map(({ id, values, entries }) => [id, values, entries]) ?? null);
+const usesVariants = (text, model) => !variantsOf(model).none || text.includes('var::@');
+
+/** 车型划分变化后，存档里 var::名字 这类 id 需要改到各车型的变量上；只有真的引用了变量才分析。 */
+async function prepareVariableIds(model, projectId, { force = false } = {}) {
+  const saved = store.getSetting(variantSignatureKey(projectId), 'null');
+  if (model.source === 'dot' || (!force && saved === variantSignature(model))) return null;
+  const read = () => ({ overlay: store.loadOverlay(projectId), page: store.getSetting('ui.last-view.' + projectId), bookmarks: store.listBookmarks(projectId) });
+  const text = JSON.stringify(read());
+  if (!usesVariants(text, model) || !hasStaleVariables(text, model)) return { signature: variantSignature(model) };
+  await ensureAnalysis(model);
+  return { signature: variantSignature(model), read };
+}
+
+/** 在事务里写回改过的 id，并在时间轴留一份全量状态，之后的回放从它继续。 */
+function migrateVariableIds(model, projectId, prepared) {
+  if (!prepared) return;
+  store.setSetting(variantSignatureKey(projectId), prepared.signature);
+  if (!prepared.read) return;
+  const before = prepared.read(), remap = variableRemapper(model);
+  const overlay = remap.overlay(before.overlay), page = remap.page(before.page);
+  const bookmarks = before.bookmarks.map(remap.page);
+  if (isDeepStrictEqual({ overlay, page, bookmarks }, before)) return;
+  store.replaceOverlay(projectId, overlay);
+  if (page) store.setSetting('ui.last-view.' + projectId, page);
+  bookmarks.forEach((bookmark, i) => { if (!isDeepStrictEqual(bookmark, before.bookmarks[i])) store.saveBookmark(projectId, bookmark); });
+  store.appendEvent(projectId, { op: 'variable.rebind', actor: 'system', target: 'variants',
+    after: { ...overlay, manualNodes: manualNodesMap(loadManualNodes(projectId)), ...(page && { view: viewSnapshot(page) }) } });
+}
+
+/** 时间轴里的旧快照保持原样，读取时换成当前的变量 id。 */
+async function historyAt(at, model = MODEL) {
+  const history = { overlay: store.overlayAt(PROJECT.id, at), view: store.viewAt(PROJECT.id, at) };
+  const text = JSON.stringify(history);
+  if (model.source === 'dot' || !usesVariants(text, model) || !hasStaleVariables(text, model)) return history;
+  await ensureAnalysis(model);
+  const remap = variableRemapper(model);
+  return { overlay: { ...history.overlay, ...remap.overlay(history.overlay) }, view: remap.page(history.view) };
+}
+
 /** 加载完成后整体切换会话，工程标注仍以 project_id 为准。 */
 async function openTarget(targetPath, { first = false, selection, refreshCurrent } = {}) {
   const abs = path.resolve(targetPath);
@@ -852,6 +895,8 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
       refreshCurrent();
     }
   }
+  const variableIds = refreshCurrent ? await prepareVariableIds(model, PROJECT.id) : null;
+  refreshCurrent?.();
   const project = store.upsertProject({
     path: abs,
     name: label,
@@ -862,7 +907,9 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   const list = loadManualNodes(project.id);
   if (!refreshCurrent && model.source !== 'dot' && list.some((item) => item.kind === 'var')) await ensureAnalysis(model);
   const pageKey = 'ui.last-view.' + project.id;
+  const preparedIds = refreshCurrent ? variableIds : await prepareVariableIds(model, project.id);
   const reconciled = store.transaction(() => {
+    migrateVariableIds(model, project.id, preparedIds);
     const savedPage = store.getSetting(pageKey);
     const result = reconcileManualVariables(model, project.id, list, savedPage);
     if (result.overlay) {
@@ -2362,8 +2409,11 @@ async function buildView(
   }
   // 过滤用户删掉的函数与连线。文件框 / 目录容器是从节点推导出来的，
   // 所以某个文件或目录里的函数被删空时，对应层级会自动消失
-  const wantVars = new Set(varSel.want || []);
-  const skipVars = new Set(varSel.skip || []);
+  // 页面、脚本或旧书签仍可能提交车型划分变化前的变量 id。
+  const stale = [...(varSel.want || []), ...(varSel.skip || [])].some(id => !model._index.byId.has(id) && !model._df?.byId.has(id));
+  const currentIds = stale && model._df && !COMPARISON ? variableRemapper(model).idsOf : id => [id];
+  const wantVars = new Set((varSel.want || []).flatMap(currentIds));
+  const skipVars = new Set((varSel.skip || []).flatMap(currentIds));
 
   let alive = g.nodes.filter((n) => !viewOverlay.deleted.nodes[n.id] &&
     !(viewOverlay !== overlay && n.manual && !viewOverlay.manualNodes?.[n.id]));
@@ -7109,6 +7159,18 @@ export const server = http.createServer(async (req, res) => {
             if (!currentSession(req)) return sessionConflict(res);
           }
 
+          // 会话可能导出自车型划分不同的旧版本，变量 id 先换成当前的。
+          const importedText = JSON.stringify([p.overlay, p.bookmarks]) || '';
+          if (MODEL.source !== 'dot' && usesVariants(importedText, MODEL) && hasStaleVariables(importedText, MODEL)) {
+            await ensureAnalysis(MODEL);
+            if (!currentSession(req)) return sessionConflict(res);
+            const remap = variableRemapper(MODEL);
+            if (p.overlay) p.overlay = remap.overlay(p.overlay);
+            p.bookmarks = p.bookmarks?.map((bookmark) => {
+              try { return isPlainObject(bookmark) ? remap.page(bookmark) : bookmark; } catch { return bookmark; }
+            });
+          }
+
           const ov = p.overlay || {};
           const nodes = isPlainObject(ov.nodes) ? ov.nodes : {};
           const edges = isPlainObject(ov.edges) ? ov.edges : {};
@@ -7280,8 +7342,8 @@ export const server = http.createServer(async (req, res) => {
           const at = Number(p.eventId);
           if (!Number.isSafeInteger(at) || at <= 0) return bad(res, 'eventId 必须是正整数');
           if (!store.hasEvent(PROJECT.id, at)) return bad(res, '当前工程没有此历史事件');
-          let restored = store.overlayAt(PROJECT.id, at);
-          let restoredView = store.viewAt(PROJECT.id, at);
+          let { overlay: restored, view: restoredView } = await historyAt(at);
+          if (!currentSession(req)) return sessionConflict(res);
           let restoredPage, checkpointId;
           // 覆盖状态与记 restore_point 必须同事务：否则中途崩溃会留下
           // 「状态已回退、时间轴上却看不出发生过恢复」的库，后续回放全乱
@@ -7425,12 +7487,15 @@ export const server = http.createServer(async (req, res) => {
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
       const varSel = { want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
-        groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res) };
+        groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res),
+        ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
       if (COMPARISON && at > 0) return bad(res, '比较视图不支持回看普通工程历史');
-      const reviewSnapshot = at > 0 && useSnapshot ? store.viewAt(PROJECT.id, at) : undefined;
+      const history = at > 0 ? await historyAt(at) : null;
+      if (history && !currentSession(req)) return sessionConflict(res);
+      const reviewSnapshot = history && useSnapshot ? history.view : undefined;
       const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view : { ...view, reviewSnapshot };
-      const viewOverlay = at > 0 ? store.overlayAt(PROJECT.id, at) : overlay;
+      const viewOverlay = history?.overlay ?? overlay;
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
