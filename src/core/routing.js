@@ -14,9 +14,10 @@
  *
  * 硬性约束：所有输出线段严格水平或垂直（无斜线）。
  *
- * 避障、避让都查 route-index.js 的索引。方向统一用 axis 表示：0 为横线，1 为竖线。
+ * 避障、避让都查 route-index.js 的索引，单通道走不通时用 route-search.js 找最便宜的路。方向统一用 axis 表示：0 为横线，1 为竖线。
  */
 import { ObstacleIndex, RouteIndex, SPACING, STUB, CLEAR, edgeStyleKey, segmentCrossesBody } from './route-index.js';
+import { cheapestRoute } from './route-search.js';
 
 export { SPACING, STUB, CLEAR, edgeStyleKey };
 export const LANE_BASE = 30; // 侧边车道离最外节点的起始距离
@@ -392,261 +393,56 @@ function routeAroundNodes(it, sa0, sb0, ctx, { apart = false, fixedFrom = null, 
 
 // ---------------- 障碍网格寻路 ----------------
 
-const PAGE = 256; // 每页的状态数
+const PLAIN = { turn: STUB, short: 2, face: () => 0 };
+const LEADS = [STUB, CLEAR + 1];
+// 多种样式被钉在同一中点时，在短引线上选不同分叉点；一个固定的分叉点只容得下向两侧各转出一条独立通道。
+const EVERY_LEAD = Array.from({ length: STUB - CLEAR }, (_, i) => STUB - i);
+
+/** 一端可用的引出线：端口、末端、方向和起步代价。few 时每面只取放得下的最长一条。 */
+function leadsOut(node, number, end, sides, leads, obstacles, fare, few = false) {
+  const out = [];
+  for (const side of sides) for (const lead of leads) {
+    const port = portAt(node, side), axis = AXIS[side], tip = outside(port, side, lead);
+    if (lineBlocked({ obstacles }, axis, port[1 - axis], port[axis], tip[axis], number)) continue;
+    out.push({ port, x: tip[0], y: tip[1], axis, cost: lead + fare.short * (STUB - lead) + fare.face(end, side) });
+    if (few) break;
+  }
+  return out;
+}
 
 /**
- * 网格状态的分页存储。网格随节点数平方增长，实际走到的只是一小片，
- * 所以按页分配；换一次搜索只递增代号，不清零。只在一次同步搜索内有效。
+ * 在障碍之间找最便宜的一条路，从 starts 之一出、由 goals 之一进；不通时返回 null。
+ * apart 时还要让开其他样式的线。缺省只比线长和折弯；fare 按画面评分计价，见 RouteBoard.fare。
+ * @returns {{points, area}} area 是找过的范围
  */
-class SearchPages {
-  constructor() {
-    this.tag = 0;
-    this.used = 0;
-    this.start = new Int32Array(0); // 各页在下面几个数组里的起点，tags 与 tag 相同才有效
-    this.tags = new Int32Array(0);
-    this.cost = new Float64Array(16 * PAGE);
-    this.parent = new Int32Array(16 * PAGE);
-    this.mark = new Uint8Array(16 * PAGE);
-  }
-
-  reset(states) {
-    const pages = Math.floor(states / PAGE) + 1;
-    this.tag++;
-    this.used = 0;
-    if (this.start.length < pages) {
-      this.start = new Int32Array(pages * 2);
-      this.tags = new Int32Array(pages * 2);
-    }
-  }
-
-  /** 保证还能再开 count 页；扩容会换掉数组，调用方随后要重新取引用。 */
-  reserve(count) {
-    const need = (this.used + count) * PAGE;
-    if (need <= this.cost.length) return false;
-    const grow = (Type, old) => { const next = new Type(Math.max(need, old.length * 2)); next.set(old); return next; };
-    this.cost = grow(Float64Array, this.cost);
-    this.parent = grow(Int32Array, this.parent);
-    this.mark = grow(Uint8Array, this.mark);
-    return true;
-  }
-
-  /** 首次走到一页时初始化，返回它的起点。 */
-  open(page) {
-    const start = this.used++ * PAGE;
-    this.tags[page] = this.tag;
-    this.start[page] = start;
-    this.cost.fill(Infinity, start, start + PAGE);
-    this.mark.fill(0, start, start + PAGE);
-    return start;
-  }
-}
-
-/** 按估价取最小的二叉堆；估价相同的先后由插入和取出的次序决定。 */
-class Frontier {
-  constructor() {
-    this.size = 0;
-    this.estimate = new Float64Array(1024);
-    this.distance = new Float64Array(1024);
-    this.state = new Int32Array(1024);
-  }
-
-  push(estimate, distance, state) {
-    if (this.size === this.estimate.length) {
-      for (const key of ['estimate', 'distance', 'state']) {
-        const old = this[key];
-        this[key] = new old.constructor(old.length * 2);
-        this[key].set(old);
-      }
-    }
-    const { estimate: E, distance: D, state: S } = this;
-    let i = this.size++;
-    while (i > 0) {
-      const parent = (i - 1) >> 1;
-      if (E[parent] <= estimate) break;
-      E[i] = E[parent];
-      D[i] = D[parent];
-      S[i] = S[parent];
-      i = parent;
-    }
-    E[i] = estimate;
-    D[i] = distance;
-    S[i] = state;
-  }
-
-  /** 去掉堆顶 */
-  pop() {
-    const { estimate: E, distance: D, state: S } = this, last = --this.size;
-    if (!last) return;
-    const estimate = E[last], distance = D[last], state = S[last];
-    let i = 0;
-    while (2 * i + 1 < last) {
-      let child = 2 * i + 1;
-      if (child + 1 < last && E[child + 1] < E[child]) child++;
-      if (E[child] >= estimate) break;
-      E[i] = E[child];
-      D[i] = D[child];
-      S[i] = S[child];
-      i = child;
-    }
-    E[i] = estimate;
-    D[i] = distance;
-    S[i] = state;
-  }
-}
-
-const pages = new SearchPages(), frontier = new Frontier();
-const KNOWN = 1, WALL = 2, GOAL = 4; // 网格边是否查过、是否不通；格点是否终点
-
-/** 两个升序坐标表合并去重 */
-function mergeTicks(base, extra) {
-  const out = new Float64Array(base.length + extra.length);
-  extra.sort((x, y) => x - y);
-  let n = 0;
-  for (let i = 0, j = 0; i < base.length || j < extra.length;) {
-    const v = (j >= extra.length || base[i] <= extra[j] ? base[i++] : extra[j++]) + 0;
-    if (!n || out[n - 1] !== v) out[n++] = v;
-  }
-  return out.subarray(0, n);
-}
-
-function tickAt(ticks, v) {
-  let lo = 0, hi = ticks.length - 1;
-  while (lo < hi) {
-    const m = (lo + hi) >> 1;
-    if (ticks[m] < v) lo = m + 1;
-    else hi = m;
-  }
-  return lo;
-}
-
-/** 多层障碍可能需要连续绕过几个拐角。沿障碍外缘的坐标网格搜索可达通道；apart 时其他样式占用的走廊也算障碍。 */
-function routeThroughGaps(it, sources, targets, ctx, apart) {
-  const { a, b } = it, { obstacles, routes } = ctx;
-  const foreign = apart ? routes.foreignRoutes(it.style, ctx.self) : [];
-  // 多种样式被钉在同一中点时，在短引线上选不同分叉点；一个固定的分叉点
-  // 只容得下向两侧各转出一条独立通道。
-  const leads = foreign.length ? Array.from({ length: STUB - CLEAR }, (_, i) => STUB - i) : [STUB, CLEAR + 1];
-  const terminals = (node, number, sides) => {
-    const out = [];
-    for (const side of sides) {
-      const port = portAt(node, side), axis = AXIS[side];
-      for (const lead of leads) {
-        const tip = outside(port, side, lead);
-        if (lineBlocked(ctx, axis, port[1 - axis], port[axis], tip[axis], number) ||
-            (foreign.length && foreignOverlap(ctx, it, node === a ? [port, tip] : [tip, port]))) continue;
-        out.push({ port, tip, axis, cost: lead + 2 * (STUB - lead) });
-      }
-    }
-    return out;
-  };
-  const starts = terminals(a, it.ka, sources), goals = terminals(b, it.kb, targets);
+function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart, fare = PLAIN) {
+  const { ka, kb } = it;
+  if (apart && routes.hasForeign(it.style)) {
+    const free = (end) => ({ port, x, y }) => !foreignOverlap({ routes, self }, it, end ? [[x, y], port] : [port, [x, y]]);
+    starts = starts.filter(free(0));
+    goals = goals.filter(free(1));
+  } else apart = false;
   if (!starts.length || !goals.length) return null;
-
-  // 按走廊坐标索引异色占用段，网格扩展时只查同一条横线或竖线。
-  const lanes = [new Map(), new Map()], beside = [[], []];
-  for (const { points } of foreign) for (let i = 1; i < points.length; i++) {
-    const p = points[i - 1], q = points[i], axis = Math.abs(p[1] - q[1]) > 1e-6 ? 1 : 0;
-    const at = p[1 - axis], key = Math.floor(at * 2);
-    if (!lanes[axis].has(key)) lanes[axis].set(key, []);
-    lanes[axis].get(key).push([at, Math.min(p[axis], q[axis]), Math.max(p[axis], q[axis])]);
-    // 被占走廊两侧也有可通行的车道，即使那里的坐标没有落在任何节点外缘上。
-    beside[1 - axis].push(at - SPACING, at + SPACING);
-  }
-  const occupied = (axis, at, lo, hi) => {
-    if (!lanes[axis].size) return false;
-    const key = Math.floor(at * 2);
-    for (let k = key - 1; k <= key + 1; k++) {
-      if (lanes[axis].get(k)?.some(([other, from, to]) => Math.abs(other - at) < 0.5 && lo < to && hi > from)) return true;
+  const whole = ({ start, goal, points }) => collapse([start.port, ...points, goal.port]);
+  // 压住了哪几条异色线，就把它们占用的走廊也当障碍重找
+  const avoided = new Set();
+  const clashes = (route) => {
+    const points = whole(route), lanes = [];
+    if (!foreignOverlap({ routes, self }, it, points)) return lanes;
+    for (const o of routes.foreign(points, it.style, self)) {
+      if (avoided.has(o)) continue;
+      avoided.add(o);
+      const other = routes.routes[o].points;
+      for (let i = 1; i < other.length; i++) {
+        const p = other[i - 1], q = other[i], axis = Math.abs(p[1] - q[1]) > 1e-6 ? 1 : 0;
+        lanes.push([axis, p[1 - axis], Math.min(p[axis], q[axis]), Math.max(p[axis], q[axis])]);
+      }
     }
-    return false;
+    return lanes.length ? lanes : null;
   };
-  const tips = [...starts, ...goals].map((t) => t.tip);
-  const xs = mergeTicks(obstacles.ticks(1), [...tips.map((t) => t[0]), ...beside[0]]);
-  const ys = mergeTicks(obstacles.ticks(0), [...tips.map((t) => t[1]), ...beside[1]]);
-  const width = xs.length, height = ys.length, cellAt = ([x, y]) => tickAt(ys, y) * width + tickAt(xs, x);
-
-  // 同一点横向到达和纵向到达的后续折弯代价不同。所有允许的中点共用一次 A* 搜索。
-  pages.reset(width * height * 2);
-  pages.reserve(starts.length + goals.length);
-  frontier.size = 0;
-  const { start: pageStart, tags } = pages, { tag } = pages;
-  const slot = (state) => (tags[state >> 8] === tag ? pageStart[state >> 8] : pages.open(state >> 8)) + (state & 255);
-  const startPorts = new Map(), goalPorts = new Map(goals.map((g) => [cellAt(g.tip), g]));
-  for (const cell of goalPorts.keys()) pages.mark[slot(cell * 2)] |= GOAL;
-  for (const start of starts) {
-    const state = cellAt(start.tip) * 2 + start.axis, k = slot(state);
-    startPorts.set(state, start.port);
-    pages.cost[k] = start.cost;
-    pages.parent[k] = -1;
-    frontier.push(start.cost, start.cost, state);
-  }
-  // 各行各列到每个终点的距离；估价取到最近终点的曼哈顿距离
-  const count = goals.length, across = new Float64Array(count * width), down = new Float64Array(count * height);
-  goals.forEach(({ tip }, g) => {
-    for (let i = 0; i < width; i++) across[i * count + g] = Math.abs(xs[i] - tip[0]);
-    for (let i = 0; i < height; i++) down[i * count + g] = Math.abs(ys[i] - tip[1]);
-  });
-  let finish = -1, best = Infinity, costs = pages.cost, parents = pages.parent, marks = pages.mark;
-  while (frontier.size) {
-    const estimate = frontier.estimate[0], distance = frontier.distance[0], state = frontier.state[0];
-    frontier.pop();
-    if (estimate >= best) break;
-    if (pages.reserve(6)) {
-      costs = pages.cost;
-      parents = pages.parent;
-      marks = pages.mark;
-    }
-    if (distance !== costs[slot(state)]) continue;
-    const cell = state >> 1, facing = state & 1, row = (cell / width) | 0, col = cell - row * width, here = slot(cell * 2);
-    if (marks[here] & GOAL) {
-      const goal = goalPorts.get(cell), total = distance + goal.cost + (goal.axis === facing ? 0 : STUB);
-      if (total < best) { finish = state; best = total; }
-    }
-    // 依次为上、下、左、右
-    for (let d = 0; d < 4; d++) {
-      const axis = d < 2 ? 1 : 0, back = (d & 1) === 0;
-      let next = cell, nextCol = col, nextRow = row, span = 0;
-      if (axis === 1) {
-        nextRow = back ? row - 1 : row + 1;
-        if (nextRow < 0 || nextRow === height) continue;
-        next = back ? cell - width : cell + width;
-        span = Math.abs(ys[nextRow] - ys[row]);
-      } else {
-        nextCol = back ? col - 1 : col + 1;
-        if (nextCol < 0 || nextCol === width) continue;
-        next = back ? cell - 1 : cell + 1;
-        span = Math.abs(xs[nextCol] - xs[col]);
-      }
-      const cost = axis === facing ? distance + span : distance + span + STUB, k = slot(next * 2 + axis);
-      if (cost >= costs[k]) continue;
-      const side = back ? k : here + axis; // 网格边记在坐标较小的一端
-      if ((marks[side] & KNOWN) === 0) {
-        const x = xs[col], y = ys[row], at = axis ? x : y, from = axis ? y : x, to = axis ? ys[nextRow] : xs[nextCol];
-        const lo = back ? to : from, hi = back ? from : to;
-        // 不足半像素的竖直小段按所在横线判断
-        const wall = (axis === 1 && span < 0.5 ? obstacles.blocked(0, y, x, x) : obstacles.blocked(axis, at, lo, hi)) || occupied(axis, at, lo, hi);
-        marks[side] |= wall ? KNOWN | WALL : KNOWN;
-      }
-      if ((marks[side] & WALL) !== 0) continue;
-      parents[k] = state;
-      costs[k] = cost;
-      let remaining = Infinity;
-      for (let g = 0; g < count; g++) {
-        const h = across[nextCol * count + g] + down[nextRow * count + g];
-        if (h < remaining) remaining = h;
-      }
-      frontier.push(cost + remaining, cost, next * 2 + axis);
-    }
-  }
-  if (finish < 0) return null;
-  const points = [goalPorts.get(finish >> 1).port];
-  for (let state = finish; state !== -1;) {
-    const cell = state >> 1, previous = parents[slot(state)];
-    points.push([xs[cell % width], ys[Math.floor(cell / width)]]);
-    if (previous === -1) points.push(startPorts.get(state));
-    state = previous;
-  }
-  return collapse(points.reverse());
+  it.met ||= [obstacles.numberOf.lastIndexOf(ka), obstacles.numberOf.lastIndexOf(kb)]; // 找路时撞到过的障碍，下次一开始就避开
+  const route = cheapestRoute(obstacles, starts, goals, it.met, { ...fare, clashes: apart ? clashes : null });
+  return route && { points: whole(route), area: route.area };
 }
 
 /** 直连通道被占时，沿所有节点包络之外绕行，避免退回穿过函数框。两端出线方向同轴时可用。 */
@@ -1214,8 +1010,12 @@ const collides = ({ points, a, b, ka, kb }, ctx) => ctx.obstacles.pathBlocked(po
 const detour = (it, ctx, apart = false) =>
   routeAroundNodes(it, it.sa, it.sb, ctx, { apart, fixedFrom: it.e.fromSide, fixedTo: it.e.toSide });
 
-const search = (it, ctx, apart = false) =>
-  routeThroughGaps(it, sideChoices(it.sa, it.e.fromSide), sideChoices(it.sb, it.e.toSide), ctx, apart);
+/** 简单通道都不可用时在整张网格上找；钉住的面不换 */
+function search(it, ctx, apart = false) {
+  const leads = apart && ctx.routes.hasForeign(it.style) ? EVERY_LEAD : LEADS;
+  return routeThroughGaps(it, leadsOut(it.a, it.ka, 0, sideChoices(it.sa, it.e.fromSide), leads, ctx.obstacles, PLAIN),
+    leadsOut(it.b, it.kb, 1, sideChoices(it.sb, it.e.toSide), leads, ctx.obstacles, PLAIN), ctx, apart)?.points || null;
+}
 
 /** 初始折线不可用时换路；找不到合法路径时保留原折线并打 blocked 标记。 */
 function routeClear(it, ctx) {

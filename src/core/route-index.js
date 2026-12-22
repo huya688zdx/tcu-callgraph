@@ -11,6 +11,9 @@ export const CLEAR = 5; // 节点四周安全间隙
 const NEAR = SPACING * 0.8; // 小于该距离的平行通道视为重叠
 const CELL = 96; // 查交点用的方格边长
 
+/** 工作量计数：找路的次数和扫过的格点。测试用它盯住增长速度，不受机器快慢影响。 */
+export const effort = { searches: 0, cells: 0 };
+
 /** 相同样式的虚线按世界坐标同相描边，可以汇流；虚线、实线和不同颜色分别占用走廊。 */
 export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') ? e.kind : 'direct'}|${e.change || 'existing'}${e.color ? '|' + e.color.toLowerCase() : ''}`;
 
@@ -29,12 +32,17 @@ export function segmentCrossesBody(axis, at, lo, hi, n, eps = 0.5) {
   return axis ? at > x0 && at < x1 && hi > y0 && lo < y1 : at > y0 && at < y1 && hi > x0 && lo < x1;
 }
 
+const FEW = 32; // 矩形不超过这么多时逐个比较，比分带还快，也省去建带
+
 /**
  * 矩形按主轴分带，带内按副轴下界排序：一条线段只查它落在的那条带。
  * rect 每四个数一个开矩形 [xLo, xHi, yLo, yHi]；横线查行带（main=2），竖线查列带（main=0）。
  */
 class Bands {
   constructor(rect, main) {
+    this.main = main;
+    this.flat = rect.length <= 4 * FEW ? rect : null;
+    if (this.flat) return;
     const cross = 2 - main, order = [];
     let min = Infinity, max = -Infinity, span = 0;
     for (let o = 0; o < rect.length; o += 4) {
@@ -74,8 +82,18 @@ class Bands {
 
   band(at) { return Math.max(0, Math.min(this.last, ((at - this.min) * this.scale) | 0)); }
 
+  /** next 给出的位置上是第几个矩形 */
+  place(k) { return this.flat ? k : this.who[k]; }
+
   /** 从第 k 项（缺省为带首）起，第一个与线段 (lo, hi) @ at 相交的框在带内的位置；没有则 -1。 */
   next(at, lo, hi, k = -1) {
+    if (this.flat) {
+      const { flat, main } = this, cross = 2 - main;
+      for (let c = k < 0 ? 0 : 4 * k; c < flat.length; c += 4) {
+        if (at > flat[c + main] && at < flat[c + main + 1] && flat[c + cross] < hi && flat[c + cross + 1] > lo) return c >> 2;
+      }
+      return -1;
+    }
     if (!(at > this.min && at < this.max)) return -1;
     const b = this.band(at), end = this.start[b + 1], cell = this.cell;
     if (k < 0) {
@@ -128,10 +146,9 @@ export class ObstacleIndex {
     this.maxY = maxY;
     this.rows = new Bands(rect, 2);
     this.cols = new Bands(rect, 0);
-    // 按需生成的通道坐标：节点间空档、节点两侧、寻路网格
+    // 按需生成的通道坐标：节点间空档、节点两侧
     this.gaps = [null, null];
     this.outlines = [null, null];
-    this.grids = [null, null];
   }
 
   get(id) { return this.list[this.numbers.get(id)]; }
@@ -143,7 +160,7 @@ export class ObstacleIndex {
   blocked(axis, at, lo, hi, a = -1, b = -1, more = null) {
     const bands = axis ? this.cols : this.rows;
     for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
-      const n = this.numberOf[bands.who[k]];
+      const n = this.numberOf[bands.place(k)];
       if (n !== a && n !== b && !more?.has(n)) return true;
     }
     return false;
@@ -153,7 +170,7 @@ export class ObstacleIndex {
   eachBlocker(axis, at, lo, hi, a, b, visit) {
     const bands = axis ? this.cols : this.rows;
     for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
-      const index = bands.who[k], n = this.numberOf[index];
+      const index = bands.place(k), n = this.numberOf[index];
       if (n !== a && n !== b) visit(this.nodes[index], index);
     }
   }
@@ -174,7 +191,7 @@ export class ObstacleIndex {
       if (axis < 0) continue;
       const bands = axis ? this.cols : this.rows, at = p[1 - axis], lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
       for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
-        if (segmentCrossesBody(axis, at, lo, hi, this.nodes[bands.who[k]])) return true;
+        if (segmentCrossesBody(axis, at, lo, hi, this.nodes[bands.place(k)])) return true;
       }
     }
     return false;
@@ -206,20 +223,6 @@ export class ObstacleIndex {
       this.outlines[axis] = { at: Float64Array.from(sides, (s) => s[0]), order: Int32Array.from(sides, (s) => s[1]) };
     }
     return this.outlines[axis];
-  }
-
-  /** 寻路网格的坐标：节点外扩安全间隙后再让 1px，升序去重。 */
-  ticks(axis) {
-    if (!this.grids[axis]) {
-      const all = [];
-      for (const n of this.nodes) {
-        const lo = axis ? n.x : n.y, size = axis ? n.w : n.h;
-        all.push(lo - CLEAR - 1, lo + size + CLEAR + 1);
-      }
-      all.sort((u, v) => u - v);
-      this.grids[axis] = all.filter((v, i) => !i || v !== all[i - 1]);
-    }
-    return this.grids[axis];
   }
 }
 
@@ -283,7 +286,7 @@ export class BoxIndex {
       if (axis < 0) continue;
       const bands = axis ? this.cols : this.rows, at = p[1 - axis], lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
       for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
-        const w = bands.who[k];
+        const w = bands.place(k);
         if ((outer ? this.outer(a, b, w) : !this.owns(a, b, w)) && segmentCrossesBody(axis, at, lo, hi, this.boxes[w])) return true;
       }
     }
@@ -372,6 +375,17 @@ function micro(v) {
   if (Math.abs(Math.abs(scaled - r) - 0.5) < 1e-3) return Math.round(Number(v.toFixed(6)) * 1e6);
   return r || (v < 0 ? -0.5 : 0);
 }
+
+/** 升序的前 count 个数里，第一个不小于 v 的位置；都小就取最后一个 */
+export const tickAt = (ticks, count, v) => {
+  let lo = 0, hi = count - 1;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (ticks[m] < v) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+};
 
 /** 画面上宽 2px 的线槽；同槽的线画出来是重合的 */
 export const lineOf = (at) => Math.round(Math.round(at) / 2);
@@ -577,8 +591,6 @@ export class RouteIndex {
   }
 
   hasForeign(style) { return this.routes.length > (this.population[style] || 0); }
-
-  foreignRoutes(style, self = -2) { return this.routes.filter((r, i) => r.style !== style && i !== self); }
 
   /** 附近（不足 NEAR）有没有平行通道与 [lo, hi] 重叠。 */
   near(axis, at, lo, hi, self = -2) {
