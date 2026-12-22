@@ -57,7 +57,10 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
   assert.equal(await line(), '正在重试（1/2）…');
   await push({ type: 'thinking_delta', delta: '先按名字读。' });
   assert.equal(await line(), '思考中');
-  await push({ type: 'thinking', text: '先按名字读。' }, { type: 'text_delta', delta: '先读一次。' });
+  await ev("window.turning = document.querySelector('.logh .spin')");
+  await push({ type: 'thinking_delta', delta: '重名再说。' });
+  assert.equal(await ev("document.querySelector('.logh .spin') === turning"), true, '字没变时不重画这一行');
+  await push({ type: 'thinking', text: '先按名字读。' }, { type: 'text_delta', delta: '先读一次 `Shift_Calc`。' });
   assert.equal(await line(), '正在写回答');
   await push(start('a', 'read_function', 1, { query: 'Shift_Calc' }), start('b', 'find_symbols', 1, { query: BAD }));
   assert.equal(await line(), '第 2 步：读取函数，同时 2 个');
@@ -67,7 +70,7 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
     window.seen = new Map(); window.moved = [];
     window.look = () => { for (const li of document.querySelectorAll('.ai-step[data-call]')) { const key = li.dataset.call, top = Math.round(li.getBoundingClientRect().top - document.querySelector('.logh').getBoundingClientRect().top); if (!seen.has(key)) seen.set(key, [li, top]); else if (seen.get(key)[0] !== li || seen.get(key)[1] !== top) moved.push([key, seen.get(key)[1], top]); } };
     new MutationObserver(look).observe(document.querySelector('.ai-steps'), { childList: true, subtree: true, attributes: true });`);
-  assert.deepEqual(await rows(), ['thinking | 思路 | 先按名字读。', 'note: 先读一次。', 'run | 读取函数 | Shift_Calc | 进行中', `run | 查找名称 | ${BAD} | 进行中`]);
+  assert.deepEqual(await rows(), ['thinking | 思路 | 先按名字读。', 'note: 先读一次 Shift_Calc。', 'run | 读取函数 | Shift_Calc | 进行中', `run | 查找名称 | ${BAD} | 进行中`]);
   await push(end('a', 'read_function', 1, 'dup', { query: 'Shift_Calc', count: 3, candidates: all, errorCode: 'ambiguous' }));
   assert.equal((await rows()).filter(row => row.startsWith('why')).length, 0, '同一组还有没结束的，原因先不写');
   await push(end('b', 'find_symbols', 1, 'none', { query: BAD, count: 0 }));
@@ -104,7 +107,7 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
 
   // 保存下来的够画出同样的记录；参数和内部标记不保存。
   const saved = (await (await fetch(srv.baseUrl + '/api/ai/chats')).json()).threads[0].messages[1];
-  assert.deepEqual(saved.tools.map(step => step.note ?? [step.outcome, step.fixedBy ?? null]), ['先读一次。', ['dup', 'c'], ['none', null], ['ok', null], ['ok', null], ['some', null]]);
+  assert.deepEqual(saved.tools.map(step => step.note ?? [step.outcome, step.fixedBy ?? null]), ['先读一次 `Shift_Calc`。', ['dup', 'c'], ['none', null], ['ok', null], ['ok', null], ['some', null]]);
   assert.deepEqual([saved.mode, saved.readComplete, saved.subagents.map(sub => [sub.callId, sub.ok, sub.status ?? null]), JSON.stringify(saved).includes('secret')], ['read', true, [['s', true, null], ['s', true, null], ['s', false, 503]], false]);
   await ev("document.querySelector('[data-call=a] .tog').click(); document.activeElement.blur()");
   await settled();

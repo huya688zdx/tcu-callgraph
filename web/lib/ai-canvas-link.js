@@ -37,9 +37,10 @@ const canAdd = () => !state.at && !state.view?.comparison;
 export function createCanvasLink({ single, about, known, showCanvas, backToText, openAssistant, report }) {
   const floating = h('div.cv-bar', { id: 'aiOverlayFloat', hidden: true, role: 'region' });
   const hud = h('div.cv-bar.tour', { id: 'aiPresentationHud', hidden: true, role: 'region' });
-  const slot = h('div.ax.cv-slot', null, floating, hud);
+  const slot = h('div.ax.cv-slot', { hidden: true }, floating, hud);
+  // 读屏的播报不放在提示条里：提示条收起来时也要说得出「已取消」。
   const said = h('span.sr', { role: 'status' });
-  slot.append(said);
+  els.cv?.parentElement?.append(h('div.ax', null, said));
 
   let home = null; // 移动镜头之前的画面 { cam, view }；画布换过内容就不再能回去
   let added = null; // 刚从提示条加进画布的 { key, ids }
@@ -201,7 +202,8 @@ export function createCanvasLink({ single, about, known, showCanvas, backToText,
     const bar = tour ? hud : floating, focused = slot.contains(document.activeElement) && document.activeElement.dataset.key;
     floating.hidden = tour || (!overlay && !plain);
     hud.hidden = !tour;
-    if (floating.hidden && hud.hidden) return;
+    slot.hidden = floating.hidden && hud.hidden;
+    if (slot.hidden) return;
     place();
     bar.setAttribute('aria-label', t(tour ? 'ai.hud' : 'ai.mark.bar'));
     if (plain) put(bar, h('span.acts', null, button('assistant', t('ai.mark.assistant'), openAssistant, { ic: 'prev' })));

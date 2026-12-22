@@ -3127,6 +3127,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       const saved = commitAssistantMsg(entry);
       if (saved) renderFigures(ui.box, saved, userEntry);
       finishLog();
+      // 只是反问一句，没有查过什么：不写「直接回答」。
+      if (entry.questionOptions?.length && !collectedTools.length) log.el.remove();
       if (saved) showDoubts(saved);
       say(t('ai.log.finished'));
       if (saved && isVisible()) {

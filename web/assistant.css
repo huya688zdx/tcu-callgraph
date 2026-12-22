@@ -281,9 +281,11 @@
   .ai-chain-title > .ai-icon { flex: none; color: var(--ink3); rotate: -90deg; }
   .ai-chain-title[aria-expanded=true] > .ai-icon { rotate: 0deg; }
   .ai-chain-title b { font-weight: 600; }
-  .ai-chain-title .mut { margin-left: 8px; font-size: 12px; }
+  .ai-chain-title .mut { min-width: 0; font-size: 12px; }
   .ai-chain-title .tag { margin-right: 6px; font-family: var(--ui); }
-  .ti { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 总数从不截断，放不下就换到第二行 */
+  .ti { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; white-space: nowrap; }
+  .ti > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   button.ai-chain-title:hover b { text-decoration: underline; text-underline-offset: 3px; }
   p.mut { margin: 0; font-size: 12px; }
 
@@ -339,6 +341,7 @@
 /* ---------- 画布上唯一的一条提示：标着什么、怎样回去、怎样取消 ---------- */
 .ax.cv-slot {
   display: grid; justify-items: center; max-width: 100%; pointer-events: none;
+  &[hidden] { display: none; }
   &.low { position: absolute; inset-inline: 8px; bottom: 34px; z-index: 21; }
 
   .cv-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 14px; max-width: 100%; padding: 5px 6px 5px 12px; border: 1px solid var(--live-line); border-radius: var(--R); background: var(--paper); box-shadow: 0 3px 14px rgba(40, 20, 90, .16); pointer-events: auto; }

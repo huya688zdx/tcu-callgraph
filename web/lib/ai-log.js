@@ -16,6 +16,8 @@ import { doubtsOf, isEdit, OUTCOME_ICONS, outcomeWord, reasonsOf, resultOf, step
 const clock = seconds => (seconds < 60 ? t('ai.log.seconds', { n: seconds }) : t('ai.log.minutes', { m: Math.floor(seconds / 60), s: String(seconds % 60).padStart(2, '0') }));
 /** 结果一栏至少留这么宽。执行中就按最后会写的长度分行，结束时不会突然变成两行，把下面的推走。 */
 const RESULT_ROOM = { trace_upstream: 135, search_source: 140 }, RESULT_LEAST = 70;
+/** 过程里的一句话按原文显示，只去掉反引号和加粗的记号。 */
+const plain = text => String(text).replace(/`+|\*\*/g, '');
 const spinner = () => h('i.spin', { 'aria-hidden': 'true' });
 
 /**
@@ -60,7 +62,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
       row('ai.det.reason', step.error), row('ai.det.result', step.summary),
       row('ai.det.told', typeof step.digest === 'string' && step.digest !== step.summary ? step.digest : ''),
       row('ai.det.tool', h('span.mono', null, step.name), step.ms === undefined ? null : h('span.mut', null, ' ' + (step.ms < 1000 ? `${step.ms} ms` : `${(step.ms / 1000).toFixed(1)} s`))),
-      subs.flatMap(sub => row('ai.det.track', h('b', null, sub.title), sub.goal ? h('div', null, sub.goal) : null, sub.summary ? h('div.mut', null, sub.summary) : null))));
+      subs.flatMap(sub => row('ai.det.track', h('b', null, sub.title), sub.goal ? h('div', null, plain(sub.goal)) : null, sub.summary ? h('div.mut', null, plain(sub.summary)) : null))));
   }
   /** 分头调查的每一路：在查什么、第几步，结束后写完成还是失败。 */
   function trackRows(subs) {
@@ -85,32 +87,39 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
   function create(box, state) {
     const el = h('div.ai-log.ax'), text = h('span.lt'), key = keyOf(box);
     const rows = new Map(), unfolded = new Set(); // 画出来的行，展开了详情的步骤
-    let list = null, tick = 0, last = '', changed = false;
+    let list = null, tick = 0, said = '', drawn = '', changed = false;
     const button = h('button.logh', { type: 'button', 'aria-expanded': 'false', onclick: () => toggle() }, text, icon('chevron', true));
     el.append(button);
     const isOpen = () => opened.get(key) ?? DEF.stepsOpen;
-    const steps = () => state.tools.map(tool => stepOf(tool));
+    /** 提问结束这一轮，不算一步。 */
+    const tools = () => state.tools.filter(tool => tool.name !== 'ask_user');
+    const elapsed = () => clock(Math.round((Date.now() - state.startedAt) / 1000));
 
     /** 那一行：执行中写正在做什么，做完写做了几步、多久。 */
     function line() {
-      const tools = state.tools.filter(tool => tool.name), n = tools.length;
+      const done = tools().filter(tool => tool.name), n = done.length;
       if (!state.running) {
-        const seconds = Math.round((state.metrics?.elapsedMs || 0) / 1000), edits = tools.map(stepOf).some(step => isEdit(step) && step.outcome !== 'block');
-        const done = n ? t(edits ? 'ai.log.did' : 'ai.log.looked', { n }) : t('ai.log.noSteps');
-        put(text, h('span', null, done + (seconds ? t('ai.prose.pause') + clock(seconds) : '')));
+        const seconds = Math.round((state.metrics?.elapsedMs || 0) / 1000), edits = done.map(stepOf).some(step => isEdit(step) && step.outcome !== 'block');
+        const words = n ? t(edits ? 'ai.log.did' : 'ai.log.looked', { n }) : t('ai.log.noSteps');
+        drawn = '';
+        put(text, h('span', null, words + (seconds ? t('ai.prose.pause') + clock(seconds) : '')));
         return;
       }
-      const active = tools.filter(tool => tool.outcome === 'run'), missed = tools.filter(tool => tool.outcome === 'fail').length, [one] = active;
+      const active = done.filter(tool => tool.outcome === 'run'), missed = done.filter(tool => tool.outcome === 'fail').length, [one] = active;
       const what = state.writing ? t(n ? 'ai.log.writing' : 'ai.log.writingOnly', { n })
         : state.thinkingLive ? t('ai.log.thinking')
           : one ? t('ai.log.step', { n, verb: verbOf(stepOf(one)) }) + (active.length > 1 ? t('ai.log.atOnce', { n: active.length }) : '')
             : state.status || (n ? t('ai.log.reading', { n }) : t('ai.log.waiting'));
-      put(text, spinner(), h('span.w', null, what), !state.writing && active.length === 1 ? h('span.o', { inert: true }, one.name === 'run_subagent' ? resultOf(stepOf(one), subsOf(state, one)).text
-        // 动作写全，对象按剩下的宽度取短写法。
-        : objectEls(stepOf(one), Math.max(14, Math.floor((thread.clientWidth - 230) / 6.6))).slice(0, 1)) : null,
-        missed && !state.writing ? h('span.missed', null, t('ai.log.missed', { n: missed })) : null,
-        h('span.num.clk', { 'aria-hidden': 'true' }, clock(Math.round((Date.now() - state.startedAt) / 1000))));
-      if (what !== last) { last = what; say(what); }
+      const alone = !state.writing && active.length === 1 ? one : null, split = alone?.name === 'run_subagent' ? resultOf(stepOf(one), subsOf(state, one)).text : '';
+      // 思考时每秒更新几十次，字没变就不重画，转圈也不会从头开始。
+      const next = JSON.stringify([what, alone?.callId, split, missed, state.named, thread.clientWidth]);
+      if (next === drawn) return;
+      drawn = next;
+      // 动作写全，对象按剩下的宽度取短写法。
+      const object = alone && !split && objectEls(stepOf(one), Math.max(14, Math.floor((thread.clientWidth - 230) / 6.6))).slice(0, 1);
+      put(text, spinner(), h('span.w', null, what), alone ? h('span.o', { inert: true }, split || object) : null,
+        missed && !state.writing ? h('span.missed', null, t('ai.log.missed', { n: missed })) : null, h('span.num.clk', { 'aria-hidden': 'true' }, elapsed()));
+      if (what !== said) { said = what; say(what); }
     }
 
     function stepRow(key) {
@@ -163,7 +172,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
 
     /** 展开的步骤。新行接在后面，已有的行按编号找到，只改变了的格子。 */
     function paintList() {
-      const wanted = [], all = steps(), groupOf = (step, i) => (step.kind === 'tool' ? `g${step.group ?? step.callId ?? i}` : `n${i}`);
+      const wanted = [], given = tools(), all = given.map(stepOf), groupOf = (step, i) => (step.kind === 'tool' ? `g${step.group ?? step.callId ?? i}` : `n${i}`);
       const rowFor = (key, make) => { if (!rows.has(key)) rows.set(key, make()); wanted.push(rows.get(key).li); return rows.get(key); };
       if (state.thinking) thinkRow(rowFor('think', () => stepRow('think')));
       let pending = [], group = null;
@@ -177,7 +186,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
       all.forEach((step, i) => {
         const mine = groupOf(step, i);
         if (mine !== group) { flush(); group = mine; }
-        if (step.kind === 'note') { rowFor('n' + i, () => ({ li: h('li.note', null, step.text) })); return; }
+        if (step.kind === 'note') { rowFor('n' + i, () => ({ li: h('li.note', null, plain(step.text)) })); return; }
         const key = step.callId || `s${i}`;
         if (step.kind === 'fallback') {
           const row = rowFor(key, () => stepRow(key));
@@ -188,9 +197,9 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
           row.toggle.style.visibility = 'hidden';
           return;
         }
-        paintStep(rowFor(key, () => stepRow(key)), state.tools[i], step);
+        paintStep(rowFor(key, () => stepRow(key)), given[i], step);
         // 一组里还有没结束的，原因先不写，免得把下面的行往下推。
-        if (!all.some((other, j) => groupOf(other, j) === mine && other.outcome === 'run')) pending.push(...reasonsOf(step, subsOf(state, state.tools[i])));
+        if (!all.some((other, j) => groupOf(other, j) === mine && other.outcome === 'run')) pending.push(...reasonsOf(step, subsOf(state, given[i])));
       });
       flush();
       if (state.running && !state.writing && !state.thinkingLive && !all.some(step => step.outcome === 'run')) {
@@ -238,8 +247,8 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
       }
       if (!list) el.append(list = h('ol.ai-steps', { 'aria-label': t('ai.log.title') }));
       paintList();
-      const said = state.running ? '' : foot(), last = el.querySelector('.logf');
-      if (said && !last) el.append(h('p.logf', null, said)); else if (said) last.textContent = said;
+      const words = state.running ? '' : foot(), old = el.querySelector('.logf');
+      if (words && !old) el.append(h('p.logf', null, words)); else if (words) old.textContent = words;
     }
     function toggle(open = !isOpen()) {
       opened.set(key, open);
@@ -248,10 +257,19 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
     }
     function run() {
       // 每秒只换计时，由 finish 停下。
-      if (state.running) tick = setInterval(() => { const at = text.querySelector('.clk'); if (at) at.textContent = clock(Math.round((Date.now() - state.startedAt) / 1000)); }, 1000);
+      if (state.running) tick = setInterval(() => { const at = text.querySelector('.clk'); if (at) at.textContent = elapsed(); }, 1000);
+    }
+    /** 换了语言：行都从头画。 */
+    function redraw() {
+      list?.remove();
+      el.querySelector('.logf')?.remove();
+      list = null;
+      drawn = '';
+      rows.clear();
+      update();
     }
     const log = {
-      el, state, update, fit, toggle,
+      el, state, update, redraw, fit, toggle,
       ids: () => [...state.tools.flatMap(tool => stepOf(tool)).flatMap(step => [...step.ids || [], ...step.candidates || [], ...(step.parts || []).flatMap(part => part.candidates || []), step.file]), ...state.subagents.flatMap(sub => sub.ids || [])].filter(Boolean),
       /** 执行结束：计时停下，图和改动都在了，结果一栏的链接这时才有去处。 */
       finish() { state.running = state.writing = state.thinkingLive = false; clearInterval(tick); update(); },
@@ -264,7 +282,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
 
   /** 保存下来的一条回答的记录。没有查过、也不是新格式的回答没有这一行。 */
   function show(box, message) {
-    if (message.isSummary || (!message.tools?.length && !message.thinking && !message.metrics && !message.mode)) return null;
+    if (message.isSummary || (!message.tools?.length && (message.questionOptions?.length || (!message.thinking && !message.metrics && !message.mode)))) return null;
     return create(box, { tools: message.tools || [], subagents: message.subagents || [], thinking: message.thinking || '', metrics: message.metrics, mode: message.mode || message.recovery?.mode || (message.readTurn ? 'read' : '') });
   }
 
@@ -280,7 +298,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
   }
 
   const each = (run) => { for (const el of thread.querySelectorAll('.ai-log')) { const log = logs.get(el); if (log) run(log); } };
-  document.addEventListener('callgraph:langchange', () => each((log) => { log.state.named = (log.state.named || 0) + 1; log.update(); }));
+  document.addEventListener('callgraph:langchange', () => each(log => log.redraw()));
   onNames(keys => each((log) => { if (log.ids().some(id => keys.has(id))) { log.state.named = (log.state.named || 0) + 1; log.update(); } }));
 
   return { create, show, doubtsEl, fit: () => each(log => log.fit()), idsIn: message => (message.tools || []).map(stepOf).flatMap(step => [...step.ids || [], ...step.candidates || [], step.file]).filter(Boolean) };
