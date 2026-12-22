@@ -17,10 +17,13 @@ const LIBS = ['Lib_Mul', 'Lib_Rate', 'Lib_Lookup', 'Lib_Filter'];
 // 前两个每个车型都有，其余可以缺。
 const SHARED = { ctrl: ['Veh_Main', 'Veh_Mode', 'Veh_Limit'], cal: ['Cal_Point', 'Cal_Fill', 'Cal_Interp'] };
 const FUNCTIONS = Object.values(SHARED).flat();
+// 与别的车型没有任何同名文件和函数，只有列进 Project.def 才看得出是车型。
+const ALONE = ['X222', 'X333', 'K701', 'Q55T'];
 const STUB_FILE = 'test/stubs/veh_cal.c', STUBS = ['Cal_Point', 'Cal_Fill'];
 const REQUIRED = new Set(['Veh_Main', 'Veh_Mode', 'Cal_Point']);
 
-export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOUTS)[seed % 4] } = {}) {
+/** @param {boolean} [options.listed] 工程另有几个独来独往的车型目录和一份机种一览表 Project.def，编辑也包括它们 */
+export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOUTS)[seed % 4], listed = false } = {}) {
   const r = random(seed), pathsOf = LAYOUTS[layout];
   const names = r.shuffle(NAMES).slice(0, vehicles);
   let serial = 0;
@@ -91,9 +94,44 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     挪动行号() { const pad = r.chance(0.5) ? state.pad : someVehicle().pad, key = r.pick(['header', 'source']); pad[key] = (pad[key] || 0) + 1; },
   };
 
+  // ---------------- 机种一览表 ----------------
+  // 用自己的随机序列，不影响没有这张表的工程。
+  const q = random(seed + 7919), spelled = name => q.pick([name, name, name.toLowerCase(), name.replace(/^(.)/, '$1-')]);
+  const newRow = name => ({ name: spelled(name), text: [`F21_${100 + q.int(900)}`, String(q.int(999)), q.pick(['AB', 'AC', 'AD'])] });
+  const anyName = () => q.pick([...state.vehicles.keys(), ...state.vehicles.keys(), ...ALONE, ...ALONE, 'Y901', 'Y902']);
+  const listing = { file: 'cfg/Project.def', column: 0, rows: [], shown: listed }, alone = new Map();
+  if (listed) {
+    for (const name of q.shuffle(ALONE).slice(0, 1 + q.int(3))) alone.set(name, q.pick(LIBS));
+    listing.rows = q.shuffle([...state.vehicles.keys(), ...alone.keys(), 'Y901']).filter(() => q.chance(0.8)).map(newRow);
+  }
+  const someRow = change => () => { if (listing.rows.length) change(q.int(listing.rows.length)); };
+  const tableEdits = !listed ? {} : {
+    机种表增加一行() { listing.rows.splice(q.int(listing.rows.length + 1), 0, newRow(anyName())); },
+    机种表删除一行: someRow(at => { listing.rows.splice(at, 1); }),
+    机种表改一行的名字: someRow((at) => { listing.rows[at] = { ...listing.rows[at], name: spelled(anyName()) }; }),
+    机种表改其他列: someRow((at) => { listing.rows[at].text[q.int(3)] = `R${q.int(99)}`; }),
+    机种表换一列写名字() { listing.column ^= 1; },
+    机种表增删文件() { listing.shown = !listing.shown; },
+    机种表挪到别的目录() { listing.file = q.pick(['cfg/Project.def', 'project.def', 'doc/list/PROJECT.DEF']); },
+    增减独来独往的车型() { const name = q.pick(ALONE); if (!alone.delete(name)) alone.set(name, q.pick(LIBS)); },
+    独来独往的车型改函数() { if (alone.size) alone.set(q.pick([...alone.keys()]), q.pick(LIBS)); },
+  };
+  const plain = name => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  /**
+   * 表里写着的目录要有两个以上才认得出车型；写着的有源码认得的车型时，独来独往的才确定与它们并列。
+   * 没有写着的车型可以作证时，用不用这张表取决于规则的细节，rows 为 undefined，不核对表里的行。
+   */
+  function recognise() {
+    const vehicles = [...state.vehicles.keys()], written = new Set(listing.shown ? listing.rows.map(row => plain(row.name)) : []);
+    const has = name => written.has(plain(name)), known = vehicles.filter(has), own = [...alone.keys()].filter(has), bySource = vehicles.length > 1;
+    const decided = known.length + own.length < 2 || (bySource && known.length > 0);
+    const rows = known.length + own.length === 0 ? null : bySource && known.length ? listing.rows.map(row => row.name) : undefined;
+    return { certain: decided, recognised: decided && known.length + own.length > 1 ? own : [], rows };
+  }
+
   // ---------------- 生成 ----------------
   function build() {
-    const files = new Map(), owner = new Map(), definitions = new Map(), calls = [], accesses = [];
+    const files = new Map(), owner = new Map(), definitions = new Map(), calls = [], accesses = [], { certain, recognised, rows } = recognise();
     const vehicles = [...state.vehicles.keys()], of = name => state.vehicles.get(name);
     const each = pick => name => [pick(of(name), name)].flat();
     const open = (rel, vehicle = null, pad = 0) => {
@@ -112,8 +150,8 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     const call = (file, from, text, targets, at = () => file.rel, assigned = false) =>
       calls.push({ from, vehicle: file.vehicle, line: file.add(text), targets, at, assigned });
     const srcOf = (name, module = 'ctrl') => pathsOf(name).src(module, module === 'ctrl' ? 'veh_ctrl.c' : 'veh_cal.c');
-    // 条件里的宏在各车型都一样时与车型无关，解析器照旧保留全部分支。
-    const varies = key => new Set(vehicles.map(name => of(name)[key])).size > 1, decided = varies('id');
+    // 条件里的宏在各车型都一样时与车型无关，解析器照旧保留全部分支。独来独往的车型没有这些宏，也是一种不同。
+    const varies = key => recognised.length > 0 || new Set(vehicles.map(name => of(name)[key])).size > 1, decided = varies('id');
     const modules = [...state.modules.keys()], fastKnown = vehicles.some(name => of(name).fast);
     const lookups = [];
     const runOf = v => ({ first: 'Veh_Main', second: 'Veh_Mode' })[state.runFirst ? 'first' : 'second'];
@@ -223,14 +261,36 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
       file.add('#include "select.h"', 'extern const VehFn g_CommonTable[2];');
       bodies.forEach((body, i) => file.define(`${module}_f${i}`, from => { for (const item of body) statement(file, from, item); }));
     }
+    // 没有列进机种表的，它的目录就是普通的公共代码。
+    for (const [name, step] of alone) {
+      const vehicle = recognised.includes(name) ? name : null, paths = pathsOf(name), macro = `${name}_STEP`;
+      open(paths.inc.replace('veh_cfg.h', `${name}_own.h`), vehicle).add(`#define ${macro} ${step}`, `enum { ${name}_SLOT = 1 };`);
+      const file = open(paths.src('ctrl', `${name}_main.c`), vehicle);
+      file.add('#include "lib.h"', `#include "${name}_own.h"`);
+      file.define(`${name}_Idle`);
+      file.add(`const VehFn g_${name}Table[2] = { Common_Idle, ${name}_Idle };`);
+      file.define(`${name}_Main`, (from) => {
+        call(file, from, `    ${macro}(x, 1);`, () => [step]);
+        call(file, from, `    g_${name}Table[${name}_SLOT](x);`, () => [`${name}_Idle`]);
+      });
+      const run = open(`common/app/run_${name}.c`);
+      run.define(`Run_${name}`, (from) => {
+        run.add(`#if defined(${name})`);
+        call(run, from, `    ${name}_Main(x);`, () => [`${name}_Main`]);
+        run.add('#endif');
+      });
+    }
+    if (listing.shown) open(listing.file).add('[general data]', '#soft', '', ...listing.rows.map(({ name, text }) => `  ${text.toSpliced(listing.column, 0, name).join('      ')}`));
     open(STUB_FILE).add(...STUBS.map(name => `int ${name}(int x) { return 0; }`));
 
     const lives = (vehicle, name) => vehicle === null || vehicle === name;
     return {
       files: new Map([...files].map(([rel, lines]) => [rel, lines.join('\n') + '\n'])), vehicles,
+      /** 源码认不出、靠机种表认出的车型；certain 为假时认得出几个取决于识别规则的细节，这里不下结论。 */
+      recognised, certain, rows,
       auxiliary: rel => rel.startsWith('test/'),
-      /** 单独构建一个车型时的全部调用："调用者->被调者:行号"。strict 策略不展开运行时赋值的函数指针。 */
-      truth(name, { strict = false } = {}) {
+      /** 单独构建一个车型时的全部调用："调用者->被调者:行号"。strict 策略不展开运行时赋值的函数指针，own 只要车型自己的函数发出的。 */
+      truth(name, { strict = false, own = false } = {}) {
         const symbols = new Map(), product = new Set();
         for (const [id, def] of definitions) if (!def.isStatic) {
           product.add(def.name);
@@ -241,7 +301,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
         // 全工程没有一份产品实现时，解析器照旧指向仅有的那个测试桩。
         for (const stub of STUBS) if (!product.has(stub)) symbols.set(stub, `${STUB_FILE}::${stub}`);
         const edges = new Set();
-        for (const { from, vehicle, line, targets, at, assigned } of calls) if (lives(vehicle, name) && !(strict && assigned)) for (const callee of targets(name)) {
+        for (const { from, vehicle, line, targets, at, assigned } of calls) if ((own ? vehicle === name : lives(vehicle, name)) && !(strict && assigned)) for (const callee of targets(name)) {
           const local = `${at(name)}::${callee}`, target = definitions.has(local) ? local : symbols.get(callee);
           if (target) edges.add(`${from}->${target}:${line}`);
         }
@@ -255,5 +315,5 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
       headerFile: name => pathsOf(name).inc,
     };
   }
-  return { random: r, edits, build, layout };
+  return { random: r, edits, tableEdits, build, layout };
 }

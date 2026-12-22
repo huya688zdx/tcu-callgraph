@@ -53,12 +53,24 @@ const difference = (label, actual, expected) => {
 
 /** 每个车型看到的调用、变量写入和宏的使用者与单独构建它时一致，返回核对的条数。 */
 function checkTruth(built, model, label, strict) {
+  if (!built.certain) return 0;
+  if (built.rows !== undefined) assert.deepEqual(model.variants?.table?.rows.map(row => row.name) ?? null, built.rows, `${label} 机种表的行`);
   // 只剩一个车型时没有可以互斥的对象，按普通工程解析。
-  if (built.vehicles.length < 2) { assert.equal(model.variants, undefined, label); return 0; }
+  if (built.vehicles.length < 2) { assert.deepEqual(built.rows === null ? model.variants : model.variants?.dimensions ?? [], built.rows === null ? undefined : [], label); return 0; }
   assert.equal(model.variants?.dimensions.length, 1, `${label} 识别出一个维度`);
   const [{ id, values }] = model.variants.dimensions, space = variantIndex(model.variants);
-  assert.equal(values.length, built.vehicles.length, `${label} ${values}`);
+  assert.equal(values.length, built.vehicles.length + built.recognised.length, `${label} ${values}`);
   let checked = 0;
+  // 它们没有公共代码要用的宏和函数，只核对自己发出的调用。
+  for (const name of built.recognised) {
+    const value = values.find(v => v.toLowerCase().split('_').includes(name.toLowerCase())), expected = built.truth(name, { strict, own: true });
+    assert.ok(value, `${label} 识别出 ${name}`);
+    const { edges } = projectModel(model, space.select({ [id]: value }), rebuildIndex), tagOf = end => space.tag(end.split('::')[0]);
+    assert.equal(difference(`${label} ${name}`, callsOf({ edges: edges.filter(e => tagOf(e.from) === value) }), expected), '');
+    // 全工程只有别的车型才有的函数照旧连着，标为借用；其余不得连到别的车型。
+    assert.ok(edges.every(e => e.foreign || e.kind === 'var' || tagOf(e.from) || ['', value].includes(tagOf(e.to))), `${label} ${name} 的公共代码连到了别的车型`);
+    checked += expected.size;
+  }
   for (const name of built.vehicles) {
     const value = values.find(v => v.toLowerCase().split('_').includes(name.toLowerCase()));
     assert.ok(value, `${label} 识别出 ${name}`);
@@ -77,13 +89,13 @@ function checkTruth(built, model, label, strict) {
   return checked;
 }
 
-async function editAndCompare(t, seed, { steps, threads, parserOptions }) {
-  const project = editableProject(seed, { vehicles: 2 + seed % 7 }), { random: r, edits } = project, space = workspace(t);
-  const label = `种子 ${seed}（${project.layout}）`, names = Object.keys(edits);
+async function editAndCompare(t, seed, { steps, threads, parserOptions, listed = false }) {
+  const project = editableProject(seed, { vehicles: 2 + seed % 7, listed }), { random: r, tableEdits } = project, space = workspace(t);
+  const label = `种子 ${seed}（${project.layout}）`, names = Object.keys(project.edits), tables = Object.keys(tableEdits), edits = { ...project.edits, ...tableEdits };
   let checked = 0;
   space.sync(project.build().files);
   for (let step = 0; step <= steps; step++) {
-    const applied = step ? Array.from({ length: 1 + r.int(3) }, () => r.pick(names)) : ['首次'];
+    const applied = step ? Array.from({ length: 1 + r.int(3) }, () => r.pick(listed && r.chance(0.5) ? tables : names)) : ['首次'];
     if (step) for (const name of applied) edits[name]();
     const built = project.build(), at = `${label} 第 ${step} 步：${applied.join('、')}`;
     space.sync(built.files);
@@ -102,8 +114,16 @@ test('任意编辑序列之后，增量模型与从头解析逐字段相同，�
   assert.ok(checked > 5000, `核对了 ${checked} 条调用`);
 });
 
+test('编辑序列也改 Project.def 时同样成立：增删改行、换列、挪动和删除文件，车型随之出现或消失', async (t) => {
+  let checked = 0;
+  for (let seed = 1; seed <= Number(process.env.SEEDS || 21); seed++) {
+    checked += await editAndCompare(t, seed, { steps: 9, threads: 1, listed: true, parserOptions: seed % 5 === 0 ? { dispatchPolicy: 'strict' } : undefined });
+  }
+  assert.ok(checked > 5000, `核对了 ${checked} 条调用`);
+});
+
 test('多线程提取与单线程结果相同', async (t) => {
-  for (const seed of [101, 102, 103]) await editAndCompare(t, seed, { steps: 4, threads: 3 });
+  for (const seed of [101, 102, 103]) await editAndCompare(t, seed, { steps: 4, threads: 3, listed: seed === 102 });
 });
 
 /** 从头写一个工程，逐步改动；每一步增量结果都要与从头解析相同，返回增量得到的模型。 */
