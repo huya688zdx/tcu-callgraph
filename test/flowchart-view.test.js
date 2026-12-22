@@ -433,6 +433,278 @@ test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、�
   });
 });
 
+const LONG = `#define LIMIT 40
+#define READY(v) ((v) > 0 && (v) <= 8)
+int scale(int v) { return v * 2; }
+int next(int v) { return v + 1; }
+void first_call(int v) { scale(v); }
+void last_call(int v) { scale(v); }
+int gear(int state, int *in, int speed) {
+  int total = 0;
+  if (READY(in[0]) && speed > LIMIT && speed < LIMIT * 4 && in[1] != in[2] && (in[3] & 0x0F) == 0x03) {
+    total = scale(in[0]) + next(in[1]);
+  }
+  while (state > 0) {
+    switch (in[state]) {
+${Array.from({ length: 8 }, (_, i) => `      case ${i + 1}: total += ${i + 2}; break;`).join('\n')}
+      default: total--; break;
+    }
+    state--;
+  }
+  for (int i = 0; i < 8; i++) { if (in[i] == total) continue; if (in[i] < 0) return -1; total += in[i]; }
+  return total;
+}
+int huge(int a, int *in) {
+  int t = 0;
+  first_call(a);
+${Array.from({ length: 80 }, (_, i) => `  if (a > ${i} && in[${i}] != LIMIT) { t += ${i}; } else { t -= in[${i}]; }\n  t ^= ${i};`).join('\n')}
+  last_call(t);
+  return t;
+}
+int tiny(int v) { v += 1; return v; }
+`;
+
+test('无头浏览器：流程图窗口里滚动、触摸、键盘和改变大小时不丢位置', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const server = await launchServer({ target: project(t, LONG) });
+  t.after(() => server.close());
+  const id = name => 'app.c::' + name;
+  await fetch(server.baseUrl + '/api/page', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roots: ['gear', 'huge', 'tiny'].map(id), selected: id('gear'), down: 0, up: 0 }) });
+  const chrome = await launchCdp({ url: server.baseUrl, width: 1440, height: 900 });
+  t.after(() => chrome.close());
+  const { evaluate, waitFor, send, pressKey, resize, mouse, press, view, box, settle, button, samePlace, close } = await driver(chrome);
+  await resize(1440, 900);
+  const key = (name, vk, modifiers = 0) => pressKey({ key: name, code: name === ' ' ? 'Space' : name, vk, modifiers });
+  const open = async name => {
+    await evaluate(`import('/lib/flowchart.js').then(m => { m.openFlowchart('${id(name)}'); })`);
+    await waitFor(`document.querySelector('#flowchartCanvas svg > title')?.textContent.startsWith('${name}')`);
+    await settle();
+    await key('Home', 36);
+    await settle();
+  };
+  /** 一次滚动：每个动画帧一个滚轮事件，返回每帧图移动了多少。 */
+  const flick = (steps, extra = {}) => evaluate(`(async () => {
+    const out = [], canvas = document.getElementById('flowchartCanvas');
+    let last = __chart.view();
+    for (const deltaY of ${JSON.stringify(steps)}) {
+      await new Promise(requestAnimationFrame);
+      canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true, clientX: 700, clientY: 480, ...${JSON.stringify(extra)} }));
+      await new Promise(done => setTimeout(done));
+      const now = __chart.view();
+      out.push(last.y - now.y);
+      last = now;
+    }
+    return out;
+  })()`);
+  const pause = () => new Promise(done => setTimeout(done, 260));
+  const scrollTo = async (text, top) => { const b = await box(text), v = await view(); await pause(); await flick([b.y - v.top - top], { deltaX: b.x + b.w / 2 - v.left - v.w / 2 }); await settle(); await pause(); return box(text); };
+  const pick = async text => { const b = await box(text); await press(b.x + b.w / 2, b.y + b.h / 2); await settle(); return b; };
+  const what = () => evaluate('__chart.what()');
+  const macros = async () => { const at = await evaluate(`(() => { const r = document.querySelector('#flowchartMacros summary').getBoundingClientRect(); return [r.left + 30, r.top + 6]; })()`); await press(...at); await settle(); };
+  const whole = async text => { const b = await box(text), v = await view(); return b.y >= v.top - 0.5 && b.y + b.h <= v.top + v.h + 0.5 && b.x >= v.left - 0.5 && b.x + b.w <= v.left + v.w + 0.5; };
+
+  await t.test('触控板快速滑动每一帧都跟手', async () => {
+    await open('huge');
+    await pause();
+    const steps = [6, 14, 30, 48, 62, 75, 80, 78, 70, 62, 55, 52, 49, 44, 30, 14, 5];
+    const moved = await flick(steps);
+    for (const [i, step] of steps.entries()) near(moved[i], step, 1.5, `第 ${i} 帧`);
+  });
+
+  await t.test('手指按住拖动一直跟着，两指张合可以缩放', async () => {
+    await key('Home', 36);
+    await settle();
+    const touch = (type, points) => send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], i) => ({ x, y, id: i })) });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    const block = await box('first_call'), [x, y] = [block.x + block.w / 2, block.y + block.h / 2 + 200];
+    const a = await view();
+    await touch('touchStart', [[x, y]]);
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [[x, y - i * 20]]);
+    await touch('touchEnd', []);
+    await settle();
+    const b = await view();
+    samePlace({ ...a, y: a.y - 160 }, b, 2);
+    await touch('touchStart', [[x, y]]);
+    await touch('touchStart', [[x, y], [x + 100, y + 100]]);
+    for (let i = 1; i <= 5; i++) await touch('touchMove', [[x - i * 10, y - i * 10], [x + 100 + i * 10, y + 100 + i * 10]]);
+    await touch('touchEnd', []);
+    await settle();
+    const c = await view(), middle = [x + 50, y + 50];
+    near(c.zoom, 2, 0.05);
+    near((middle[0] - c.left - c.x) / c.zoom, (middle[0] - b.left - b.x) / b.zoom, 2);
+    near((middle[1] - c.top - c.y) / c.zoom, (middle[1] - b.top - b.y) / b.zoom, 2);
+    await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await evaluate(`document.getElementById('flowchartActual').click()`);
+    await settle();
+  });
+
+  await t.test('按住左键时滚动过，接着拖从当前位置继续', async () => {
+    await key('Home', 36);
+    await settle();
+    await pause();
+    const v = await view(), at = [v.left + 100, v.top + v.h / 2];
+    await mouse('mouseMoved', ...at);
+    await mouse('mousePressed', ...at, { button: 'left', buttons: 1, clickCount: 1 });
+    await flick([400]);
+    await settle();
+    const a = await view();
+    near(a.y, v.y - 400, 1);
+    await mouse('mouseMoved', at[0] + 6, at[1], { button: 'left', buttons: 1 });
+    const b = await view();
+    await mouse('mouseReleased', at[0] + 6, at[1], { button: 'left', clickCount: 1 });
+    samePlace({ ...a, x: a.x + 6 }, b);
+  });
+
+  await t.test('大图里 Tab 能走到最远的调用框，并把它露出来', async () => {
+    await key('Home', 36);
+    await settle();
+    await evaluate(`document.getElementById('flowchartViewport').focus()`);
+    for (const name of ['first_call', 'last_call']) {
+      await key('Tab', 9);
+      await settle();
+      assert.match(await evaluate(`document.activeElement.querySelector('title')?.textContent ?? document.activeElement.id`), new RegExp(name));
+      assert.ok(await whole(name), name + ' 完整可见');
+    }
+    await close();
+  });
+
+  await t.test('空格打开键盘走到的调用框', async () => {
+    await open('gear');
+    await evaluate(`document.getElementById('flowchartViewport').focus()`);
+    await key('Tab', 9);
+    await settle();
+    await key(' ', 32);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#flowchartCalls button')].map(b => b.textContent)`), ['scale', 'next']);
+    await pressKey({ key: 'Enter', code: 'Enter', vk: 13, text: '\r' });
+    await waitFor(`document.querySelector('#flowchartCanvas svg > title')?.textContent.startsWith('scale')`);
+    await button('Back');
+    await waitFor(`document.querySelector('#flowchartCanvas svg > title')?.textContent.startsWith('gear')`);
+    await settle();
+  });
+
+  await t.test('切到别的标签页再回来，画面不动', async () => {
+    await evaluate(`document.getElementById('flowchartViewport').focus()`);
+    await key('Tab', 9);
+    await pause();
+    await flick([900]);
+    await settle();
+    const a = await view();
+    const { result } = await send('Target.createTarget', { url: 'about:blank' });
+    await new Promise(done => setTimeout(done, 300));
+    await send('Page.bringToFront');
+    await new Promise(done => setTimeout(done, 300));
+    await settle();
+    samePlace(a, await view());
+    await send('Target.closeTarget', { targetId: result.targetId });
+  });
+
+  await t.test('Ctrl+滚轮：同样的距离分几次滚，缩放一样多', async () => {
+    const zooms = [];
+    for (const steps of [[-120], Array(8).fill(-15), [-39, -41, -40]]) {
+      await evaluate(`document.getElementById('flowchartActual').click()`);
+      await settle();
+      await flick(steps, { ctrlKey: true });
+      await settle();
+      zooms.push((await view()).zoom);
+    }
+    near(zooms[0], 1.2, 0.02);
+    for (const zoom of zooms) near(zoom, zooms[0], 0.02);
+    await evaluate(`document.getElementById('flowchartActual').click()`);
+    await settle();
+  });
+
+  await t.test('去向列表打开时每一项都点得到', async () => {
+    await key('Home', 36);
+    await settle();
+    await scrollTo('switch', 200);
+    await pick('switch');
+    assert.equal(await evaluate(`document.getElementById('flowchartMap').hidden`), false);
+    await evaluate(`[...document.querySelectorAll('#flowchartWhat button')].find(b => b.textContent.startsWith('去向')).click()`);
+    const covered = `[...document.querySelectorAll('#flowchartCalls button')].filter(b => { const r = b.getBoundingClientRect();
+      return [0.05, 0.5, 0.95].some(f => document.elementFromPoint(r.left + r.width * f, r.top + r.height / 2) !== b); }).map(b => b.textContent)`;
+    assert.deepEqual(await evaluate(covered), []);
+    const last = await evaluate(`(() => { const r = [...document.querySelectorAll('#flowchartCalls button')].at(-1).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await press(...last);
+    await settle();
+    assert.match(await what(), /default:/);
+  });
+
+  await t.test('回到入口后打开宏列表或改窗口，入口不动', async () => {
+    await scrollTo('state--;', 300);
+    await pick('state--;');
+    await key('Home', 36);
+    await settle();
+    const top = async () => (await box('START')).y - (await view()).top;
+    near(await top(), 20, 1);
+    await macros();
+    near(await top(), 20, 1);
+    await macros();
+    await resize(1430, 900);
+    await settle();
+    near(await top(), 20, 1);
+    await resize(1440, 900);
+    await settle();
+  });
+
+  await t.test('选中的方框在下沿时，打开宏列表或改小窗口仍看得到，改回来回到原处', async () => {
+    await scrollTo('state--;', 560);
+    await pick('state--;');
+    const a = await view(), b = await box('state--;');
+    await macros();
+    assert.ok(await whole('state--;'));
+    assert.ok(b.y - (await box('state--;')).y <= Math.max(0, b.y + b.h + 12 - (await view()).top - (await view()).h) + 1, '只移动刚好的距离');
+    await macros();
+    samePlace(a, await view());
+    await resize(1100, 640);
+    await settle();
+    assert.ok(await whole('state--;'));
+    await resize(1440, 900);
+    await settle();
+    samePlace(a, await view());
+  });
+
+  await t.test('展开宏以后仍可沿分支退回', async () => {
+    await key('Home', 36);
+    await settle();
+    await pick('if (READY');
+    await evaluate(`[...document.querySelectorAll('#flowchartWhat button')].find(b => b.textContent.startsWith('ON')).click()`);
+    await settle();
+    await evaluate(`document.querySelector('#flowchartCanvas svg').dataset.old = '1'`);
+    await button('Expand');
+    await waitFor(`document.querySelector('#flowchartCanvas svg:not([data-old])')`);
+    await settle();
+    await evaluate(`[...document.querySelectorAll('#flowchartWhat button')].find(b => b.textContent === '← 退回').click()`);
+    await settle();
+    assert.match(await what(), /if \(/);
+    assert.equal(await evaluate('__chart.picked()'), 1);
+  });
+
+  await t.test('窄窗口里 ON 和 OFF 始终完整', async () => {
+    for (const [width, height] of [[1024, 640], [390, 740]]) {
+      await resize(width, height);
+      await settle();
+      const labels = await evaluate(`[...document.querySelectorAll('#flowchartWhat .branch')].map(b => { const l = b.querySelector('b'), r = l.getBoundingClientRect(), o = b.getBoundingClientRect(), row = document.querySelector('.flowchart-info').getBoundingClientRect();
+        return [l.textContent.trim(), l.scrollWidth <= l.clientWidth + 1 && r.left >= o.left && r.right <= o.right && o.right <= row.right && o.bottom <= row.bottom && o.top >= row.top]; })`);
+      assert.deepEqual(labels, [['ON →', true], ['OFF →', true]], width + ' 宽');
+    }
+    await resize(1440, 900);
+    await close();
+  });
+
+  await t.test('最后一个方框被切掉时不说已全部显示', async () => {
+    await open('tiny');
+    const more = () => evaluate(`document.getElementById('flowchartMore').textContent`);
+    assert.match(await more(), /已全部显示/);
+    const end = await box('return v;'), v = await view();
+    await pause();
+    await flick([-(v.top + v.h - end.y - end.h) - 30]);
+    await settle();
+    assert.match(await more(), /还有 ↓ 0\.1/);
+    await close();
+  });
+});
+
 test('无头浏览器：换到修改前认得同一处；画不出来时选项退回，图和选项始终一致', async t => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const server = await launchServer();
@@ -476,7 +748,16 @@ test('无头浏览器：换到修改前认得同一处；画不出来时选项�
     }
   });
 
-  await close();
+  await t.test('焦点在版本列表时，方向键只操作列表', async () => {
+    const a = await view();
+    await evaluate(`document.querySelector('#flowchartVersionLabel .fsel-btn').focus()`);
+    for (const [key, vk] of [['ArrowDown', 40], ['ArrowDown', 40], ['ArrowUp', 38], ['End', 35], ['Home', 36]]) await pressKey({ key, code: key, vk });
+    await settle();
+    samePlace(a, await view(), 0.01);
+    await pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
+    await close();
+  });
+
   await t.test('修改前画不出来：选项退回修改后，图、位置和导出都不变', async () => {
     await open('cond');
     const a = await view();

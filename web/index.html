@@ -686,6 +686,8 @@
   #flowchartCanvas svg { position: absolute; display: block; user-select: none; will-change: transform; }
   #flowchartCanvas .flowchart-lines { stroke-width: var(--flowchart-line, 1.5); }
   #flowchartCanvas .flowchart-tiny text { display: none; }
+  /* 画面外的元素不画；调用框本身留着，Tab 才走得到。 */
+  #flowchartCanvas .culled:not([data-call]), #flowchartCanvas .culled > * { display: none; }
   #flowchartCanvas .flowchart-hit { stroke-width: var(--flowchart-hit, 12); pointer-events: stroke; }
   #flowchartCanvas .flowchart-strong { stroke-width: calc(var(--flowchart-line, 1.5) * 2px); pointer-events: none; }
   #flowchartCanvas .flowchart-ring { stroke-width: calc(var(--flowchart-line, 1.5) * 2px); pointer-events: none; }
@@ -701,13 +703,24 @@
   #flowchartWhat { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
   #flowchartWhat button { flex: 0 1 auto; min-width: 44px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
   #flowchartWhat button.brief { flex: none; }
-  .flowchart-what { flex: 0 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; color: #2C2C2A; }
+  /* ON / OFF / case 名始终完整：先缩短左边的语句（图上就有），再缩短目标。 */
+  #flowchartWhat button.branch { display: inline-grid; grid-template-columns: max-content minmax(0, 1fr); align-content: center; min-width: auto; max-width: none; overflow: visible; }
+  #flowchartWhat .branch b { font-weight: inherit; white-space: pre; }
+  #flowchartWhat .branch span { overflow: hidden; text-overflow: ellipsis; }
+  .flowchart-what { flex: 0 100 auto; min-width: 120px; overflow: hidden; text-overflow: ellipsis; color: #2C2C2A; }
   #flowchartMore { flex: none; white-space: pre; }
   @media (max-width: 900px) { .flowchart-info:has(.flowchart-what[title]) #flowchartMore { display: none; } }
+  @media (max-width: 600px) {
+    .flowchart-info { height: 72px; }
+    #flowchartWhat { position: relative; padding-top: 24px; }
+    .flowchart-what { position: absolute; inset: 0 0 auto; }
+  }
   #flowchartMap { position: absolute; right: 12px; bottom: 12px; z-index: 1; padding: 4px; line-height: 0; cursor: pointer;
     background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; touch-action: none; }
   #flowchartMap[hidden] { display: none; }
   #flowchartMap.left { right: auto; left: 12px; }
+  /* 去向列表也在右下角，打开时缩略图让开，每一项都点得到。 */
+  #flowchartCalls:not([hidden]) ~ #flowchartMap { visibility: hidden; }
   #flowchartMap i { position: absolute; left: 4px; top: 4px; box-sizing: border-box; border: 1.5px solid; border-radius: 2px;
     background: color-mix(in srgb, currentColor 12%, transparent); will-change: transform; }
   #flowchartStatus { position: absolute; z-index: 1; inset: 12px auto auto 12px; max-width: calc(100% - 24px);

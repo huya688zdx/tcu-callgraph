@@ -17,11 +17,16 @@ let camera = { x: 0, y: 0, zoom: 1 };
 /** home = 打开时的视角还没动过，all = 正在看全图，free = 用户自己选的位置。前两种随窗口重算。 */
 let mode = 'home';
 let size = { w: 0, h: 0 };
+let frame = { x: 0, y: 0 }; // 画面左上角相对窗口中心的位置
+let resized = null; // 用户上次停下时的视角和画面；连续改大小都从它算起，改回来就回到原处
 let shown = null; // 画面上这张图属于哪个函数 / 版本 / 宏选项
 let selected = null, followed = null; // 选中的方框、刚沿着走过来的连线
 let visited = []; // 沿分支走过的位置，可逐步退回
 let beforeAll = null; // 看全图之前的位置
-let glide = null, spaceHeld = false;
+let glide = null, spaceHeld = false, ctrlHeld = false;
+let scroll = { at: -Infinity, smooth: false }; // 正在进行的一次滚动
+const touches = new Map(); // 屏幕上的手指
+let tabbing = false, pointed = null; // 焦点是不是 Tab 走过来的；鼠标点到的调用框
 let refused = false; // 左上角正说明某个选项画不出来
 /** 每个函数上次看到哪里；同一次使用中关闭再打开、换版本、展开宏、下钻返回都从这里接上。 */
 const memory = new Map();
@@ -317,8 +322,9 @@ function openCallee(callee) {
 // ---------------- 视角 ----------------
 
 function measure() {
-  const { clientWidth: w, clientHeight: h } = ui.viewport;
+  const { clientWidth: w, clientHeight: h } = ui.viewport, { left, top } = ui.viewport.getBoundingClientRect();
   size = { w, h };
+  frame = { x: left - innerWidth / 2, y: top - innerHeight / 2 };
 }
 
 function mapBox() {
@@ -361,7 +367,7 @@ function cull() {
     const hidden = part.x > next.r || part.r < next.x || part.y > next.b || part.b < next.y;
     if (hidden === !!part.hidden) continue;
     part.hidden = hidden;
-    part.el.style.display = hidden ? 'none' : '';
+    part.el.classList.toggle('culled', hidden);
   }
 }
 
@@ -451,15 +457,16 @@ function stepGlide(now) {
 
 const goal = () => glide?.to ?? camera;
 
-/** 直接移动（拖动、触控板）立即生效；滚轮一格和按键用短过渡。 */
+const shift = (view, dx, dy) => keepInside({ ...view, x: view.x + dx, y: view.y + dy }, graph, size);
+
+/** 直接移动（触控板）立即生效；滚轮一格和按键用短过渡。 */
 function panBy(dx, dy, { smooth = false } = {}) {
   if (!graph) return;
-  const from = goal();
-  const to = keepInside({ ...from, x: from.x + dx, y: from.y + dy }, graph, size);
   mode = 'free';
-  if (smooth) return glideTo(to);
-  stopGlide();
-  camera = to;
+  if (smooth) return glideTo(shift(goal(), dx, dy));
+  // 过渡还没走完就接着滚：起点、终点一起移，不先跳到终点。
+  if (glide) Object.assign(glide, { to: shift(glide.to, dx, dy), anchor: null });
+  camera = shift(camera, dx, dy);
   drawCamera();
 }
 
@@ -588,6 +595,16 @@ function button(text, title, onClick, className = '') {
   return el;
 }
 
+/** 去向按钮：ON / OFF / case 名始终完整，放不下时先缩短目标语句。 */
+function branchButton(edge) {
+  const target = nodeText(nodeOf(edge.to)), label = document.createElement('b'), text = document.createElement('span');
+  const el = button('', target, () => follow(edge), 'branch');
+  label.textContent = edge.label ? edge.label + ' → ' : t('flowchart.next') + ' ';
+  text.textContent = short(target, 18);
+  el.append(label, text);
+  return el;
+}
+
 function chooser(title, items) {
   const heading = document.createElement('div');
   heading.textContent = title;
@@ -624,12 +641,8 @@ function drawInfo() {
     if (selected.callees.length) parts.push(button(selected.callees.length === 1 ? t('flowchart.open', { name: selected.callees[0].name })
       : t('flowchart.openMany', { n: selected.callees.length }), '', () => chooseCallee(selected)));
     const out = graph.edges.filter(edge => edge.from === selected.id), into = graph.edges.filter(edge => edge.to === selected.id);
-    if (out.length <= 3) {
-      for (const edge of out) {
-        const target = nodeText(nodeOf(edge.to));
-        parts.push(button(`${edge.label ? edge.label + ' → ' : t('flowchart.next') + ' '}${short(target, 18)}`, target, () => follow(edge)));
-      }
-    } else parts.push(button(t('flowchart.outMany', { n: out.length }), '', () => chooser(t('flowchart.outgoing'), out.map(edge => edgeItem(edge, edge.to)))));
+    if (out.length <= 3) parts.push(...out.map(branchButton));
+    else parts.push(button(t('flowchart.outMany', { n: out.length }), '', () => chooser(t('flowchart.outgoing'), out.map(edge => edgeItem(edge, edge.to)))));
     if (into.length === 1) parts.push(button(t('flowchart.from'), nodeText(nodeOf(into[0].from)), () => follow(into[0], into[0].from), 'brief'));
     else if (into.length) parts.push(button(t('flowchart.fromMany', { n: into.length }), '', () => chooser(t('flowchart.incoming'), into.map(edge => {
       const [, full, go] = edgeItem(edge, edge.from);
@@ -707,12 +720,28 @@ function onWheel(event) {
   const dx = event.deltaX * unit, dy = event.deltaY * unit;
   if (!event.ctrlKey && !event.metaKey) {
     const [px, py] = event.shiftKey ? [dy || dx, 0] : [dx, dy];
-    // 触控板是连续的小位移，直接跟手；滚轮一格很大，用短过渡免得眼睛跟丢。
-    return panBy(-px, -py, { smooth: Math.max(Math.abs(px), Math.abs(py)) >= 50 });
+    // 触控板是连续的小位移，直接跟手；滚轮一格很大，用短过渡免得眼睛跟丢。一次滚动从头到尾只用一种，中途换会先停后跳。
+    if (event.timeStamp - scroll.at > 200) scroll.smooth = Math.max(Math.abs(px), Math.abs(py)) >= 50;
+    scroll.at = event.timeStamp;
+    return panBy(-px, -py, { smooth: scroll.smooth });
   }
-  const pinch = Math.abs(dy) < 40;
-  const factor = Math.exp(-(pinch ? dy * 0.01 : Math.max(-160, Math.min(160, dy)) * 0.0015));
+  // 双指捏合在浏览器里也是带 Ctrl 的滚轮，但没有真的按下 Ctrl，位移是小数，数值也小得多。
+  const pinch = !ctrlHeld && !event.metaKey && !Number.isInteger(event.deltaY);
+  const factor = Math.exp(pinch ? -Math.max(-50, Math.min(50, dy)) * 0.01 : -Math.max(-400, Math.min(400, dy)) * 0.0015);
+  // 平移或看全图的过渡还没走完：就从现在的画面开始缩放，不先跳到终点。
+  if (glide && !glide.anchor) stopGlide();
   zoomTo(goal().zoom * factor, event.clientX - rect.left, event.clientY - rect.top, { smooth: !pinch });
+}
+
+/** 两指张合：两指中点下的内容跟着手指走。 */
+function pinchTo(before, after) {
+  const centre = ([a, b]) => [(a.x + b.x) / 2, (a.y + b.y) / 2], gap = ([a, b]) => Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  const { left, top } = ui.viewport.getBoundingClientRect(), { min, max } = zoomLimits(graph, size);
+  const [x, y] = centre(before), [toX, toY] = centre(after);
+  const zoom = Math.max(min, Math.min(max, camera.zoom * gap(after) / gap(before)));
+  mode = 'free';
+  camera = shift(zoomAround(camera, zoom, x - left, y - top), toX - x, toY - y);
+  drawCamera();
 }
 
 function onPointerDown(event) {
@@ -722,24 +751,44 @@ function onPointerDown(event) {
   ui.calls.hidden = true;
   if (refused) setStatus('');
   stopGlide();
-  drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX - camera.x, y: event.clientY - camera.y,
-    moved: false, grab: event.button === 1 || spaceHeld };
+  if (event.pointerType === 'touch') {
+    touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touches.size > 1) return endDrag();
+  }
+  drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false, grab: event.button === 1 || spaceHeld };
   if (drag.grab) ui.viewport.classList.add('panning');
 }
 
 function onPointerMove(event) {
+  ctrlHeld = event.ctrlKey;
+  if (touches.size === 2 && touches.has(event.pointerId) && graph) {
+    const before = [...touches.values()];
+    touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    suppressNextClick = true;
+    return pinchTo(before, [...touches.values()]);
+  }
   if (drag?.id !== event.pointerId) return;
   // 松开发生在窗口外时收不到 pointerup。
   if (!event.buttons) return endDrag();
   if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4) {
-    drag.moved = true;
+    // 从现在的画面拖起：按下之后可能又滚动过。
+    stopGlide();
+    Object.assign(drag, { moved: true, x: drag.startX - camera.x, y: drag.startY - camera.y });
     try { ui.viewport.setPointerCapture(drag.id); } catch { /* 指针已经抬起 */ }
     ui.viewport.classList.add('panning');
   }
   if (!drag.moved) return;
+  Object.assign(drag, { lastX: event.clientX, lastY: event.clientY });
   mode = 'free';
   camera = keepInside({ zoom: camera.zoom, x: event.clientX - drag.x, y: event.clientY - drag.y }, graph, size);
   drawCamera();
+}
+
+function onPointerEnd(event) {
+  // 指针从方框交给画面接管时，方框会先报一次「失去接管」，那不是松手。
+  if (event.type === 'lostpointercapture' && event.target !== ui.viewport) return;
+  touches.delete(event.pointerId);
+  if (!drag || drag.id === event.pointerId) endDrag();
 }
 
 function endDrag() {
@@ -771,7 +820,8 @@ function onDoubleClick(event) {
 
 function onKeyDown(event) {
   if (!visible()) return;
-  const field = event.target?.closest?.('input, textarea, select') || event.target?.isContentEditable;
+  tabbing = event.key === 'Tab';
+  const field = event.target?.closest?.('input, textarea, select, .fsel') || event.target?.isContentEditable;
   if (event.key === 'Escape' && !ui.calls.hidden) {
     // 先收起选择列表，流程图留着。
     ui.calls.hidden = true;
@@ -795,8 +845,12 @@ function onKeyDown(event) {
     event.preventDefault();
     return stepBack();
   }
+  if (event.key === ' ' && event.repeat) return event.preventDefault();
   if (event.key === ' ' && !onButton) {
     event.preventDefault();
+    // 键盘走到的调用框是按钮，空格等于按它；鼠标点过的仍是按住空格拖动。
+    const call = event.target.closest?.('[data-call]')?.dataset.call;
+    if (call && call !== pointed) return chooseCallee(nodeOf(call));
     spaceHeld = true;
     ui.viewport.classList.add('grabbing-ready');
     return;
@@ -829,6 +883,7 @@ export function wireFlowchart() {
     // 弹层此时已经隐藏，尺寸沿用最后一次量到的。
     clearChart();
     endDrag();
+    touches.clear();
     releaseSpace();
     setStatus('');
     if (opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
@@ -844,6 +899,8 @@ export function wireFlowchart() {
   ui.version.addEventListener('change', () => {
     trail.at(-1).version = ui.version.value;
     loadChart();
+    // 用鼠标选完版本，方向键接着移动图，而不是又打开列表。
+    setTimeout(() => { if (visible() && !ui.versionLabel.querySelector('button')?.matches(':focus-visible')) ui.viewport.focus({ preventScroll: true }); });
   });
   ui.fit.addEventListener('click', toggleAll);
   ui.actual.addEventListener('click', actualSize);
@@ -868,31 +925,41 @@ export function wireFlowchart() {
   ui.modal.addEventListener('wheel', event => { if (event.ctrlKey) event.preventDefault(); }, { passive: false });
   ui.viewport.addEventListener('pointerdown', onPointerDown);
   ui.viewport.addEventListener('pointermove', onPointerMove);
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) ui.viewport.addEventListener(type, endDrag);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) ui.viewport.addEventListener(type, onPointerEnd);
   // 中键默认会启动浏览器的自动滚动。
   ui.viewport.addEventListener('mousedown', event => { if (event.button === 1) event.preventDefault(); });
   ui.viewport.addEventListener('click', onClick);
   ui.viewport.addEventListener('dblclick', onDoubleClick);
   ui.canvas.addEventListener('focusin', event => {
-    // Tab 走到调用框时露出来；鼠标点击由 click 处理。
-    const call = event.target.closest('[data-call]');
-    if (call && call.matches(':focus-visible') && !drag) select(nodeOf(call.dataset.call));
+    const call = event.target.closest('[data-call]')?.dataset.call;
+    if (!call) return;
+    // 只有 Tab 走过来才露出它；切回窗口时浏览器也会把焦点还给它，那时画面不动。鼠标点击由 click 处理。
+    if (drag) pointed = call;
+    else if (tabbing) { pointed = null; select(nodeOf(call)); }
   });
   wireMap();
   document.addEventListener('keydown', onKeyDown, true);
-  document.addEventListener('keyup', event => { if (event.key === ' ') releaseSpace(); });
-  window.addEventListener('blur', releaseSpace);
+  for (const type of ['keydown', 'keyup']) window.addEventListener(type, event => { ctrlHeld = event.ctrlKey; }, true);
+  document.addEventListener('keyup', event => { if (event.key === ' ') releaseSpace(); tabbing = false; });
+  window.addEventListener('blur', () => { releaseSpace(); tabbing = ctrlHeld = false; });
   new ResizeObserver(() => {
     if (!visible() || !graph) return;
-    const before = size;
+    const before = { size, frame };
     measure();
-    if (before.w === size.w && before.h === size.h) return;
+    if (before.size.w === size.w && before.size.h === size.h) return;
     stopGlide(true);
+    if (resized?.result !== camera || resized.selected !== selected) {
+      resized = { ...before, camera, selected, part: selected ? shownPart(selected, camera, before.size) : 0 };
+    }
+    // 打开宏列表等只挤掉一部分画面时图在屏幕上不动，改窗口时画面中心不动。
     if (mode === 'home') camera = openingView(graph, size);
     else if (mode === 'all') camera = overview(graph, size);
-    else camera = keepInside({ ...camera, x: camera.x + (size.w - before.w) / 2, y: camera.y + (size.h - before.h) / 2 }, graph, size);
+    else camera = shift(resized.camera, resized.frame.x - frame.x, resized.frame.y - frame.y);
+    if (selected && mode !== 'all') camera = keepShown(camera, selected, graph, size, resized.part);
+    resized.result = camera;
+    if (drag?.moved) Object.assign(drag, { x: drag.lastX - camera.x, y: drag.lastY - camera.y });
     drawCamera();
-    if (selected && mode === 'home') select(selected);
+    if (selected) clearMapFrom(screenBox(selected, camera));
   }).observe(ui.viewport);
   document.addEventListener('callgraph:langchange', () => {
     if (!visible()) return;
