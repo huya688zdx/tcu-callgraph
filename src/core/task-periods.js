@@ -11,14 +11,34 @@ const isrName = /(?:^|_)(?:isr|irq|handler|interrupt)(?=_|\d|$)/i;
 const period = /(\d+)\s*(ms|us|µs|s)(?=$|_)/i;
 const unitUs = { s: 1000000, ms: 1000, us: 1, 'µs': 1 };
 
-// 调度器显式指定的函数可使用任意名称。只解析能唯一绑定到定义的直接标识符。
-const registrations = new Set([
-  'xTaskCreate', 'xTaskCreatePinnedToCore', 'xTaskCreateStatic', 'xTaskCreateStaticPinnedToCore',
-  'osThreadNew', 'osTimerNew', 'ActivateTask', 'ChainTask',
+// 调度器显式指定的函数可使用任意名称，值为入口函数在实参里的位置。只解析能唯一绑定到定义的直接标识符。
+const registrations = new Map([
+  ['xTaskCreate', 0], ['xTaskCreatePinnedToCore', 0], ['xTaskCreateStatic', 0], ['xTaskCreateStaticPinnedToCore', 0],
+  ['xTaskCreateAffinitySet', 0], ['xTimerCreate', 4], ['xTimerCreateStatic', 4],
+  ['osThreadNew', 0], ['osTimerNew', 0], ['osThreadDef', 1], ['osThreadStaticDef', 1], ['osTimerDef', 1],
+  ['ActivateTask', 0], ['ChainTask', 0],
+  ['tx_thread_create', 2], ['tx_timer_create', 2],
+  ['rt_thread_init', 2], ['rt_thread_create', 1], ['rt_timer_init', 2], ['rt_timer_create', 1],
+  ['OSTaskCreate', 0], ['OSTaskCreateExt', 0], ['os_tsk_create', 0], ['os_sys_init', 0],
+  ['k_thread_create', 3], ['pthread_create', 2],
 ]);
+// 软件定时器自带周期：周期实参的位置，以及值为 0 / pdFALSE 时表示只触发一次的实参位置。
+const timerPeriods = new Map([
+  ['xTimerCreate', { period: 1, reload: 2 }], ['xTimerCreateStatic', { period: 1, reload: 2 }],
+  ['tx_timer_create', { period: 5, unit: 'TX_TIMER_TICKS_PER_SECOND' }],
+]);
+// 延时接口：时长实参的位置和单位。unit 为宏名时表示每秒的 tick 数，'ms' 表示毫秒。
 const delays = new Map([
-  ['vTaskDelay', 0], ['vTaskDelayUntil', 1], ['xTaskDelayUntil', 1], ['osDelay', 0],
+  ['vTaskDelay', { index: 0, unit: 'configTICK_RATE_HZ' }], ['vTaskDelayUntil', { index: 1, unit: 'configTICK_RATE_HZ' }],
+  ['xTaskDelayUntil', { index: 1, unit: 'configTICK_RATE_HZ' }], ['osDelay', { index: 0, unit: 'cmsis' }],
+  ['tx_thread_sleep', { index: 0, unit: 'TX_TIMER_TICKS_PER_SECOND' }],
+  ['HAL_Delay', { index: 0, unit: 'ms' }], ['rt_thread_mdelay', { index: 0, unit: 'ms' }],
+  ['k_msleep', { index: 0, unit: 'ms' }], ['k_sleep', { index: 0, unit: null }],
 ]);
+// 返回当前毫秒数的接口；FreeRTOS 的 tick 计数只有和 pdMS_TO_TICKS 搭配时才知道单位。
+const clocks = new Map([['HAL_GetTick', 'ms'], ['millis', 'ms'], ['k_uptime_get_32', 'ms'], ['rt_tick_get_millisecond', 'ms'],
+  ['osKernelGetTickCount', 'configTICK_RATE_HZ'], ['osKernelSysTick', 'configTICK_RATE_HZ'],
+  ['xTaskGetTickCount', 'configTICK_RATE_HZ'], ['tx_time_get', 'TX_TIMER_TICKS_PER_SECOND']]);
 
 const irqOff = /^(?:DisableAllInterrupts|__disable_irq)$/;
 const irqOn = /^(?:EnableAllInterrupts|__enable_irq)$/;
@@ -42,7 +62,7 @@ function gcd(a, b) {
 }
 
 function compatible(a, b) {
-  if (a.counter !== b.counter || a.version !== b.version || a.rem == null || b.rem == null) return true;
+  if (a.elapsedUs || b.elapsedUs || a.counter !== b.counter || a.version !== b.version || a.rem == null || b.rem == null) return true;
   const divisor = gcd(a.divider, b.divider);
   return a.rem % divisor === b.rem % divisor;
 }
@@ -69,6 +89,25 @@ function dividerCondition(parts, constant) {
   return null;
 }
 
+/**
+ * 超级循环的软件定时：if (HAL_GetTick() - last >= 10) { last = HAL_GetTick(); Task(); }
+ * 分支里必须更新 last，否则只是超时判断。
+ */
+function elapsedCondition(parts, constant, isClock) {
+  const words = unwrap(parts.map(t => t.v));
+  const operator = words.findIndex(v => v === '>=' || v === '>');
+  if (operator < 0) return null;
+  let left = unwrap(words.slice(0, operator));
+  if (/^u?int32_t$|^TickType_t$/.test(left[1]) && left[0] === '(' && left[2] === ')') left = unwrap(left.slice(3));
+  const minus = left.lastIndexOf('-');
+  const last = left.slice(minus + 1).join('');
+  const now = unwrap(left.slice(0, minus));
+  if (minus < 1 || !/^[A-Za-z_][\w.>\-[\]]*$/.test(last)) return null;
+  const unit = isClock(now);
+  const us = unit !== undefined && constant(words.slice(operator + 1), unit);
+  return us ? { counter: now[0] + (now.length > 1 ? '()' : ''), last, elapsedUs: us } : null;
+}
+
 /** 按 C 语句确定分频分支范围，调用位置区分同一行的条件调用和无条件调用。 */
 function schedulingEvidence(fn, tokens, fileMacros, calls) {
   const increments = new Map();
@@ -91,12 +130,31 @@ function schedulingEvidence(fn, tokens, fileMacros, calls) {
   const recordWrite = counter => writes.set(counter, (writes.get(counter) || 0) + 1);
   const numberAt = (parts, index) => numericConstant(parts, name => fileMacros?.get(name, tokens[index].line), fn.file);
   const value = i => tokens[i]?.v;
+  // now = HAL_GetTick(); 之后用 now 比较和直接调用等价。
+  const clockNames = new Map();
+  for (let i = 0; i + 4 < tokens.length; i++) {
+    if (tokens[i].t === 'id' && value(i + 1) === '=' && clocks.has(value(i + 2)) && value(i + 3) === '(') clockNames.set(value(i), clocks.get(value(i + 2)));
+  }
+  const isClock = words => words[1] === '(' && words[2] === ')' && words.length === 3 ? clocks.get(words[0])
+    : words.length === 1 ? clockNames.get(words[0]) : undefined;
+  const elapsedGate = (condition, start, end, i) => {
+    const gate = elapsedCondition(condition, (words, unit) => durationUs(words, unit, name => fileMacros?.get(name, tokens[i].line), fn.file), isClock);
+    if (!gate) return null;
+    const wanted = gate.last.match(/\w+|->|[^\w\s]/g);
+    for (let k = start; k < end; k++) {
+      if (wanted.every((word, n) => value(k + n) === word) && ['=', '+='].includes(value(k + wanted.length))) {
+        return { counter: gate.counter, elapsedUs: gate.elapsedUs };
+      }
+    }
+    return null;
+  };
   const recordWrites = (first, last) => {
     for (let k = first; k < last; k++) {
       if (tokens[k].t !== 'id' || ['.', '->'].includes(value(k - 1))) continue;
       if (counterWrites.has(value(k + 1)) || ['++', '--'].includes(value(k - 1))) recordWrite(value(k));
     }
   };
+  let nesting = 0;
   const visit = (i, end, depth, guards, locks, jumps) => {
     while (i < end) i = statement(i, end, depth, guards, locks, jumps);
   };
@@ -114,6 +172,18 @@ function schedulingEvidence(fn, tokens, fileMacros, calls) {
     }
   };
   function statement(i, end, depth, guards, locks, jumps) {
+    // 正常代码嵌套不过几十层；机器生成或残缺源码再深也不能耗尽调用栈。
+    if (nesting >= 200) {
+      const next = Math.min(end, Math.max(i + 1, statementEnd(tokens, i, end)));
+      recordWrites(i, next);
+      locks.clear();
+      return next;
+    }
+    nesting++;
+    try { return visitStatement(i, end, depth, guards, locks, jumps); }
+    finally { nesting--; }
+  }
+  function visitStatement(i, end, depth, guards, locks, jumps) {
     const op = value(i);
     if (op === '{') {
       const close = matchBrace(tokens, i);
@@ -140,6 +210,7 @@ function schedulingEvidence(fn, tokens, fileMacros, calls) {
         }
         else gate = null;
       }
+      if (!gate && op === 'if' && args.length === 1) gate = elapsedGate(args[0], start, statementEnd(tokens, start, end), i);
       if (gate) {
         gate.version = writes.get(gate.counter) || 0;
         if (guards.some(previous => !compatible(previous, gate))) gate.impossible = true;
@@ -264,6 +335,7 @@ function schedulingEvidence(fn, tokens, fileMacros, calls) {
 export function collectTaskEvidence(fn, tokens, fileMacros, calls = []) {
   const found = [];
   const intervals = [];
+  const macroAt = i => name => fileMacros?.get(name, tokens[i].line);
   let loopEnd = -1;
   for (let i = 0; i < tokens.length; i++) {
     const api = tokens[i].v;
@@ -279,16 +351,22 @@ export function collectTaskEvidence(fn, tokens, fileMacros, calls = []) {
       }
     } else if (registrations.has(api)) {
       const [args] = collectArgs(tokens, i + 1);
-      const callback = unwrap(args[0]?.map(t => t.v) || []).join('');
-      const name = /^&?([A-Za-z_]\w*)$/.exec(callback)?.[1];
-      if (name) found.push({ name, source: `${api} · ${fn.file}:${tokens[i].line}` });
+      const words = args.map(arg => unwrap(arg.map(t => t.v)));
+      let index = registrations.get(api);
+      // uC/OS-III 的 OSTaskCreate(&tcb, "name", entry, ...) 比 uC/OS-II 多两个实参。
+      if (api === 'OSTaskCreate' && words[0]?.[0] === '&') index = 2;
+      const name = /^&?([A-Za-z_]\w*)$/.exec((words[index] || []).join(''))?.[1];
+      const timer = timerPeriods.get(api);
+      const once = timer?.reload !== undefined && ['0', 'pdFALSE', 'false'].includes((words[timer.reload] || []).join(''));
+      const us = timer && !once ? durationUs(words[timer.period] || [], timer.unit, macroAt(i), fn.file) : null;
+      if (name) found.push({ name, source: `${api} · ${fn.file}:${tokens[i].line}`, ...(us && { us }) });
     } else if (delays.has(api)) {
       const [args] = collectArgs(tokens, i + 1);
-      const argument = args[delays.get(api)];
+      const argument = args[delays.get(api).index];
       if (argument) {
         const delay = { api, argument: argument.map(t => t.v), inLoop: i < loopEnd,
           evidence: `${api} · ${fn.file}:${tokens[i].line}` };
-        if (fileMacros) delay.resolved = resolveDelay(delay, name => fileMacros.get(name, tokens[i].line), fn.file);
+        if (fileMacros) delay.resolved = resolveDelay(delay, macroAt(i), fn.file);
         intervals.push(delay);
       }
     }
@@ -304,7 +382,9 @@ export function applyTaskEvidence(fn, evidence, byName) {
     const candidates = byName.get(registration.name) || [];
     const local = candidates.filter(f => f.file === fn.file);
     const targets = local.length ? local : candidates.filter(f => !f.isStatic);
-    if (targets.length === 1) targets[0].taskRegistration = registration.source;
+    if (targets.length !== 1) continue;
+    targets[0].taskRegistration = registration.source;
+    if (registration.us) targets[0].registeredPeriodUs = registration.us;
   }
   if (evidence.intervals.length) fn.taskDelays = evidence.intervals;
   if (evidence.counterIncrements.length) fn.counterIncrements = evidence.counterIncrements;
@@ -316,14 +396,28 @@ export function captureTaskEvidence(fn, tokens, byName) {
   applyTaskEvidence(fn, collectTaskEvidence(fn, tokens), byName);
 }
 
+const tickWrappers = { pdMS_TO_TICKS: 1000, K_MSEC: 1000, K_SECONDS: 1000000, K_USEC: 1 };
+/** 时长表达式换算成微秒：pdMS_TO_TICKS(n)、K_MSEC(n)、n / portTICK_PERIOD_MS，或带单位的常量。 */
+function durationUs(argument, unit, findMacro, file) {
+  const arg = unwrap(argument);
+  const wrapper = tickWrappers[arg[0]];
+  let value, scale;
+  if (wrapper && arg[1] === '(') [value, scale] = [arg.slice(1), wrapper];
+  else if (arg.at(-2) === '/' && ['portTICK_PERIOD_MS', 'portTICK_RATE_MS'].includes(arg.at(-1))) [value, scale] = [arg.slice(0, -2), 1000];
+  else if (unit === 'ms' || unit === 'cmsis') [value, scale] = [arg, 1000];
+  else {
+    const rate = unit && numericConstant([unit], findMacro, file);
+    if (!rate) return null;
+    [value, scale] = [arg, 1000000 / rate];
+  }
+  const us = Math.round(numericConstant(value, findMacro, file) * scale);
+  return Number.isSafeInteger(us) && us > 0 ? us : null;
+}
+
 function resolveDelay({ api, argument, inLoop }, findMacro, file) {
   const arg = unwrap(argument);
-  let ms = [];
-  let budget = false;
-  let requiresCmsisMillis = false;
-  if (arg[0] === 'pdMS_TO_TICKS' && arg[1] === '(') {
-    ms = arg.slice(1);
-  } else if (arg.at(-2) === '/' && arg.at(-1) === 'portTICK_PERIOD_MS') {
+  const { unit } = delays.get(api);
+  if (arg.at(-2) === '/' && ['portTICK_PERIOD_MS', 'portTICK_RATE_MS'].includes(arg.at(-1))) {
     const numerator = unwrap(arg.slice(0, -2));
     // 周期预算减去本轮耗时，例如 (STEP_TIME - elapsed) / portTICK_PERIOD_MS。
     let depth = 0;
@@ -332,15 +426,12 @@ function resolveDelay({ api, argument, inLoop }, findMacro, file) {
       if (token === ')') depth--;
       return !depth && token === '-';
     });
-    budget = inLoop && arg[0] === '(' && minus > 0 &&
+    const budget = inLoop && arg[0] === '(' && minus > 0 &&
       numerator.slice(minus + 1).some(token => /^[A-Za-z_]\w*$/.test(token) && numericConstant([token], findMacro, file) === null);
-    ms = budget ? numerator.slice(0, minus) : numerator;
-  } else if (api === 'osDelay') {
-    ms = arg;
-    requiresCmsisMillis = true;
+    if (budget) return { us: durationUs(numerator.slice(0, minus), 'ms', findMacro, file), budget, requiresCmsisMillis: false };
   }
-  const us = numericConstant(ms, findMacro, file) * 1000;
-  return { us: Number.isSafeInteger(us) && us > 0 ? us : null, budget, requiresCmsisMillis };
+  return { us: durationUs(arg, unit, findMacro, file), budget: false,
+    requiresCmsisMillis: unit === 'cmsis' && !tickWrappers[arg[0]] };
 }
 
 function delayInterval(fn, delays, macros, cmsisMillis) {
@@ -388,7 +479,7 @@ export function projectTasks(model) {
       : fn.delayInterval;
     const origin = fn.taskRegistration || (fn.isrDeclaration ? `中断入口声明 · ${name}` : fn.taskDeclaration ? `TASK(${name}) 定义`
       : loopDelays.length ? '循环任务' : '入口函数名');
-    const nominal = interval?.us ?? (Number.isSafeInteger(value) && value > 0 ? value : null);
+    const nominal = interval?.us ?? fn.registeredPeriodUs ?? (Number.isSafeInteger(value) && value > 0 ? value : null);
     const priority = rows.reduce((max, row) => Math.max(max, row.priority || 0), 0);
     const selected = rows.filter(row => (row.priority || 0) === priority);
     const evidence = selected.length || fn.taskRegistration || fn.isrDeclaration || fn.taskDeclaration || loopDelays.length
@@ -418,7 +509,7 @@ const contextKey = c => `${c.task}:${c.kind}:${c.us}`;
 
 /** 只有全局计数器的分频需要全工程写者证据，局部静态计数不触发按需 AST。 */
 export function needsCounterAnalysis(model) {
-  return !model._df && model.functions.some(fn => fn.callDividers?.some(site => site.gates.some(g => !g.local)));
+  return !model._df && model.functions.some(fn => fn.callDividers?.some(site => site.gates.some(g => !g.local && !g.elapsedUs)));
 }
 
 export function taskPeriods(model) {
@@ -492,6 +583,14 @@ export function taskPeriods(model) {
         let us = source?.us, tick;
         const evidence = [];
         for (const gate of gates) {
+          if (gate.elapsedUs) {
+            const next = lcm(us, gate.elapsedUs);
+            if (!Number.isSafeInteger(next)) continue;
+            us = next;
+            tick ||= { id, kind: 'task', source: `${gate.counter} · ${fn.file}:${edge.line}` };
+            evidence.push({ counter: gate.counter, divider: gate.elapsedUs / 1000, file: fn.file, line: edge.line, col: edge.col });
+            continue;
+          }
           const own = ownIncrements.get(fn.id)?.some(inc => inc.counter === gate.counter && inc.local === gate.local &&
             (!inc.resetDivider || gate.reset));
           const owner = !own && !gate.local && ticks.get(gate.variable);
@@ -524,6 +623,11 @@ export function taskPeriods(model) {
   }
   if (ticks.size) for (const fn of model.functions) {
     if (/^main$/i.test(fn.name) && gatesByFn.has(fn.id) && !byEntry.get(fn.id)?.some(task => task.us)) {
+      propagate(fn.id, null);
+    }
+  }
+  for (const fn of model.functions) {
+    if (!collected.has(fn.id) && fn.callDividers?.some(site => site.gates.some(gate => gate.elapsedUs)) && !byEntry.get(fn.id)?.some(task => task.us)) {
       propagate(fn.id, null);
     }
   }
