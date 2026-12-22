@@ -382,24 +382,33 @@ function syncBookmarkBadge() {
       : [part('bm-status', kind === 'empty' ? t('btn.bookmark') : text)]));
     bookmarkBtn.title = [name && `${name} · ${text}`, change || t('btn.bookmark')].filter(Boolean).join('\n');
   }
+  // 没有改动时按钮变灰但不收起，免得一改动、一保存工具栏就多出或少掉一行，画布跟着上下跳
   if (bookmarkQuickSave) {
     const [label, hint] = {
       unnamed: [t('bookmark.saveAs'), t('bookmark.quickSave')],
+      saved: [t('bookmark.updateNamed', { name }), t('bookmark.alreadySaved', { name })],
       unsaved: [t('bookmark.updateNamed', { name }), t('bookmark.updateHint', { name, change })],
       changed: [t('bookmark.resolve'), t('bookmark.conflict', { name })],
     }[kind] ?? ['', ''];
     bookmarkQuickSave.hidden = readOnly || !label || !hasContent();
+    bookmarkQuickSave.disabled = kind === 'saved';
     bookmarkQuickSave.classList.toggle('dirty', unsaved);
     bookmarkQuickSave.textContent = label;
     bookmarkQuickSave.title = hint;
   }
   if (bookmarkDiscard) {
-    bookmarkDiscard.hidden = readOnly || kind !== 'unsaved';
+    bookmarkDiscard.hidden = readOnly || !['saved', 'unsaved'].includes(kind);
+    bookmarkDiscard.disabled = kind !== 'unsaved';
     bookmarkDiscard.title = t('bookmark.discardHint', { name });
   }
-  // 放不下时截断只剩半个名字，看不出是更新
-  if (kind === 'unsaved' && bookmarkQuickSave?.scrollWidth > bookmarkQuickSave?.clientWidth) {
-    bookmarkQuickSave.textContent = t('bookmark.update');
+  if (bookmarkQuickSave && ['saved', 'unsaved'].includes(kind)) {
+    // 名字截断只剩半个看不出是更新，写全名又让工具栏多占一行也不值得：这两种情况只写动作
+    const row = bookmarkSplit.closest('header');
+    const label = (text, short) => { bookmarkQuickSave.textContent = text; bookmarkQuickSave.classList.toggle('short', short); };
+    label(t('bookmark.updateNamed', { name }), false);
+    const cut = bookmarkQuickSave.scrollWidth > bookmarkQuickSave.clientWidth, height = row.offsetHeight;
+    label(t('bookmark.update'), true);
+    if (!cut && row.offsetHeight >= height) label(t('bookmark.updateNamed', { name }), false);
   }
 }
 hooks.syncBookmarkBadge = syncBookmarkBadge;
@@ -491,6 +500,7 @@ bookmarkDiscard?.addEventListener('click', () => {
   hooks.applyBookmark(state.activeBookmark, { discard: true }).catch(reportCanvasError);
 });
 document.addEventListener('callgraph:langchange', syncBookmarkBadge);
+window.addEventListener('resize', syncBookmarkBadge); // 更新按钮放不放得下名字要重新量
 
 /** 打开一份存着的画布（书签或草稿），范围和绑定一起交给 loadView */
 function openCanvas(scope, opts) {

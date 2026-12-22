@@ -166,6 +166,11 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
       await u.type('#search', '');
       await settle();
     },
+    /** 不经界面直接调用入口模块的操作，窄窗口里点不到菜单时用 */
+    hook: async (code) => {
+      await br.evaluate(`import('/lib/hooks.js').then(({ hooks }) => ${code}).then(() => null)`);
+      await settle();
+    },
     add: (name) => u.functionMenu(name, '直接加入'),
     alone: (name) => u.functionMenu(name, '仅看此函数'),
     remove: (name) => u.functionMenu(name, '移出'),
@@ -218,9 +223,10 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
     })()`),
     shown: () => br.evaluate("window.__cg.view.nodes.filter((n) => n.kind !== 'var').map((n) => n.name).sort().join('+')"),
     alerts: () => br.evaluate('window.alerts.splice(0)'),
-    toolbar: () => br.evaluate("[...document.querySelectorAll('#bookmarkSplit > button')].filter((b) => b.checkVisibility()).map((b) => b.innerText.replace(/\\s+/g, ' ').trim() || b.ariaLabel).join(' | ')"),
+    /** 工具栏上书签一栏现在能点的按钮；变灰的不算 */
+    toolbar: () => br.evaluate("[...document.querySelectorAll('#bookmarkSplit > button')].filter((b) => b.checkVisibility() && !b.disabled).map((b) => b.innerText.replace(/\\s+/g, ' ').trim() || b.ariaLabel).join(' | ')"),
     toast: () => br.evaluate("[...document.querySelectorAll('[role=status]')].map((el) => el.textContent).join(' ')"),
-    button: () => br.evaluate("(() => { const b = document.getElementById('bookmarkQuickSave'); return b.checkVisibility() ? b.textContent : ''; })()"),
+    button: () => br.evaluate("(() => { const b = document.getElementById('bookmarkQuickSave'); return b.checkVisibility() && !b.disabled ? b.textContent : ''; })()"),
   };
   await u.go();
   return u;

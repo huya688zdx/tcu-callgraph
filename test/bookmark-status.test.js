@@ -8,7 +8,7 @@ const panelText = (u) => u.evaluate("document.getElementById('bookmarkSummary').
 test('工具栏按状态说明画布归属和保存去向，三种语言一致', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;
-  const u = await ws.window();
+  const u = await ws.window({ width: 1920 });
   assert.equal(await u.toolbar(), '🔖 未命名画布 | 另存为…');
   await u.open('换挡');
   assert.equal(await u.toolbar(), '🔖 换挡 · 已保存');
@@ -133,6 +133,28 @@ test('窄窗口里提示用足宽度，不挤成一列', async (t) => {
     return { left: r.left, right: r.right, text: el.firstChild.getBoundingClientRect().height };
   })()`);
   assert.ok(box.left >= 0 && box.right <= 390 && box.text < 40, JSON.stringify(box));
+});
+
+test('只是改动或保存时工具栏不增减行数，画布不跟着跳', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  const height = () => u.evaluate("document.querySelector('header').offsetHeight");
+  for (const lang of ['zh-CN', 'ja', 'en']) {
+    await u.evaluate(`import('/i18n.js').then((m) => m.setLang('${lang}'))`);
+    for (const width of [1600, 1440, 1280, 768, 390]) {
+      await u.evaluate("window.resized = false; window.addEventListener('resize', () => { window.resized = true; }, { once: true })");
+      await u.br.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await u.br.waitFor('window.resized', { interval: 30 });
+      const clean = await height();
+      await u.hook(`hooks.addFunction(${JSON.stringify(fn('adc_poll'))})`);
+      assert.match(await u.canvas(), /^换挡 r1 \* /);
+      assert.equal(await height(), clean, `${lang} ${width}`);
+      await u.undo();
+      assert.equal(await height(), clean, `${lang} ${width}`);
+    }
+  }
 });
 
 test('键盘在书签面板里走得通：Ctrl+S 有回应，焦点不丢，Tab 不走到遮罩底下', async (t) => {

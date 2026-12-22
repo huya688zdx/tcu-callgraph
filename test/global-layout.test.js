@@ -101,7 +101,7 @@ async function checkSettingsAndMenus(browser, lang) {
   assert.equal(await browser.evaluate('projectBtn.textContent'), projectName);
   assert.ok((await browser.evaluate('projectBtn.title')).includes(projectName));
   await fits(browser, '.top-row', '.brand, #projectBtn, .tool-group button, #bookmarkBtn, #timelineBtn, summary, #styleBtn, #aiBtn');
-  assert.ok(await browser.evaluate(`bookmarkSplit.clientWidth <= bookmarkBtn.offsetWidth + bookmarkQuickSave.offsetWidth + 1`),
+  assert.ok(await browser.evaluate(`bookmarkSplit.clientWidth <= [...bookmarkSplit.children].reduce((sum, button) => sum + button.offsetWidth, 0) + 1`),
     '书签按钮未覆盖分体控件的可点击区域');
   await click(browser, '#helpMenu summary');
   await key(browser, 'Tab', 9);
