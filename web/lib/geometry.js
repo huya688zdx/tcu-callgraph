@@ -4,7 +4,7 @@
  */
 import { state } from './state.js';
 import { routeEdges, collectSegments, canShareTrunk, pathBlockedByNodes, pathCrossesBody } from '/core/routing.js';
-import { improveEdgeRoutes, mergeSharedRoutes } from '/core/layout-metrics.js';
+import { RouteBoard, followMove, settleRoutes } from '/core/route-board.js';
 import { placeNodeInHierarchy } from './hierarchy.js';
 
 /** 节点是否与其它节点相撞（留一点视觉间隙，避免边框贴死） */
@@ -174,37 +174,42 @@ function edgePoints(e) {
 }
 
 /** 对一组边做增量重路由（其余边的线段作为避让约束） */
-function rerouteScope(subset, preservePaths = false) {
+function rerouteScope(subset) {
   const v = state.view;
   if (!v || !subset.length) return;
   const affected = new Set(subset);
   const others = v.edges.filter((e) => !affected.has(e));
-  routeEdges(v.nodes, subset, { existing: collectSegments(others), preservePaths });
+  routeEdges(v.nodes, subset, { existing: collectSegments(others) });
 }
 
-/** 节点拖动过程中：只实时重路由与该节点相连的边 */
-function liveReroute(nodeId) {
-  const v = state.view;
-  if (!v) return;
-  rerouteScope(v.edges.filter((e) => e.from === nodeId || e.to === nodeId));
+/**
+ * 拖动一个节点时逐帧重布与它相连的边 edges。画面索引只在按下时建一次；
+ * 每帧都从按下时的折线出发，只调整端部，避免逐帧重新选面和改走廊。
+ */
+function beginFollow(view, edges) {
+  const paths = edges.map((e) => e.points.map((p) => p.slice()));
+  let board = null;
+  const restore = () => edges.forEach((e, i) => { e.points = paths[i].map((p) => p.slice()); });
+  return {
+    restore,
+    follow() {
+      restore();
+      followMove(board ||= new RouteBoard(view), edges);
+    },
+  };
 }
 
-/** 移动时仅重布受影响的线；颜色等全局变化时重布全部，并扩展画布尺寸。 */
-function fullReroute(movedIds = null) {
+/** 松手后只重布相连的和被新位置挡住的线，并扩展画布尺寸。 */
+function fullReroute(movedIds) {
   const v = state.view;
   if (!v) return;
-  let affected = v.edges;
-  if (movedIds) {
-    const moved = v.nodes.filter((n) => movedIds.has(n.id));
-    affected = v.edges.filter((e) => movedIds.has(e.from) || movedIds.has(e.to) ||
-      pathBlockedByNodes(e.points, moved, new Set([e.from, e.to])));
-    rerouteScope(affected, true);
-    // 松手后尝试重新选面，只替换确实更好的边界连线；手工折线和指定端口不改。
-    improveEdgeRoutes(v, affected, (e) => movedIds.has(e.from) !== movedIds.has(e.to));
-  } else {
-    routeEdges(v.nodes, v.edges, { bounds: { minX: 40, maxX: Math.max(v.width, 600) } });
-  }
-  mergeSharedRoutes(v, affected);
+  const moved = v.nodes.filter((n) => movedIds.has(n.id));
+  const affected = v.edges.filter((e) => movedIds.has(e.from) || movedIds.has(e.to) ||
+    pathBlockedByNodes(e.points, moved, new Set([e.from, e.to])));
+  // 先跟着新位置调整端部；两端一起移动的线到此为止，其余再重新择优，只换确实更好的走法。手工折线不改。
+  const board = new RouteBoard(v);
+  followMove(board, affected);
+  settleRoutes(board, affected.filter((e) => !(movedIds.has(e.from) && movedIds.has(e.to))), { rounds: 1 });
   let maxX = 0;
   let maxY = 0;
   for (const n of v.nodes) {
@@ -239,7 +244,7 @@ export {
   moveEdgeSegment,
   edgePoints,
   rerouteScope,
-  liveReroute,
+  beginFollow,
   fullReroute,
   distToSegment,
 };
