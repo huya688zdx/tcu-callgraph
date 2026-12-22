@@ -486,10 +486,12 @@ function dimensionsOf(sites, files, listed = null) {
       if (parts.length !== 1) continue;
       push(elsewhere, dir.slice(0, slash + 1) + own.replace(parts[0], '*'), [dir, parts[0]]);
     }
+    // 整个工程放在以某个车型命名的目录里：它装着各个车型，自己不是其中之一。
+    const found = [...entries], holdsSeveral = dir => new Set(found.filter(([inner]) => inner.startsWith(dir + '/')).map(([, i]) => i)).size > 1;
     const seen = Map.groupBy(group.flatMap(site => site.names), name => name);
     const lone = Map.groupBy([...elsewhere.values()].filter(list => list.length === 1).flat(), ([, name]) => name);
     for (const list of elsewhere.values()) for (const [dir, name] of list) {
-      if (list.length > 1 || /\d/.test(name) || lone.get(name).length <= (seen.get(name)?.length || 0)) entries.set(dir, index.get(name));
+      if (list.length > 1 || (!holdsSeveral(dir) && (/\d/.test(name) || lone.get(name).length <= (seen.get(name)?.length || 0)))) entries.set(dir, index.get(name));
     }
     for (const dir of [...entries.keys()]) {
       for (let end = dir.indexOf('/'); end !== -1; end = dir.indexOf('/', end + 1)) if (entries.has(dir.slice(0, end))) { entries.delete(dir); break; }
