@@ -78,7 +78,7 @@ export function extractPool(size, options, onDone = () => {}) {
       return (await Promise.all(jobs)).flatMap(bytes => unpack(bytes));
     },
     // 线程起来之前本线程反正闲着，扫一遍也比完整提取快得多。
-    symbols: files => files.map(outlineSymbols),
+    symbols: files => files.map(file => outlineSymbols(file)),
     prepare(environment) { tellAll('environment', shared(pack(packEnvironment(environment), { tree: true }))); },
     async extract(groups, exportsOf, exported) {
       announce([...exported]);

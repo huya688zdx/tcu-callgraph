@@ -116,8 +116,7 @@ function evaluateHeader(draft, lookup) {
 }
 
 /** 识别车型目录要用的轮廓，只留判断时会看的几项。 */
-export function outlineSymbols(file) {
-  const { text, hash, warning } = readSource(file);
+export function outlineSymbols(file, { text, hash, warning } = readSource(file)) {
   const { defined, called, macros, includes } = outlineSource(warning ? '' : text);
   return { rel: file.rel, hash, ...(file.isHeader ? { macros, includes } : { defined, called, includes }) };
 }
@@ -238,10 +237,11 @@ const listed = text => text.split('\n').filter(Boolean);
 /**
  * 头文件导出的枚举值。普通扫描只有一份；分层时成员的初值或所在分支随变体不同的，各组世界分别求出再合并，
  * 从别处带入的随变体不同的值原样转出。
+ * @param {Map} [own] 不分组时的结果，已经算过就不必再算
  */
-function headerExports({ result, scope, worlds, layers }, reader) {
+function headerExports({ result, scope, worlds, layers }, reader, own) {
   const imports = enumImports(result.includes, reader, worlds);
-  const own = collectEnumValues(result.tokens, scope, settledImports(imports)).fileValues;
+  own ??= collectEnumValues(result.tokens, scope, settledImports(imports)).fileValues;
   if (!layers) return own;
   const varied = new Map(imports.flatMap(({ values }) => variedNames(values).map(name => [name, values.get(name)])));
   const groups = layers.hasEnum ? layers.groups(layers.plan([], varied)) : null;
@@ -288,12 +288,13 @@ function layersOf({ rel }, tokens, worlds, table, asked) {
 /**
  * 提取一组互相包含的头文件，或单独一个文件。
  * 每项结果除事实外带有 uses：提取时用到的全部外部条件。条件不变，事实就不变。
- * @param {object} context { space, table, resolve, merged, exportsOf, options }，table 是 HeaderMacros 或 VariantMacros，merged 见 enumImports
+ * @param {object} context { space, table, resolve, merged, exportsOf, options, read }，table 是 HeaderMacros 或 VariantMacros，merged 见 enumImports，
+ *   read 缺省为 readSource
  */
-export function extractGroup(files, { space, table, resolve, exportsOf, options, merged }) {
+export function extractGroup(files, { space, table, resolve, exportsOf, options, merged, read = readSource }) {
   const layered = table instanceof VariantMacros;
   const opened = files.map((file) => {
-    const { text, hash, warning } = readSource(file);
+    const { text, hash, warning } = read(file);
     if (warning) return { file, warning };
     const input = lexSource(text, file.rel), worlds = space.mask(file.rel);
     const macros = layered ? watchView(table.base(worlds, file.rel)) : watchMacros(table.lookupFrom(file.rel));
@@ -324,7 +325,7 @@ export function extractGroup(files, { space, table, resolve, exportsOf, options,
     if (file.isHeader) {
       facts.hasEnum = input.tokens.some(token => token.v === 'enum');
       facts.defines = definesMacros(input.tokens);
-      if (layered) facts.enums = headerExports(item, reader);
+      if (layered) facts.enums = headerExports(item, reader, known.fileValues);
     }
     const enums = enumSources(facts.includes, resolve, valuesOf);
     if (!layered) {
@@ -635,13 +636,29 @@ export function openEnvironment({ headers, variants, layers, macros }) {
   return { space, table, resolve: headerResolver(new Set(headers), space), merged: new Map() };
 }
 
+/** 识别车型时读过的源码最多留这么多字符。 */
+const MAX_HELD = 32 * 1024 * 1024;
+
 /** 在本线程执行的 runner。每处理完一批文件调用 onDone(个数)。 */
 export function localRunner(options, onDone = () => {}) {
-  let context;
+  let context, held = 0;
+  // 从头解析时识别车型要读遍全部源文件，内容留给随后的提取，不再读第二遍。
+  const sources = new Map();
+  const symbolsOf = (file) => {
+    const source = readSource(file);
+    held += source.text?.length ?? 0;
+    if (held < MAX_HELD) sources.set(file.rel, source);
+    return outlineSymbols(file, source);
+  };
+  const read = (file) => {
+    const source = sources.get(file.rel) ?? readSource(file);
+    sources.delete(file.rel);
+    return source;
+  };
   return {
     outline: files => files.map(outlineHeader),
-    symbols: files => files.map(outlineSymbols),
-    prepare({ space, table, resolve }) { context = { space, table, resolve, options, merged: new Map() }; },
+    symbols: files => files.map(symbolsOf),
+    prepare({ space, table, resolve }) { context = { space, table, resolve, options, merged: new Map(), read }; },
     extract: (groups, exportsOf) => groups.flatMap((group) => {
       const items = extractGroup(group, { ...context, exportsOf });
       onDone(group.length);
