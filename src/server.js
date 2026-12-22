@@ -1639,6 +1639,8 @@ function composeMcpView(p, { chatClientId } = {}) {
     vars: [...new Set([...(prior?.vars || []), ...vars])],
     hiddenVars: (prior?.hiddenVars || []).filter((id) => !vars.includes(id)),
     selected: selected ?? prior?.selected ?? null,
+    // 追加仍是原来那份画布；替换是另起一份，不再属于原来的书签，否则下次保存会盖掉它
+    activeBookmark: mode === 'add' ? before?.activeBookmark ?? null : null, fresh: mode === 'replace',
     selectedEdge: null, ctxBox: null, cam: prior?.cam ?? null, at: 0, reviewing: false, ts: Date.now(),
   };
   const reason = p.reason?.trim() ?? '';
@@ -1671,6 +1673,7 @@ function composeMcpView(p, { chatClientId } = {}) {
     page.revision = store.appendEvent(PROJECT.id, {
       op: 'view.compose', actor: 'ai', target: roots[0] || functions[0], before,
       after: { ...page, count: roots.length + functions.length, rootCount: roots.length, reason, view: viewSnapshot(page) },
+      ctx: bookmarkCtx(page.activeBookmark),
     });
     store.setSetting(key, page);
   });
@@ -4358,6 +4361,7 @@ export const server = http.createServer(async (req, res) => {
             empty: !nextRoots.length && !nextExpansions.length,
             selected: before.selected && !shouldRemove(before.selected) ? before.selected : null,
             selectedEdge: null,
+            fresh: false,
             at: 0,
             reviewing: false,
             ts: Date.now(),
@@ -4369,6 +4373,7 @@ export const server = http.createServer(async (req, res) => {
               target: nextRoots[0] || removedIds[0],
               before,
               after: { ...nextPage, count: keptIds.length, rootCount: nextRoots.length, reason, view: viewSnapshot(nextPage) },
+              ctx: bookmarkCtx(nextPage.activeBookmark),
             });
             store.setSetting(key, nextPage);
           }));

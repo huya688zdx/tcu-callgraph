@@ -239,7 +239,7 @@ async function loadView(rootId, opts = {}) {
 hooks.loadView = loadView;
 hooks.openFunctionAlone = (id) => {
   if (state.at || canvasAction) return;
-  return loadView(id, { recordOp: 'view.snapshot' });
+  return loadView(id, { recordOp: 'view.snapshot', binding: null });
 };
 hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, varIds = [] } = {}) => {
   if (state.at || canvasAction) return;
@@ -558,7 +558,7 @@ async function clearCanvas() {
   try {
     const seq = viewSeq + 1;
     await loadView([], { nav: false, prior, empty: true, expansions: [], vars: [], hiddenVars: [],
-      recordOp: 'view.clear' });
+      recordOp: 'view.clear', binding: null });
     if (seq === viewSeq && navStack.at(-1) !== prior) throw new Error(t('app.viewFailed'));
   } finally {
     canvasAction = false;

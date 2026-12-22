@@ -130,3 +130,37 @@ test('只用「直接加入」搭起来的画布可以另存、更新和记录�
   assert.equal(await u.button(), '');
   assert.equal((await ws.scopes()).油压, ' / adc_poll / file');
 });
+
+test('仅看此函数、清空和 AI 替换都另起未命名画布，原书签保持不变，撤销可回到原画布', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.post('/api/mcp-config', { level: 'readwrite' });
+  const u = await ws.window();
+  const compose = async (mode, name) => {
+    const { page } = await ws.get('/api/page?saved=1');
+    await ws.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'cg_compose_view', arguments: { mode, roots: [fn(name)], down: 0, reason: '测试' } } });
+    await u.br.waitFor(`window.__cg.view.nodes.some((n) => n.id === ${JSON.stringify(fn(name))})`);
+    await u.settle();
+    assert.notEqual((await ws.get('/api/page?saved=1')).page.revision, page.revision);
+  };
+  await u.open('换挡');
+  await u.add('diag_clear');
+  const mine = '换挡 r1 * | shift_top / diag_clear / file';
+  for (const [name, leave, expected] of [
+    ['仅看此函数', () => u.alone('adc_poll'), '- | adc_poll /  / file'],
+    ['清空画布', () => u.click('#clearCanvas'), '- |  /  / file'],
+    ['AI 替换', () => compose('replace', 'adc_poll'), '- | adc_poll /  / file'],
+  ]) {
+    await leave();
+    assert.equal(await u.canvas(), expected, name);
+    await u.save();
+    await u.closePanel();
+    assert.deepEqual(await ws.marks(), { 换挡: 'r1 shift_top /  / file', 油压: 'r1 oil_top /  / file' }, name);
+    await u.undo();
+    assert.equal(await u.canvas(), mine, name);
+  }
+  await compose('add', 'diag_read');
+  assert.equal(await u.canvas(), '换挡 r1 * | shift_top / diag_clear+diag_read / file', 'AI 追加仍是这个书签的改动');
+  assert.equal(await ws.page(), '换挡 | shift_top / diag_clear+diag_read / file');
+});

@@ -66,7 +66,7 @@ export async function locateBox(kind, id, fnIds = []) {
   if (!box) {
     const roots = fnIds.slice(0, 12); // 多入口加载，太多会把图撑爆
     if (!roots.length) return false;
-    await hooks.loadView(roots, { fitOnLoad: false });
+    await hooks.loadView(roots, { fitOnLoad: false, binding: null });
     box = pick(state.view).find((b) => b.id === id);
   }
   if (!box) return false;

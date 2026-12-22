@@ -87,7 +87,7 @@ async function flushReload() {
       const view = await hooks.loadView(page.roots, {
         nav: true, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
-        vars: page.vars || [], hiddenVars: page.hiddenVars || [],
+        vars: page.vars || [], hiddenVars: page.hiddenVars || [], binding: pageBinding(page, compose.bookmark),
       });
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
@@ -162,7 +162,7 @@ if (es) {
     // SSE 无事件重放，重连时检查断线期间是否有新版画布。
     if (restoring || !state.view?.projectId) return;
     try {
-      const { page, project, comparisonId } = await api.savedPage();
+      const { page, bookmark, project, comparisonId } = await api.savedPage();
       const sameProject = project?.id === state.view?.projectId;
       if (project && (!sameProject || comparisonId !== (state.view?.comparison?.id ?? null))) {
         if (state.at || reviewTransition()) markReviewUpdated(true);
@@ -172,7 +172,7 @@ if (es) {
         }
       } else if (page?.projectId === state.view?.projectId && page.revision > pageRevision &&
           page.revision > (pendingCompose?.page.revision ?? 0)) {
-        pendingCompose = { page };
+        pendingCompose = { page, bookmark };
         scheduleReload();
       }
     } catch { /* 页面上报仍可重试 */ }
@@ -287,12 +287,12 @@ export const isNewerPage = (page) => (page?.revision ?? 0) > pageRevision;
 
 /**
  * 服务端那份画布属于哪个书签。和当前画布同属一个书签（或都未命名）时返回 undefined，
- * 即只是范围变了，绑定沿用本窗口已确认的版本。
+ * 即只是范围变了，绑定沿用本窗口已确认的版本。fresh 是 AI 另起的一份画布，不算原画布的改动。
  */
 export function pageBinding(page, bookmark) {
   const stored = completeBinding(page.activeBookmark, bookmark);
   const bound = state.activeBookmark;
-  if (stored?.id === bound?.id && !(stored?.revision > bound?.revision)) return undefined;
+  if (!page.fresh && stored?.id === bound?.id && !(stored?.revision > bound?.revision)) return undefined;
   return stored;
 }
 
