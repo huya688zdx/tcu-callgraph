@@ -270,17 +270,19 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
   const shown = new Set(state.view?.nodes.map((n) => n.id));
   const ids = [...new Set(Array.isArray(root) ? root : [root])].filter((id) => includeShown || !shown.has(id));
   if (!ids.length && !varIds.length) return state.view;
-  const projectId = state.view?.projectId;
+  const projectId = state.view?.projectId, canvas = state.canvas;
+  // 等待期间画布换成了别的一份：加到那上面会混进另一个书签
+  const moved = () => state.view?.projectId !== projectId || state.canvas !== canvas || state.at || canvasAction;
   if (restoreHidden && !state.at && !state.view?.comparison) {
     const hidden = (await Promise.all(ids.filter((id) => !shown.has(id))
       .map(async (id) => (await api.node(id)).hidden ? id : null))).filter(Boolean);
-    if (state.view?.projectId !== projectId || state.at || canvasAction) return;
+    if (moved()) return;
     if (hidden.length) {
       const result = await api.del({ nodes: hidden, restore: true, projectId });
       if (!result?.ok) throw new Error(result?.error || t('app.readdFailed'));
     }
   }
-  if (state.view?.projectId !== projectId || state.at || canvasAction) return;
+  if (moved()) return;
   const expanded = new Set(state.expansions.map((scope) => scope.root));
   const expansions = [...state.expansions, ...ids.filter((id) => !expanded.has(id))
     .map((id) => ({ root: id, up: 0, down: 0 }))];
@@ -291,6 +293,7 @@ hooks.removeFunction = (id) => removeFunctions([id]);
 hooks.removeFunctions = removeFunctions;
 hooks.clearCanvas = clearCanvas;
 hooks.canReview = () => !canvasAction;
+hooks.canvasBusy = () => canvasAction || !!viewRequest;
 hooks.restoreTimelineView = async (snapshot, revision, binding, leaving) => {
   acceptRestoredRevision(revision);
   navStack.length = 0;

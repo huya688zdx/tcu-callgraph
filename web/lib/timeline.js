@@ -17,7 +17,7 @@ import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
 import { draw } from './render.js';
-import { acceptRestoredRevision, isNewerPage, pageOwner, savePage } from './live.js';
+import { acceptRestoredRevision, isNewerPage, mergedPage, pageOwner, savePage } from './live.js';
 import { renderLabelPanel } from './label-panel.js';
 
 const btn = document.getElementById('timelineBtn');
@@ -400,7 +400,7 @@ async function exitReview() {
     }
     // 存档只有一份，可能是另一个窗口的画布；只有 AI 改过图或在别处恢复过历史才换成它。
     const newer = isNewerPage(page);
-    const target = newer ? page : saved;
+    const target = newer ? mergedPage(page, saved) : saved;
     state.at = 0;
     // 换成别的画布时原来的画布留在撤销记录里，和没在回看时一样
     const owner = newer ? pageOwner(page, latest.bookmark) : {};

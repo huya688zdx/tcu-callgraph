@@ -252,3 +252,58 @@ test('上一步还在存档时按撤销，等它做完就退回，不会没有�
   assert.equal(await u.canvas(), mine);
   assert.equal(await ws.page(), '换挡 | shift_top / diag_clear / file');
 });
+
+test('AI 追加函数的同时用户改了画布，两边的改动都留下', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.post('/api/mcp-config', { level: 'readwrite' });
+  const u = await ws.window();
+  const compose = (args) => ws.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cg_compose_view', arguments: args } });
+  const arrived = async (name) => {
+    await u.br.waitFor(`window.__cg.view.nodes.some((n) => n.id === ${JSON.stringify(fn(name))})`);
+    await u.settle();
+  };
+  await u.open('换挡');
+  await compose({ mode: 'add', functionIds: [fn('adc_poll')] });
+  await u.group('period');
+  await arrived('adc_poll');
+  assert.equal(await u.canvas(), '换挡 r1 * | shift_top / adc_poll / period');
+
+  // 用户的改动还在取图时 AI 的改动到了：等它装上再合并，不能让那次请求作废。
+  await u.hold('/api/view');
+  await u.add('diag_clear');
+  await u.held();
+  await compose({ mode: 'add', functionIds: [fn('diag_read')] });
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  await u.release();
+  await arrived('diag_read');
+  assert.equal(await u.canvas(), '换挡 r1 * | shift_top / adc_poll+diag_clear+diag_read / period');
+  await u.br.waitFor('performance.now() - window.requests.at > 900');
+  assert.equal(await ws.page(), '换挡 | shift_top / adc_poll+diag_clear+diag_read / period');
+
+  // 增减、深度和变量各自合并，两边都改的以用户为准
+  const merged = await u.evaluate(`import('/lib/scope-diff.js').then(({ mergeScope }) => {
+    const e = (root, down = 0) => ({ root, up: 0, down });
+    const base = { roots: ['a'], expansions: [e('b'), e('c')], up: 0, down: 2, groupMode: 'file', vars: ['v'], hiddenVars: [] };
+    return mergeScope(base, { ...base, expansions: [e('b', 1), e('c'), e('d')], groupMode: 'flat', vars: [] },
+      { ...base, roots: ['a', 'x'], expansions: [e('b'), e('y')], down: 1, groupMode: 'period', vars: ['v', 'w'] });
+  })`);
+  assert.deepEqual(merged, { roots: ['a', 'x'], expansions: [{ root: 'b', up: 0, down: 1 }, { root: 'd', up: 0, down: 0 }, { root: 'y', up: 0, down: 0 }],
+    up: 0, down: 1, groupMode: 'flat', group: false, vars: ['w'], hiddenVars: [], empty: false });
+});
+
+test('加入函数时等着的工夫换了书签，不会加到后来那个书签上', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.hold('/api/node');
+  await u.add('diag_clear');
+  await u.held();
+  await u.open('油压');
+  await u.release();
+  assert.equal(await u.canvas(), '油压 r1 | oil_top /  / file');
+  assert.match((await u.alerts()).join(), /未能加入函数/);
+  await u.open('换挡');
+  assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
+});

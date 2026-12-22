@@ -312,7 +312,7 @@ async function toggleSelectedRelation() {
   if (comparing && relationInView(chosen, res)) return;
   const removing = document.querySelector('#dataflow input:checked')?.closest('.df-relation').dataset.added === 'true';
   updating = true;
-  const projectId = state.view?.projectId;
+  const projectId = state.view?.projectId, canvas = state.canvas;
   renderDataflowResult();
   let roots = [...state.roots];
   let error = '';
@@ -332,7 +332,8 @@ async function toggleSelectedRelation() {
     // 只切换所选函数对该变量的引用，保留共用的函数、变量和其他引用。
     const targets = removing ? [chosen.peer.id] : [res.fn.id, chosen.peer.id];
     const records = await Promise.all(targets.map((id) => api.node(id)));
-    if (state.view?.projectId !== projectId) return;
+    // 等待期间换了画布的话，下面的入口是原来那份的，不能装到新画布上
+    if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
     const edges = [...new Set(targets.flatMap((id, index) => [
       `${id}->${chosen.v.id}:0`,
       ...(records[index].outEdges || []).filter((e) => e.kind === 'var' && e.to === chosen.v.id).map(edgeKey),
@@ -340,7 +341,7 @@ async function toggleSelectedRelation() {
     ]))];
     const result = await api.del({ edges, restore: !removing, projectId });
     if (!result?.ok) throw new Error(result?.error || t('df.updateFailed'));
-    if (state.view?.projectId !== projectId) return;
+    if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
     if (!removing) {
       state.vars.add(chosen.v.id);
       state.hiddenVars.delete(chosen.v.id);

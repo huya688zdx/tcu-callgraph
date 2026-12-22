@@ -21,6 +21,7 @@ import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
 import { canvasFields, flushDrafts, hasUnsentDrafts, isOnScreen, leaveCanvas, leavingCanvas, unsentDraft } from './drafts.js';
+import { mergeScope } from './scope-diff.js';
 import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
@@ -68,8 +69,10 @@ async function flushReload() {
     void reloadTimeline();
     return;
   }
-  if (isInteracting() || (pendingCompose && restoring)) {
-    flushTimer = setTimeout(flushReload, 500); // 忙等拖拽结束，dirtyCount 保留
+  // 用户刚触发的改动还在取图：这时换画面会让那次请求作废，改动就没了
+  const busy = !!hooks.canvasBusy?.();
+  if (busy || isInteracting() || (pendingCompose && restoring)) {
+    flushTimer = setTimeout(flushReload, busy ? 100 : 500); // 忙等拖拽结束，dirtyCount 保留
     return;
   }
   const n = dirtyCount;
@@ -79,11 +82,14 @@ async function flushReload() {
   try {
     if (compose && compose.page.projectId === state.view?.projectId &&
         (compose.page.comparisonId ?? null) === (state.view?.comparison?.id ?? null)) {
-      const { page, reason } = compose;
+      const { reason } = compose;
+      applyingCompose = true;
+      // 在途的存档有了结果，才知道 AI 是在哪一版画布上改的
+      await pendingSave?.catch(() => {});
+      const page = mergedPage(compose.page, currentViewScope());
       const prevNodes = state.view?.nodes || [];
       const prevIds = new Set(prevNodes.map((node) => node.id));
       const prevEdges = new Set((state.view?.edges || []).map(edgeKey));
-      applyingCompose = true;
       // loadView 成功后才安装新范围，并用旧范围生成画布的返回记录。
       const view = await hooks.loadView(page.roots, {
         nav: true, incremental: true, expansions: page.expansions || [],
@@ -273,6 +279,8 @@ if (es) {
 
 /** 视图状态的指纹：变化才上报，避免空转打接口 */
 let lastSig = '';
+/** 服务端手里本窗口的最近画布，AI 是在它上面改的 */
+let lastPage = null;
 let restoring = true;
 let restoreId = 0;
 let pendingSave;
@@ -317,6 +325,10 @@ export function pageOwner(page, bookmark) {
   return same ? {} : { binding, canvas: page.canvas };
 }
 
+/** 服务端把屏幕上这份画布改了：用户在它没看到的这段时间里又改过的，和它的增减合在一起。mine 是用户现在的范围。 */
+export const mergedPage = (page, mine) => (lastPage && isOnScreen(page.canvas)
+  ? { ...page, ...mergeScope(lastPage, mine, page) } : page);
+
 // AI 撤销已在服务端提交。以最新保存范围刷新，保留本窗口的镜头、书签和回看位置。
 export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId }, projectId) {
   void reloadTimeline();
@@ -328,8 +340,8 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     if (latest.ok === false) throw new Error(latest.error);
     if (state.view?.projectId !== projectId || latest.project?.id !== projectId || latest.comparisonId) return;
     if (state.at || reviewTransition()) { markReviewUpdated(); return; }
-    const page = latest.page;
-    if (!page) throw new Error(t('app.viewFailed'));
+    if (!latest.page) throw new Error(t('app.viewFailed'));
+    const page = mergedPage(latest.page, currentViewScope());
     acceptRestoredRevision(Math.max(eventId, page.revision));
     view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
       ...pageOwner(page, latest.bookmark), discard: true });
@@ -406,6 +418,7 @@ function queueSave() {
         if (result?.code === 'stale') pageRefused(result.revision);
         if (!result?.ok) throw new Error(result?.error || t('live.saveFailed'));
         lastSig = next.sig;
+        if (!next.page.at) lastPage = next.page;
       } catch (error) {
         if (!queuedPage) throw error;
       }
@@ -434,6 +447,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     try { ({ page: stored, bookmark } = await api.savedPage()); } catch { /* 首次打开或服务暂不可用，走默认入口。 */ }
     if (superseded()) return { status: 'superseded' };
     pageRevision = stored?.revision ?? 0;
+    lastPage = stored;
     const saved = root ? null : stored;
     if (saved) {
       const groupMode = saved.groupMode ?? (saved.group === false ? 'flat' : 'file');

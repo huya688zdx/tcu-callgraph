@@ -37,3 +37,22 @@ export function describeChange(before, after) {
   }
   return parts.join(t('scope.join'));
 }
+
+/**
+ * AI 从 base 改出 theirs 的同时，用户把画布改成了 mine：把 AI 的增减套到用户现在的画布上，
+ * 两边都改了的（分组、层数）以用户为准。
+ */
+export function mergeScope(base, mine, theirs) {
+  const pick = (key) => (JSON.stringify(mine[key]) === JSON.stringify(base[key]) ? theirs[key] : mine[key]);
+  const merge = (key, id = (item) => item) => {
+    const [was, ai] = [base, theirs].map((scope) => new Map((scope[key] || []).map((item) => [id(item), item])));
+    const kept = (mine[key] || []).filter((item) => ai.has(id(item)) || !was.has(id(item)))
+      .map((item) => (JSON.stringify(item) === JSON.stringify(was.get(id(item))) ? ai.get(id(item)) : item));
+    const shown = new Set(kept.map(id));
+    return [...kept, ...[...ai.values()].filter((item) => !was.has(id(item)) && !shown.has(id(item)))];
+  };
+  const groupMode = modeOf(base) === modeOf(mine) ? modeOf(theirs) : modeOf(mine);
+  const scope = { roots: merge('roots'), expansions: merge('expansions', (e) => e.root), up: pick('up'), down: pick('down'),
+    groupMode, group: groupMode !== 'flat', vars: merge('vars'), hiddenVars: merge('hiddenVars') };
+  return { ...scope, empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
+}
