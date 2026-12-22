@@ -410,13 +410,15 @@ function leadsOut(node, number, end, sides, leads, obstacles, fare, few = false)
   return out;
 }
 
+/** 两端节点在障碍里的序号 */
+const endsOf = ({ ka, kb }, obstacles) => [obstacles.numberOf.lastIndexOf(ka), obstacles.numberOf.lastIndexOf(kb)];
+
 /**
  * 在障碍之间找最便宜的一条路，从 starts 之一出、由 goals 之一进；不通时返回 null。
  * apart 时还要让开其他样式的线。缺省只比线长和折弯；fare 按画面评分计价，见 RouteBoard.fare。
  * @returns {{points, area}} area 是找过的范围
  */
 function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart, fare = PLAIN) {
-  const { ka, kb } = it;
   if (apart && routes.hasForeign(it.style)) {
     const free = (end) => ({ port, x, y }) => !foreignOverlap({ routes, self }, it, end ? [[x, y], port] : [port, [x, y]]);
     starts = starts.filter(free(0));
@@ -440,7 +442,7 @@ function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart,
     }
     return lanes.length ? lanes : null;
   };
-  it.met ||= [obstacles.numberOf.lastIndexOf(ka), obstacles.numberOf.lastIndexOf(kb)]; // 找路时撞到过的障碍，下次一开始就避开
+  it.met ||= endsOf(it, obstacles); // 找路时撞到过的障碍，下次一开始就避开
   const route = cheapestRoute(obstacles, starts, goals, it.met, { ...fare, clashes: apart ? clashes : null });
   return route && { points: whole(route), area: route.area };
 }
@@ -454,6 +456,11 @@ export function fairRoute(it, obstacles, routes, fare) {
   const out = (leads, few) => [leadsOut(it.a, it.ka, 0, sides(it.e.fromSide), leads, obstacles, fare, few), leadsOut(it.b, it.kb, 1, sides(it.e.toSide), leads, obstacles, fare, few)];
   const find = ([starts, goals]) => routeThroughGaps(it, starts, goals, { obstacles, routes, self: -2 }, true, fare);
   it.leads ||= out(LEADS, true);
+  // 先不看别的线找一遍，把挡路的障碍一次补齐：标价比找路贵得多，它们四周的通道也进了网格，可选的走廊更多
+  if (!it.met && fare.price && it.leads[0].length && it.leads[1].length) {
+    it.met = endsOf(it, obstacles);
+    cheapestRoute(obstacles, it.leads[0], it.leads[1], it.met, { turn: fare.turn });
+  }
   return find(it.leads) || (routes.hasForeign(it.style) && fare.limit === Infinity ? find(out(EVERY_LEAD)) : null);
 }
 
