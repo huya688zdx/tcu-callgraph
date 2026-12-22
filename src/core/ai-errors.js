@@ -104,6 +104,7 @@ const rows = [
   ['summarize_cproject 需要提供 file（如 ".cproject" 或 "CPU0/.cproject"）', 'summarize_cproject には file（例 "CPU0/.cproject"）が必要です', 'summarize_cproject needs file, for example "CPU0/.cproject"'],
   ['未找到构建文件：{a}', 'ビルドファイルが見つかりません：{a}。action:"scan" で一覧を確認してください', 'Build file not found: {a}. List them with action:"scan"'],
   ['工程内未找到或无权访问构建文件：{a}', 'ビルドファイルが見つからないか、アクセスできません：{a}', 'The build file was not found or is not accessible: {a}'],
+  ['该文件可能存有密码或密钥，不提供给模型：{a}', 'パスワードや鍵を含む可能性があるため、モデルには渡しません：{a}', 'This file may hold passwords or keys and is not passed to the model: {a}'],
   ['工程已切换，请刷新对话列表', 'プロジェクトが切り替わりました。チャット一覧を更新してください', 'The project was switched. Refresh the chat list'],
   ['本轮 AI 请求已存在', 'このターンは既に処理中です', 'This turn is already running'],
   ['用户已取消', 'キャンセルしました', 'Cancelled'],

@@ -1325,13 +1325,15 @@ function traceContext(id, version = null) {
 }
 
 const checkedSourcePaths = new WeakMap();
-async function readIndexedSourceBytes(model, file, comparison) {
+// 校验过的真实路径后来被换成链接时拒绝打开，不跟随到工程之外。
+const READ_NO_FOLLOW = { flag: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) };
+async function readIndexedSourceBytes(model, file, comparison, { bulk = false } = {}) {
   const source = await model._sourceBuffers?.getAsync(file);
   if (source) return source;
-  // 全文检索会反复读取全部文件。路径随模型索引确定，边界检查每个文件只做一次。
+  // 全文检索会反复读取全部文件，边界检查每个文件只做一次；读单个文件时每次都查。
   if (!checkedSourcePaths.has(model)) checkedSourcePaths.set(model, new Map());
   const checked = checkedSourcePaths.get(model);
-  if (checked.has(file)) return fs.promises.readFile(checked.get(file));
+  if (bulk && checked.has(file)) return fs.promises.readFile(checked.get(file), READ_NO_FOLLOW);
   if (!checked.has('')) checked.set('', await fs.promises.realpath(model.root));
   const realRoot = checked.get('');
   const realFile = await fs.promises.realpath(model._sourceFiles?.get(file) ?? path.join(realRoot, file));
@@ -1344,7 +1346,7 @@ async function readIndexedSourceBytes(model, file, comparison) {
     throw new Error('源码文件必须位于当前工程或对照目录内');
   }
   checked.set(file, realFile);
-  return fs.promises.readFile(realFile);
+  return fs.promises.readFile(realFile, READ_NO_FOLLOW);
 }
 
 async function readMcpSource(q, { analysisWait } = {}) {
@@ -4558,7 +4560,7 @@ export const server = http.createServer(async (req, res) => {
             });
           const found = await searchSources({
             files: candidateFiles.map(f => f.rel), query, limit, encoding, check: assertActive,
-            readBytes: file => readIndexedSourceBytes(model, file, comparison),
+            readBytes: file => readIndexedSourceBytes(model, file, comparison, { bulk: true }),
           });
           return { ok: true, query, ...found, scannedFiles: candidateFiles.length,
             ...(found.total > found.matches.length && { truncated: true, more: tr('more.searchSource') }) };

@@ -4,6 +4,14 @@ import { sourceDecoder } from './source-files.js';
 const READERS = 16;
 const isAscii = text => /^[\x20-\x7e]*$/.test(text);
 
+/** 长行只取命中位置附近的一段，两端省略时标出。needle 须为小写；不给出时取开头。 */
+export function excerpt(line, width, needle = '') {
+  if (line.length <= width) return line;
+  const at = needle ? line.toLowerCase().indexOf(needle) : 0;
+  const start = Math.max(0, Math.min(at - Math.floor((width - needle.length) / 2), line.length - width));
+  return (start ? '…' : '') + line.slice(start, start + width) + (start + width < line.length ? '…' : '');
+}
+
 /**
  * 按 files 的顺序返回匹配，最多 limit 条；total 是全部匹配行数，超过 limit 时仍继续计数。
  * readBytes(rel) 返回文件内容；读不到的文件计入 unreadable。
@@ -40,8 +48,8 @@ export async function searchSources({ files, readBytes, query, limit = 25, encod
     for (const at of hits) {
       if (matches.length >= limit) break;
       const first = Math.max(0, at - 1), last = Math.min(lines.length, at + 2);
-      matches.push({ file, line: at + 1, text: lines[at].trim().slice(0, 220),
-        context: lines.slice(first, last).map((line, k) => `${first + k + 1}: ${line.slice(0, 180)}`).join('\n') });
+      matches.push({ file, line: at + 1, text: excerpt(lines[at].trim(), 220, needle),
+        context: lines.slice(first, last).map((line, k) => `${first + k + 1}: ${excerpt(line, 180, first + k === at ? needle : '')}`).join('\n') });
     }
   }
   return { matches, total, matchedFiles, ...(unreadable && { unreadable }) };
