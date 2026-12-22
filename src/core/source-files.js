@@ -56,6 +56,11 @@ export function decodeSource(buf, options = {}) {
   return decoder.decode(buf.subarray(decoder.bomLength));
 }
 
+const byName = ({ name: a }, { name: b }) => {
+  const x = a.toUpperCase(), y = b.toUpperCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+};
+
 export function listSourceFiles(root) {
   const out = [];
   const walk = (dir) => {
@@ -65,7 +70,8 @@ export function listSourceFiles(root) {
     } catch {
       return;
     }
-    for (const e of entries) {
+    // 同名宏以排在后面的头文件为准，次序须与文件系统无关。NTFS 本来就按大写字母排列，这里取同样的次序。
+    for (const e of entries.sort(byName)) {
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p);

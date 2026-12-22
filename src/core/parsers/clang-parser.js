@@ -13,7 +13,7 @@ import { collectDataflow } from './clang-dataflow.js';
 import { applyDataflow } from './ir.js';
 import { lex } from '../lexer.js';
 import { fingerprint } from '../source-fingerprint.js';
-import { fileMacroScope, preprocess } from '../preproc.js';
+import { plainMacro, fileMacroScope, preprocess } from '../preproc.js';
 import { applyTaskEvidence, collectTaskEvidence } from '../task-periods.js';
 import { applyStaticSchedule, staticSchedule } from '../tcu-schedule.js';
 
@@ -612,7 +612,7 @@ function addSchedulingEvidence(functions, records, units, defs, edges, files, so
       else if (defs.has(global)) counter.variable = global;
     }
   }
-  return [...macros.values()];
+  return [...macros.values()].map(plainMacro);
 }
 
 function readDependencies(file, cwd) {

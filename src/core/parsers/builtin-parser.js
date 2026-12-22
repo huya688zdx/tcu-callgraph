@@ -1,56 +1,25 @@
-import { dependencyStamp } from './clang-config.js';
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
-import { preprocessProfile } from './builtin-includes.js';
-import { collectTaskEvidence, applyTaskEvidence } from '../task-periods.js';
-import { applyStaticSchedule, staticSchedule } from '../tcu-schedule.js';
-import { assignCallGroups } from '../call-sequence.js';
-import { taskDeclarations } from '../task-declarations.js';
-import { lex } from '../lexer.js';
-import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
-import { collectDispatchDeclarations, collectEnumValues, findDispatchWrites, findFunctions, findFnPtrTables, findTypedefs, scanCalls, statementEnd } from '../extract.js';
+import { applyTaskEvidence } from '../task-periods.js';
+import { applyStaticSchedule } from '../tcu-schedule.js';
+import { fillTable } from '../extract.js';
+import { plainMacro } from '../preproc.js';
 import { headerSymbols } from '../header-symbols.js';
-import { callNestingTokens, hasNestedCall } from '../detect-tasks.js';
+import { hasNestedCall } from '../detect-tasks.js';
 
-import { HDR_EXT, listSourceFiles, decodeSource } from '../source-files.js';
+import { HDR_EXT, listSourceFiles } from '../source-files.js';
 import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
+import { settleCalls, tokenEnums } from './builtin-extract.js';
+import { collectFacts, collectProfileFacts, headerResolver } from './builtin-facts.js';
 
 const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
 const isHostSimFile = (file) => /(^|\/)(host|sim|simulator|pc|posix|win32)(\/|_|-)/i.test(file);
-
-function outerLoopRanges(tokens) {
-  const ranges = [];
-  for (let i = 0; i < tokens.length; i++) {
-    if (!['for', 'while', 'do'].includes(tokens[i].v)) continue;
-    const start = tokens[i];
-    i = statementEnd(tokens, i) - 1;
-    ranges.push({ start, end: tokens[i] });
-  }
-  return ranges;
-}
 
 function sharedDirectoryDepth(directory, file) {
   const parts = file.split('/');
   let depth = 0;
   while (depth < directory.length && depth < parts.length - 1 && directory[depth] === parts[depth]) depth++;
   return depth;
-}
-
-function headerResolver(paths) {
-  const suffixes = new Map();
-  for (const rel of paths) {
-    for (let slash = rel.indexOf('/'); slash !== -1; slash = rel.indexOf('/', slash + 1)) {
-      const suffix = rel.slice(slash + 1);
-      suffixes.set(suffix, suffixes.has(suffix) ? null : rel);
-    }
-  }
-  return ({ file, target, resolved }) => {
-    const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
-    const relative = path.posix.join(path.posix.dirname(file), normalized);
-    return resolved !== undefined ? resolved : paths.has(relative) ? relative : paths.has(normalized) ? normalized : suffixes.get(normalized);
-  };
 }
 
 function includedHeaders(paths, includes) {
@@ -83,164 +52,8 @@ function includedHeaders(paths, includes) {
   };
 }
 
-// ---------------- 全局 / 静态变量 ----------------
-
-const TYPE_KW = new Set([
-  'void', 'char', 'short', 'int', 'long', 'float', 'double', 'signed', 'unsigned',
-  'const', 'volatile', 'static', 'extern', 'register', 'auto', 'struct', 'union',
-  'enum', 'inline', 'typedef', '_Bool', 'bool', 'size_t',
-  'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
-  'int8_t', 'int16_t', 'int32_t', 'int64_t',
-]);
-
-/** 解析一条文件作用域的声明，判断它是不是变量定义 */
-function parseVarDecl(stmt, file) {
-  if (!stmt.length) return null;
-  if (stmt.some((t) => t.v === '(')) return null; // 函数声明 / 宏
-  if (stmt.some((t) => t.v === 'typedef')) return null; // 类型别名
-
-  let nameTok = null;
-  let hasType = false;
-  for (let i = 0; i < stmt.length; i++) {
-    const t = stmt[i];
-    if (t.t !== 'id') continue;
-    if (TYPE_KW.has(t.v)) {
-      hasType = true;
-      continue;
-    }
-    const next = stmt[i + 1];
-    if (!next || [';', '=', '[', ','].includes(next.v)) {
-      nameTok = t;
-      break;
-    }
-  }
-  if (!hasType || !nameTok) return null;
-
-  const words = stmt.filter((t) => t.t === 'id').map((t) => t.v);
-  return {
-    name: nameTok.v,
-    file,
-    line: nameTok.line,
-    isStatic: words.includes('static'),
-    isExtern: words.includes('extern'),
-    isConst: words.includes('const'),
-    typeText: words.filter((w) => TYPE_KW.has(w) && w !== 'static' && w !== 'extern').join(' '),
-    tentative: nameTok === stmt.at(-1),
-  };
-}
-
-/** 提取文件作用域（花括号深度 0）的变量声明 */
-function findGlobalVars(tokens, file) {
-  const out = [];
-  let depth = 0;
-  let stmt = [];
-  const flush = () => {
-    const d = parseVarDecl(stmt, file);
-    if (d) out.push(d);
-    stmt = [];
-  };
-  for (const tk of tokens) {
-    if (tk.t === 'preproc') continue;
-    if (tk.v === '{') {
-      if (depth === 0) stmt = []; // 进入函数体 / 结构体，丢掉声明头
-      depth++;
-      continue;
-    }
-    if (tk.v === '}') {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (depth !== 0) continue;
-    if (tk.v === ';') {
-      flush();
-      continue;
-    }
-    stmt.push(tk);
-  }
-  return out;
-}
-
-const WRITE_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=']);
-
-/**
- * 判断 tokens[i] 处的变量引用是「纯写」「读写」还是「读」。
- * 需要穿过成员链（a.b.c）和数组下标（a[i][j]），再看紧跟的运算符。
- * 注意 lexer 把 `==` 识别为单独的 token，所以 `=` 一定是赋值。
- */
-function writeKind(tokens, i) {
-  let j = i + 1;
-  while (j < tokens.length) {
-    const v = tokens[j].v;
-    if (v === '.' || v === '->') {
-      j += 2;
-      continue;
-    }
-    if (v === '[') {
-      let d = 0;
-      for (; j < tokens.length; j++) {
-        if (tokens[j].v === '[') d++;
-        else if (tokens[j].v === ']') {
-          d--;
-          if (d === 0) {
-            j++;
-            break;
-          }
-        }
-      }
-      continue;
-    }
-    break;
-  }
-  const op = tokens[j];
-  if (!op) return null;
-  if (op.v === '=') return 'write';
-  if (WRITE_OPS.has(op.v)) return 'readwrite'; // += 之类，先读旧值再写
-  if (op.v === '++' || op.v === '--') return 'readwrite';
-  return null;
-}
-
-/** 先按名字归并引用与首次出现的行号，等全局定义收齐后再解析变量身份。 */
-function variableMentions(bodyTokens) {
-  const hits = new Map();
-  for (let i = 0; i < bodyTokens.length; i++) {
-    const t = bodyTokens[i];
-    if (t.t !== 'id') continue;
-    const name = t.v;
-    let rec = hits.get(name);
-    if (rec?.read && rec.write) continue;
-    const prev = bodyTokens[i - 1];
-    if (prev && (prev.v === '.' || prev.v === '->')) continue; // 成员名
-    const next = bodyTokens[i + 1];
-    if (next && next.v === '(') continue; // 函数调用
-
-    if (!rec) {
-      rec = { name, line: t.line, read: false, write: false };
-      hits.set(name, rec);
-    }
-    const kind = writeKind(bodyTokens, i);
-    if (kind === 'write') rec.write = true;
-    else if (kind === 'readwrite') {
-      rec.write = true;
-      rec.read = true;
-    } else if (prev && (prev.v === '++' || prev.v === '--')) {
-      rec.write = true;
-      rec.read = true;
-    } else if (prev && prev.v === '&') {
-      // 取地址交给别的函数写，保守算作写
-      rec.write = true;
-    } else {
-      rec.read = true;
-    }
-  }
-  return [...hits.values()];
-}
-
-/**
- * @param {string} root 工程根目录
- * @returns {object} model
- */
-function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions = {}) {
-  const t0 = Date.now();
+/** 参与解析的文件（先头文件后源文件）与选项。没有构建配置的普通扫描可以逐文件独立提取。 */
+export function parsePlan(root, sourceFiles = null, scan = null, parserOptions = {}) {
   // 比较时仅替换文件来源，符号身份和层级仍相对于总代码目录。
   const rawFiles = scan?.files ?? (sourceFiles
     ? [...sourceFiles].map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) }))
@@ -258,244 +71,84 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     (Array.isArray(parserOptions?.defines) && parserOptions.defines.length > 0),
   );
 
-  const parsed = [];
-  const includes = [];
-  const warnings = [...(scan?.warnings ?? [])];
-  const externalDeps = new Map();
-  const externalHeaders = new Map();
-  const missingIncludes = new Set();
+  const dispatchPolicy = parserOptions?.dispatchPolicy === 'strict' ? 'strict' : 'expand';
+  const options = { dispatchPolicy, pruneInactive };
+  return { rawFiles, files: [...headers, ...sources], options, parserOptions, sourceFiles };
+}
+
+/** 同步收集全部事实。普通扫描的事实也可以来自别处（多线程、缓存），直接交给 linkFacts。 */
+function collectAll(root, plan) {
+  const { files, rawFiles, options, parserOptions, sourceFiles } = plan;
+  return options.pruneInactive
+    ? collectProfileFacts(root, files, rawFiles, { ...parserOptions, allowLocalIncludes: !sourceFiles }, options)
+    : { facts: collectFacts(files, options) };
+}
+
+/**
+ * 链接：把各文件的事实合成调用图。
+ * @param {{facts:Array}} collected 与 plan.files 同序的事实；会被改写，不能重复使用
+ * @returns {object} model
+ */
+export function linkFacts(root, plan, collected, { scan = null, startedAt = Date.now() } = {}) {
+  const { parserOptions, sourceFiles, options: { dispatchPolicy, pruneInactive } } = plan;
+  const sources = plan.files.filter(file => !file.isHeader);
+  const { facts, warnings: readWarnings = [], headerVariants = new Map(), externalDeps = new Map(),
+    externalHeaders = new Map(), missingIncludes = [] } = collected;
+
+  // ---------------- 合并各文件的事实 ----------------
+  const parsed = [], includes = [], warnings = [...(scan?.warnings ?? []), ...readWarnings];
   const macros = new Map();
   // 宏清单：同名后定义覆盖前定义，与「全局宏表」旧口径一致
   const macroDefs = new Map();
-  const MAX_FILE_BYTES = 8 * 1024 * 1024;
-
-  const functions = [];
-  const functionRecords = [];
-  const deferredTypedefCalls = [];
-  const headerVariants = new Map();
-  const typedefsByFile = new Map();
-  const typedefHeadersByName = new Map();
-  const fnptrTablesList = [];
-  const pendingFieldInitializers = [];
+  const functions = [], functionRecords = [], fnptrTablesList = [], initializers = [], scheduleRows = [];
+  const typedefsByFile = new Map(), typedefHeadersByName = new Map();
   // 局部变量名（ret、i）在上万个函数里重复出现，只按名字收集会让每次查找扫过整个工程。
   const dispatchDeclarations = new Map(); // 文件 -> 名字 -> 声明
+  const filePrototypes = new Map(); // 文件 -> 文件作用域的函数原型
   const headerPrototypes = new Map(); // 名字 -> 声明过该原型的头文件
   const aliasUsesByFile = new Map();
-  const enumHeaderSources = new Map(), enumHeaderExports = new Map();
-  const configuredEnums = new Map();
-  const scheduleRows = [];
-  const tentativeCounters = new Set();
-  const seenFnId = new Set();
-  const varById = new Map();
-  const dispatchPolicy = parserOptions?.dispatchPolicy === 'strict' ? 'strict' : 'expand';
-
-  const resolveEnumHeader = headerResolver(new Set(headers.map(header => header.rel)));
-  const enumImports = (inc, lookup) => inc.flatMap(entry => {
-    const values = lookup(resolveEnumHeader(entry));
-    return values?.size ? [{ line: entry.line, values }] : [];
-  });
-  // 普通扫描按文件顺序读头文件。首次使用时再按 include 关系求导出值，打断循环引用。
-  const exportedEnums = file => {
-    if (enumHeaderExports.has(file)) return enumHeaderExports.get(file);
-    const source = enumHeaderSources.get(file);
-    if (!source) return null;
-    enumHeaderExports.set(file, null);
-    const { fileValues } = collectEnumValues(source.tokens, source.macros, enumImports(source.includes, exportedEnums));
-    enumHeaderExports.set(file, fileValues);
-    return fileValues;
-  };
-
-  const recordFunctionCalls = (record, body, fileMacros) => {
-    const { fn, calls } = record;
-    for (const call of calls) {
-      call.macroDefinitions = (call.macroChain || []).map((name) => {
-        const def = fileMacros.get(name, call.line);
-        return def ? `header::${def.file}::${name}` : null;
-      }).filter(Boolean);
+  const tentativeCounters = new Set(), varById = new Map();
+  for (const file of facts) {
+    const { rel, isHeader, bytes } = file;
+    if (file.warning) { warnings.push(file.warning); continue; }
+    includes.push(...file.includes);
+    scheduleRows.push(...file.scheduleRows);
+    for (const [name, def] of file.macros) {
+      if (def) macroDefs.set(name, def);
+      if (!isHeader || pruneInactive) continue;
+      if (def) macros.set(name, def);
+      else macros.delete(name);
     }
-    const deferred = calls.length > 1 && calls.some((c) => ['unknown', 'fnptr_indexed', 'fnptr_ptr'].includes(c.kind));
-    if (!deferred && calls.length > 1 && hasNestedCall(body, calls)) fn.hasNestedCalls = true;
-    record.nesting = deferred ? callNestingTokens(body) : null;
-    assignCallGroups(body, calls);
-    record.taskEvidence = collectTaskEvidence(fn, body, fileMacros, calls);
-  };
-
-  const recordHeaderContext = (file, input, tokens, macros, source, inc) => {
-    if (!configuredEnums.has(source)) configuredEnums.set(source, new Map());
-    const headers = configuredEnums.get(source);
-    const { enumValues, fileValues } = collectEnumValues(tokens, macros, enumImports(inc, header => headers.get(header)));
-    headers.set(file.rel, fileValues);
-    // 大多数头文件只声明符号；只有包含函数定义的头才需要比对宏展开后的调用。
-    input.hasHeaderFunctions ??= findFunctions(input.tokens.filter(token => token.t !== 'preproc'), file.rel).length > 0;
-    if (!input.hasHeaderFunctions) return;
-    const expanded = expandSeq(tokens, macros);
-    const key = createHash('sha256')
-      .update(JSON.stringify(expanded.map(token => [token.v, token.line, token.col]))).digest('hex');
-    if (!headerVariants.has(file.rel)) headerVariants.set(file.rel, new Map());
-    const variants = headerVariants.get(file.rel);
-    let variant = variants.get(key);
-    if (!variant) {
-      variant = { callsByName: new Map(), sources: new Set(), functionLines: new Set() };
-      variants.set(key, variant);
-      for (const fn of findFunctions(tokens, file.rel)) {
-        const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd);
-        for (const token of body) variant.functionLines.add(token.line);
-        const calls = [];
-        scanCalls(body, { macros, enumValues }, calls);
-        recordFunctionCalls({ fn, calls }, body, macros);
-        if (!variant.callsByName.has(fn.name)) variant.callsByName.set(fn.name, calls.filter(call => call.callee));
-      }
-    }
-    variant.sources.add(source);
-  };
-
-  const loadInput = ({ rel, abs, bytes, isHeader }) => {
-    let buf;
-    let externalHeader;
-    try {
-      const size = bytes ?? fs.statSync(abs).size;
-      if (size > MAX_FILE_BYTES) {
-        warnings.push({ file: rel, error: `文件过大（${(size / 1048576).toFixed(1)} MB），已跳过` });
-        return;
-      }
-      const stamp = dependencyStamp(abs);
-      if (isHeader && (rel.startsWith('../') || path.isAbsolute(rel))) externalHeader = fs.realpathSync(abs);
-      buf = fs.readFileSync(externalHeader || abs);
-      if (stamp) externalDeps.set(abs, stamp);
-      if (buf.length > MAX_FILE_BYTES) {
-        warnings.push({ file: rel, error: `文件过大（${(buf.length / 1048576).toFixed(1)} MB），已跳过` });
-        return;
-      }
-    } catch (err) {
-      // 单个文件读失败（权限 / 被占用 / 扫描期间被删）不应让整次索引失败
-      warnings.push({ file: rel, error: `读取失败：${err.message}` });
-      return;
-    }
-    // UTF-16 源码（带 BOM）里 ASCII 字符后面就是 0x00，不能按二进制跳过
-    const isUtf16 =
-      buf.length >= 2 &&
-      ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff));
-    if (!isUtf16 && buf.includes(0)) {
-      warnings.push({ file: rel, error: '疑似二进制文件（含 \\0），已跳过' });
-      return;
-    }
-    if (externalHeader) externalHeaders.set(rel, externalHeader);
-    const src = decodeSource(buf);
-    const original = lex(src, rel);
-    const taskDefs = taskDeclarations(src, original);
-    const input = taskDefs.names.size ? lex(taskDefs.source, rel) : original;
-    return { tokens: input, taskDefs, bytes: src.length };
-  };
-  const recordFile = ({ rel, isHeader }, { taskDefs, bytes }, { tokens, includes: inc }, fileMacros) => {
-    if (isHeader && (inc.length || tokens.some(t => t.v === 'enum'))) {
-      enumHeaderSources.set(rel, { tokens, macros: fileMacros, includes: inc });
-      enumHeaderExports.clear();
-    }
-    const configured = configuredEnums.get(rel);
-    const imports = enumImports(inc, configured ? file => configured.get(file) : exportedEnums);
-    const { enumValues: visibleEnums } = collectEnumValues(tokens, fileMacros, imports);
-    configuredEnums.delete(rel);
-    const typedefs = findTypedefs(tokens, fileMacros, visibleEnums);
-    if (typedefs.size) typedefsByFile.set(rel, typedefs);
-    if (isHeader) for (const [name, entries] of typedefs) {
+    if (file.typedefs.size) typedefsByFile.set(rel, file.typedefs);
+    if (isHeader) for (const [name, entries] of file.typedefs) {
       if (!entries.some(entry => entry.fileScope)) continue;
       if (!typedefHeadersByName.has(name)) typedefHeadersByName.set(name, []);
       typedefHeadersByName.get(name).push(rel);
     }
-    const dispatchScopes = new Set();
-    const aliasUses = [];
-    scheduleRows.push(...staticSchedule(tokens, rel, fileMacros));
-    for (const def of fileMacros.changes.values()) if (def) macroDefs.set(def.name, def);
-    includes.push(...inc);
-    for (const fn of findFunctions(tokens, rel)) {
-      if (taskDefs.isrs.has(fn.name)) fn.isrDeclaration = true;
-      else if (taskDefs.names.has(fn.name)) fn.taskDeclaration = true;
-      for (let k = fn.bodyStart - 1; k >= 0 && ![';', '{', '}'].includes(tokens[k].v); k--) {
-        if (tokens[k].v === '__interrupt' || tokens[k].v === '_interrupt') fn.isrDeclaration = true;
-      }
-      fn.id = `${fn.file}::${fn.name}`;
-      // #if/#else 两个分支各定义一次同名函数时 id 相同：只保留首个，避免重复节点
-      if (seenFnId.has(fn.id)) continue;
-      seenFnId.add(fn.id);
-      const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd);
-      const localTables = findFnPtrTables(body, rel, { functionId: fn.id, macros: fileMacros, pendingFields: pendingFieldInitializers, enumValues: visibleEnums });
-      for (const table of localTables.values()) fnptrTablesList.push(table);
-      const calls = [];
-      scanCalls(body, { macros: fileMacros, enumValues: visibleEnums }, calls);
-      const writes = findDispatchWrites(body, fileMacros, aliasUses, visibleEnums);
-      if (localTables.size || writes.length || calls.length || fn.params.length) dispatchScopes.add(tokens[fn.bodyStart]);
-      const record = { fn, calls, writes, mentions: variableMentions(body) };
-      if (dispatchPolicy === 'expand' && writes.some(w => !w.path.length && w.rhsTargets?.length)) {
-        record.loops = outerLoopRanges(body);
-      }
+    for (const record of file.functions) {
       functionRecords.push(record);
-      // 只延后有歧义的调用，等待头文件类型别名和包含关系收齐。
-      if (calls.some(call => call.parenthesized || call.requiresTypes)) deferredTypedefCalls.push({ record, body, fileMacros });
-      else recordFunctionCalls(record, body, fileMacros);
-      functions.push(fn);
+      functions.push(record.fn);
     }
-    for (const table of findFnPtrTables(tokens, rel, { macros: fileMacros, pendingFields: pendingFieldInitializers, enumValues: visibleEnums }).values()) {
-      fnptrTablesList.push(table);
+    fnptrTablesList.push(...file.tables);
+    initializers.push(...file.initializers);
+    dispatchDeclarations.set(rel, file.declarations);
+    filePrototypes.set(rel, file.prototypes);
+    if (isHeader) for (let i = 0; i < file.prototypes.length; i += 3) {
+      const name = file.prototypes[i];
+      if (!headerPrototypes.has(name)) headerPrototypes.set(name, new Set());
+      headerPrototypes.get(name).add(rel);
     }
-    collectDispatchDeclarations(tokens, dispatchScopes, binding => {
-      const { declaration } = binding;
-      if (!dispatchDeclarations.has(rel)) dispatchDeclarations.set(rel, new Map());
-      const byName = dispatchDeclarations.get(rel);
-      if (!byName.has(declaration.v)) byName.set(declaration.v, []);
-      const declarations = byName.get(declaration.v);
-      if (isHeader && binding.isFunction && binding.fileScope) {
-        if (!headerPrototypes.has(declaration.v)) headerPrototypes.set(declaration.v, new Set());
-        headerPrototypes.get(declaration.v).add(rel);
-      }
-      if (!pruneInactive && binding.alias && declaration.cond) {
-        const previous = declarations.findLast(d => d.scope === binding.scope);
-        if (previous?.alias) {
-          binding.uncertain = true;
-          binding.alternatives = [previous.alias, ...(previous.alternatives || [])];
-        }
-      }
-      declarations.push({ ...binding, file: rel, isHeader });
-    }, fileMacros, visibleEnums);
-    if (aliasUses.length) aliasUsesByFile.set(rel, aliasUses);
-    for (const v of findGlobalVars(tokens, rel)) {
-      // static 变量按文件区分；普通全局变量跨文件同名即同一个
-      v.id = v.isStatic ? `var::${rel}::${v.name}` : `var::${v.name}`;
-      if (v.tentative) {
-        // 无初始化声明可绑定 tick；画布变量依旧等按需数据流索引确认。
-        tentativeCounters.add(v.id);
-        continue;
-      }
-      delete v.tentative;
-      v.kind = 'var';
-      v.params = [];
+    if (file.aliasUses.length) aliasUsesByFile.set(rel, file.aliasUses);
+    for (const id of file.tentative) tentativeCounters.add(id);
+    for (const v of file.variables) {
       const prev = varById.get(v.id);
       // extern 只是声明，真实定义优先
       if (!prev || (prev.isExtern && !v.isExtern)) varById.set(v.id, v);
     }
-    if (isHeader && !pruneInactive) for (const [name, def] of fileMacros.changes) {
-      if (def) macros.set(name, def);
-      else macros.delete(name);
-    }
-    parsed.push({ rel, isHeader, bytes, macroChanges: isHeader ? fileMacros.changes : null, profileScope: isHeader && pruneInactive ? fileMacros : null });
-  };
-
-  // 构建配置按翻译单元处理 include，普通扫描沿用先头文件后源文件的顺序。
-  if (pruneInactive) {
-    preprocessProfile(root, files, {
-      ...parserOptions, availableFiles: rawFiles, allowLocalIncludes: !sourceFiles,
-      onMissingInclude: file => missingIncludes.add(file),
-      onHeaderContext: recordHeaderContext,
-    }, loadInput, recordFile);
-  } else {
-    for (const file of [...headers, ...sources]) {
-      const input = loadInput(file);
-      if (!input) continue;
-      const scope = fileMacroScope(macros, new Map(), { trackPositions: true });
-      recordFile(file, input, preprocess(input.tokens, scope, file.rel), scope);
-    }
+    parsed.push({ rel, isHeader, bytes, macroChanges: isHeader ? new Map(file.macros) : null, profileScope: file.profileScope ?? null });
   }
-  enumHeaderSources.clear();
-  enumHeaderExports.clear();
+
+  // ---------------- 链接 ----------------
   const headerPaths = new Set(parsed.filter(file => file.isHeader).map(file => file.rel));
   for (const { resolved } of includes) if (resolved) headerPaths.add(resolved);
   const includesHeader = includedHeaders(headerPaths, includes);
@@ -518,12 +171,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     if (call.parenthesized && !params.includes(call.callee) && isTypedefAt(file, call.callee, call)) return true;
     return call.requiresTypes?.some(type => params.includes(type.v) || !isTypedefAt(file, type.v, type));
   };
-  for (const { record, body, fileMacros } of deferredTypedefCalls) {
-    const { fn } = record;
-    record.calls = record.calls.filter(call => !skipTypeDependentCall(fn.file, call, fn.params));
-    recordFunctionCalls(record, body, fileMacros);
-  }
-  deferredTypedefCalls.length = 0;
+  for (const record of functionRecords) settleCalls(record, call => skipTypeDependentCall(record.fn.file, call, record.fn.params));
 
   const byId = new Map();
   const byName = new Map();
@@ -606,9 +254,39 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   const tablesWithFilteredTargets = new Set();
   const parsedSlots = new WeakMap();
   const declarationsIn = (file, name) => dispatchDeclarations.get(file)?.get(name);
-  const declarationAt = (name, file, location) => declarationsIn(file, name)?.findLast(p =>
-    compareLocation(location, p.declaration) > 0 && (!p.scope.end || compareLocation(location, p.scope.end) < 0) &&
-    (!p.typeToCheck || isTypedefAt(file, p.typeToCheck.v, p.typeToCheck)));
+  const prototypeIndex = new Map();
+  /** 文件作用域原型里，位置在 location 之前的最后一个。 */
+  const prototypeAt = (name, file, location) => {
+    if (!prototypeIndex.has(file)) {
+      const index = new Map(), list = filePrototypes.get(file) || [];
+      for (let i = 0; i < list.length; i += 3) {
+        const binding = { declaration: { v: list[i], line: list[i + 1], col: list[i + 2] }, isFunction: true, fileScope: true, scope: { end: null }, file };
+        if (index.has(list[i])) index.get(list[i]).push(binding);
+        else index.set(list[i], [binding]);
+      }
+      prototypeIndex.set(file, index);
+    }
+    return prototypeIndex.get(file).get(name)?.findLast(p => compareLocation(location, p.declaration) > 0);
+  };
+  const declarationAt = (name, file, location) => {
+    const prototype = prototypeAt(name, file, location);
+    const list = declarationsIn(file, name);
+    if (!list) return prototype;
+    // 声明按出现先后排列。先折半找到 location 之前的位置，再向前找第一个作用域仍然有效的。
+    let low = 0, high = list.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (compareLocation(location, list[middle].declaration) > 0) low = middle + 1;
+      else high = middle;
+    }
+    for (let i = low - 1; i >= 0; i--) {
+      const p = list[i];
+      if (p.scope.end && compareLocation(location, p.scope.end) >= 0) continue;
+      if (p.typeToCheck && !isTypedefAt(file, p.typeToCheck.v, p.typeToCheck)) continue;
+      return prototype && compareLocation(prototype.declaration, p.declaration) > 0 ? prototype : p;
+    }
+    return prototype;
+  };
   const targetKind = (name, file, location, functionId) => {
     const local = declarationAt(name, file, location);
     if (local && !local.isFunction) return 'object';
@@ -617,18 +295,40 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     const declared = [...headerPrototypes.get(name) || []].some(header => header !== file && includesHeader(file, header));
     return declared ? 'function' : 'unknown';
   };
-  for (const fill of pendingFieldInitializers) {
-    fill(lookupInitializerType, (token, file, functionId) => targetKind(token.v, file, token, functionId) === 'function');
+  // 只有会被当作调用入口的名字，或经成员写入函数的对象，才需要建表和跟踪写入。
+  // 其余局部变量、标定数组占绝大多数，填表和查作用域都是白费。
+  const dispatchNames = new Set();
+  const noteCalls = (calls) => {
+    for (const { callee, receiver } of calls) {
+      if (callee ? !byName.has(callee) : receiver) dispatchNames.add(callee || receiver);
+    }
+  };
+  for (const { calls, writes } of functionRecords) {
+    noteCalls(calls);
+    for (const { receiver, member, rhsTargets } of writes) if (member && rhsTargets?.length) dispatchNames.add(receiver);
   }
-  pendingFieldInitializers.length = 0;
+  for (const variants of headerVariants.values()) for (const { callsByName } of variants.values()) for (const calls of callsByName.values()) noteCalls(calls);
+  for (const byName of dispatchDeclarations.values()) for (const list of byName.values()) for (const { alias, alternatives } of list) {
+    if (alias) dispatchNames.add(alias.receiver);
+    for (const { receiver } of alternatives || []) dispatchNames.add(receiver);
+  }
+  for (const uses of aliasUsesByFile.values()) for (const { alternative } of uses) if (alternative) dispatchNames.add(alternative.receiver);
+  for (const initializer of initializers) {
+    // 不含标识符的初始化器填不出函数，只有被调用时才需要知道它的形状。
+    if (!initializer.named && !dispatchNames.has(initializer.table.name)) { initializer.table.unused = true; continue; }
+    fillTable(initializer, lookupInitializerType,
+      (token, file, functionId) => targetKind(token.v, file, token, functionId) === 'function', tokenEnums);
+  }
   for (const [file, uses] of aliasUsesByFile) {
+    const counts = new Map();
+    for (const { name } of uses) counts.set(name, (counts.get(name) || 0) + 1);
     for (const use of uses) {
       const binding = declarationAt(use.name, file, { line: use.line, col: use.col + 1 });
       if (!binding || compareLocation(use, binding.declaration) === 0) continue;
       if (!binding.alias) {
         if (use.alternative) {
           binding.alias = use.alternative;
-          if (!use.alternative || uses.filter(u => u.name === use.name).length > 1) binding.uncertain = true;
+          if (counts.get(use.name) > 1) binding.uncertain = true;
         }
         continue;
       }
@@ -644,18 +344,28 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   const realTableLocations = new Set(fnptrTablesList.map(t => `${t.file}:${t.line}:${t.name}`));
   if (dispatchPolicy === 'expand') {
     // 间接调用的候选次序由全局表的登记次序决定：按名字首次出现的先后处理，同名的按文件先后。
+    const enclosingFunction = (file, line) => {
+      const list = byFileFunctions.get(file) || [];
+      let low = 0, high = list.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (list[middle].line <= line) low = middle + 1;
+        else high = middle;
+      }
+      return low && line <= list[low - 1].endLine ? list[low - 1] : undefined;
+    };
     const bindingsByName = new Map();
     for (const byName of dispatchDeclarations.values()) for (const [name, bindings] of byName) {
       if (!bindingsByName.has(name)) bindingsByName.set(name, []);
       bindingsByName.get(name).push(bindings);
     }
-    for (const bindings of bindingsByName.values()) for (const group of bindings) {
+    for (const [name, bindings] of bindingsByName) for (const group of dispatchNames.has(name) ? bindings : []) {
       for (const binding of group) {
         if (binding.isFunction || binding.hasBraceInit || binding.isExtern || binding.isParam) continue;
         const declKey = `${binding.file}:${binding.declaration.line}:${binding.declaration.v}`;
         if (realTableLocations.has(declKey)) continue;
         const enclosingFn = !binding.fileScope
-          ? byFileFunctions.get(binding.file)?.find(f => f.line <= binding.declaration.line && binding.declaration.line <= f.endLine)
+          ? enclosingFunction(binding.file, binding.declaration.line)
           : null;
         if (!binding.fileScope && !enclosingFn) continue;
         if (binding.pointer && !binding.isFnPtr && !binding.extents?.length) {
@@ -684,6 +394,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   }
   const tableDeclarations = new WeakMap();
   for (const raw of fnptrTablesList) {
+    if (raw.unused) continue;
     const filteredMap = {};
     const filteredCandidates = {};
     const location = raw.declaration ?? { line: raw.line, col: Infinity };
@@ -776,7 +487,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   ]);
   for (const { fn, writes } of functionRecords) {
     for (const write of writes) {
-      if (!tableNames.has(write.receiver)) continue;
+      if (!dispatchNames.has(write.receiver) || !tableNames.has(write.receiver)) continue;
       // 声明名本身已进入其局部作用域，不能把局部指针的初始化算到外层同名表。
       const table = lookupTable(fn, { ...write, col: write.col + 1 });
       if (!table || (write.escape && table.isConst)) continue;
@@ -1235,7 +946,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     root,
     ...(sourceFiles ? { _sourceFiles: sourceFiles } : {}),
     generatedAt: new Date().toISOString(),
-    elapsedMs: Date.now() - t0,
+    elapsedMs: Date.now() - startedAt,
     files: parsed.map((p) => ({ rel: p.rel, isHeader: p.isHeader, bytes: p.bytes })),
     functions,
     headerSymbols: symbols,
@@ -1243,7 +954,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     variables,
     externals: [...externals.values()],
     edges,
-    macros: [...macroDefs.values()],
+    macros: [...macroDefs.values()].map(plainMacro),
     fnptrTables: cleanedTables,
     indirectCalls,
     includes,
@@ -1283,7 +994,11 @@ export const builtinParser = {
       options.includeOptions, options.macroArgs, options.macroIncludes, options.languageStandard, options.workingDirectory,
     ]);
   },
-  parse: (root, { sourceFiles, scan, parserOptions }) => buildBuiltinIndex(root, sourceFiles, scan, parserOptions),
+  parse(root, { sourceFiles, scan, parserOptions }) {
+    const startedAt = Date.now();
+    const plan = parsePlan(root, sourceFiles, scan, parserOptions);
+    return linkFacts(root, plan, collectAll(root, plan), { scan, startedAt });
+  },
   buildDataflow: buildBuiltinDataflow,
   compareDefinitions: definitionsOf,
   compareMacros: macroDiff,

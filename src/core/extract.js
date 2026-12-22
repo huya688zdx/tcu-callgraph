@@ -1019,6 +1019,24 @@ function collectInitSlots(inner, prefix, layout, table, status, scalarBrace = fa
   }
 }
 
+/** 类型和函数名收齐后，把初始化器的各项填进表的槽位。 */
+export function fillTable({ table, tokens, shape }, lookup, isFunction, enumValues) {
+  const status = {
+    incomplete: false,
+    enumValues,
+    unresolvedSlots: new Set(),
+    initializedAggregates: new Set(),
+    activeUnionMembers: new Map(),
+    isFunction: token => isFunction(token, table.file, table.functionId),
+  };
+  const layout = initializerLayout(shape, table.file, lookup);
+  collectInitSlots(tokens, [], layout, table, status);
+  table.dims = 0;
+  for (let dim = layout; dim?.element; dim = dim.element) table.dims++;
+  if (status.incomplete) table.incomplete = true;
+  if (status.unresolvedSlots.size) table.unresolvedSlots = [...status.unresolvedSlots];
+}
+
 /**
  * 识别函数指针初始化表（单结构体、1D/2D 函数指针数组、结构体数组）
  * 形如：
@@ -1127,27 +1145,12 @@ export function findFnPtrTables(tokens, file = '', { functionId = null, macros, 
       declaration: nameTok,
       ...(functionId && { functionId, scope: scopes.at(-1) }),
     };
-    const fill = (lookup, isFunction = localFunction) => {
-      const status = {
-        incomplete: false,
-        enumValues,
-        unresolvedSlots: new Set(),
-        initializedAggregates: new Set(),
-        activeUnionMembers: new Map(),
-        isFunction: token => isFunction(token, file, functionId),
-      };
-      const layout = initializerLayout(rootShape, file, lookup);
-      collectInitSlots(inner, [], layout, table, status);
-      table.dims = 0;
-      for (let dim = layout; dim?.element; dim = dim.element) table.dims++;
-      if (status.incomplete) table.incomplete = true;
-      if (status.unresolvedSlots.size) table.unresolvedSlots = [...status.unresolvedSlots];
-    };
+    const pending = { table, tokens: inner, shape: rootShape };
     // 表和它的嵌套成员都可能引用头文件中定义的类型。
     if (pendingFields && (rootShape.type || rootShape.fields)) {
-      pendingFields.push(fill);
+      pendingFields.push(pending);
     } else {
-      fill(localLookup);
+      fillTable(pending, localLookup, localFunction, enumValues);
       if (!table.unresolvedSlots && !Object.keys(table.map).length) { i = close; continue; }
     }
     tables.set(functionId ? i : nameTok.v, table);

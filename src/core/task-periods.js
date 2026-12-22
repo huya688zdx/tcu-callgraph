@@ -1,5 +1,6 @@
 import { collectArgs } from './lexer.js';
 import { matchBrace, statementEnd } from './extract.js';
+import { macroTable } from './preproc.js';
 import { numericConstant, scheduleConfig, unwrap } from './tcu-schedule.js';
 
 // 任务名给出标称周期。沿整个工程的调用图传播，条件调用只表示可能运行于该任务。
@@ -368,7 +369,7 @@ export function projectTasks(model) {
     if (!config.has(id)) config.set(id, []);
     config.get(id).push(row);
   }
-  const macros = new Map((model.macros || []).map(macro => [macro.name, macro]));
+  const macros = macroTable(model.macros);
   const cmsisMillis = new Set((model.includes || [])
     .filter(entry => /(?:^|[/\\])cmsis_os\.h$/i.test(entry.target)).map(entry => entry.file));
   for (const fn of model.functions) {
