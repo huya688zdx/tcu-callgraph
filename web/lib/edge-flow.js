@@ -26,6 +26,16 @@ export function edgeDirection(e) {
   return 'unknown';
 }
 
+/** 比较前后的调用次数 [前, 后]；没有变化或不是调用时为 null。 */
+export function callCountChange(e) {
+  if (isDataEdge(e)) return null;
+  const [before, after] = ['before', 'after'].map((side) => {
+    const at = e.locations?.[side];
+    return Array.isArray(at) ? at.length : e[`${side}Calls`]?.length ?? (at ? 1 : 0);
+  });
+  return before === after ? null : [before, after];
+}
+
 export function edgeCaption(e, name) {
   const direction = edgeDirection(e);
   const arrow = { forward: ' → ', reverse: ' ← ', both: ' ↔ ', unknown: ' — ' }[direction];
