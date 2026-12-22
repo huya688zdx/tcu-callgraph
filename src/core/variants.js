@@ -662,8 +662,16 @@ function withTable(dimension, { file, section, column, span = 1, rows }) {
     absent: [...Map.groupBy(rows.filter(row => !row.directory), row => plainName(row.name)).values()].map(group => ({ name: group[0].name, ...describe(group) })) };
 }
 
-/** 界面和 AI 列出车型时用的概况。工程带有机种表时附上文件里的说明；表里没有写当前是哪个车型，因此不代为选择。 */
-export function describeVariants(model, active = {}) {
+/**
+ * 界面和 AI 列出车型时用的概况。工程带有机种表时附上文件里的说明；表里没有写当前是哪个车型，因此不代为选择。
+ * defs 是工程里 Project.def 的路径；有这份文件却没有用上时放在 unmatched，否则看起来与没有文件完全一样。
+ */
+export function describeVariants(model, active = {}, defs = []) {
+  const info = listVariants(model, active);
+  return defs.length && !info.dimensions.some(({ source }) => source) ? { ...info, unmatched: defs[0] } : info;
+}
+
+function listVariants(model, active) {
   const space = variantsOf(model);
   if (space.none) return { dimensions: [], common: null };
   const count = (nodes, field) => {

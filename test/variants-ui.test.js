@@ -158,3 +158,20 @@ test('界面：有 Project.def 时车型按文件次序列出，说明来源，�
   const html = await page.evaluate(`(async()=>(await (await import('/lib/html.js')).buildStandaloneHtml()))()`);
   assert.ok(html.includes('Z144') && !/F21_55|X999|Project\.def"/.test(html));
 });
+
+test('界面：有 Project.def 但没有对上车型目录时说明，三种语言都有', async (t) => {
+  const srv = await launchServer({ target: writeProject(new Map([['a.c', 'void A(void) { B(); }\nvoid B(void) {}\n'], ['cfg/Project.def', '[general data]\nX222 F21_555\nX333 F21_556\n']]), t) });
+  t.after(() => srv.close());
+  assert.deepEqual(await (await fetch(srv.baseUrl + '/api/variants')).json().then(({ dimensions, unmatched }) => [dimensions, unmatched]), [[], 'cfg/Project.def']);
+  const page = await launchCdp({ url: srv.baseUrl, width: 1200, height: 800 });
+  t.after(() => page.close());
+  await page.waitFor(`!!window.__cg?.view && !document.getElementById('variantPicker').hidden`);
+  for (const [lang, text] of [['zh-CN', 'Project.def 未对上车型目录'], ['ja', 'Project.def と一致する機種フォルダなし'], ['en', 'Project.def: no matching vehicle folders']]) {
+    const shown = await page.evaluate(`(async()=>{ (await import('/i18n.js')).setLang('${lang}'); const p=document.getElementById('variantPicker'); return { text: p.textContent, title: p.firstElementChild.title, selects: p.querySelectorAll('select').length }; })()`);
+    assert.equal(shown.text, text);
+    assert.match(shown.title, /cfg\/Project\.def/);
+    assert.equal(shown.selects, 0);
+  }
+  const html = await page.evaluate(`(async()=>(await (await import('/lib/html.js')).buildStandaloneHtml()))()`);
+  assert.ok(!html.includes('cfg/Project.def'), '离线文件不带');
+});

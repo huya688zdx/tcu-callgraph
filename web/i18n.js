@@ -1055,6 +1055,8 @@ const messages = [
   ["variant.unlisted", "未写入 {file}", "{file} に記載なし", "Not listed in {file}"],
   ["variant.absent", "{file} 中没有源码目录的车型", "{file} のうちソースのない機種", "In {file}, no source folder"],
   ["variant.source", "车型列表来自 {file}，共 {n} 行；文件没有写明当前是哪个车型", "機種一覧は {file}（{n} 行）から取得。現在の機種はファイルに書かれていません", "Vehicle list from {file} ({n} rows). The file does not say which one is current"],
+  ["variant.unmatched", "{file} 未对上车型目录", "{file} と一致する機種フォルダなし", "{file}: no matching vehicle folders"],
+  ["variant.unmatchedHint", "找到了 {file}，但表里的名字没有对上两个以上的车型目录，因此不能按这张表选择车型。请检查 [general data] 中的车型名是否与目录名一致", "{file} は見つかりましたが、表の名前と一致する機種フォルダが 2 つ以上ないため、この表では機種を選択できません。[general data] の機種名がフォルダ名と一致しているか確認してください", "{file} was found, but fewer than two vehicle folders match its names, so it cannot be used to pick a vehicle. Check that the vehicle names in [general data] match the folder names"],
   ["variant.failed", "切换车型失败，请重试", "機種を切り替えられませんでした。再試行してください", "Could not switch vehicle. Try again"],
   ["variant.choose", "「{name}」在各车型都有实现，选择要查看的一个", "「{name}」は各機種に実装があります。対象を選択してください", "“{name}” exists in several vehicles. Choose one"],
   ["expand.variantHint", "被调函数在各车型各有一份。选择车型后勾选要添加的函数", "呼び出し先は機種ごとに実装があります。機種を選んでから追加する関数を選択してください", "Some callees differ per vehicle. Pick a vehicle, then select what to add"],

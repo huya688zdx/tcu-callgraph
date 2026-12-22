@@ -99,7 +99,8 @@ function optionsOf({ source, values, absent }) {
 
 function renderPicker() {
   if (!picker) return;
-  picker.hidden = !dimensions().length;
+  const unmatched = state.variants?.unmatched;
+  picker.hidden = !dimensions().length && !unmatched;
   picker.replaceChildren(...dimensions().map((dimension, i) => {
     const select = document.createElement('select');
     select.className = 'toolbar-select variant-select';
@@ -117,7 +118,13 @@ function renderPicker() {
     select.dataset.index = String(i);
     return select;
   }));
-  picker.title = t('variant.hint');
+  picker.title = dimensions().length ? t('variant.hint') : '';
+  if (!unmatched) return;
+  const notice = document.createElement('span');
+  notice.className = 'hint';
+  notice.textContent = t('variant.unmatched', { file: unmatched.split('/').at(-1) });
+  notice.title = t('variant.unmatchedHint', { file: unmatched });
+  picker.append(notice);
 }
 
 export async function loadVariants() {

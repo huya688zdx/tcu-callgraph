@@ -130,6 +130,7 @@ const reviewWriteResult = () => reviewingPage(pageState)
 // 单库多工程：所有状态按 project_id 隔离，见 docs/superpowers/specs/2026-10-22-persistence-design.md
 const store = openStore();
 const modelCacheKeys = new WeakMap();
+const modelProjectDefs = new WeakMap(); // 打开工程时见到的 Project.def，界面据此说明没有用上的情况
 const analysisPending = new WeakMap();
 const configuredParser = () => store.getSetting('parser.active', 'builtin');
 const scanRootFor = target => fs.statSync(target, { throwIfNoEntry: false })?.isFile() ? path.dirname(target) : target;
@@ -162,7 +163,7 @@ const parserOptionsFor = (id, scanRoot = scanRootFor(root)) => {
 const activeVariantsKey = projectId => 'variants.active.' + projectId;
 const activeVariants = () => store.getSetting(activeVariantsKey(PROJECT.id), {}) || {};
 const activeWorlds = (model = MODEL) => variantsOf(model).select(variantsOf(model).none ? {} : activeVariants());
-const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants()) });
+const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants(), modelProjectDefs.get(MODEL)) });
 /** 给 AI 取证用的图。明确点名的函数属于别的车型时仍用完整的图，不当成不存在。 */
 const activeModel = (model, ids = []) => {
   const projected = projectModel(model, activeWorlds(model), rebuildIndex);
@@ -420,6 +421,7 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   // 首屏只需要调用关系；变量清单/数据流由 ensureAnalysis 按需构建。
   const saveAt = performance.now();
   modelCacheKeys.set(model, key);
+  modelProjectDefs.set(model, scan?.defs.map(({ rel }) => rel) ?? []);
   if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
     try {
       const r = await store.putCachedModelAsync(key, model);

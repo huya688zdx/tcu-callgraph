@@ -4,7 +4,7 @@ import { api } from './api.js';
 import { getLang, t } from '../i18n.js';
 
 /** 机种表列着整个工程的车型，是内部资料；离线文件只带标签和配色要用的取值清单。 */
-const withoutTable = data => data && { ...data, dimensions: data.dimensions.map(({ source, absent, values, ...dimension }) =>
+const withoutTable = data => data && { ...data, unmatched: undefined, dimensions: data.dimensions.map(({ source, absent, values, ...dimension }) =>
   ({ ...dimension, values: values.map(({ label, rows, ...value }) => value) })) };
 
 export async function buildStandaloneHtml() {

@@ -296,6 +296,14 @@ test('几十万行的表照常打开；处理不了的表只是一条提示', (t
   assert.deepEqual(new Set(valuesOf(detectProjectVariants(files, { defs }))[0]), new Set(['x222', 'X333']));
 });
 
+test('有 Project.def 却没有用上时说明，用上了或没有这份文件时不说', async (t) => {
+  const info = async (files, defs) => describeVariants(await buildIndex(writeProject(project(files), t)), {}, defs).unmatched;
+  const files = { ...alone(), 'cfg/Project.def': quoted.replaceAll('222', '777') };
+  assert.equal(await info(files, ['cfg/Project.def']), 'cfg/Project.def');
+  assert.equal(await info(alone(), []), undefined);
+  assert.equal(await info({ ...alone(), 'cfg/Project.def': quoted }, ['cfg/Project.def']), undefined);
+});
+
 test('只有一个车型有目录时不成维度，但表仍可读', () => {
   const { dimensions, table } = detect(project({ 'vehicle/x222/a.c': 'int A(void) { return 1; }', 'app/m.c': 'int main(void) { return A(); }' }), quoted);
   assert.deepEqual(dimensions, []);
