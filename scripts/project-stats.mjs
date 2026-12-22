@@ -63,7 +63,7 @@ const warm = await open();
 step = 5;
 const { model, defs } = warm, { dimensions = [], table } = model.variants || {};
 const rows = table?.rows || [], matched = rows.filter(row => row.directory);
-const listed = new Set(rows.map(row => row.directory));
+const listed = new Set(rows.flatMap(row => row.directories ?? [row.directory]));
 const home = dimensions.findIndex(({ entries }) => entries.some(([dir]) => listed.has(dir)));
 /** 维度里没有任何目录写进表的取值 */
 const unlisted = ({ values, entries }) => values.filter((_, i) => !entries.some(([dir, at]) => at === i && listed.has(dir)));

@@ -11,7 +11,7 @@ import { detectClang } from '../src/core/parsers/clang-config.js';
 import { parseProjectDef, plainName, tableCandidates } from '../src/core/project-def.js';
 import { listProjectDefs } from '../src/core/source-files.js';
 import { cacheKey } from '../src/core/store.js';
-import { describeVariants, detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
+import { describeVariants, detectProjectVariants, detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
 import { randomTable, vehicleTree } from './fixtures/project-def.js';
 import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
@@ -36,6 +36,7 @@ test('按节、注释和空白拆行；制表符、全角空格、CRLF、BOM 和
   const messy = '\ufefforphan 1\n[ a ]\n\tX222\t\tF21#5　222  // 备注\r\n"X333", F21 ;X444\n; X555\n # X666\r\n[b]\rhttp://x/y  1\n[a] \nX777\n[';
   assert.deepEqual(parseProjectDef(messy).map(({ name, rows }) => [name, rows.map(row => row.cells)]), [
     ['', [['orphan', '1']]], ['a', [['X222', 'F21#5', '222'], ['X333', 'F21'], ['X777']]], ['b', [['http://x/y', '1']]]]);
+  assert.deepEqual(parseProjectDef('X222,F21_555,222,AB\nX333, F21_556 333 a,b').map(({ rows }) => rows.map(row => row.cells)), [[['X222', 'F21_555', '222', 'AB'], ['X333', 'F21_556', '333', 'a', 'b']]], '逗号分隔');
   assert.deepEqual(parseProjectDef(''), []);
   assert.equal(plainName(' Ｘ-222_a '), 'x222a');
 });
@@ -157,6 +158,142 @@ test('源码认出而表里没有的目录保留；散在各模块下的车型�
     assert.deepEqual(dimensions.map(d => d.values.filter(value => /F21/.test(value))), [['X222_F21555', 'x333-F21556']], body);
     assert.deepEqual(table.rows.map(row => row.directory), ['v/X222_F21555', 'v/x333-F21556'], body);
   }
+});
+
+// 两行机种表，以及只含一个外部函数的文件；main 无条件调用列出的函数。
+const pair = ['X222  F21_555  222  AB  16M', 'X333  F21_556  333  AC  16M'];
+const tableOf = (...rows) => `[general data]\n#soft\n\n${rows.join('\n')}\n`;
+const fn = (name, ...calls) => `int ${name}(int x) { ${calls.map(call => `${call}(x);`).join(' ')} return x; }\n`;
+const treeOf = (files, ...calls) => project({ ...files, 'app/main.c': `int main(void) { ${calls.map(call => `${call}(1);`).join(' ')} return 0; }\n` });
+const rowsOf = variants => variants.table.rows.map(row => [row.name, row.directory]);
+/** 目录 → 所属取值 */
+const placesOf = variants => Object.fromEntries((variants?.dimensions ?? []).flatMap(({ values, entries }) => entries.map(([dir, i]) => [dir, values[i]])));
+
+test('车型名后面带模块名的同级目录：每个车型仍拥有自己的全部模块', () => {
+  const repeated = treeOf({ 'src/x222_shift/shift.c': fn('Sh'), 'src/x333_shift/shift.c': fn('Sh'), 'src/x222_clutch/clutch.c': fn('Cl'), 'src/x333_clutch/clutch.c': fn('Cl') }, 'Sh', 'Cl');
+  const plain = detect(repeated), { table, ...listed } = detect(repeated, tableOf(...pair));
+  assert.deepEqual(listed, plain, '与没有表时一致');
+  assert.deepEqual(valuesOf(listed), [['x222_clutch', 'x333_clutch']]);
+  const own = treeOf({ 'src/x222_shift/a.c': fn('Sh2'), 'src/x333_shift/b.c': fn('Sh3'), 'src/x222_clutch/c.c': fn('Cl2'), 'src/x333_clutch/d.c': fn('Cl3') }, 'Sh2', 'Cl2', 'Sh3', 'Cl3');
+  assert.deepEqual(placesOf(detect(own, tableOf(...pair))), { 'src/x222_clutch': 'x222_clutch', 'src/x222_shift': 'x222_clutch', 'src/x333_clutch': 'x333_clutch', 'src/x333_shift': 'x333_clutch' });
+});
+
+test('会一起链接的模块写成代号也不是车型', () => {
+  const drivers = { 'drv/can1/c.c': fn('Can1_Send', 'Adc0_Read'), 'drv/adc0/d.c': fn('Adc0_Read') };
+  for (const [body, name] of [['车型之间有重复的函数', ['Cal', 'Cal']], ['没有重复', ['A2', 'B3']]]) {
+    const files = treeOf({ 'v/X222/a.c': fn(name[0], 'Can1_Send'), 'v/X333/a.c': fn(name[1], 'Can1_Send'), ...drivers }, ...new Set(name), 'Can1_Send');
+    const found = detect(files, tableOf('CAN1 500 1', 'ADC0 10 2', ...pair));
+    assert.deepEqual([valuesOf(found), rowsOf(found)], [[['X222', 'X333']], [['X222', 'v/X222'], ['X333', 'v/X333']]], body);
+  }
+  // 另一列写着各车型的硬件，对上的目录比车型还多。
+  const units = { 'drv/tm1/a.c': fn('T1', 'T2'), 'drv/tm2/b.c': fn('T2'), 'drv/tm3/c.c': fn('T3') };
+  const three = tableOf('X222 F21_555 222 TM1', 'X333 F21_556 333 TM2', 'X444 F21_557 444 TM3');
+  const one = detect(treeOf({ 'v/X222/a.c': fn('A2'), ...units }, 'A2', 'T1', 'T3'), three);
+  assert.deepEqual([valuesOf(one), rowsOf(one)], [[], [['X222', 'v/X222'], ['X333', null], ['X444', null]]]);
+  assert.deepEqual(valuesOf(detect(treeOf({ 'v/X222/a.c': fn('A2'), 'v/X333/b.c': fn('B3'), ...units }, 'A2', 'B3', 'T1', 'T3'), three)), [['X222', 'X333']]);
+  assert.equal(detect(treeOf({ 'src/m1/a.c': fn('M1_Run', 'M2_Run'), 'src/m2/b.c': fn('M2_Run') }, 'M1_Run'), '[general data]\nm1 on\nm2 on\n'), null);
+  // 静态函数只在本文件里调用，与别的车型的同名外部函数无关。
+  const local = treeOf({ 'v/X222/a.c': 'static int Step(int x) { return x; }\n' + fn('A2', 'Step'), 'v/X333/b.c': fn('Step') + fn('B3', 'Step') }, 'A2', 'B3');
+  assert.deepEqual(valuesOf(detect(local, tableOf(...pair))), [['X222', 'X333']]);
+  // 许多车型里只有一处借用另一个车型的函数，仍然全是车型。
+  const names = Array.from({ length: 12 }, (_, i) => `X${200 + i}`);
+  const many = treeOf(Object.fromEntries(names.map((name, i) => [`v/${name}/${name}.c`, fn(`${name}_Run`, ...(i === 3 ? ['X200_Run'] : []))])));
+  assert.deepEqual(valuesOf(detect(many, tableOf(...names.map((name, i) => `${name} F${i} ${i} AB`)))), [names]);
+});
+
+test('只差分隔符的两个名字各有目录时是两个车型；对不准的写法不猜', () => {
+  const rows = tableOf('A1-1 F1 1', 'A11 F2 2', 'A20 F3 3');
+  const found = detect(treeOf({ 'v/A1-1/a.c': fn('Aa'), 'v/A11/b.c': fn('Bb'), 'v/A20/c.c': fn('Cc') }, 'Aa', 'Bb', 'Cc'), rows);
+  assert.deepEqual([valuesOf(found), rowsOf(found)], [[['A1-1', 'A11', 'A20']], [['A1-1', 'v/A1-1'], ['A11', 'v/A11'], ['A20', 'v/A20']]]);
+  const two = detect(treeOf({ 'v/X22_2/a.c': fn('Aa'), 'v/X222/b.c': fn('Bb') }, 'Aa', 'Bb'), tableOf('X22_2 F1 1', 'X222 F2 2'));
+  assert.deepEqual(rowsOf(two), [['X22_2', 'v/X22_2'], ['X222', 'v/X222']]);
+  // 表里只有 A11，旁边的 A1-1 是另一个目录，不并进 A11。
+  assert.deepEqual(placesOf(detect(treeOf({ 'v/A1-1/a.c': fn('Aa'), 'v/A11/b.c': fn('Bb'), 'v/A20/c.c': fn('Cc') }), tableOf('A11 F2 2', 'A20 F3 3'))), { 'v/A11': 'A11', 'v/A20': 'A20' });
+});
+
+test('同一行的其他列对上的目录跟随车型；料号目录套在车型里时，车型仍是外层', () => {
+  const nested = detect(treeOf({ 'v/X222/F21_555/a.c': fn('A5'), 'v/X222/F21_557/b.c': fn('A7'), 'v/X222/x222c.c': fn('C2'), 'v/X333/F21_556/c.c': fn('B6'), 'v/X333/x333c.c': fn('C3') }, 'C2', 'C3'),
+    tableOf(...pair, 'X222 F21_557 222 AD 16M'));
+  assert.deepEqual(placesOf(nested), { 'v/X222': 'X222', 'v/X333': 'X333' });
+  // 每个车型有好几个料号时，料号目录比车型目录多得多。
+  const parts = [1, 2, 3, 4, 5, 6, 7, 8], deep = Object.fromEntries(parts.map(i => [`v/${i % 2 ? 'X222' : 'X333'}/F21_${i}/p.c`, fn(`P${i}`)]));
+  assert.deepEqual(placesOf(detect(treeOf(deep), tableOf(...parts.map(i => `${i % 2 ? 'X222' : 'X333'} F21_${i} ${i} AB`)))), { 'v/X222': 'X222', 'v/X333': 'X333' });
+  for (const [label, a, b, r] of [['没有重复', 'A2', 'B3', ['R5', 'R6']], ['各有重复', 'Cal', 'Cal', ['Rom', 'Rom']]]) {
+    const files = treeOf({ 'v/X222/a.c': fn(a), 'v/X333/a.c': fn(b), 'rom/F21_555/r.c': fn(r[0]), 'rom/F21_556/r.c': fn(r[1]) }, ...new Set([a, b, ...r]));
+    const found = detect(files, tableOf(...pair));
+    assert.deepEqual(placesOf(found), { 'rom/F21_555': 'X222', 'rom/F21_556': 'X333', 'v/X222': 'X222', 'v/X333': 'X333' }, label);
+    assert.deepEqual([valuesOf(found), rowsOf(found)], [[['X222', 'X333']], [['X222', 'v/X222'], ['X333', 'v/X333']]], label);
+  }
+  // 同一车型的两个料号彼此互斥，是另一层选择，不并进车型。
+  const versions = detect(treeOf({ 'v/X222/a.c': fn('Cal'), 'v/X333/a.c': fn('Cal'), ...Object.fromEntries([5, 6, 7].map(i => [`rom/F21_55${i}/r.c`, fn('Rom')])) }, 'Cal', 'Rom'), tableOf(...pair, 'X222 F21_557 222 AD'));
+  assert.deepEqual(valuesOf(versions), [['F21_555', 'F21_556', 'F21_557'], ['X222', 'X333']]);
+  // 车型调用了另一行的目录：这一列说的不是归属。
+  const crossed = treeOf({ 'v/X222/a.c': fn('A2', 'T2'), 'v/X333/b.c': fn('B3', 'T1'), 'drv/tm1/a.c': fn('T1'), 'drv/tm2/b.c': fn('T2') }, 'A2', 'B3');
+  assert.deepEqual(placesOf(detect(crossed, tableOf('X222 F1 222 TM1', 'X333 F2 333 TM2'))), { 'v/X222': 'X222', 'v/X333': 'X333' });
+});
+
+test('整个工程放在以车型命名的目录里：里面的车型照样识别，只有一个维度', () => {
+  for (const top of ['X222', 'x222_soft']) for (const [b, calls] of [['Cal', ['Cal']], ['B3', ['Cal', 'B3']]]) {
+    const files = project({ [`${top}/vehicle/X222/a.c`]: fn('Cal'), [`${top}/vehicle/X333/a.c`]: fn(b), [`${top}/app/main.c`]: `int main(void) { ${calls.map(call => `${call}(1);`).join(' ')} return 0; }\n` });
+    const found = detect(files, tableOf(...pair)), label = `${top} ${b}`;
+    assert.deepEqual(placesOf(found), { [`${top}/vehicle/X222`]: 'X222', [`${top}/vehicle/X333`]: 'X333' }, label);
+    assert.deepEqual(rowsOf(found), [['X222', `${top}/vehicle/X222`], ['X333', `${top}/vehicle/X333`]], label);
+  }
+});
+
+test('加一张与源码一致的表不改变划分，工程套在车型目录里、表里另写硬件时也一样', () => {
+  const tags = variants => variants?.dimensions.map(({ values, entries }) => [values, entries]);
+  for (const mode of ['plain', 'wrap', 'wrap-affix', 'hardware column', 'hardware rows']) for (let seed = 1; seed <= Number(process.env.SEEDS || 40); seed++) {
+    const { names, files: base } = variantProject({ seed, layout: LAYOUTS[seed % LAYOUTS.length], vehicles: 2 + seed % 5 });
+    const top = { wrap: names[0] + '/', 'wrap-affix': names[0] + '_soft/' }[mode] ?? '', files = new Map([...base].map(([rel, text]) => [top + rel, text]));
+    if (mode.startsWith('hardware')) files.set('drv/can1/can1.c', fn('Can1_Send', 'Can2_Send')).set('drv/can2/can2.c', fn('Can2_Send')).set('drv/can.c', fn('Can_Main', 'Can1_Send'));
+    const rows = names.map((name, i) => `${name}  F21_${500 + i}  ${100 + i}  A${i}${mode === 'hardware column' ? `  CAN${1 + i % 2}` : ''}`);
+    if (mode === 'hardware rows') rows.unshift('CAN1 500k', 'CAN2 125k');
+    const plain = tags(detect(files));
+    assert.ok(plain.length, `${mode} seed=${seed}`);
+    assert.deepEqual(tags(detect(files, tableOf(...rows))), plain, `${mode} seed=${seed}`);
+  }
+});
+
+test('目录名的常见写法：纯数字、几列连写、直接带后缀、括号和中日文字', () => {
+  const values = (a, b, rows = pair) => { const found = detect(treeOf({ [`v/${a}/a.c`]: fn('A2'), [`v/${b}/b.c`]: fn('B3') }, 'A2', 'B3'), tableOf(...rows)); return found && [valuesOf(found)[0], found.table.rows.map(row => row.directory)]; };
+  for (const [a, b] of [['222', '333'], ['222AB', '333AC'], ['222_AB', '333-AC'], ['x222soft', 'x333soft'], ['calX222', 'calX333'], ['X222(JP)', 'X333(US)'], ['X222用', 'X333用'], ['機種X222', '機種X333']]) {
+    assert.deepEqual(values(a, b), [[a, b], [`v/${a}`, `v/${b}`]], a);
+  }
+  // 后缀不同就分不清是后缀还是另一个代号；数字不能从中间断开。
+  assert.equal(values('x222soft', 'x333hard'), null);
+  assert.equal(values('X2221', 'X3331'), null);
+  // 数字目录之间有调用、或那一列只有几个取值时不算。
+  const sizes = Array.from({ length: 40 }, (_, i) => `Y${500 + i} F${i} ${i % 2 ? 128 : 256}`);
+  assert.equal(values('128', '256', sizes), null);
+  assert.equal(detect(treeOf({ 'v/222/a.c': fn('A2', 'B3'), 'v/333/b.c': fn('B3') }, 'A2'), tableOf(...pair)), null);
+  // 别处单独一个同名的数字目录多半另有含义。
+  assert.deepEqual(placesOf(detect(treeOf({ 'v/222/a.c': fn('A2'), 'v/333/b.c': fn('B3'), 'lib/fir/333/f.c': fn('Fir') }), tableOf(...pair))), { 'v/222': '222', 'v/333': '333' });
+});
+
+test('一个车型有两个互斥目录时各自保留，都带上表里的行，不算没有源码', async (t) => {
+  const files = treeOf({ 'v/X222_4WD/a.c': fn('A'), 'v/X222_2WD/a.c': fn('A'), 'v/X333_2WD/a.c': fn('A') }, 'A');
+  files.set('Project.def', tableOf(...pair));
+  const { dimensions: [vehicle] } = describeVariants(await buildIndex(writeProject(files, t)));
+  assert.deepEqual(vehicle.values.map(({ value, label }) => [value, label]), [['X222_2WD', 'X222_2WD · X222 · F21_555 · 222 · AB'], ['X222_4WD', 'X222_4WD · X222 · F21_555 · 222 · AB'], ['X333_2WD', 'X333 · F21_556 · 333 · AC']]);
+  assert.deepEqual(vehicle.absent, []);
+});
+
+test('列数差得远的设置行不列为没有源码的车型', () => {
+  const found = detect(treeOf({ 'v/X222/a.c': fn('A2'), 'v/X333/b.c': fn('B3') }, 'A2'), tableOf('ROM1  0x8000', 'VER2.0', 'CAN2  500k', ...pair, 'X444 F21_557 444'));
+  assert.deepEqual(rowsOf(found), [['X222', 'v/X222'], ['X333', 'v/X333'], ['X444', null]]);
+});
+
+test('几十万行的表照常打开；处理不了的表只是一条提示', (t) => {
+  const rows = Array.from({ length: 150000 }, (_, i) => `X${i % 2 ? 222 : 333}  F21_${i}`);
+  assert.equal(detect(treeOf({ 'v/X222/a.c': fn('A2'), 'v/X333/b.c': fn('B3') }), tableOf(rows.join('\n'))).table.rows.length, rows.length);
+  const dir = writeProject(new Map([...project(alone()), ['cfg/Project.def', quoted]]), t), warnings = [];
+  const files = scanSources(dir), defs = listProjectDefs(dir);
+  t.mock.method(String.prototype, 'normalize', () => { throw new Error('boom'); });
+  assert.equal(detectProjectVariants(files, { defs, warnings }), null);
+  t.mock.restoreAll();
+  assert.deepEqual(warnings.map(({ file, error }) => [file, /boom/.test(error)]), [['cfg/Project.def', true]]);
+  assert.deepEqual(new Set(valuesOf(detectProjectVariants(files, { defs }))[0]), new Set(['x222', 'X333']));
 });
 
 test('只有一个车型有目录时不成维度，但表仍可读', () => {
