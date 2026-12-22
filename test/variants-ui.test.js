@@ -113,3 +113,48 @@ test('界面：没有车型目录时不出现选择框，也没有标签', async
   assert.equal(await page.evaluate(`document.getElementById('variantPicker').hidden`), true);
   assert.equal(await page.evaluate(`document.querySelectorAll('.vtag').length`), 0);
 });
+
+test('界面：有 Project.def 时车型按文件次序列出，说明来源，三种语言都能显示', async (t) => {
+  const def = '[general data]\n#soft\n\n  Z155  F21_557  155  AC\n  z144  F21_555  144  AB  16M\n  Z144  F21_556  144  AB\n  X999  F21_999  999  AD\n';
+  const srv = await launchServer({ target: writeProject(new Map([...Object.entries(files), ['cfg/Project.def', def]]), t) });
+  t.after(() => srv.close());
+  const page = await launchCdp({ url: srv.baseUrl, width: 1500, height: 900 });
+  t.after(() => page.close());
+  const ev = code => page.evaluate(`(async()=>{const {setLang}=await import('/i18n.js');const s=document.querySelector('#variantPicker select');${code}})()`);
+  await page.waitFor(`document.querySelectorAll('#variantPicker optgroup').length === 3 && !!window.__cg?.view`);
+  const groups = () => ev(`return [...s.querySelectorAll('optgroup')].map(g=>[g.label, ...[...g.children].map(o=>[o.textContent, o.value, o.disabled])])`);
+  await ev(`setLang('zh-CN')`);
+  assert.deepEqual(await groups(), [
+    ['来自 Project.def', ['Z155 · F21_557 · 155 · AC', 'Z155', false], ['z144 · F21_555 · 144 · AB（2 行）', 'Z144', false]],
+    ['未写入 Project.def', ['A88T', 'A88T', false]],
+    ['Project.def 中没有源码目录的车型', ['X999 · F21_999 · 999 · AD', 'X999', true]]]);
+  assert.equal(await ev(`return s.value`), '', '文件没有写明当前车型，不代为选择');
+  assert.equal(await ev(`return s.options[2].title`), 'z144  F21_555  144  AB  16M\nZ144  F21_556  144  AB');
+  assert.match(await ev(`return s.title`), /cfg\/Project\.def，共 4 行/);
+  // 看得见的是共用浮层：分组标题、提示和禁用状态都要带过去，点击仍对应原来的选项。
+  const shown = await ev(`const b=s.closest('.fsel').querySelector('button'); b.click(); const pop=document.querySelector('.fsel-pop');
+    return { title: b.title === s.title, rows: [...pop.children].map(x=>[x.className.includes('fsel-group'), x.textContent, x.title, !!x.disabled]) }`);
+  assert.equal(shown.title, true);
+  assert.deepEqual(shown.rows.filter(r => r[0]).map(r => r[1]), ['来自 Project.def', '未写入 Project.def', 'Project.def 中没有源码目录的车型']);
+  assert.deepEqual(shown.rows.filter(r => !r[0]).map(r => [r[1], r[3]]), [['全部车型', false], ['Z155 · F21_557 · 155 · AC', false], ['z144 · F21_555 · 144 · AB（2 行）', false], ['A88T', false], ['X999 · F21_999 · 999 · AD', true]]);
+  assert.equal(shown.rows.find(r => r[1].startsWith('z144'))[2].split('\n').length, 2);
+  await ev(`s.closest('.fsel').querySelector('button').click();`);
+  await ev(`setLang('ja')`);
+  assert.deepEqual((await groups()).map(g => g[0]), ['Project.def より', 'Project.def に記載なし', 'Project.def のうちソースのない機種']);
+  await ev(`setLang('en')`);
+  assert.deepEqual((await groups()).map(g => g[0]), ['From Project.def', 'Not listed in Project.def', 'In Project.def, no source folder']);
+  assert.equal((await groups())[0][2][0], 'z144 · F21_555 · 144 · AB (2 rows)');
+
+  // 选定后标签仍是目录名；提示里列出这个车型的全部行。
+  await ev(`s.closest('.fsel').querySelector('button').click(); [...document.querySelectorAll('.fsel-pop [role=option]')].find(b=>b.textContent.startsWith('z144')).click();`);
+  await page.waitFor(`document.querySelector('#variantPicker select').title.includes('F21_556') && !document.querySelector('#variantPicker select').disabled`);
+  assert.equal(await ev(`return s.value`), 'Z144');
+  // 添加窗口的车型按钮同样照文件次序。
+  await page.evaluate(`(async()=>{ const {previewAddition}=await import('/lib/expand.js'); await previewAddition({ id: 'app/shift.c::Shift_Main' }, { up: 0, down: 1 }); })()`);
+  await page.waitFor(`document.querySelectorAll('[data-pick-variant]').length === 4`);
+  assert.deepEqual(await ev(`return [...document.querySelectorAll('[data-pick-variant]')].map(b=>[b.dataset.pickVariant, b.title])`),
+    [['Z155', 'Z155 · F21_557 · 155 · AC'], ['Z144', 'z144 · F21_555 · 144 · AB'], ['A88T', ''], ['', '']]);
+  // 导出的离线文件不带机种表。
+  const html = await page.evaluate(`(async()=>(await (await import('/lib/html.js')).buildStandaloneHtml()))()`);
+  assert.ok(html.includes('Z144') && !/F21_55|X999|Project\.def"/.test(html));
+});

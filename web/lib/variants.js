@@ -31,6 +31,14 @@ export const variantCaption = node => (node?.variant === undefined ? '' : node.v
 export const nameHtml = (name, node) => [esc(name), variantTag(node)].filter(Boolean).join(' ');
 export const locationHtml = node => `${variantTag(node)}${esc(nodePlace(node))}:${esc(node.line ?? '')}`;
 
+/** 工具栏等处的维度名称；机种表列出的就是车型，不必用目录名称呼。 */
+const dimensionTitle = d => (dimensions().length > 1 && d.name && !d.source ? d.name : t('variant.title'));
+/** 机种表里这个车型的一行说明，表里没有时就是目录名。 */
+export const vehicleLabel = value => dimensionOf(value)?.values.find(v => v.value === value).label || value;
+const positionOf = value => dimensionOf(value)?.values.findIndex(v => v.value === value) ?? -1;
+/** 按界面上的车型次序排列，机种表存在时就是文件里的次序。 */
+export const inListOrder = values => values.toSorted((a, b) => positionOf(a.value) - positionOf(b.value));
+
 /** 文件属于哪些车型，按目录归属判断；不论名字是否需要区分。 */
 export function variantsOfFile(file) {
   const path = String(file || '') + '/';
@@ -69,6 +77,26 @@ export function countCallSites(edges) {
   }, 0);
 }
 
+const optionOf = ({ value, name, label, rows }) => {
+  const option = new Option(rows?.length > 1 ? t('variant.rows', { label, n: rows.length }) : label || value, value ?? name);
+  if (rows) option.title = rows.join('\n');
+  option.disabled = value === undefined;
+  return option;
+};
+
+/** 有机种表时分三组：表里的车型（照文件次序）、只有目录的、只写在表里的。后者没有源码可看，不能选。 */
+function optionsOf({ source, values, absent }) {
+  if (!source) return values.map(optionOf);
+  const file = source.file.split('/').at(-1);
+  return [['variant.listed', values.filter(v => v.rows)], ['variant.unlisted', values.filter(v => !v.rows)], ['variant.absent', absent]]
+    .filter(([, items]) => items.length).map(([key, items]) => {
+      const group = document.createElement('optgroup');
+      group.label = t(key, { file });
+      group.append(...items.map(optionOf));
+      return group;
+    });
+}
+
 function renderPicker() {
   if (!picker) return;
   picker.hidden = !dimensions().length;
@@ -76,11 +104,15 @@ function renderPicker() {
     const select = document.createElement('select');
     select.className = 'toolbar-select variant-select';
     select.dataset.dimension = dimension.id;
-    const name = dimension.name && dimensions().length > 1 ? dimension.name : t('variant.title');
+    const name = dimensionTitle(dimension), { source } = dimension;
     select.setAttribute('aria-label', name);
     select.append(new Option(dimensions().length > 1 ? t('variant.allOf', { name }) : t('variant.all'), ''),
-      ...dimension.values.map(({ value }) => new Option(value, value)));
+      ...optionsOf(dimension));
     select.value = dimension.active || '';
+    if (source) {
+      const chosen = dimension.values.find(v => v.value === dimension.active)?.rows || [];
+      select.title = [t('variant.hint'), t('variant.source', { file: source.file, n: source.rows }), ...chosen].join('\n');
+    }
     select.disabled = !!window.__EXPORT;
     select.dataset.index = String(i);
     return select;

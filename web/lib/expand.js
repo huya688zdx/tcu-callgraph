@@ -5,7 +5,7 @@ import { hooks } from './hooks.js';
 import { api } from './api.js';
 import { openModal, closeModal, esc } from './modal.js';
 import { isDataEdge } from './edge-flow.js';
-import { conflictsWith, dominantVariant, variantCaption, variantTag } from './variants.js';
+import { conflictsWith, dominantVariant, inListOrder, variantCaption, variantTag, vehicleLabel } from './variants.js';
 
 const pickList = document.getElementById('addFunctionsList');
 const pickApply = document.getElementById('addFunctionsApply');
@@ -66,12 +66,12 @@ function renderVariantChoices(choices) {
   const { variant } = previewOptions;
   pickVariants.innerHTML = choices.map(({ id, name, values }) => {
     const title = choices.length > 1 && name ? name : t('variant.title');
-    const button = (value, text) => {
+    const button = (value, text, hint = '') => {
       const on = value ? variant?.includes(value) : variant !== null && !values.some(v => variant.includes(v.value));
-      return `<button type="button" data-pick-variant="${esc(value)}" data-dimension="${esc(id)}" aria-pressed="${on}">${esc(text)}</button>`;
+      return `<button type="button" data-pick-variant="${esc(value)}" data-dimension="${esc(id)}" aria-pressed="${on}"${hint ? ` title="${esc(hint)}"` : ''}>${esc(text)}</button>`;
     };
     return `<div class="scope-row" role="group" aria-label="${esc(title)}"><span class="scope-label">${esc(title)}</span>
-      ${values.map(({ value, functions }) => button(value, `${value} (${functions})`)).join('')}${button('', t('variant.all'))}</div>`;
+      ${inListOrder(values).map(({ value, functions }) => button(value, `${value} (${functions})`, vehicleLabel(value) === value ? '' : vehicleLabel(value))).join('')}${button('', t('variant.all'))}</div>`;
   }).join('');
 }
 

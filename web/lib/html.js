@@ -3,12 +3,16 @@ import { state, cam, els, esc, THEME } from './state.js';
 import { api } from './api.js';
 import { getLang, t } from '../i18n.js';
 
+/** 机种表列着整个工程的车型，是内部资料；离线文件只带标签和配色要用的取值清单。 */
+const withoutTable = data => data && { ...data, dimensions: data.dimensions.map(({ source, absent, values, ...dimension }) =>
+  ({ ...dimension, values: values.map(({ label, rows, ...value }) => value) })) };
+
 export async function buildStandaloneHtml() {
   const view = structuredClone(state.view);
   const snapshot = { view, cam: { ...cam }, width: els.cv.clientWidth, height: els.cv.clientHeight,
     selected: state.selected, ctxBox: state.ctxBox && { ...state.ctxBox },
     vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-    theme: structuredClone(THEME), language: getLang(), variants: structuredClone(state.variants) };
+    theme: structuredClone(THEME), language: getLang(), variants: structuredClone(withoutTable(state.variants)) };
   const right = document.getElementById('right').cloneNode(true);
   right.removeAttribute('data-mode');
   right.querySelectorAll('.fsel').forEach(wrap => wrap.replaceWith(wrap.querySelector('select')));
