@@ -159,6 +159,36 @@ test('界面：有 Project.def 时车型按文件次序列出，说明来源，�
   assert.ok(html.includes('Z144') && !/F21_55|X999|Project\.def"/.test(html));
 });
 
+test('界面：几十个车型时浮层用足窗口高度，键入名字即可跳到', async (t) => {
+  const names = Array.from({ length: 40 }, (_, i) => `X${200 + i * 7}`);
+  const many = Object.fromEntries(names.map((name, i) => [`vehicle/${name}/cal/shift.c`, `int Cal_Get(int x) { return ${i}; }\n`]));
+  const def = `[general data]\n#soft\n\n${names.map((name, i) => `${name}  F21_${500 + i}  ${200 + i * 7}  AB`).join('\n')}\nX4999  F1  1  AB\n`;
+  const srv = await launchServer({ target: writeProject(new Map(Object.entries({ ...many, 'app/m.c': 'void M(void) { Cal_Get(1); }\n', 'Project.def': def })), t) });
+  t.after(() => srv.close());
+  const page = await launchCdp({ url: srv.baseUrl, width: 1366, height: 768 });
+  t.after(() => page.close());
+  await page.waitFor(`document.querySelectorAll('#variantPicker optgroup').length === 2 && !!window.__cg?.view`);
+  const press = (...keys) => page.evaluate(`(()=>{ const b=document.querySelector('#variantPicker .fsel-btn'); b.focus();
+    for (const key of ${JSON.stringify(keys)}) b.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+    const pop=document.querySelector('.fsel-pop'), f=pop.querySelector('.focus'), r=pop.getBoundingClientRect(), q=f?.getBoundingClientRect();
+    return { focus: f?.textContent, shown: !!q && q.top >= r.top - 1 && q.bottom <= r.bottom + 1, height: r.height, top: r.top, bottom: r.bottom, button: b.getBoundingClientRect().bottom, value: document.querySelector('#variantPicker select').value }; })()`);
+  const pause = () => page.evaluate(`new Promise(resolve => setTimeout(resolve, 1100))`);
+  // 收起时直接键入：打开并跳到第一个匹配项。
+  const first = await press('x', '4', '0');
+  assert.match(first.focus, /^X403 /);
+  assert.ok(first.shown);
+  assert.ok(first.height > 450 && first.bottom <= 768 && first.top >= first.button, JSON.stringify(first));
+  await pause();
+  assert.match((await press('x', '3', '1', '9')).focus, /^X319 /);
+  await pause();
+  assert.match((await press('x', '4', '9', '9')).focus, /^X403 /, '没有源码的 X4999 不能选，停在最后对上的一项');
+  await pause();
+  assert.match((await press('x')).focus, /^X410 /, '单个字母依次往下');
+  await pause();
+  assert.match((await press('F', '2', '1', '_', '5', '3', '9')).focus, /^X473 /, '料号也能找到');
+  assert.equal((await press('Enter')).value, 'X473');
+});
+
 test('界面：有 Project.def 但没有对上车型目录时说明，三种语言都有', async (t) => {
   const srv = await launchServer({ target: writeProject(new Map([['a.c', 'void A(void) { B(); }\nvoid B(void) {}\n'], ['cfg/Project.def', '[general data]\nX222 F21_555\nX333 F21_556\n']]), t) });
   t.after(() => srv.close());
