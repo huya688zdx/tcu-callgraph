@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { mergeChats } from '../src/core/ai-chats.js';
+import { competingBranches, variantBranchOf } from '../src/core/ai-variants.js';
 import { renderToolOutput } from '../src/core/ai-tool-view.js';
 import { excerpt, searchSources } from '../src/core/ai-source-search.js';
 import { readBuildConfigFile } from '../src/core/build-inspect.js';
@@ -177,6 +178,27 @@ test('移除同名函数前先确认是哪一个，名字不对或移除变量�
   assert.deepEqual((await get('/api/page?saved=1')).page.vars, []);
   // 画布上只剩一个 Cal_Get，短名就不再有歧义。
   assert.equal((await run([['remove_from_canvas', { functions: ['Cal_Get'] }]], edit)).outputs[0].removedCount, 1);
+});
+
+test('只在调用者分属不同车型时询问，普通模块目录不算车型', async t => {
+  const { run } = await toolBench(t, { ...twins, 'common/shared.c': define('Shared_Lib'), 'app/s.c': define('Plain_Fn'),
+    'bsw/d.c': 'void Plain_Fn(void);\n' + define('Diag_Caller', 'Plain_Fn();'), 'os/o.c': 'void Plain_Fn(void);\n' + define('Task_5ms', 'Plain_Fn();') });
+  const { outputs: [plain, shared, traced, picked] } = await run([
+    ['add_to_canvas', { functions: ['Plain_Fn'] }], ['add_to_canvas', { functions: ['Shared_Lib'] }], ['trace_upstream', { functions: ['Shared_Lib'] }],
+    ['add_to_canvas', { functions: ['Shared_Lib'], includePaths: ['Z144'], mode: 'replace' }],
+  ], { prompt: '请把函数加入画布' });
+  assert.equal(plain.ok, true, plain.error);
+  const branches = ['vehicle/Z144', 'vehicle/Z155'];
+  assert.deepEqual([shared.needsVehicleChoice, shared.pathBranches.map(branch => branch.prefix).sort()], [true, branches]);
+  assert.deepEqual(traced.pathBranches.map(branch => branch.prefix).sort(), branches);
+  assert.ok(picked.ok && picked.roots.every(id => !id.includes('Z155')), JSON.stringify(picked));
+
+  const model = files => ({ files: files.map(rel => ({ rel })), _index: {} });
+  const branchesOf = files => { const m = model(files); return [...competingBranches(files.map(file => variantBranchOf(m, file)).filter(Boolean))].sort(); };
+  assert.deepEqual(branchesOf(['src/z144/a.c', 'src/z145/b.c', 'src/common/c.c']), ['src/z144', 'src/z145']);
+  assert.deepEqual(branchesOf(['p/left/x/a.c', 'p/left/b.c', 'p/right/x/a.c', 'p/right/b.c', 'p/lib/z.c']), ['p/left', 'p/right'], '相同的文件结构');
+  assert.deepEqual(branchesOf(['bsw/can/init.c', 'bsw/can/can_drv.c', 'bsw/lin/init.c', 'bsw/lin/lin_drv.c', 'sched/10ms/a.c', 'sched/100ms/b.c']), []);
+  assert.deepEqual(branchesOf(['vehicle/Z144/a.c', 'board/rh850/b.c']), [], '不同层的目录不构成选择');
 });
 
 test('隐藏的函数在各项查询里都查得到并注明，不会说成不存在', async t => {

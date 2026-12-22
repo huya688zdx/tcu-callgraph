@@ -4,7 +4,7 @@ import path from 'node:path';
 import { mergeChats, sanitizeChats } from './core/ai-chats.js';
 import { localizeToolError } from './core/ai-errors.js';
 import { searchSources } from './core/ai-source-search.js';
-import { nearMisses, variantLens } from './core/ai-variants.js';
+import { competingBranches, nearMisses, variantBranchOf, variantLens } from './core/ai-variants.js';
 import { listPage } from './core/ai-tool-view.js';
 import { readFunctionHeaderComment } from './core/detect-tasks.js';
 import { createTurnRegistry } from './core/ai-turns.js';
@@ -26,7 +26,7 @@ import { exportHtml, publicNode } from './core/export.js';
 import { exportSvg } from './core/export-svg.js';
 import { callSequence, callNumbers } from './core/call-sequence.js';
 import { needsCounterAnalysis, projectTasks, taskPeriods, withTaskPeriods } from './core/task-periods.js';
-import { traceToTasks } from './core/task-trace.js';
+import { nearbyCallers, traceToTasks } from './core/task-trace.js';
 import { readChangeQuery, changesPage } from './core/mcp-changes.js';
 import { analysisJob, analysisModel } from './core/analysis-jobs.js';
 import { createMcpServer } from './mcp.js';
@@ -3438,123 +3438,37 @@ export const server = http.createServer(async (req, res) => {
           .sort((a, b) => b.chainCount - a.chainCount || a.prefix.localeCompare(b.prefix));
         return out.length > 1 ? out : [];
       };
-      const summarizeVehicleBranches = (model, fnIds, { includeUpstream = true } = {}) => {
-        const targetSet = new Set(fnIds);
-        const collectedNodes = []; // { id, file, segs, isTask }
-        const seenNode = new Set();
-        if (includeUpstream) {
-          for (const id of targetSet) {
-            if (!model._index?.byId?.has(id)) continue;
-            try {
-              const trace = traceToTasks(model, id, { limit: 60 });
-              for (const chain of trace.upstreamChains || []) {
-                for (const nodeId of chain.path || []) {
-                  if (targetSet.has(nodeId) || seenNode.has(nodeId)) continue;
-                  seenNode.add(nodeId);
-                  const file = fileOfNodeId(model, nodeId);
-                  collectedNodes.push({ id: nodeId, file, segs: dirSegsOfFile(file), isTask: nodeId === chain.taskId });
-                }
-              }
-            } catch { /* ignore */ }
-            // 同时向上回溯最多 6 层直接调用者，确保非标准命名（无正式 TASK）的多车型上游分支也能被发现
-            const queue = [{ node: id, depth: 0 }];
-            const visited = new Set([id]);
-            for (let qi = 0; qi < queue.length; qi++) {
-              const { node, depth } = queue[qi];
-              if (depth >= 6) continue;
-              for (const e of model._index.inAdj.get(node) || []) {
-                if (e.kind === 'var' || visited.has(e.from)) continue;
-                visited.add(e.from);
-                if (!targetSet.has(e.from) && !seenNode.has(e.from)) {
-                  seenNode.add(e.from);
-                  const file = fileOfNodeId(model, e.from);
-                  collectedNodes.push({ id: e.from, file, segs: dirSegsOfFile(file), isTask: false });
-                }
-                queue.push({ node: e.from, depth: depth + 1 });
-              }
-            }
-          }
-        }
-        const targetEntries = [...targetSet]
-          .filter((id) => model._index?.byId?.has(id))
-          .map((id) => {
-            const fn = model._index.byId.get(id);
-            const file = fileOfNodeId(model, id);
-            const norm = file.replace(/\\/g, '/');
-            return {
-              id,
-              name: fn?.name || id.split('::').pop() || '',
-              base: norm.split('/').pop() || '',
-              file,
-              segs: dirSegsOfFile(file),
-            };
-          });
-        const dirLists = [
-          ...targetEntries.map((item) => item.segs),
-          ...collectedNodes.map((n) => n.segs),
-        ].filter((segs) => segs.length > 0);
-        if (!dirLists.length) return [];
-        const commonLen = commonDirLenOf(dirLists);
-        const branchKeyOf = (segs) => {
-          if (segs.length <= commonLen) return '';
-          return segs.slice(0, commonLen + 1).join('/');
-        };
-        // 若目标集合本身就包含不同路径下的同名函数或同名文件，直接识别为多车型分支。
-        const dupTargetIds = new Set();
-        const byFnName = new Map();
-        const byBase = new Map();
-        for (const item of targetEntries) {
-          const pref = branchKeyOf(item.segs);
-          if (!pref) continue;
-          if (item.name) {
-            if (!byFnName.has(item.name)) byFnName.set(item.name, new Map());
-            byFnName.get(item.name).set(pref, [...(byFnName.get(item.name).get(pref) || []), item.id]);
-          }
-          if (item.base) {
-            if (!byBase.has(item.base)) byBase.set(item.base, new Map());
-            byBase.get(item.base).set(pref, [...(byBase.get(item.base).get(pref) || []), item.id]);
-          }
-        }
-        for (const groups of [byFnName, byBase]) {
-          for (const prefMap of groups.values()) {
-            if (prefMap.size > 1) {
-              for (const ids of prefMap.values()) for (const id of ids) dupTargetIds.add(id);
-            }
-          }
-        }
+      /** 目标函数自身或它们的上游调用者分属多个车型目录时，列出各个分支。普通模块目录（bsw、os）不算。 */
+      const summarizeVehicleBranches = async (model, fnIds, { includeUpstream = true } = {}) => {
+        const targets = [...new Set(fnIds)].filter(id => model._index?.byId?.has(id));
+        const branchOf = id => variantBranchOf(model, fileOfNodeId(model, id));
         const byPrefix = new Map();
-        const ensurePrefix = (pref) => {
-          if (!byPrefix.has(pref)) byPrefix.set(pref, { prefix: pref, taskIds: new Set(), sampleFunctions: new Set(), chainCount: 0 });
-          return byPrefix.get(pref);
+        const note = (id, isTask = false) => {
+          const prefix = branchOf(id);
+          if (!prefix) return;
+          if (!byPrefix.has(prefix)) byPrefix.set(prefix, { taskIds: new Set(), sampleFunctions: new Set(), chainCount: 0 });
+          const entry = byPrefix.get(prefix);
+          entry[isTask ? 'taskIds' : 'sampleFunctions'].add(id);
+          entry.chainCount++;
         };
-        if (dupTargetIds.size) {
-          for (const item of targetEntries) {
-            if (!dupTargetIds.has(item.id)) continue;
-            const pref = branchKeyOf(item.segs);
-            if (!pref) continue;
-            const entry = ensurePrefix(pref);
-            entry.sampleFunctions.add(item.id);
-            entry.chainCount++;
+        // 目标里有同名函数或同名文件分属不同车型时，目标自身就构成选择。
+        const twins = new Set();
+        for (const keyOf of [id => model._index.byId.get(id).name, id => fileOfNodeId(model, id).split('/').pop()]) {
+          for (const group of Map.groupBy(targets.filter(branchOf), keyOf).values()) {
+            if (new Set(group.map(branchOf)).size > 1) for (const id of group) twins.add(id);
           }
         }
-        const targetKeys = new Set(targetEntries.map((item) => branchKeyOf(item.segs)).filter(Boolean));
-        for (const item of collectedNodes) {
-          const pref = branchKeyOf(item.segs);
-          if (!pref || (!dupTargetIds.size && targetKeys.has(pref))) continue;
-          const entry = ensurePrefix(pref);
-          if (item.isTask) entry.taskIds.add(item.id);
-          else entry.sampleFunctions.add(item.id);
-          entry.chainCount++;
+        for (const id of twins) note(id);
+        const own = new Set(targets.map(branchOf).filter(Boolean));
+        if (includeUpstream && targets.length) {
+          await breathe();
+          const { callers, taskIds } = nearbyCallers(model, targets, 6);
+          for (const id of callers) if (twins.size || !own.has(branchOf(id))) note(id, taskIds.has(id));
         }
-        const branches = [...byPrefix.values()]
-          .map((b) => ({
-            prefix: b.prefix,
-            taskIds: [...b.taskIds].slice(0, 12),
-            sampleFunctions: [...b.sampleFunctions].slice(0, 8),
-            chainCount: b.chainCount,
-          }))
-          .sort((a, b) => b.chainCount - a.chainCount || a.prefix.localeCompare(b.prefix));
-        return branches.length > 1 ? branches : [];
+        const competing = competingBranches(byPrefix.keys());
+        return [...byPrefix].filter(([prefix]) => competing.has(prefix)).map(([prefix, entry]) => ({
+          prefix, taskIds: [...entry.taskIds].slice(0, 12), sampleFunctions: [...entry.sampleFunctions].slice(0, 8), chainCount: entry.chainCount,
+        })).sort((a, b) => b.chainCount - a.chainCount || a.prefix.localeCompare(b.prefix));
       };
       const findCrossVehicleDuplicateBranches = (model, fnIds, { selectedIds, promptText }) => {
         const lowerPrompt = String(promptText || '').toLowerCase();
@@ -3575,11 +3489,13 @@ export const server = http.createServer(async (req, res) => {
           if (selectedIds.has(id)) continue;
           const fn = model._index?.byId?.get(id);
           if (!fn?.name) continue;
-          const siblings = (model._index.byName.get(fn.name) || [])
-            .filter((n) => !n.external && !overlay.deleted.nodes[n.id]);
-          if (siblings.length < 2) continue;
-          const siblingBranches = branchesFromIds(model, siblings.map((n) => n.id));
-          if (siblingBranches.length < 2) continue;
+          // 只有车型目录之间的同名函数需要确认；模型已用完整 ID 指明的普通同名函数不再追问。
+          const own = variantBranchOf(model, fileOfNodeId(model, id));
+          const siblings = !own ? [] : (model._index.byName.get(fn.name) || [])
+            .filter((n) => !n.external && !overlay.deleted.nodes[n.id] && variantBranchOf(model, n.file));
+          if (!competingBranches(siblings.map(n => variantBranchOf(model, n.file))).has(own)) continue;
+          const siblingBranches = [...Map.groupBy(siblings, n => variantBranchOf(model, n.file))]
+            .map(([prefix, nodes]) => ({ prefix, sampleFunctions: nodes.map(n => n.id), chainCount: nodes.length }));
           const chosenFile = fileOfNodeId(model, id);
           const chosenBranch = siblingBranches.find((b) => b.sampleFunctions.includes(id));
           if (chosenBranch && mentionsBranch(chosenFile, chosenBranch.prefix)) continue;
