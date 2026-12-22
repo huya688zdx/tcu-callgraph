@@ -396,7 +396,7 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   const scan = isDot ? null : await analysisJob('scan', () => scanRoot);
   const resolvedOptions = isDot ? (parserOptions || {}) : resolveBuildProfileOptions(scanRoot, parser.id, parserOptions, scan?.files || []);
   const parserKey = parser.cacheKey?.(scanRoot, resolvedOptions, status) ?? parser.id + ':2';
-  const key = scan && !scan.warnings.length ? cacheKey(scan.files, focus, parserKey) : '';
+  const key = scan && !scan.warnings.length ? cacheKey([...scan.files, ...scan.defs], focus, parserKey) : '';
   const scanMs = performance.now() - t0;
 
   const readAt = performance.now();

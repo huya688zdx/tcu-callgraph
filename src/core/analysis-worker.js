@@ -14,8 +14,8 @@ let flowModels = [];
 let taskModel;
 const jobs = {
   scan(root) {
-    const warnings = [];
-    return { files: scanSources(root, warnings), warnings };
+    const warnings = [], defs = [];
+    return { files: scanSources(root, warnings, defs), warnings, defs };
   },
   async compare(args) {
     const { compareProjects } = await import('./compare.js');
