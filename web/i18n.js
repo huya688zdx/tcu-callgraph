@@ -28,6 +28,7 @@ const messages = [
   ["offline.read", "读取", "読み取り", "Read"],
   ["offline.readWrite", "读写", "読み書き", "Read and write"],
   ["offline.more", "图外还有 {n} 个", "図の外にあと {n} 件", "{n} more outside this picture"],
+  ["offline.undrawn", "图中还有 {n} 个，连线没有画出：", "図の中にあと {n} 件（線は描かれていません）：", "{n} more in this picture, line not drawn:"],
   ["offline.possible", "候选，未确认", "候補（未確定）", "Candidate, not confirmed"],
   ["offline.inferred", "推断", "推定", "Inferred"],
   ["offline.blocked", "打不开这份完整导出：它要从 blob: 地址载入脚本，当前环境的安全策略多半禁止了这种地址。请换一个浏览器或环境，或请发送者改用「HTML（看图）」导出，那一种不需要 blob: 地址。", "この完全版を開けません。blob: アドレスからスクリプトを読み込む必要がありますが、この環境のセキュリティポリシーで禁止されている可能性があります。別のブラウザや環境で開くか、blob: を使わない「HTML（閲覧用）」での書き出しを送信者に依頼してください。", "This complete export cannot open: it loads its scripts from blob: addresses, which the security policy here probably forbids. Use another browser or environment, or ask the sender for the \"HTML (picture)\" export, which does not need blob: addresses."],

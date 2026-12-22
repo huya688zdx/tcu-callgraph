@@ -7,7 +7,7 @@ import { state, cam, els, esc, THEME } from './state.js';
 import { api } from './api.js';
 import { getLang, t } from '../i18n.js';
 import { bundle, stringsIn } from './bundle.js';
-import { outsideCounts, packView } from './light-view.js';
+import { outsideCounts, packView, undrawnRelations } from './light-view.js';
 
 export async function buildStandaloneHtml({ complete = false } = {}) {
   const view = structuredClone(state.view);
@@ -81,7 +81,7 @@ async function lightPage(view) {
   const texts = Object.fromEntries([...stringsIn(code)].map((key) => [key, t(key)]).filter(([key, text]) => text !== key));
   const selected = view.nodes.findIndex((n) => n.id === state.selected);
   const data = { language: getLang(), texts, theme: structuredClone(THEME), selected: selected < 0 ? null : selected,
-    cam: [cam.x, cam.y, cam.k, els.cv.clientWidth, els.cv.clientHeight], view: packView(view, outsideCounts(view, details, variables.list)) };
+    cam: [cam.x, cam.y, cam.k, els.cv.clientWidth, els.cv.clientHeight], view: packView(view, outsideCounts(view, details, variables.list), undrawnRelations(view, details, variables.list)) };
   return (title, project) => {
     const counts = t('offline.counts', { f: functions.length, v: view.nodes.length - functions.length, e: view.edges.length });
     const body = `<div id="view"><header><b>${esc(title)}</b><span>${esc(project.name)} · ${esc(counts)}</span><span class="hint">${esc(t('offline.lightHint'))}</span>` +

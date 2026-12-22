@@ -52,12 +52,16 @@ const access = (e) => ({ forward: t('offline.write'), reverse: t('offline.read')
 /** 调用方式和把握：宏、指针、手动、推断都和直接调用区分开。 */
 const callKind = (e) => (e.kind === 'macro' ? chip(t('edge.chipMacro')) : e.kind === 'fnptr' ? chip(t('edge.chipFnptr')) : e.manual || e.kind === 'manual' ? chip(t('edge.chipManual')) : '') +
   (e.inferred ? chip(t('offline.inferred')) : e.resolution === 'possible' ? chip(t('offline.possible')) : '');
-const orderOf = (e) => { const label = visibleEdgeLabels(e, view).find((l) => l.preset === 'call'); return label ? `<em>${esc(label.text)}</em>` : ''; };
+const orderLabel = (e) => visibleEdgeLabels(e, view).find((l) => l.preset === 'call')?.text || '';
+/** 按看得见的编号排；没有编号的接在后面，按行号排。 */
+const orderNumber = (e, label) => Number(/\d+/.exec(label)?.[0]) || parseInt(e.callNumbers?.[0], 10) || 1e9 + (e.line || 0);
 
-/** 一组关系：图中的逐条列出，图外的只说还有几个。 */
-function section(title, rows, outside) {
-  if (!rows.length && !outside) return '';
-  return `<h3>${t(title)} (${rows.length})</h3>${rows.join('')}${outside ? `<p>${t('offline.more', { n: outside })}</p>` : ''}`;
+/** 一组关系：画了连线的逐条列出；都在图中但没画连线的单独列出；图外的只说还有几个。slot 见 light-view.js。 */
+function section(n, title, rows, slot, role) {
+  const outside = n.more?.[slot], undrawn = n.undrawn?.[slot] || [];
+  if (!rows.length && !outside && !undrawn.length) return '';
+  return `<h3>${t(title)} (${rows.length})</h3>${rows.join('')}${undrawn.length ? `<p>${t('offline.undrawn', { n: undrawn.length })}</p>${undrawn.map((id) => row(node(id), { role })).join('')}` : ''}` +
+    (outside ? `<p>${t('offline.more', { n: outside })}</p>` : '');
 }
 
 function relations(n) {
@@ -69,23 +73,22 @@ function relations(n) {
       if (role !== 'in') lists.out.push(html);
       if (role === 'in' || role === 'both') lists.in.push(html);
     } else {
-      const text = { edge: e, before: orderOf(e), after: callKind(e) + (e.cond ? chip(e.cond) : '') };
-      if (e.from === n.id) lists.callees.push([e, row(peer, { ...text, role: 'out' })]);
+      const order = orderLabel(e), text = { edge: e, before: order && `<em>${esc(order)}</em>`, after: callKind(e) + (e.cond ? chip(e.cond) : '') };
+      if (e.from === n.id) lists.callees.push([orderNumber(e, order), row(peer, { ...text, role: 'out' })]);
       if (e.to === n.id) lists.callers.push(row(peer, { ...text, role: 'in' }));
     }
   }
-  const [callers = 0, callees = 0, written = 0, read = 0] = n.more || [];
   // 对变量来说，流入的一方是写入它的函数；对函数来说，流出的一方是它写入的变量。
-  if (isVar) return section('offline.writers', lists.in, written) + section('offline.readers', lists.out, read);
-  const number = ([e]) => parseInt(e.callNumbers?.[0], 10) || e.line || 0;
-  return section('offline.callers', lists.callers, callers) + section('offline.callees', lists.callees.sort((a, b) => number(a) - number(b)).map(([, html]) => html), callees) +
-    section('offline.writes', lists.out, written) + section('offline.reads', lists.in, read);
+  if (isVar) return section(n, 'offline.writers', lists.in, 2, 'in') + section(n, 'offline.readers', lists.out, 3, 'out');
+  const callees = lists.callees.sort(([a], [b]) => a - b).map(([, html]) => html);
+  return section(n, 'offline.callers', lists.callers, 0, 'in') + section(n, 'offline.callees', callees, 1, 'out') +
+    section(n, 'offline.writes', lists.out, 2, 'out') + section(n, 'offline.reads', lists.in, 3, 'in');
 }
 
 function periods(n) {
   if (n.crossPeriod) {
-    const { writerUs, readerUs, protected: guarded } = n.crossPeriod, rates = (list) => list.map(formatPeriod).join(' / ') || 'ISR';
-    return line(t('period.writers', { period: rates(writerUs) })) + line(t('period.readers', { period: rates(readerUs) })) + line(t(guarded ? 'period.guarded' : 'period.hazard'));
+    const { writerUs, readerUs, hasIsr, protected: guarded } = n.crossPeriod, rates = (list) => list.map(formatPeriod).join(' / ') || 'ISR';
+    return line(t('period.writers', { period: rates(writerUs) })) + line(t('period.readers', { period: rates(readerUs) })) + line(hasIsr && t('period.isrContext')) + line(t(guarded ? 'period.guarded' : 'period.hazard'));
   }
   const runs = n.taskPeriods?.length ? n.taskPeriods : n.previousTaskPeriods || [];
   if (!runs.length || n.kind === 'var') return '';

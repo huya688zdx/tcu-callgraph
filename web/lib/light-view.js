@@ -42,8 +42,9 @@ const places = (value) => [value].flat().filter(Boolean).map(place).filter(Boole
 /**
  * more：Map(节点 id → [未入图的调用方, 未入图的被调用, 写入, 读取])。
  * 后两项对函数是它写入 / 读取的变量个数，对变量是写入 / 读取它的函数个数。
+ * undrawn：Map(节点 id → 同样四组，都在图中但没有连线的对方 id)。
  */
-export function packView(view, more = new Map()) {
+export function packView(view, more = new Map(), undrawn = new Map()) {
   const files = table(), tasks = table(), points = table(), at = new Map(view.nodes.map((n, i) => [n.id, i]));
   const changes = new Map((view.comparison?.changePoints || []).map((p) => [p.id, p]));
   const runs = (list) => list.map(({ task, us, kind, source }) => tasks.add([task || '', us || 0, kind || '', clip(source || '', 48)]));
@@ -69,6 +70,7 @@ export function packView(view, more = new Map()) {
     }
     const outside = more.get(n.id);
     if (outside?.some(Boolean)) extra.more = outside;
+    if (undrawn.has(n.id)) extra.undrawn = undrawn.get(n.id).map((ids) => ids.map((id) => at.get(id)));
     return [n.name, files.add(n.file || ''), n.line || 0, ...box(n), extra];
   });
   const edges = view.edges.map((e) => {
@@ -100,6 +102,7 @@ export function unpackView(pack) {
       ...(cross && { crossPeriod: { writerUs: cross[0], readerUs: cross[1], hasIsr: !!cross[2], protected: !!cross[3] } }),
       ...(causes && { causes: causes.map((i) => pack.points[i]) }) };
   });
+  for (const n of nodes) if (n.undrawn) n.undrawn = n.undrawn.map((list) => list.map((i) => nodes[i].id));
   const edges = pack.edges.map(([from, to, line, flat, extra = {}]) => {
     const { order, ...rest } = extra, points = [];
     for (let i = 0; i < flat.length; i += 2) points.push([flat[i], flat[i + 1]]);
@@ -129,4 +132,26 @@ export function outsideCounts(view, details, variables) {
     counts[3] = read.get(id)?.size || 0;
   }
   return more;
+}
+
+/** 两端都在图中、但图上没有连线的关系（例如连线被删掉、宏只画到实际函数）：不写出来，数目会被当成齐全的。 */
+export function undrawnRelations(view, details, variables) {
+  const shown = new Set(view.nodes.map((n) => n.id)), found = new Map(), key = (...parts) => parts.join('\n');
+  const drawn = new Set(view.edges.flatMap((e) => (isDataEdge(e) ? [key('data', e.from, e.to), key('data', e.to, e.from)] : [key('call', e.from, e.to)])));
+  const add = (id, slot, peer) => {
+    if (!found.has(id)) found.set(id, [new Set(), new Set(), new Set(), new Set()]);
+    found.get(id)[slot].add(peer);
+  };
+  for (const [id, d] of details) for (const [list, slot, end] of [[d.inEdges, 0, 'from'], [d.outEdges, 1, 'to']]) {
+    for (const e of list || []) if (!isDataEdge(e) && shown.has(e[end]) && !drawn.has(key('call', e.from, e.to))) add(id, slot, e[end]);
+  }
+  for (const v of variables) if (shown.has(v.id)) for (const [list, slot] of [[v.writers, 2], [v.readers, 3]]) {
+    for (const peer of list || []) {
+      const id = peer.id ?? peer;
+      if (!shown.has(id) || drawn.has(key('data', id, v.id))) continue;
+      add(v.id, slot, id);
+      add(id, slot, v.id);
+    }
+  }
+  return new Map([...found].map(([id, lists]) => [id, lists.map((list) => [...list])]));
 }

@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { displayEdgeLabels, normalizeLabels } from '../src/core/labels.js';
-import { edgeDirection, isDataEdge } from '../web/lib/edge-flow.js';
-import { EDGE_FIELDS, NODE_FIELDS, outsideCounts, packView, unpackView } from '../web/lib/light-view.js';
+import { callCountChange, edgeDirection, isDataEdge } from '../web/lib/edge-flow.js';
+import { EDGE_FIELDS, NODE_FIELDS, outsideCounts, packView, undrawnRelations, unpackView } from '../web/lib/light-view.js';
 import { nodeTag } from '../web/lib/node-tag.js';
 import { tellApart } from '../web/lib/same-name.js';
 
@@ -91,6 +91,20 @@ test('同名对象的位置：平时末两级，撞了才往上写，直到分�
     const all = [...new Set(Array.from({ length: 6 }, () => [...Array.from({ length: Math.floor(rnd() * 5) }, () => pick(['a', 'b', 'c'])), 'f.c'].join('/')))];
     assert.equal(new Set(all.map((f) => tellApart(f, all))).size, all.length, all.join(' '));
   }
+});
+
+test('都在图中却没有连线的关系单独带走，次数变化随比较画布带走', () => {
+  const call = (from, to, kind = 'direct') => ({ from, to, kind });
+  const view = { comparison: {}, nodes: ['a.c::f', 'a.c::g', 'b.c::h', 'var::v', 'var::w'].map((id) => ({ id, name: id.split('::').at(-1), file: 'a.c', x: 0, y: 0, w: 1, h: 1, kind: id.startsWith('var') ? 'var' : 'fn' })),
+    edges: [{ ...call('a.c::f', 'a.c::g'), beforeCalls: [{}], afterCalls: [{}, {}, {}], points: [] }, { ...call('a.c::f', 'var::v', 'var'), via: '写', points: [], beforeCalls: [], afterCalls: [{}] }] };
+  const details = [['a.c::f', { inEdges: [call('x.c::far', 'a.c::f')], outEdges: [call('a.c::f', 'a.c::g'), call('a.c::f', 'b.c::h'), call('a.c::f', 'b.c::h', 'macro')] }], ['b.c::h', { inEdges: [call('a.c::f', 'b.c::h')] }]];
+  const undrawn = undrawnRelations(view, details, [{ id: 'var::v', writers: ['a.c::f'], readers: [{ id: 'a.c::g' }, 'x.c::far'] }, { id: 'var::gone', writers: ['a.c::f'], readers: [] }]);
+  assert.deepEqual(Object.fromEntries(undrawn), { 'a.c::f': [[], ['b.c::h'], [], []], 'b.c::h': [['a.c::f'], [], [], []], 'var::v': [[], [], [], ['a.c::g']], 'a.c::g': [[], [], [], ['var::v']] });
+  view.nodes.forEach((n) => { if (n.kind === 'var') n.id = `var::${n.name}`; });
+  const back = unpackView(JSON.parse(JSON.stringify(packView(view, new Map(), undrawn))));
+  assert.deepEqual(back.nodes[0].undrawn, [[], ['b.c::h'].map(() => back.nodes[2].id), [], []]);
+  assert.deepEqual(back.edges.map((e) => e.count), [[1, 3], undefined]);
+  assert.deepEqual(callCountChange({ kind: 'direct', locations: { before: { line: 1 }, after: null } }), [1, 0]);
 });
 
 // ---------------- 浏览器 ----------------
@@ -229,6 +243,24 @@ test('不同车型目录下的同名函数：右侧的清单、连线两端和�
   assert.ok(branches.every(([, title]) => title.includes('FS/')));
 });
 
+test('没画出来的连线和中断上下文在右侧说明，不让数目看起来是齐全的', async (t) => {
+  const p = await pages(t, 'samples/tcu');
+  if (!p) return;
+  const load = `await hooks.loadView(['main.c::main'],{up:0,down:5,vars:['var::g_gearCtx']});`, from = 'main.c::Task_10ms', to = 'can.c::Can_GetRpm';
+  await p.run(`${load} const {edgeKey}=await import('/lib/state.js'),hit=(f,t)=>edgeKey(state.view.edges.find(e=>e.from===f&&e.to===t));
+    await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:state.view.projectId,edges:[hit('${from}','${to}'),hit('gear.c::Gear_Init','var::g_gearCtx')]})}); ${load}`);
+  assert.equal(await p.run(`return state.view.edges.some(e=>e.from==='${from}'&&e.to==='${to}');`), false);
+  await p.open();
+  /** 「连线没有画出」下面列出的对象。 */
+  const undrawn = (id) => p.offline.evaluate(`(__cg.select({node:${JSON.stringify(id)}}),[...document.querySelectorAll('#detail p')].filter(e=>e.textContent.includes('连线没有画出')).flatMap(e=>{const out=[];while((e=e.nextElementSibling)?.tagName==='BUTTON')out.push(e.querySelector('u').textContent+e.dataset.id);return out}))`);
+  assert.deepEqual(await undrawn(from), ['→' + to]);
+  assert.deepEqual(await undrawn(to), ['←' + from]);
+  assert.deepEqual(await undrawn('gear.c::Gear_Init'), ['→var::g_gearCtx']);
+  assert.deepEqual(await undrawn('var::g_gearCtx'), ['←gear.c::Gear_Init']);
+  assert.ok((await p.detail()).includes('包含 ISR 中断上下文'));
+  assert.deepEqual(await undrawn('main.c::Task_100ms'), []);
+});
+
 test('任何窗口大小都够得着右侧，画布也留得下', async (t) => {
   const p = await pages(t, 'samples/tcu');
   if (!p) return;
@@ -244,7 +276,7 @@ test('任何窗口大小都够得着右侧，画布也留得下', async (t) => {
   }
 });
 
-test('比较画布：连线写出调用次数的变化', async (t) => {
+test('比较画布：连线写出调用次数的变化，被调函数按显示的编号排', async (t) => {
   const code = (body) => `void Leaf(int x){ (void)x; }\nvoid Old(void){}\nvoid Mid(void){\n${body}}\nint main(void){ Mid(); return 0; }\n`, after = code('\n\n\n  Leaf(1); Leaf(2); Leaf(3);\n');
   const dir = project(t, { 'before/m.c': code('  Leaf(1);\n  Old();\n'), 'after/m.c': after, 'project/m.c': after }), p = await pages(t, path.join(dir, 'project'));
   if (!p) return;
@@ -257,6 +289,9 @@ test('比较画布：连线写出调用次数的变化', async (t) => {
   const lineText = (to) => p.offline.evaluate(`(__cg.select({edge:__cg.view.edges.find(e=>e.from==='m.c::Mid'&&e.to==='m.c::${to}')}),document.getElementById('detail').textContent)`);
   assert.match(await lineText('Leaf'), /调用次数：1 → 3 次/);
   assert.match(await lineText('Old'), /调用次数：1 → 0 次/);
+  await p.offline.evaluate(`__cg.select({node:'m.c::Mid'})`);
+  const orders = await p.offline.evaluate(`[...document.querySelectorAll('#detail button em')].map(e=>e.textContent)`);
+  assert.deepEqual(orders, ['コール順1', 'コール順2']);
 });
 
 test('比较画布：变更颜色、影响角色和原因带得走，比较目录的位置不带', async (t) => {
