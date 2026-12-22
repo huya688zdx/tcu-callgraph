@@ -1,21 +1,22 @@
 /**
- * AI 助手抽屉：
- * 1. 对话助手：直连本地/远程 OpenAI 兼容接口（含旧版无 tools 接口自动兼容），实时把找到的函数和 Git 改动加入画布；
- * 2. 直连 API：配置 Base URL / Model / Key / 兼容模式，支持拉取模型与连通性测试；
- * 3. 外部 MCP：保留原有三档权限控制、一键复制 CC 命令与精简指令。
+ * AI 助手：把各部分接到一起。对话的保存、发送和接收在这里，画面各归各的模块（见 docs/AI助手.md）。
  */
-import { applyI18n, getLang, t } from '../i18n.js';
+import { getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { createAnswers } from './ai-answers.js';
+import { createBlank } from './ai-blank.js';
 import { createCards } from './ai-card.js';
+import { createConfig, DEFAULT_WINDOW } from './ai-config.js';
+import { paintGuide } from './ai-guide.js';
+import { createMcp } from './ai-mcp.js';
 import { createCanvasLink } from './ai-canvas-link.js';
 import { createFind } from './ai-find.js';
 import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay.js';
 import { createPopovers } from './ai-popover.js';
 import { changesOf, changeWords, createPost, splitAnswer } from './ai-post.js';
 import { createRunState } from './ai-run-state.js';
-import { api, clientId } from './api.js';
+import { api } from './api.js';
 import { describeChip } from './ai-chips.js';
 import { createComposer } from './ai-composer.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
@@ -40,9 +41,10 @@ import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
-import { confirmDialog, esc, isModalOpen } from './modal.js';
+import { confirmDialog, isModalOpen } from './modal.js';
 import { draw } from './render.js';
 import { edgeKey, state } from './state.js';
+import { exitReview, openTimeline } from './timeline.js';
 
 const btn = document.getElementById('aiBtn');
 const drawer = document.getElementById('aiDrawer');
@@ -59,47 +61,11 @@ const panes = {
 };
 
 // 对话区 DOM
-const setupBanner = document.getElementById('aiSetupBanner');
-const setupIntroEl = document.getElementById('aiSetupIntro');
-const goConfigBtn = document.getElementById('aiGoConfig');
 const messagesEl = document.getElementById('aiMessages');
 const lightboxEl = document.getElementById('aiImageLightbox');
 const lightboxImgEl = document.getElementById('aiLightboxImg');
 const lightboxCaptionEl = document.getElementById('aiLightboxCaption');
 const lightboxCloseEl = document.getElementById('aiLightboxClose');
-// API 配置区 DOM
-const baseUrlEl = document.getElementById('aiBaseUrl');
-const modelEl = document.getElementById('aiModel');
-const modelSelectEl = document.getElementById('aiModelSelect');
-const fetchModelsBtn = document.getElementById('aiFetchModels');
-const apiKeyEl = document.getElementById('aiApiKey');
-const clearKeyBtn = document.getElementById('aiClearKey');
-const toolModeEl = document.getElementById('aiToolMode');
-const reasoningEffortEl = document.getElementById('aiReasoningEffort');
-const contextWindowEl = document.getElementById('aiContextWindow');
-const maxTokensEl = document.getElementById('aiMaxTokens');
-const subagentEnabledEl = document.getElementById('aiSubagentEnabled');
-const subagentConcurrencyEl = document.getElementById('aiSubagentConcurrency');
-const subagentMaxStepsEl = document.getElementById('aiSubagentMaxSteps');
-const testConnBtn = document.getElementById('aiTestConn');
-const saveApiBtn = document.getElementById('aiSaveApi');
-const apiStatusEl = document.getElementById('aiApiStatus');
-
-// MCP 区 DOM
-const levelsEl = document.getElementById('aiLevels');
-const lockedEl = document.getElementById('aiLocked');
-const saveBtn = document.getElementById('aiSave');
-
-const LEVELS = [
-  { key: 'off', label: 'ai.level.off', desc: 'ai.desc.off' },
-  { key: 'readonly', label: 'ai.level.readonly', desc: 'ai.desc.readonly' },
-  { key: 'readwrite', label: 'ai.level.readwrite', desc: 'ai.desc.readwrite' },
-];
-const PROMPTS = [
-  { title: 'ai.prompt.chain.title', text: 'ai.prompt.chain.text' },
-  { title: 'ai.prompt.labels.title', text: 'ai.prompt.labels.text' },
-  { title: 'ai.prompt.flow.title', text: 'ai.prompt.flow.text' },
-];
 const NEW_THREAD_TITLE = '新对话';
 // 以前自动起的名字存成了中文，显示时翻译。
 const OLD_TITLES = new Map([[NEW_THREAD_TITLE, 'ai.thread.new'], ['Git 改动分析', 'ai.cmd.git'], ['补全 TASK / 顺序标签', 'ai.cmd.labels'], ['构建配置诊断', 'ai.cmd.build']]);
@@ -112,8 +78,6 @@ function displayThreadTitle(thread) {
 }
 
 const BOOKMARK_COMMAND = '/bookmark';
-const DEFAULT_CONTEXT_WINDOW = 32768;
-const DEFAULT_MAX_TOKENS = 8192;
 
 const LABELS_FOLLOWUP = { label: 'ai.follow.labels', prompt: 'ai.quickPrompt.labels', edit: true };
 const FOLLOWUPS = new Map([
@@ -165,24 +129,6 @@ const FOLLOWUPS = new Map([
   ]],
 ]);
 
-let apiConfigLoad = null;
-let showApiOnOpen = false;
-let mcpLevel = 'readonly';
-let envLocked = false;
-const EFFORT_KEYS = {
-  default: 'ai.effort.default', off: 'ai.effort.off', low: 'ai.effort.low',
-  medium: 'ai.effort.medium', high: 'ai.effort.high',
-};
-let llmConfig = {
-  baseUrl: 'http://127.0.0.1:11434/v1', model: '', hasApiKey: false,
-  toolMode: 'auto', reasoningEffort: 'default', contextWindow: DEFAULT_CONTEXT_WINDOW,
-  maxTokens: DEFAULT_MAX_TOKENS, subagentEnabled: true, subagentMaxConcurrency: 2, subagentMaxSteps: 6,
-};
-let clearApiKeyPending = false;
-let fetchedModels = [];
-let fetchedModelsBaseUrl = '';
-let backgroundModelFetch = null;
-let quickSaving = false;
 let chatGeneration = 0;
 let chatMutation = 0;
 let chatProjectId = null;
@@ -199,7 +145,6 @@ let compacting = null; // { thread, controller }
 /** 正在看的对话是不是正在回答、正在整理。 */
 const runsHere = () => active?.thread.id === activeChatId;
 const compactsHere = () => compacting?.thread.id === activeChatId;
-let promptOverheads = {}; // { 语言: { read, edit } }，系统提示与工具说明的固定占用
 
 function isCanvasDragging() {
   return Boolean(
@@ -305,8 +250,7 @@ function chatHistory(messages) {
   return history;
 }
 
-const contextWindow = () => llmConfig.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-const reservedOutput = () => llmConfig.maxTokens ?? DEFAULT_MAX_TOKENS;
+const contextWindow = () => config.value.contextWindow ?? DEFAULT_WINDOW;
 
 let historyCache = { key: null, tokens: 0, kept: 0 };
 /** 随下次提问发送的历史。服务端对单条长度和总量都有上限，估算时同样计入。 */
@@ -323,12 +267,12 @@ function historyUsage(thread) {
 
 /** 当前这一刻的占用：生成中取服务端给出的实际构成，其余时间估算下一次提问会带上什么。 */
 function currentUsage() {
-  const limits = { window: contextWindow(), reserved: reservedOutput() };
+  const limits = { window: contextWindow(), reserved: config.value.maxTokens ?? 0 };
   // 本轮请求的实际构成由服务端随指标给出。
   if (runsHere() && active.context) return { ...describeUsage(active.context, limits), live: true, historyKept: active.context.historyMessages };
   const thread = chatThreads.find(item => item.id === activeChatId);
   const history = historyUsage(thread);
-  const overhead = promptOverheads[getLang()] || promptOverheads['zh-CN'] || {};
+  const overhead = config.overhead[getLang()] || config.overhead['zh-CN'] || {};
   return { ...describeUsage({
     system: overhead[composer.mode === 'edit' ? 'edit' : 'read'] || 0,
     history: history.tokens,
@@ -345,22 +289,8 @@ function renderTelemetry(run, metrics) {
   composer.foot();
 }
 
-// 已显示的状态也随语言刷新，服务端或模型返回的原文直接保留。
-function bindStatus(element) {
-  let render;
-  document.addEventListener('callgraph:langchange', () => {
-    if (render) element.textContent = render();
-  });
-  return (message = '', isError = false) => {
-    render = typeof message === 'function' ? message : null;
-    element.textContent = render ? render() : message;
-    element.classList.toggle('err', isError);
-  };
-}
-
 /** 给读者的一句话，出现在输入框上方。不带参数时收起。 */
 const setChatStatus = (text = '', bad = false) => composer.notice(text || null, { bad });
-const setApiStatus = bindStatus(apiStatusEl);
 
 function updateChatControls() {
   composer.refresh();
@@ -370,13 +300,32 @@ function updateChatControls() {
 const grew = () => talk.places.changed(true);
 
 const popovers = createPopovers({ panel: drawer, thread: messagesEl });
+/** 模型的配置：设置页和「还没有连接模型」的空白页用同一份表单。 */
+const config = createConfig({
+  home: panes.model.firstElementChild, popovers, report: setChatStatus, onChange: () => { composer.foot(); repaintBlank(); },
+  // 第一次连接好就回到对话，之前写好的问题还在输入框里。
+  onReady() { closeSettings(); setChatStatus(() => t('ai.api.readyChat')); composer.input.focus({ preventScroll: true }); },
+});
+const mcp = createMcp({ pane: panes.mcp });
+const blank = createBlank({
+  root: messagesEl,
+  host: {
+    needed: config.needed, form: config.form, freed: config.home, canvasEmpty: () => !state.view?.nodes?.length, about: id => answers.about(id), jobs: item => composer.jobs(item), runJob: (job, item) => composer.runJob(job, item),
+    selected: () => (composer.candidate?.kind === 'node' ? composer.candidate : null), attach: (item) => { composer.attach(item); composer.input.focus({ preventScroll: true }); repaintBlank(); }, attached: item => composer.pinned.some(other => selectionKey(other) === selectionKey(item)),
+    command: (name, edit = false) => { const command = commandList().find(({ cmd }) => cmd === `/${name}`); runCommand(edit ? { ...command, edit } : command); }, startFind: () => composer.fill('@'),
+    startTasks: () => composer.needEdit(t('ai.blank.tasks'), () => void sendPrompt(t('ai.blank.tasksPrompt'), null, { accessMode: 'edit', show: t('ai.blank.tasks') })),
+    threads: () => chatThreads.filter(thread => thread.messages.length && thread.id !== activeChatId).toSorted((a, b) => b.updatedAt - a.updatedAt).map(thread => ({ id: thread.id, title: displayThreadTitle(thread), when: threads.when(thread.updatedAt) })), open: id => openThread(id),
+  },
+});
+/** 空白页开着时，选中的、带入的、配置变了就重画。 */
+function repaintBlank() { if (blank?.shown && settingsSheet.hidden && chatThreads.length) blank.paint(); }
 /** 回答的正文和里面能点的名字、源码、路径。 */
 const answers = createAnswers({
   thread: messagesEl, panel: drawer, popovers, messages: () => activeThread().messages, report: setChatStatus, onGrow: grew, steady: run => talk.hold(run),
   openCard: (el, found) => cards.open(el, found), openWindow: (place, at) => sources.open(place, at), openList: (spec, at) => openList(spec, at),
   markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
   onPeek: () => talk.places.changed(),
-  onCanvasChange: () => { figures.syncCanvas(); cards.refresh(); if (lower.el) markCanvas(lower.el); },
+  onCanvasChange: () => { figures.syncCanvas(); cards.refresh(); if (lower.el) markCanvas(lower.el); repaintBlank(); },
   onWidth: () => logs.fit(),
 });
 
@@ -461,6 +410,7 @@ const marks = {
 const post = createPost({
   about: answers.about, popovers, undo, link: marks, readSource: body => api.aiSource({ ...body, language: getLang() }), onResize: () => talk.places.changed(),
   view: { isLast: message => activeThread().messages.at(-1) === message, messages: () => activeThread().messages, busy: () => runsHere() || compactsHere() },
+  history: { at: () => state.at, latest: exitReview, timeline: openTimeline },
   figure: (box, message) => figures.render(box, message, { scope: questionScope(talk.questionBefore(message)), turn: Number(box.dataset.turn) || 0 }),
   act: {
     allow: message => allowOnce(message), fix: issue => composer.needEdit(issue.title || t('ai.fix'), () => void sendPrompt(issue.fixPrompt, null, { accessMode: 'edit', show: issue.title })), choose: chooseOption,
@@ -477,7 +427,7 @@ const talk = createThread({
   act: { edit: message => prefillPrompt(message.text), copy: copyText, openImage: image => openImageLightbox(image.dataUrl, image.label) },
   marked: () => { const at = state.aiOverlay?.origin; return at?.threadId === activeChatId && at.el?.isConnected && at.el !== messagesEl && messagesEl.contains(at.el) ? at.el : null; },
 });
-answers.onNames(() => { post.namesChanged(messagesEl); cards.refresh(); if (threads.isOpen) threads.render(); });
+answers.onNames(() => { post.namesChanged(messagesEl); cards.refresh(); if (threads.isOpen) threads.render(); repaintBlank(); });
 /** 从搜索结果进来以后，在正文里标出每一处命中。 */
 const find = createFind({
   root: messagesEl, wrap: messagesEl.parentElement, reach: talk.reach, onChange: () => talk.places.pause(find.active),
@@ -487,6 +437,7 @@ const find = createFind({
   },
 });
 document.addEventListener('cg:ai-overlay-changed', () => { post.refresh(messagesEl); talk.places.changed(); });
+document.addEventListener('cg:review-mode', () => post.refresh(messagesEl));
 /** 现在能不能发新的一问。 */
 const idleNow = () => !runsHere() && !compactsHere() && chatProjectId === (state.view?.projectId ?? chatProjectId);
 
@@ -574,7 +525,7 @@ function chooseOption(message, index) {
   if (!idleNow() || activeThread().messages.at(-1) !== message || !freeToAsk(() => chooseOption(message, index))) return;
   const { label } = message.questionOptions[index];
   // 还没配置模型时只提示去配置，题目留着。
-  if (llmConfig.baseUrl && llmConfig.model) message.questionSelected = index;
+  if (config.configured()) message.questionSelected = index;
   void sendPrompt(label);
 }
 
@@ -633,7 +584,7 @@ function allowOnce(message) {
 /** 上一条回答之后可以接着问的：模型给的，或按它做过的事配好的。有事等着读者决定时没有。 */
 function followups() {
   const message = activeThread().messages.at(-1), tools = message?.tools || [];
-  if (message?.role !== 'assistant' || message.error || message.stopped || message.isSummary || message.completed === false || !(llmConfig.baseUrl && llmConfig.model)) return [];
+  if (message?.role !== 'assistant' || message.error || message.stopped || message.isSummary || message.completed === false || !config.configured()) return [];
   if (Array.isArray(message.questionOptions) || tools.some(tool => tool.name === 'ask_user') || post.waits(message)) return [];
   const own = sanitizeSuggestions(message.suggestions).map(option => ({ ...option, dynamic: true }));
   return own.length ? own : buildFallbackFollowups(message).map(option => ({ ...option, readOnly: !option.draft && !option.edit }));
@@ -736,12 +687,6 @@ function closeImageLightbox() {
   if (lightboxImgEl) lightboxImgEl.removeAttribute('src');
 }
 
-const emptyChatEl = messagesEl.querySelector('.empty');
-function showEmptyChat() {
-  applyI18n(emptyChatEl);
-  messagesEl.replaceChildren(emptyChatEl);
-}
-
 // Keep the submitted attachments and selection available for an exact retry in this tab.
 const interruptedInputs = new WeakMap();
 const sentInputs = new WeakMap();
@@ -839,7 +784,10 @@ function renderThreadMessages({ preserveStatus = false, keep = false } = {}) {
   updateChatControls();
   if (!preserveStatus) setChatStatus();
   undo.check(th.messages.flatMap(message => (message.changeset?.id ? [message.changeset.id] : [])));
-  if (!talk.show({ keep, omitted: th.omittedMessages })) showEmptyChat();
+  const onBlank = blank.shown;
+  if (!talk.show({ keep, omitted: th.omittedMessages })) blank.paint();
+  if (blank.shown !== onBlank) updateChatControls(); // 选中的写在空白页上还是输入框上方
+  config.home();
   runState.paint();
 }
 
@@ -941,27 +889,9 @@ async function loadProjectChats({ force = false } = {}) {
   }
 }
 
-function ensurePanelStyle() {
-  if (document.getElementById('aiPanelStyle')) return;
-  const style = document.createElement('style');
-  style.id = 'aiPanelStyle';
-  style.textContent = `
-    #aiLevels .ai-section { border-top: 1px solid #ECEAE2; padding: 12px 0; }
-    #aiLevels .ai-section:first-child { border-top: 0; padding-top: 2px; }
-    #aiLevels .ai-section h3 { font-size: 12px; font-weight: 600; color: #5F5E5A; margin: 0 0 8px; letter-spacing: .01em; }
-    #aiLevels .ai-endpoint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 9px; background: #FAF9F6; border: 1px solid #ECEAE2; }
-    #aiLevels code { user-select: all; overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #1B3A5C; flex: 1 1 180px; }
-    #aiLevels .ai-endpoint button { height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 7px; }
-    #aiLevels .ai-prompts { display: grid; gap: 6px; }
-    #aiLevels [data-ai-copy] { text-align: left; white-space: normal; height: auto; min-height: 30px; padding: 5px 10px; border-radius: 8px; font-size: 12px; }
-    #aiLevels [role=status] { display: block; font-size: 11.5px; margin-top: 6px; color: #235326; }
-  `;
-  document.head.append(style);
-}
-
 /** 设置盖在对话上面，对话留在原处。tab：model 模型 | mcp 外部程序 | guide 标记和快捷键。 */
 function openSettings(tab = 'model') {
-  showApiOnOpen = false;
+  if (tab === 'model') config.home(true);
   popovers.close();
   threads.close();
   settingsSheet.hidden = false;
@@ -971,185 +901,13 @@ function openSettings(tab = 'model') {
 }
 /** 没有打开时返回 false，Esc 留给别的层。back：焦点回到打开它的按钮。 */
 function closeSettings(back = false) {
-  showApiOnOpen = false;
   if (settingsSheet.hidden) return false;
   settingsSheet.hidden = true;
+  if (blank.shown) { blank.reset(); blank.paint(); }
   settingsBtn.setAttribute('aria-expanded', 'false');
   if (back) settingsBtn.focus({ preventScroll: true });
   talk.places.changed();
   return true;
-}
-
-function syncModelPicker() {
-  modelSelectEl.value = modelEl.value.trim();
-  if (modelSelectEl.selectedIndex < 0) modelSelectEl.value = '';
-}
-
-function applyFetchedModels(models, baseUrl = llmConfig.baseUrl || '') {
-  fetchedModels = [...new Set((Array.isArray(models) ? models : []).map(id => String(id || '').trim()).filter(Boolean))];
-  fetchedModelsBaseUrl = baseUrl;
-  const placeholder = new Option(t('ai.selectFetched'), '');
-  placeholder.dataset.i18n = 'ai.selectFetched';
-  placeholder.disabled = true;
-  modelSelectEl.replaceChildren(placeholder, ...fetchedModels.map(id => new Option(id, id)));
-  modelSelectEl.hidden = !fetchedModels.length;
-  syncModelPicker();
-  syncQuickControls();
-}
-
-const syncQuickControls = () => composer.foot();
-
-async function saveQuickConfig(patch, okMessage) {
-  if (quickSaving) return;
-  quickSaving = true;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const response = await fetch('/api/ai/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Callgraph-Client': clientId },
-      body: JSON.stringify(patch),
-      signal: controller.signal,
-    });
-    const r = await response.json().catch(() => null);
-    if (!response.ok || !r?.ok || !r.config) {
-      throw new Error(r?.error || (response.ok ? t('bookmark.failed') : `HTTP ${response.status}`));
-    }
-    llmConfig = r.config;
-    syncApiForm();
-    if (okMessage) setChatStatus(okMessage);
-  } catch (err) {
-    syncQuickControls();
-    setChatStatus(() => controller.signal.aborted ? t('ai.switchTimedOut') : t('ai.switchFailed', { error: err.message || err }), true);
-  } finally {
-    clearTimeout(timeout);
-    quickSaving = false;
-  }
-}
-
-function prefetchModelsForQuickPicker() {
-  const baseUrl = String(llmConfig.baseUrl || '').trim();
-  if (backgroundModelFetch?.baseUrl === baseUrl) return;
-  backgroundModelFetch?.controller.abort();
-  if (!baseUrl || (fetchedModelsBaseUrl === baseUrl && fetchedModels.length)) return;
-  const controller = new AbortController();
-  const pending = { baseUrl, controller };
-  backgroundModelFetch = pending;
-  void api.aiModels({ baseUrl, language: getLang() }, controller.signal)
-    .then((r) => {
-      if (r?.ok && Array.isArray(r.models) && r.models.length && llmConfig.baseUrl === baseUrl) {
-        applyFetchedModels(r.models, baseUrl);
-      }
-    })
-    .catch(() => {})
-    .finally(() => { if (backgroundModelFetch === pending) backgroundModelFetch = null; });
-}
-
-function syncApiKeyHint() {
-  apiKeyEl.placeholder = clearApiKeyPending ? t('ai.api.keyPending')
-    : llmConfig.hasApiKey ? t('ai.api.keySaved') : t('ai.api.keyOptional');
-}
-
-function syncApiForm() {
-  if (!baseUrlEl) return;
-  baseUrlEl.value = llmConfig.baseUrl || '';
-  modelEl.value = llmConfig.model || '';
-  if (fetchedModelsBaseUrl && fetchedModelsBaseUrl !== (llmConfig.baseUrl || '')) {
-    fetchedModels = [];
-    fetchedModelsBaseUrl = '';
-    modelSelectEl.replaceChildren();
-    modelSelectEl.hidden = true;
-  }
-  syncModelPicker();
-  apiKeyEl.value = '';
-  clearApiKeyPending = false;
-  syncApiKeyHint();
-  if (clearKeyBtn) clearKeyBtn.hidden = !llmConfig.hasApiKey;
-  if (toolModeEl) toolModeEl.value = llmConfig.toolMode || 'auto';
-  const effort = Object.hasOwn(EFFORT_KEYS, llmConfig.reasoningEffort) ? llmConfig.reasoningEffort : 'default';
-  if (reasoningEffortEl) reasoningEffortEl.value = effort;
-  contextWindowEl.value = llmConfig.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-  maxTokensEl.value = llmConfig.maxTokens ?? DEFAULT_MAX_TOKENS;
-  if (subagentEnabledEl) subagentEnabledEl.checked = llmConfig.subagentEnabled !== false;
-  if (subagentConcurrencyEl) subagentConcurrencyEl.value = String(llmConfig.subagentMaxConcurrency ?? 2);
-  if (subagentMaxStepsEl) subagentMaxStepsEl.value = String(llmConfig.subagentMaxSteps ?? 6);
-  const configured = Boolean(llmConfig.baseUrl && llmConfig.model);
-  if (setupBanner) setupBanner.hidden = configured;
-  setupIntroEl.hidden = configured;
-  syncQuickControls();
-}
-
-function readApiDraft() {
-  const conc = Number(subagentConcurrencyEl?.value);
-  const subSteps = Number(subagentMaxStepsEl?.value);
-  const draft = {
-    language: getLang(),
-    baseUrl: baseUrlEl.value.trim(),
-    model: modelEl.value.trim(),
-    toolMode: toolModeEl.value,
-    reasoningEffort: reasoningEffortEl?.value || 'default',
-    contextWindow: contextWindowEl.value ? contextWindowEl.valueAsNumber : DEFAULT_CONTEXT_WINDOW,
-    maxTokens: maxTokensEl.value ? maxTokensEl.valueAsNumber : DEFAULT_MAX_TOKENS,
-    subagentEnabled: subagentEnabledEl ? subagentEnabledEl.checked : true,
-    subagentMaxConcurrency: Number.isFinite(conc) ? Math.max(1, Math.min(3, Math.trunc(conc))) : 2,
-    subagentMaxSteps: Number.isFinite(subSteps) ? Math.max(2, Math.min(12, Math.trunc(subSteps))) : 6,
-  };
-  if (clearApiKeyPending) draft.apiKey = '';
-  else if (apiKeyEl.value.trim()) draft.apiKey = apiKeyEl.value.trim();
-  return draft;
-}
-
-function invalidTokenCount(input, value) {
-  return input.validity.badInput || !Number.isInteger(value) || value < Number(input.min) || value > Number(input.max);
-}
-
-function renderMcp() {
-  if (!levelsEl) return;
-  ensurePanelStyle();
-  const endpoint = `${location.origin}/mcp`;
-  const config = JSON.stringify({ mcpServers: { 'tcu-callgraph': { type: 'http', url: endpoint } } }, null, 2);
-  const ccCmd = `claude mcp add --transport http tcu-callgraph ${endpoint}`;
-  const levels = LEVELS.map(
-    (l) => `
-    <label class="ai-level">
-      <input type="radio" name="aiLevel" value="${l.key}" ${l.key === mcpLevel ? 'checked' : ''} ${envLocked ? 'disabled' : ''}>
-      <span class="ai-level-text">
-        <strong>${t(l.label)}${l.key === 'readwrite' ? t('ai.readwriteHint') : ''}</strong>
-        <small>${t(l.desc)}</small>
-      </span>
-    </label>`
-  ).join('');
-  levelsEl.innerHTML = `
-    <section class="ai-section">
-      <h3>${t('ai.localConnection')}</h3>
-      <div class="ai-endpoint">
-        <code>${esc(endpoint)}</code>
-        <button type="button" data-ai-copy="cc">${t('ai.copyCc')}</button>
-        <button type="button" data-ai-copy="config">${t('ai.copyConfig')}</button>
-      </div>
-      <span role="status"></span>
-    </section>
-    <section class="ai-section"><h3>${t('ai.access')}</h3>${levels}</section>
-    <section class="ai-section">
-      <h3>${t('ai.prompts')}</h3>
-      <div class="ai-prompts">${PROMPTS.map((prompt, index) => `<button type="button" data-ai-copy="${index}">${t(prompt.title)}</button>`).join('')}</div>
-      <span role="status"></span>
-    </section>`;
-  for (const button of levelsEl.querySelectorAll('[data-ai-copy]')) {
-    button.addEventListener('click', async () => {
-      const key = button.dataset.aiCopy;
-      const status = button.closest('.ai-section').querySelector('[role="status"]');
-      try {
-        const content = key === 'config' ? config : key === 'cc' ? ccCmd : t(PROMPTS[Number(key)].text);
-        await navigator.clipboard.writeText(content);
-        status.textContent = t('ai.copied');
-      } catch {
-        status.textContent = t('ai.clipboardError');
-      }
-    });
-  }
-  if (lockedEl) lockedEl.hidden = !envLocked;
-  if (saveBtn) saveBtn.disabled = envLocked;
 }
 
 async function ensureChatProject() {
@@ -1194,7 +952,7 @@ async function compactChat() {
     persistChats();
     if (activeChatId === thread.id) {
       renderThreadMessages();
-      setChatStatus(() => t(result.byModel === false && llmConfig.model ? 'ai.compactedLocal' : 'ai.compacted', { before: formatTokens(result.beforeTokens ?? before), after: formatTokens(after) }));
+      setChatStatus(() => t(result.byModel === false && config.value.model ? 'ai.compactedLocal' : 'ai.compacted', { before: formatTokens(result.beforeTokens ?? before), after: formatTokens(after) }));
     }
   } catch (err) {
     if (isCurrent() && activeChatId === thread.id) setChatStatus(() => t('ai.compactFailed', { error: err.message }), true);
@@ -1332,11 +1090,10 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     active.abort.abort();
     return;
   }
-  if (!llmConfig.baseUrl || !llmConfig.model) {
-    // 问题留在输入框里，配置好就能发。
+  if (!config.configured()) {
+    // 问题留在输入框里，连接好就能发。
     if (rawText != null && !inputEl.value) inputEl.value = options.show || rawInput;
-    openSettings('model');
-    setApiStatus(() => t('ai.api.required'), true);
+    askToConnect();
     return;
   }
   if (!options.thread && !freeToAsk(() => void sendPrompt(rawText, uiContext, options))) return;
@@ -1818,40 +1575,27 @@ function revealCanvas() {
   canvas.focus({ preventScroll: true });
 }
 
-function showDrawer(showSetup = false) {
-  if (drawer.classList.contains('show')) return apiConfigLoad;
+function showDrawer() {
+  if (drawer.classList.contains('show')) return ready;
   drawer.classList.add('show');
   link.left(false);
   btn.setAttribute('aria-expanded', 'true');
   if (singlePane.matches) closeBtn.focus({ preventScroll: true });
-  showApiOnOpen = showSetup;
   // 关闭期间积累的内容在可见后才量得出宽度。
   composer.refresh();
   talk.places.changed();
   void loadProjectChats();
-  if (!apiConfigLoad) {
-    const previousConfig = llmConfig;
-    apiConfigLoad = api.aiConfig().catch(() => null).then((result) => {
-      if (llmConfig === previousConfig) {
-        if (result?.config) llmConfig = result.config;
-        if (result?.overhead) promptOverheads = result.overhead;
-        syncApiForm();
-      }
-      prefetchModelsForQuickPicker();
-      if (showApiOnOpen && (!llmConfig.baseUrl || !llmConfig.model)) openSettings('model');
-    }).finally(() => { apiConfigLoad = null; });
-    void api.mcpConfig().catch(() => null).then((config) => {
-      if (config) {
-        mcpLevel = config.level;
-        envLocked = config.source === 'env';
-      }
-      renderMcp();
-    });
-  }
-  return apiConfigLoad;
+  void mcp.load();
+  return ready = config.load();
+}
+let ready = null; // 模型配置读好了没有
+/** 还没有连接模型：空白页上就是表单，否则说一声、给去连接的按钮。 */
+function askToConnect() {
+  if (blank.shown && settingsSheet.hidden) { config.tell(() => t('ai.conf.needBoth'), 'bad'); config.focus(); return; }
+  composer.notice(() => t('ai.setupMissing'), { bad: true, acts: [{ label: () => t('ai.configure'), run: openModelSettings, kind: 'pri' }] });
 }
 
-document.addEventListener('cg:selection-changed', (event) => composer.select(event.detail));
+document.addEventListener('cg:selection-changed', (event) => { composer.select(event.detail); repaintBlank(); });
 document.addEventListener('cg:pair-flow-cleared', ({ detail: ids }) => {
   const selection = ids.length === 1 ? { kind: 'node', id: ids[0] } : { kind: 'pair', ids };
   if (selectionKey(composer.candidate) === selectionKey(selection)) composer.select(null);
@@ -1869,7 +1613,7 @@ document.addEventListener('cg:ask-ai', async (event) => {
   if (typeof prompt !== 'string' || !prompt.trim()) return;
   await configLoad;
   if (!drawer.classList.contains('show') || state.view?.projectId !== projectId || (threadId && activeChatId !== threadId)) return;
-  if (runsHere() || compacting || !llmConfig.baseUrl || !llmConfig.model) {
+  if (runsHere() || compacting || !config.configured()) {
     prefillPrompt(prompt);
   } else {
     await sendPrompt(prompt, { uiContext });
@@ -1926,26 +1670,26 @@ function carryOver() {
   if (draft) composer.fill(draft);
   setChatStatus(() => t('ai.usage.carried', { n: composer.pinned.length }));
 }
-const openModelSettings = () => { openSettings('model'); (llmConfig.baseUrl ? modelEl : baseUrlEl).focus(); };
+const openModelSettings = () => { openSettings('model'); config.focus(); };
 
 const composer = createComposer({
   panel: drawer, popovers, answers, commands: commandList,
   host: {
-    running: runsHere, compacting: compactsHere, configured: () => Boolean(llmConfig.baseUrl && llmConfig.model),
+    running: runsHere, compacting: compactsHere, configured: config.configured, listed: item => item?.kind === 'node' && blank.names(item),
     ready: () => Boolean(activeChatId) && chatProjectId != null && chatProjectId === state.view?.projectId,
-    config: () => llmConfig, models: () => fetchedModels, efforts: () => Object.entries(EFFORT_KEYS).map(([level, key]) => [level, t(key)]), effort: () => t(EFFORT_KEYS[llmConfig.reasoningEffort] || EFFORT_KEYS.default),
-    pickModel: (id) => { if (id !== llmConfig.model) void saveQuickConfig({ model: id }, () => t('ai.modelSwitched', { name: id })); },
-    pickEffort: (level) => { if (level !== (llmConfig.reasoningEffort || 'default')) void saveQuickConfig({ reasoningEffort: level }, () => t('ai.effortSwitched', { effort: t(EFFORT_KEYS[level]) })); },
+    config: () => config.value, models: () => config.models, efforts: config.efforts, effort: config.effort,
+    pickModel: (id) => { if (id !== config.value.model) void config.pick({ model: id }, () => t('ai.modelSwitched', { name: id })); },
+    pickEffort: (level) => { if (level !== (config.value.reasoningEffort || 'default')) void config.pick({ reasoningEffort: level }, () => t('ai.effortSwitched', { effort: config.effort() })); },
     settings: openModelSettings,
     usage: currentUsage, compact: () => { popovers.close(); void compactChat(); }, carry: carryOver,
-    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: runsHere() || Boolean(compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); openSettings('model'); contextWindowEl.focus(); } } }); },
+    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: runsHere() || Boolean(compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); openSettings('model'); config.focus('window'); } } }); },
     restored: () => (restoredTurn?.threadId === activeChatId && restoredTurn?.projectId === chatProjectId ? restoredTurn : null),
     edited() { const { value } = composer.input; if (restoredTurn && (!value || (restoredTurn.retryOf && value.trim() !== restoredTurn.draft))) restoredTurn = null; },
     lastQuestion: () => activeThread().messages.findLast(message => message.role === 'user')?.text || '',
     followups, send: (text, { context, ...options } = {}) => sendPrompt(text, context ?? composer.context(), options), stop: stopAnswer, command: runCommand,
     search: (text, limit) => api.aiSearch(text, limit), locate: locateItem, highlight: highlightItem,
     openImage: image => openImageLightbox(image.dataUrl, `${image.label} (${image.width}×${image.height})`),
-    still: paint => talk.places.still(paint), say,
+    still: paint => talk.places.still(paint), attached: repaintBlank, say,
   },
 });
 
@@ -1960,7 +1704,8 @@ document.addEventListener('cg:project-changed', () => {
   state.aiHover = null;
   stopCamAnim();
   setAiOverlay(null);
-  showEmptyChat();
+  messagesEl.replaceChildren();
+  config.home();
   threads.stopRename(false);
   threads.close();
   closeSettings();
@@ -2044,13 +1789,31 @@ const threads = createThreads({
         return [{ n, words: changeWords(changesOf(message).total) || t('ai.change.plain'), state: undo.of(id).state, undo: () => void undo.run(id) }];
       });
     },
-    go: (n) => { talk.places.go(n, { jump: true }); const el = messagesEl.querySelector(`.ai-msg.assistant[data-turn="${n}"] .ai-change`); if (el) reveal(el, el.querySelector('button')); },
+    go: showChange,
     tagOf: id => answers.about(id).tag,
   },
 });
+/** 走到第 n 问的改动回执。 */
+function showChange(n) {
+  talk.places.go(n, { jump: true });
+  const el = messagesEl.querySelector(`.ai-msg.assistant[data-turn="${n}"] .ai-change`);
+  if (el) reveal(el, el.querySelector('button'));
+}
+// 时间轴上助手改的一条：回到当时的提问。对话删掉了就说一声，不停在别的对话上。
+hooks.showTurn = async (id) => {
+  void showDrawer();
+  if (!(await ensureChatProject())) return;
+  closeSettings();
+  threads.close();
+  lower.close();
+  const thread = chatThreads.find(item => item.messages.some(message => message.changeset?.id === id));
+  if (!thread) { setChatStatus(() => t('ai.turnGone'), true); return; }
+  openThread(thread.id);
+  showChange(thread.messages.slice(0, thread.messages.findIndex(message => message.changeset?.id === id)).filter(message => message.role === 'user').length);
+};
 document.getElementById('aiNewChat').addEventListener('click', startNewThread);
 
-const toggleDrawer = () => { if (drawer.classList.contains('show')) closeDrawer(); else void showDrawer(true); };
+const toggleDrawer = () => { if (drawer.classList.contains('show')) closeDrawer(); else void showDrawer(); };
 btn.addEventListener('click', toggleDrawer);
 document.addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing || e.key.toLowerCase() !== 'i' || isModalOpen()) return;
@@ -2088,136 +1851,18 @@ tabs[0].parentElement.addEventListener('keydown', (e) => {
 });
 settingsBtn.addEventListener('click', () => { if (closeSettings()) return; openSettings('model'); tabs[0].focus({ preventScroll: true }); });
 document.getElementById('aiSettingsBack').addEventListener('click', () => closeSettings(true));
-if (goConfigBtn) goConfigBtn.addEventListener('click', openModelSettings);
-
-// 空白页的快捷任务
-for (const quick of document.querySelectorAll('[data-ai-quick]')) {
-  quick.addEventListener('click', () => runCommand(commandList().find(({ cmd }) => cmd === `/${quick.dataset.aiQuick}`)));
-}
 
 /** 停下正在写的回答；排着队的补充也不发了。 */
 function stopAnswer() { void stopRun(); }
 
-// API 配置事件
-modelEl.addEventListener('input', syncModelPicker);
-modelSelectEl.addEventListener('change', () => {
-  if (modelSelectEl.value) modelEl.value = modelSelectEl.value;
-});
-if (apiKeyEl) apiKeyEl.addEventListener('input', () => {
-  if (apiKeyEl.value) clearApiKeyPending = false;
-});
-if (clearKeyBtn) clearKeyBtn.addEventListener('click', () => {
-  clearApiKeyPending = true;
-  apiKeyEl.value = '';
-  syncApiKeyHint();
-  clearKeyBtn.hidden = true;
-});
-if (fetchModelsBtn) fetchModelsBtn.addEventListener('click', async () => {
-  setApiStatus(() => t('ai.api.fetching'));
-  fetchModelsBtn.disabled = true;
-  try {
-    const draft = readApiDraft();
-    const r = await api.aiModels(draft);
-    if (!r?.ok) throw new Error(r?.error || t('ai.api.fetchFailed'));
-    const models = r.models || [];
-    if (!modelEl.value.trim() && models.length) modelEl.value = models[0];
-    applyFetchedModels(models, draft.baseUrl);
-    setApiStatus(() => models.length ? t('ai.api.fetchedCount', { n: models.length }) : t('ai.api.noModels'));
-  } catch (err) {
-    setApiStatus(err.message || String(err), true);
-  } finally {
-    fetchModelsBtn.disabled = false;
-  }
-});
-if (testConnBtn) testConnBtn.addEventListener('click', async () => {
-  setApiStatus(() => t('ai.api.testing'));
-  testConnBtn.disabled = true;
-  try {
-    const r = await api.aiTest(readApiDraft());
-    if (!r?.ok) throw new Error(r?.error || t('ai.api.testFailed'));
-    setApiStatus(() => t('ai.api.connected', { ms: r.latencyMs, model: r.model }));
-  } catch (err) {
-    setApiStatus(err.message || String(err), true);
-  } finally {
-    testConnBtn.disabled = false;
-  }
-});
-if (saveApiBtn) saveApiBtn.addEventListener('click', async () => {
-  const draft = readApiDraft();
-  if (invalidTokenCount(contextWindowEl, draft.contextWindow)) {
-    setApiStatus(() => t('ai.api.windowInvalid'), true);
-    contextWindowEl.focus();
-    return;
-  }
-  if (invalidTokenCount(maxTokensEl, draft.maxTokens)) {
-    setApiStatus(() => t('ai.api.outputInvalid'), true);
-    maxTokensEl.focus();
-    return;
-  }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-  saveApiBtn.disabled = true;
-  setApiStatus(() => t('common.saving'));
-  try {
-    const response = await fetch('/api/ai/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Callgraph-Client': clientId },
-      body: JSON.stringify(draft),
-      signal: controller.signal,
-    });
-    const r = await response.json().catch(() => null);
-    if (!response.ok || !r?.ok || !r.config) {
-      throw new Error(r?.error || (response.ok ? t('bookmark.failed') : `HTTP ${response.status}`));
-    }
-    const firstSetup = !(llmConfig.baseUrl && llmConfig.model);
-    llmConfig = r.config;
-    syncApiForm();
-    prefetchModelsForQuickPicker();
-    setApiStatus(() => t('ai.api.saved'));
-    if (firstSetup && llmConfig.baseUrl && llmConfig.model) {
-      // 首次配置完成就回到对话，之前写好的问题还在输入框里。
-      closeSettings();
-      setChatStatus(() => t('ai.api.readyChat'));
-      composer.input.focus({ preventScroll: true });
-    }
-  } catch (err) {
-    setApiStatus(() => controller.signal.aborted ? t('ai.api.saveTimeout') : err.message || String(err), true);
-  } finally {
-    clearTimeout(timeout);
-    saveApiBtn.disabled = false;
-  }
-});
-
 document.addEventListener('callgraph:langchange', () => {
-  syncApiKeyHint();
-  syncQuickControls();
-  if (chatThreads.length) {
-    renderChatBar();
-    renderThreadMessages({ preserveStatus: true, keep: true });
-  }
-  if (levelsEl?.childElementCount) {
-    const selected = levelsEl.querySelector('input:checked')?.value;
-    renderMcp();
-    const previous = [...levelsEl.querySelectorAll('input')].find(input => input.value === selected);
-    if (previous) previous.checked = true;
-  }
+  paintGuide(panes.guide);
+  composer.foot();
+  if (!chatThreads.length) return;
+  renderChatBar();
+  renderThreadMessages({ preserveStatus: true, keep: true });
 });
-
-if (saveBtn)
-  saveBtn.addEventListener('click', async () => {
-    const checked = levelsEl?.querySelector('input[name="aiLevel"]:checked');
-    if (!checked) return;
-    const r = await api.setMcpConfig(checked.value).catch((err) => ({ ok: false, error: String(err.message || err) }));
-    if (r && r.ok) {
-      mcpLevel = checked.value;
-      renderMcp();
-      saveBtn.textContent = t('ai.save') + ' ✓';
-      setTimeout(() => (saveBtn.textContent = t('ai.save')), 1500);
-    } else if (lockedEl) {
-      lockedEl.hidden = false;
-      lockedEl.textContent = r?.error || t('ai.locked');
-    }
-  });
+paintGuide(panes.guide);
 
 // Size the dock's grid track. The canvas ResizeObserver redraws at its new size.
 const AI_DRAWER_WIDTH_KEY = 'cg.aiDrawerWidth';

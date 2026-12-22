@@ -80,9 +80,12 @@ test('Chromium 三语解释按钮、追问与草稿把本次意图传到本地�
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ baseUrl: 'http://127.0.0.1:' + model.address().port, model: 'fixture' }),
   })).ok);
+  // 画布上有内容时，空白页才列出补标签：空画布上没有东西可补。
+  assert.ok((await fetch(srv.baseUrl + '/api/page', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roots: ['fixture.c::remove_from_canvas'], up: 0, down: 0 }) })).ok);
   const browser = await launchCdp({ url: srv.baseUrl });
   t.after(() => browser.close());
-  await browser.waitFor('Boolean(window.__cg?.view?.projectId)');
+  await browser.waitFor('Boolean(window.__cg?.view?.nodes?.length)');
   await browser.evaluate('aiBtn.click()');
   await browser.waitFor("aiModel.value === 'fixture' && Boolean(aiThreads.dataset.thread)");
   await browser.evaluate(`import('/lib/api.js').then(({api}) => {

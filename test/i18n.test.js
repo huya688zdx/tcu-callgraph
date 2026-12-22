@@ -188,7 +188,7 @@ test('AI 侧栏切换三语后保留候选、已附加上下文与草稿，窄�
         const issues = await browser.evaluate(`(() => {
           (document.querySelector('[data-ai-tab="${pane}"]') || aiSettingsBack).click();
           const drawer = aiDrawer.getBoundingClientRect();
-          const controls = aiDrawer.querySelectorAll('button, .ai-form label, .head, .tabs, .fsel-btn > span, .notice, .offer, .ai-followups, .foot, .ai-guide-card');
+          const controls = aiDrawer.querySelectorAll('button, .ai-form label, .savebar, .rad, .cprow, .keys > *, .how li, .blank, .head, .tabs, .fsel-btn > span, .notice, .offer, .ai-followups, .foot');
           return [...controls].filter(el => {
             if (!el.offsetWidth || !el.offsetHeight) return false;
             const r = el.getBoundingClientRect();

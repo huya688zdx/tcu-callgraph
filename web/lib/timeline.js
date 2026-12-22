@@ -53,8 +53,8 @@ const OP_KIND = {
   'view.clear': 'ClearCanvas',
 };
 
-/** 面板状态：默认展示「关键节点」（milestone） */
-const tl = { events: [], ops: [], level: '', bookmarkId: null, q: '', hasMore: false, total: 0, loading: false, seq: 0 };
+/** 面板状态：默认展示「关键节点」（milestone）。turn：只看助手某一问写下的，值是那次改动的编号。 */
+const tl = { events: [], ops: [], level: '', bookmarkId: null, q: '', turn: '', hasMore: false, total: 0, loading: false, seq: 0 };
 
 const pad = (n) => String(n).padStart(2, '0');
 const hhmm = (ts) => {
@@ -228,6 +228,7 @@ function renderAll() {
         ${title && title !== detail ? `<div class="ev-detail">${esc(detail)}</div>` : ''}
         <div class="sub">${esc(sub)}</div>
       </div>
+      ${typeof e.ctx?.changesetId === 'string' ? `<button type="button" class="ev-turn" data-turn="${esc(e.ctx.changesetId)}">${esc(t('timeline.question'))}</button>` : ''}
       <button type="button" class="ev-review">${esc(t('timeline.review'))}</button>
     </div>`;
   }
@@ -242,11 +243,18 @@ function renderAll() {
   listEl.querySelectorAll('.ev').forEach((row) => {
     row.addEventListener('click', () => reviewAt(Number(row.dataset.id), Number(row.dataset.ts)));
   });
+  listEl.querySelectorAll('.ev-turn').forEach((button) => {
+    button.addEventListener('click', (event) => {
+      event.stopPropagation(); // 整行是回看
+      closeModal();
+      void hooks.showTurn(button.dataset.turn);
+    });
+  });
   listEl.querySelector('#tlMore')?.addEventListener('click', () => load({ append: true }));
 }
 
 function setCount() {
-  if (countEl) countEl.textContent = tl.total ? t('timeline.count').replace('{n}', tl.total) : '';
+  if (countEl) countEl.textContent = tl.total ? t(tl.turn ? 'timeline.turnCount' : 'timeline.count').replace('{n}', tl.total) : '';
 }
 
 /** 拉一页。append=true 时接着上一页往后取（游标 = 已加载的最后一条 id） */
@@ -257,7 +265,7 @@ async function load({ append = false, allowFallback = true } = {}) {
   const seq = ++tl.seq;
   const before = append && tl.events.length ? tl.events[tl.events.length - 1].id : 0;
   try {
-    const r = await api.events({ limit: PAGE, before, ops: tl.ops, level: tl.level, bookmarkId: tl.bookmarkId, q: tl.q });
+    const r = await api.events({ limit: PAGE, before, ops: tl.ops, level: tl.level, bookmarkId: tl.bookmarkId, q: tl.q || tl.turn });
     if (seq !== tl.seq) return; // 过滤条件变了，丢弃过期响应
     const list = r.events || [];
     tl.events = append ? [...tl.events, ...list] : list;
@@ -474,12 +482,24 @@ window.addEventListener('cg:bookmark-changed', () => {
   syncTimelineControls();
 });
 
-btn?.addEventListener('click', () => {
+const markChip = () => chipsEl?.querySelectorAll('button').forEach((chip) => {
+  chip.classList.toggle('on', !tl.turn && (chip.dataset.level || '') === tl.level && (chip.dataset.ops || '') === tl.ops.join(','));
+});
+/** turn：只列助手那一问写下的；早先的记录没有编号，这时列出全部。 */
+export async function openTimeline(turn = '') {
   savedCheckpoint = '';
+  if (turn || tl.turn) {
+    Object.assign(tl, { turn, q: '', level: '', ops: [] });
+    searchEl.value = '';
+    markChip();
+  }
   openModal('timelineModal');
   syncTimelineControls();
-  load();
-});
+  if (turn) tl.bookmarkId = null;
+  await load();
+  if (turn && tl.turn === turn && !tl.total) await openTimeline();
+}
+btn?.addEventListener('click', () => void openTimeline());
 
 scopeBookmarkCheck?.addEventListener('change', () => {
   tl.bookmarkId = scopeBookmarkCheck.checked && state.activeBookmark ? state.activeBookmark.id : null;
@@ -523,6 +543,7 @@ searchEl?.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     tl.q = searchEl.value.trim();
+    if (tl.turn) { tl.turn = ''; markChip(); }
     load();
   }, 220);
 });
@@ -530,6 +551,7 @@ searchEl?.addEventListener('input', () => {
 chipsEl?.querySelectorAll('button').forEach((chip) => {
   chip.addEventListener('click', () => {
     chipsEl.querySelectorAll('button').forEach((c) => c.classList.toggle('on', c === chip));
+    tl.turn = '';
     tl.level = chip.dataset.level || '';
     tl.ops = chip.dataset.ops ? chip.dataset.ops.split(',').filter(Boolean) : [];
     load();

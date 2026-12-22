@@ -32,11 +32,11 @@ const button = (label, onclick, { ic, kind = '', ...attrs } = {}) => h('button.b
 /**
  * panel：整个助手。popovers：弹层。answers：名字、车型标记和同名个数。commands()：/ 菜单里的命令。
  * host：
- *   running() 这个对话正在回答 | compacting() | ready() 工程和对话对得上 | configured() | empty() 还没有消息
+ *   running() 这个对话正在回答 | compacting() | ready() 工程和对话对得上 | configured() | listed(选中的) 空白页上已经写着它，这里不重复
  *   config() models() pickModel(id) pickEffort(level) efforts() settings()
  *   usage() usageBody() | restored() dropRestored() 出错后放回来的问题 | lastQuestion()
  *   followups() 上一条回答建议的问题 | send(文字, 选项) stop() | command(命令)
- *   search(文字, 每类几个) | locate(项) highlight(项, 是否) | openImage(图) | still(画) 输入区重画时正文停在原处
+ *   search(文字, 每类几个) | locate(项) highlight(项, 是否) | openImage(图) | still(画) 输入区重画时正文停在原处 | attached() 带入的变了
  */
 export function createComposer({ panel, popovers, answers, commands, host }) {
   const $ = id => document.getElementById(id);
@@ -111,7 +111,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   function paintOffer() {
     // 带入以后不再写名字，只留对它的常用问题；带入了几个就不替读者猜是问哪一个。
     const key = selectionKey(candidate), mine = has(key), on = key && !dismissed.has(key) && !(mine && pinned.length > 1) && !host.running() && !(low() && input.value);
-    offerEl.hidden = !on;
+    offerEl.hidden = !on || host.listed(candidate);
     if (!on) { put(offerEl); renderNext(); return; }
     const [label] = labelsOf([candidate]), list = jobs(candidate), w = width(), shown = list.slice(0, (w >= 600 ? 2 : w >= 400 ? 1 : 0) + (mine ? 1 : 0)), add = t('ai.offer.attach'), more = t(shown.length ? 'ai.offer.more' : 'ai.offer.ask');
     const used = 96 + roughWidth(more) + (w < NARROW ? 0 : roughWidth(add) + 5) + (label.tag ? roughWidth(label.tag) + 5 : 0) + shown.reduce((sum, job) => sum + roughWidth(job.label) + 12, 0);
@@ -185,7 +185,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   }
   const toggle = h('button.tx.all', { type: 'button', id: 'aiContextToggle', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => openList() });
 
-  const renderChips = () => host.still(paintChips);
+  const renderChips = () => { host.still(paintChips); host.attached(); };
   function paintChips() {
     const n = pinned.length + attachments.size;
     chipsEl.hidden = !n;

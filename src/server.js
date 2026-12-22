@@ -4163,6 +4163,7 @@ export const server = http.createServer(async (req, res) => {
       let quickGitGiven = false;
       const collectedSubagents = [];
       let turnChangeset = null, savedChangeset = null;
+      const eventsBefore = store.latestEventId(chatProjectId);
       const turnWriteOps = new Set();
       const ensureTurnSnapshot = op => {
         turnWriteOps.add(op);
@@ -4205,8 +4206,9 @@ export const server = http.createServer(async (req, res) => {
           return result;
         }
         const { result, before, after } = store.transaction(() => {
-          const before = savedCanvasState();
+          const before = savedCanvasState(), last = store.latestEventId(PROJECT.id);
           const result = write();
+          store.markEvents(PROJECT.id, last, turnId);
           return { result, before, after: COMPARISON ? null : savedCanvasState() };
         });
         noteEffect(before, after ?? { ...before, page: latestPage() });
@@ -4228,6 +4230,7 @@ export const server = http.createServer(async (req, res) => {
         if (!before && !bookmark) changes.delete(id);
         else changes.set(id, { before, revision: bookmark?.revision ?? null, lastRevision: (bookmark || prev).revision });
         callEffects.push({ counts: { bookmarks: 1 } });
+        store.markEvents(PROJECT.id, eventsBefore, turnId, id);
         registerCommittedChange();
       };
 

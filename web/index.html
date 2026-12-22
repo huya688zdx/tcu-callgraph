@@ -807,18 +807,6 @@
     font-size: 11.5px; color: #5F5E5A; cursor: pointer; text-align: center;
   }
   .pal-custom:hover { color: #185FA5; }
-  .ai-hint { margin: 2px 0 10px; color: #888780; font-size: 12px; }
-  .ai-level {
-    display: flex; align-items: flex-start; gap: 9px;
-    padding: 9px 10px; border-radius: 9px; cursor: pointer;
-    border: 1px solid transparent;
-  }
-  .ai-level:hover { background: #F5F4EF; }
-  .ai-level input { margin-top: 3px; }
-  .ai-level-text strong { display: block; font-size: 13px; font-weight: 500; }
-  .ai-level-text small { display: block; color: #888780; font-size: 11.5px; margin-top: 2px; }
-  .ai-locked { margin: 10px 0 0; color: #B3541E; font-size: 12px; }
-
   .proj {
     display: flex; align-items: center; gap: 10px;
     padding: 9px 10px; border-radius: 9px; cursor: pointer;
@@ -900,9 +888,9 @@
   .ev.k-compose .ev-kind, .ev .ai-badge { background: #F0E9FB; color: #6145A3; }
   .ev-detail { margin-top: 3px; font-size: 12px; line-height: 1.5; }
   .ev .sub { margin-top: 3px; color: #65645E; font-size: 11px; font-variant-numeric: tabular-nums; }
-  .ev-review, .bm-actions button { height: 27px; padding: 0 8px; font-size: 11.5px; white-space: nowrap; }
-  .ev-review, .bm-open { flex: none; color: #185FA5; border-color: #B5D4F4; background: #F4F8FC; }
-  .ev-review:hover, .bm-open:hover { background: #E6F1FB; }
+  .ev-review, .ev-turn, .bm-actions button { height: 27px; padding: 0 8px; font-size: 11.5px; white-space: nowrap; }
+  .ev-review, .ev-turn, .bm-open { flex: none; color: #185FA5; border-color: #B5D4F4; background: #F4F8FC; }
+  .ev-review:hover, .ev-turn:hover, .bm-open:hover { background: #E6F1FB; }
   .ev-day {
     font-size: 11px; color: #888780; padding: 10px 9px 4px; font-weight: 500;
   }
@@ -1042,29 +1030,8 @@
     #aiDrawerClose { width: auto; padding-inline: 8px; font-size: 12px; }
     #aiDrawerClose .ai-icon { display: none; }
   }
-  #aiDrawer .ai-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
-  #aiDrawer .ai-scroll::-webkit-scrollbar-track { background: transparent; }
-  #aiDrawer .ai-scroll::-webkit-scrollbar-thumb { background: rgba(44, 44, 42, 0.16); border-radius: 999px; }
-  #aiDrawer .ai-scroll::-webkit-scrollbar-thumb:hover { background: rgba(44, 44, 42, 0.3); }
   /* 图标在 16px 网格上绘制，按整像素或半像素对齐显示，颜色跟随所在文字。 */
   .ai-icon { flex: none; width: 16px; height: 16px; display: block; }
-
-  .ai-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #FFFFFF; }
-  .ai-pane[hidden] { display: none; }
-  .ai-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
-
-  .ai-banner {
-    margin: 10px 14px 0; padding: 8px 10px 8px 12px; border-radius: 10px;
-    background: #FFF8E6; border: 1px solid #F2D794; color: #6E4700; font-size: 12px;
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
-  }
-  .ai-banner[hidden] { display: none; }
-  #aiDrawer #aiGoConfig {
-    height: 25px; padding: 0 9px; font-size: 11.5px; font-weight: 500; border-radius: 7px;
-    background: #FFFFFF; border: 1px solid #E5C271; color: #6E4700;
-  }
-  #aiDrawer #aiGoConfig:hover { background: #FEF2D1; }
-  #aiSelectionText { display: inline-flex; min-width: 0; }
 
   .pair-flow-float {
     position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 42;
@@ -1088,7 +1055,6 @@
     border-color: #38BDF8; background: #0284C7; font-weight: 500;
   }
   .pair-flow-float button.primary:hover { background: #0369A1; }
-  #aiDrawer .ai-ctx-next button { flex: none; height: 26px; padding: 0 10px; border-radius: 7px; font-size: 11.5px; }
   .ai-lightbox {
     position: fixed; inset: 0; z-index: 3000; background: rgba(15, 23, 42, 0.78);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -1106,60 +1072,6 @@
     padding: 4px 12px; border-radius: 7px; border: 1px solid rgba(255,255,255,.35);
     background: rgba(255,255,255,.14); color: #FFFFFF; cursor: pointer;
   }
-
-  #aiPaneApi .ai-scroll, #aiPaneMcp .ai-scroll { padding: 14px; }
-  .ai-form { display: grid; gap: 11px; font-size: 12.5px; }
-  .ai-form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  @container ai-drawer (max-width: 420px) {
-    .ai-form-grid-2 { grid-template-columns: 1fr; }
-  }
-  .ai-form label:not(.build-check) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; font-size: 12px; font-weight: 500; color: #4E4D49; min-width: 0; }
-  .ai-form input:not([type="checkbox"]), .ai-form select {
-    width: 100%; height: 33px; padding: 0 10px; border: 1px solid #DCD9CF; border-radius: 8px;
-    font-size: 12.5px; color: #242422; background: #FFFFFF; outline: none;
-    transition: border-color .14s ease, box-shadow .14s ease;
-  }
-  .ai-form input:not([type="checkbox"]):focus, .ai-form select:focus {
-    border-color: #185FA5; box-shadow: 0 0 0 3px rgba(24, 95, 165, 0.11);
-  }
-  .ai-form label > .fsel > .fsel-btn {
-    width: 100%; min-height: 33px; height: auto; padding-block: 6px;
-    justify-content: space-between; text-align: left; white-space: normal; line-height: 1.4;
-  }
-  .ai-form label > .fsel > .fsel-btn > span { min-width: 0; overflow-wrap: anywhere; }
-  body:has(#aiPaneApi .ai-form label > .fsel.open) > .fsel-pop button {
-    min-height: 32px; height: auto; padding-block: 6px; white-space: normal; overflow-wrap: anywhere;
-  }
-  #aiModelSelect { background: #F5F9FD; border-color: #B8D4EE; color: #0C447C; }
-  #aiModelSelect[hidden] { display: none; }
-  .ai-model-field { display: grid; gap: 5px; min-width: 0; }
-  .ai-form-row { display: flex; gap: 6px; align-items: center; }
-  .ai-form-row input { flex: 1; min-width: 0; }
-  .ai-form-row button { height: 33px; border-radius: 8px; }
-  /* 测试和保存的结果紧挨按钮，并始终留在可见范围内。 */
-  .ai-form-actions {
-    position: sticky; bottom: -14px; z-index: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
-    margin: 0 -14px -14px; padding: 9px 14px 14px; border-top: 1px solid #ECEAE3; background: #FFFFFF;
-  }
-  .ai-form-actions .ai-status { flex: 1 1 100%; min-height: 0; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
-  .ai-form-actions .ai-status:empty { display: none; }
-  .ai-setup-intro { margin: 0; padding: 9px 11px; border-radius: 9px; background: #EEF5FC; color: #1F3A55; font-size: 12px; line-height: 1.6; }
-  .ai-setup-intro[hidden] { display: none; }
-  .ai-advanced { border-top: 1px solid #F0EEE8; padding-top: 9px; }
-  .ai-advanced > summary { cursor: pointer; font-size: 12px; font-weight: 500; color: #4E4D49; }
-  .ai-advanced[open] > summary { margin-bottom: 10px; }
-  .ai-advanced > .ai-form { gap: 11px; }
-  .ai-form-actions button { height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 500; }
-  .ai-status { font-size: 12px; min-height: 18px; color: #235326; }
-  .ai-status.err { color: #B42318; }
-  #aiPaneMcp .ai-hint { margin: 0 0 10px; color: #6E6C65; font-size: 12px; line-height: 1.6; }
-  #aiPaneMcp .ai-level {
-    border: 1px solid #ECEAE2; background: #FAF9F6; margin-bottom: 6px;
-    transition: background .14s ease, border-color .14s ease;
-  }
-  #aiPaneMcp .ai-level:has(input:checked) { background: #EEF5FC; border-color: #B5D4F4; }
-  #aiPaneMcp .ai-level:hover { background: #F3F2EC; }
-  #aiPaneMcp .ai-level:has(input:checked):hover { background: #E6F1FB; }
 
   /* 回看横幅：贴在画布顶部（图例下方），提示当前不是最新状态 */
   .review-bar {
@@ -1204,23 +1116,6 @@
   }
   @keyframes cgSpin { to { transform: rotate(360deg); } }
 
-  #aiPaneGuide .ai-scroll { padding: 14px; display: grid; gap: 10px; align-content: start; }
-  .ai-guide-card {
-    padding: 10px 12px; border-radius: 10px; border: 1px solid #ECEAE2; background: #FAF9F6;
-  }
-  .ai-guide-card h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: #124B71; }
-  .ai-guide-card p, .ai-guide-card li { margin: 0; font-size: 12px; line-height: 1.62; color: #3D3C38; }
-  .ai-guide-card ul { margin: 4px 0 0; padding-left: 17px; display: grid; gap: 4px; }
-  .ai-guide-card code {
-    font-family: var(--font-mono); font-size: 11px; padding: 1px 5px; border-radius: 4px;
-    background: #FFFFFF; border: 1px solid #E2DFD6; color: #0C447C;
-  }
-
-  @container ai-drawer (max-width: 480px) {
-    #aiAccessMode { grid-area: mode; justify-self: start; }
-    .ai-banner { flex-wrap: wrap; }
-    .ai-banner > span:first-child { flex: 1 1 12em; overflow-wrap: anywhere; }
-  }
 </style>
 <link rel="stylesheet" href="./assistant.css">
 </head>
@@ -1703,7 +1598,7 @@
     </div>
   </div>
 
-  <div id="aiDrawer" aria-label="AI 助手" data-i18n-aria-label="ai.assistantTitle">
+  <div id="aiDrawer" class="ax" aria-label="AI 助手" data-i18n-aria-label="ai.assistantTitle">
     <div id="aiResizeHandle" class="ai-resize-handle" title="左右拖动调整 AI 助手宽度（双击恢复默认）" data-i18n-title="ai.resizeHint" aria-label="调整 AI 助手宽度" data-i18n-aria-label="ai.resize" role="separator" aria-orientation="vertical" tabindex="0"></div>
     <header class="ax head" id="aiHead">
       <button type="button" class="cur" id="aiThreads" aria-haspopup="dialog" aria-expanded="false" aria-controls="aiThreadSheet"><span class="el"></span><i data-ai-icon="chevron"></i></button>
@@ -1716,25 +1611,11 @@
       <button type="button" class="ib" id="aiDrawerClose" title="收起助手 Ctrl+I" data-i18n-title="ai.sheet.close" aria-label="返回画布" data-i18n-aria-label="ai.showCanvas"><i data-ai-icon="remove"></i><span class="ai-canvas-label" data-i18n="ai.showCanvas">返回画布</span></button>
     </header>
 
-    <section class="ai-pane" id="aiPaneChat">
-      <div id="aiSetupBanner" class="ai-banner" hidden>
-        <span data-i18n="ai.setupMissing">尚未配置本地模型 API 地址或模型名</span>
-        <button type="button" id="aiGoConfig" data-i18n="ai.configure">去配置</button>
-      </div>
+    <section class="pane" id="aiPaneChat">
       <div class="ax body">
         <nav class="outline" id="aiOutline" aria-label="提问目录" data-i18n-aria-label="ai.place.all" hidden></nav>
         <div class="wrap">
       <div class="thread" id="aiMessages" tabindex="0" role="log" aria-live="off" aria-label="对话" data-i18n-aria-label="ai.place.thread">
-        <div class="empty">
-          <h2 data-i18n="ai.emptyTitle">问这个工程</h2>
-          <p data-i18n="ai.emptyDesc">在画布上点一个函数，常用的问题会出现在输入框上方。也可以直接输入，用 @ 找任何函数。</p>
-          <div class="jobs">
-            <button type="button" class="job" data-ai-quick="git"><i data-ai-icon="git"></i><span data-i18n="ai.cmd.git">分析 Git 改动</span></button>
-            <button type="button" class="job" data-ai-quick="find"><i data-ai-icon="search"></i><span data-i18n="ai.cmd.find">按关键词找函数</span></button>
-            <button type="button" class="job" data-ai-quick="labels"><i data-ai-icon="tag"></i><span data-i18n="ai.cmd.labels">补周期和顺序标签</span><i data-ai-icon="edit"></i></button>
-            <button type="button" class="job" data-ai-quick="build"><i data-ai-icon="build"></i><span data-i18n="ai.cmd.build">查构建配置</span></button>
-          </div>
-        </div>
       </div>
       <div class="ruler" id="aiRuler" aria-hidden="true"></div>
         </div>
@@ -1779,124 +1660,9 @@
         <button type="button" role="tab" data-ai-tab="guide" aria-controls="aiPaneGuide" data-i18n="ai.sheet.guide">标记和快捷键</button>
       </div>
     </div>
-    <section class="ai-pane" id="aiPaneApi" hidden>
-      <div class="ai-scroll">
-        <div class="ai-form">
-          <p class="ai-setup-intro" id="aiSetupIntro" data-i18n="ai.api.intro" hidden>先连接一个 OpenAI 兼容的模型服务。</p>
-          <label><span data-i18n="ai.api.url">API 地址（支持 OpenAI 兼容及旧版接口）</span>
-            <input id="aiBaseUrl" type="url" placeholder="http://127.0.0.1:11434/v1">
-          </label>
-          <div class="ai-model-field">
-            <label for="aiModel" data-i18n="ai.api.model">模型名称</label>
-            <div class="ai-form-row">
-              <input id="aiModel" type="text" placeholder="例如 qwen3.8:27b 或本地模型 ID" data-i18n-ph="ai.api.modelHint">
-              <button type="button" id="aiFetchModels" data-i18n="ai.api.fetch">拉取模型</button>
-            </div>
-            <select id="aiModelSelect" aria-label="已获取的模型" data-i18n-aria-label="ai.api.fetched" hidden></select>
-          </div>
-          <label><span data-i18n="ai.api.key">API Key（本地服务通常可留空）</span>
-            <div class="ai-form-row">
-              <input id="aiApiKey" type="password" autocomplete="off" placeholder="可选；本地模型留空即可" data-i18n-ph="ai.api.keyOptional">
-              <button type="button" id="aiClearKey" hidden data-i18n="ai.api.clear">清除</button>
-            </div>
-          </label>
-          <div class="ai-form-grid-2">
-            <label><span data-i18n="ai.api.window">上下文窗口（tokens）</span>
-              <input id="aiContextWindow" type="number" min="4096" max="1048576" step="1" placeholder="32768">
-            </label>
-            <label><span data-i18n="ai.api.maxOutput">单次最大输出（0 不限制）</span>
-              <input id="aiMaxTokens" type="number" min="0" max="65536" step="1" placeholder="8192">
-            </label>
-          </div>
-          <details class="ai-advanced" id="aiAdvanced">
-            <summary data-i18n="ai.api.advanced">高级设置</summary>
-            <div class="ai-form">
-          <label><span data-i18n="ai.api.toolMode">工具调用兼容模式</span>
-            <select id="aiToolMode">
-              <option value="auto" data-i18n="ai.api.modeAuto">自动兼容（推荐：先试标准 Tools，旧接口自动退回纯对话）</option>
-              <option value="prompt" data-i18n="ai.api.modePrompt">旧版纯对话兼容（不发 tools / role:tool，最稳）</option>
-              <option value="tools" data-i18n="ai.api.modeTools">标准 OpenAI Tools</option>
-            </select>
-          </label>
-          <label><span data-i18n="ai.api.reasoning">思考等级（不支持自动降级）</span>
-            <select id="aiReasoningEffort">
-              <option value="default" data-i18n="ai.api.effortDefault">跟随服务端默认</option>
-              <option value="off" data-i18n="ai.api.effortOff">关闭思考（最快）</option>
-              <option value="low" data-i18n="ai.api.effortLow">低（简短思考）</option>
-              <option value="medium" data-i18n="ai.api.effortMedium">中（均衡）</option>
-              <option value="high" data-i18n="ai.api.effortHigh">高（深度思考）</option>
-            </select>
-          </label>
-          <label class="build-check">
-            <input id="aiSubagentEnabled" type="checkbox" checked>
-            <span data-i18n="ai.api.subagent">启用并行只读子调查 (Subagent) —— 允许 AI 将复杂多模块/多路径核实任务并发拆给只读子代理</span>
-          </label>
-          <div class="ai-form-grid-2">
-            <label><span data-i18n="ai.api.concurrency">子调查最大并发数 (1–3)</span>
-              <input id="aiSubagentConcurrency" type="number" min="1" max="3" step="1" value="2">
-            </label>
-            <label><span data-i18n="ai.api.steps">单子调查步数上限 (2–12)</span>
-              <input id="aiSubagentMaxSteps" type="number" min="2" max="12" step="1" value="6">
-            </label>
-          </div>
-            </div>
-          </details>
-          <div class="ai-form-actions">
-            <div id="aiApiStatus" class="ai-status" role="status"></div>
-            <button type="button" id="aiTestConn" data-i18n="ai.api.test">测试连接</button>
-            <button type="button" id="aiSaveApi" class="primary" data-i18n="ai.api.save">保存配置</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="ai-pane" id="aiPaneMcp" hidden>
-      <div class="ai-scroll">
-        <p class="ai-hint" data-i18n="ai.hint"></p>
-        <div id="aiLevels"></div>
-        <p id="aiLocked" class="ai-locked" hidden data-i18n="ai.locked"></p>
-        <div style="margin-top:10px;display:flex;justify-content:flex-end">
-          <button id="aiSave" class="primary" data-i18n="ai.save">保存</button>
-        </div>
-      </div>
-    </section>
-
-    <section class="ai-pane" id="aiPaneGuide" hidden>
-      <div class="ai-scroll">
-        <div class="ai-guide-card">
-          <h3 data-i18n="ai.guide.context">1. 显式上下文与精确暂存（不隐式带跑偏）</h3>
-          <ul>
-            <li data-i18n-rich="ai.guide.candidate">普通单击画布节点/连线/文件只更新灰色虚线<strong>「候选」</strong>预览条，不会在直接点击发送时擅自注入模型。</li>
-            <li data-i18n-rich="ai.guide.attach">点击候选旁的 <code>+</code>（或按 <code>Alt+A</code>、画布右键「问 AI」、点击候选快捷问题）会将其冻结成实心芯片加入本轮上下文。</li>
-            <li data-i18n-rich="ai.guide.pin">芯片上的<strong>图钉</strong>（或按 <code>P</code>）可固定，跨轮保留；未锁定芯片会在发送成功后自动清空。附加 2 项以上时，可用<strong>多选关系</strong>切换对比 / 调用通路 / 读写数据流 / 公共调用者。</li>
-          </ul>
-        </div>
-        <div class="ai-guide-card">
-          <h3 data-i18n="ai.guide.flow">2. 两点数据流（Ctrl+Click）与数据流面板联动</h3>
-          <ul>
-            <li data-i18n-rich="ai.guide.pair">按住 <code>Ctrl</code> 依次点击两个函数，会自动查询它们之间的可见调用线与共享变量读写链，点击 <code>+</code> 可将完整 <code>A↔B</code> 关系（含源码读写证据）整体附着给 AI。</li>
-            <li data-i18n-rich="ai.guide.panel">在右侧「数据流」面板查看某个函数或变量后，点击标题栏<strong>加入对话</strong> 可将当前数据流上下文直接带入聊天框。</li>
-          </ul>
-        </div>
-        <div class="ai-guide-card">
-          <h3 data-i18n="ai.guide.tools">3. 智能呈现、画布体检与并行子调查</h3>
-          <ul>
-            <li data-i18n-rich="ai.guide.present"><code>/present</code>（或直接说「帮我呈现 xx 的调用和数据流」）：AI 自动按调用层切片、推送高亮节点与共享变量到画布，并在底部弹出<strong>分步导览条</strong>逐步聚焦。</li>
-            <li data-i18n-rich="ai.guide.check"><code>/check</code>：只读体检当前画布——检查缺失的 TASK / コール順标签、未展开的间接调用点、孤立节点与排版重叠，提供一键修复按钮。</li>
-            <li data-i18n-rich="ai.guide.subagent"><code>/subagent</code>（可在「直连 API」中开关与调节并发数 1–3）：针对跨车型、多入口、复杂间接调用并行派发只读子调查汇总证据。</li>
-            <li data-i18n-rich="ai.guide.commands">支持 <code>/</code> 调出指令面板、<code>@</code> 快速检索并插入/暂存工程符号。</li>
-          </ul>
-        </div>
-        <div class="ai-guide-card">
-          <h3 data-i18n="ai.guide.chains">4. 链路卡、轻量高亮与安全撤销</h3>
-          <ul>
-            <li data-i18n-rich="ai.guide.card">对话中的<strong>链路卡</strong>采用点击分离设计：点击单个函数芯片只定位/聚焦该节点（悬停会联动高亮画布）；点击卡片头部的<strong>高亮</strong> / <strong>动画</strong> / <strong>入图</strong>才作用于整条链路。</li>
-            <li data-i18n-rich="ai.guide.undo">AI 执行画布/标签/连线修改后，消息下方会提供<strong>撤销本轮改图</strong>按钮一键回退到执行前状态。</li>
-            <li data-i18n-rich="ai.guide.bookmark">切换书签时支持提示新建或绑定当前对话，也可输入 <code>/bookmark 名称</code> 快速存为书签。</li>
-          </ul>
-        </div>
-      </div>
-    </section>
+    <section class="pane" id="aiPaneApi" role="tabpanel" aria-label="模型" data-i18n-aria-label="ai.sheet.model" hidden><div class="ai-scroll"></div></section>
+    <section class="pane" id="aiPaneMcp" role="tabpanel" aria-label="外部程序" data-i18n-aria-label="ai.sheet.mcp" hidden></section>
+    <section class="pane" id="aiPaneGuide" role="tabpanel" aria-label="标记和快捷键" data-i18n-aria-label="ai.sheet.guide" hidden></section>
     </section>
   </div>
 

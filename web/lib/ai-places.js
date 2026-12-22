@@ -24,6 +24,7 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
   let tops = [], total = 0, seen = 0; // tops：[第几问, 上沿, 高度]
   let current = 0, following = false, lastTop = 0, timer = 0, frame = 0;
   let later = null; // 面板还没显示时要去的地方，看得见以后再去
+  let going = 0; // 正平滑地滚向第几问
   let anchor = null; // 正在读的是哪一问、离它多远，宽度变了以后放回去
   const questionOf = n => root.querySelector(`:scope > .ai-msg.user[data-turn="${n}"]`);
   const word = state => (state === 'bad' ? t('ai.place.bad') : state === 'edit' ? t('ai.place.edit') : state === 'run' ? t('ai.place.run') : '');
@@ -77,9 +78,9 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     const grown = root.clientHeight !== seen;
     if (grown) fit();
     if (following) root.scrollTop = root.scrollHeight;
-    else if (grown || root.scrollTop === anchor?.y) {
-      const at = anchor && questionOf(anchor.n);
-      if (at) root.scrollTop = at.offsetTop + anchor.off;
+    else if (!going && (grown || root.scrollTop === anchor?.y)) {
+      const at = anchor && questionOf(anchor.n), y = at && at.offsetTop + anchor.off;
+      if (at && root.scrollTop !== y) root.scrollTop = y;
     }
     total = root.scrollHeight || 1;
     seen = root.clientHeight;
@@ -118,6 +119,13 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     paintTail(y, seen);
   }
 
+  /** 路上内容变了高度，或者被别的重画打断，滚动会停在半路：直接到。 */
+  function arrive() {
+    const at = going && questionOf(going), y = at && Math.min(at.offsetTop, root.scrollHeight - root.clientHeight);
+    going = 0;
+    if (at && Math.abs(root.scrollTop - y) > 1) root.scrollTop = y;
+  }
+  const letGo = () => { going = 0; };
   /** 到第 n 问。jump：打开对话和发送时直接到。 */
   function go(n, { jump = false } = {}) {
     const to = Math.max(1, Math.min(n, turns().length));
@@ -129,7 +137,9 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     // 高度紧接着又变时（输入区换了一行），仍然回到这一问。
     anchor = { n: to, off: 0 };
     const top = questionOf(to).offsetTop, near = Math.abs(top - root.scrollTop) < NEARBY * root.clientHeight && !root.querySelector(':scope > .lazy');
-    root.scrollTo({ top, behavior: near && !jump && !reduced.matches ? 'smooth' : 'auto' });
+    const smooth = near && !jump && !reduced.matches && Math.abs(top - root.scrollTop) > 1;
+    going = smooth ? to : 0;
+    root.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
     changed();
   }
 
@@ -139,10 +149,13 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     lastTop = root.scrollTop;
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (tops.length) here(); });
   }, { passive: true });
-  root.addEventListener('wheel', (event) => { if (event.deltaY < 0) following = false; }, { passive: true });
+  root.addEventListener('wheel', (event) => { letGo(); if (event.deltaY < 0) following = false; }, { passive: true });
+  root.addEventListener('scrollend', arrive);
+  for (const type of ['pointerdown', 'keydown']) root.addEventListener(type, letGo, { passive: true }); // 读者自己动手，就不再往那里带
   ruler.addEventListener('pointerdown', (event) => {
     const move = ({ clientY }) => { const box = ruler.getBoundingClientRect(); root.scrollTop = (clientY - box.top) / box.height * root.scrollHeight - root.clientHeight / 2; };
     following = false;
+    letGo();
     move(event);
     ruler.setPointerCapture(event.pointerId);
     ruler.onpointermove = move;
@@ -153,7 +166,7 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
     go, changed, measure,
     /** 换了对话，或问题多了、状态变了：目录重画，位置重量。 */
     refresh() { current = 0; paintOutline(); changed(); },
-    reset() { tops = []; later = null; anchor = null; following = false; bar?.remove(); tail?.remove(); bar = tail = null; put(outline); outline.hidden = true; put(ruler); },
+    reset() { tops = []; later = null; anchor = null; following = false; going = 0; bar?.remove(); tail?.remove(); bar = tail = null; put(outline); outline.hidden = true; put(ruler); },
     /** Alt+↑ / Alt+↓：正读到一半时先回到这一问的开头。 */
     step(by) {
       const at = tops.find(top => top[0] === current);
@@ -184,6 +197,7 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
       seen = root.clientHeight;
       const y = root.scrollTop, at = [...root.querySelectorAll(':scope > .ai-msg.user')].findLast(el => el.offsetTop <= y + 8);
       following = false;
+      going = 0;
       anchor = at ? { n: Number(at.dataset.turn), off: y - at.offsetTop, y } : null;
       changed();
     },

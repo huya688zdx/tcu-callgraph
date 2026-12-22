@@ -200,5 +200,5 @@ export function createThreads({ panel, popovers, host }) {
   document.addEventListener('pointerdown', (event) => { if (sheet && !sheet.contains(event.target) && !name.contains(event.target)) closeSheet(); });
   document.addEventListener('callgraph:langchange', () => { const open = Boolean(sheet); closeSheet(); if (open) openSheet(); });
 
-  return { render: renderHead, toggle: () => (sheet ? closeSheet(true) : openSheet()), close: closeSheet, stopRename, get isOpen() { return Boolean(sheet); } };
+  return { when, render: renderHead, toggle: () => (sheet ? closeSheet(true) : openSheet()), close: closeSheet, stopRename, get isOpen() { return Boolean(sheet); } };
 }

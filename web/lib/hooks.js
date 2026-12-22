@@ -21,6 +21,8 @@ export const hooks = {
   applyComparison: async () => {},
   restoreComparison: async () => {},
   syncComparison: () => {},
+  /** 打开助手，回到改动画布的那一问。id：那次改动的编号。 */
+  showTurn: () => {},
   /** 应用一个书签：恢复入口集合、深度、模式并重新加载视图 */
   applyBookmark: async () => {},
 };

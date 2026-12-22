@@ -651,6 +651,9 @@ export function openStore({ dbPath, userData } = {}) {
     ),
     eventMax: db.prepare('SELECT MAX(id) AS id FROM event WHERE project_id = ?'),
     eventExists: db.prepare('SELECT 1 FROM event WHERE project_id = ? AND id = ?'),
+    eventMark: db.prepare(`UPDATE event SET ctx = json_set(COALESCE(ctx, '{}'), '$.changesetId', ?)
+      WHERE project_id = ? AND id > ? AND actor = 'ai' AND json_extract(ctx, '$.changesetId') IS NULL
+      AND (? IS NULL OR json_extract(ctx, '$.bookmarkId') = ?)`),
     // 早先的撤销记录只在 target 里留有编号的前 8 位。
     changesetUndone: db.prepare(`SELECT 1 FROM event WHERE project_id = ? AND op = 'restore_point' AND target = ?
       AND COALESCE(json_extract(ctx, '$.changesetId'), ?) = ? LIMIT 1`),
@@ -940,6 +943,11 @@ export function openStore({ dbPath, userData } = {}) {
 
     hasEvent(projectId, eventId) {
       return !!q.eventExists.get(projectId, eventId);
+    },
+
+    /** 助手的一次提问写下的事件带上这次提问的编号，时间轴据此找回是哪一问改的。after：这次写入之前最后一条的编号。 */
+    markEvents(projectId, after, changesetId, bookmarkId = null) {
+      q.eventMark.run(changesetId, projectId, after, bookmarkId, bookmarkId);
     },
 
     changesetUndone(projectId, id) {

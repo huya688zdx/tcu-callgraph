@@ -42,6 +42,7 @@
   [hidden] { display: none !important; }
   :focus { outline: none; }
   :focus-visible { outline: 2px solid var(--act); outline-offset: 1px; border-radius: 3px; }
+  #aiSelectionText { display: inline-flex; min-width: 0; }
 
   .ai-icon { stroke-width: 1.4; }
   .ai-icon.s { width: 12px; height: 12px; stroke-width: 1.7; }
@@ -224,17 +225,100 @@
 }
 
 /* ---------- 还没有消息的一页 ---------- */
-.ax .empty {
-  padding: 18px var(--pad); color: var(--ink); text-align: start;
+.ax .blank {
+  box-sizing: border-box; max-width: 712px; padding: 18px var(--pad) 28px;
 
   h2 { margin: 0 0 4px; font-size: 16px; line-height: 24px; font-weight: 600; }
-  p { margin: 0 0 12px; color: var(--ink2); }
-}
-.ax {
+  h3 { margin: 22px 0 2px; color: var(--ink3); font-size: 12px; line-height: 18px; font-weight: 600; }
+  > p { margin: 0 0 12px; color: var(--ink2); }
+  > p.mut { margin: 0 0 4px; font-size: 12px; }
+  .subj { padding: 10px 12px; border-radius: var(--r); background: var(--node-bg); }
+  .ful { font: 600 14px/20px var(--mono); overflow-wrap: anywhere; }
+  .cmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 2px; color: var(--ink2); font-size: 12px; line-height: 22px; }
   .job { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 4px; border-bottom: 1px solid var(--line); white-space: normal; }
   .job:hover { background: var(--ground); }
   .job > .ai-icon { flex: none; color: var(--ink2); }
-  .job > .ai-icon:last-child:not(:first-child) { width: 12px; height: 12px; margin-left: auto; color: var(--edit); }
+  .job > .num { flex: none; font-size: 12px; }
+  .job .grow { overflow-wrap: anywhere; }
+  .jmore { min-height: 30px; padding: 0 4px; font-size: 12px; }
+}
+
+/* ---------- 设置页和连接模型的表单 ---------- */
+.ax {
+  > .pane { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; background: var(--paper); }
+  > #aiSettingsSheet > .pane { flex: 1; min-height: 0; overflow: hidden; }
+  .ai-scroll { box-sizing: border-box; height: 100%; padding: 14px var(--pad); overflow-y: auto; scrollbar-width: thin; }
+
+  .ai-form, .form { max-width: 680px; }
+  .form > p { margin: 0 0 14px; color: var(--ink2); }
+  .form > p.ai-status { margin: 8px 0 0; }
+  .form h3 { margin: 22px 0 6px; font-size: 13px; line-height: 20px; font-weight: 600; }
+  .form h3:first-child { margin-top: 0; }
+  .lb { font-size: 13px; line-height: 20px; font-weight: 600; }
+  .hp { display: block; color: var(--ink3); font-size: 12px; line-height: 18px; font-weight: 400; }
+  .fld { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; margin-bottom: 14px; }
+  .fld :is(input, .fsel-btn) { box-sizing: border-box; width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); font-size: 13px; }
+  .fld .mono { font: 12px var(--mono); }
+  .fld input:focus { border-color: var(--act); outline: none; box-shadow: 0 0 0 1px var(--act); }
+  .fld .fsel { width: 100%; }
+  .fld .fsel-btn { height: auto; min-height: 32px; padding-block: 5px; justify-content: space-between; line-height: 20px; }
+  .join { display: flex; gap: 6px; }
+  .join input { flex: 1; min-width: 0; }
+  .join .b { height: 32px; }
+  .ai-form details { border-top: 1px solid var(--line); }
+  .ai-form summary { display: flex; align-items: baseline; gap: 6px; padding: 12px 0; cursor: pointer; list-style: none; }
+  .ai-form summary::-webkit-details-marker { display: none; }
+  .ai-form summary > .ai-icon { align-self: center; flex: none; color: var(--ink3); rotate: -90deg; }
+  .ai-form details[open] > summary > .ai-icon { rotate: 0deg; }
+  .ai-form summary b { flex: none; font-weight: 600; }
+  .ai-form details[open] > summary .mut { display: none; }
+  .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; padding-top: 2px; }
+  .ck { display: flex; grid-column: 1 / -1; gap: 8px; margin-bottom: 14px; cursor: pointer; }
+  .ck input { flex: none; width: 14px; height: 14px; margin: 3px 0 0; accent-color: var(--act); }
+  /* 结果紧挨按钮，表单再长也看得见 */
+  .savebar { position: sticky; z-index: 1; bottom: -14px; margin: 0 calc(-1 * var(--pad)) -14px; padding: 10px var(--pad) 14px; border-top: 1px solid var(--line); background: var(--paper); }
+  .blank .savebar { bottom: 0; margin-bottom: 0; }
+  .savebar .acts { gap: 6px 8px; }
+  .ai-status { display: flex; gap: 6px; color: var(--ink2); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+  .ai-status:empty { display: none; }
+  .savebar .ai-status { margin-bottom: 8px; white-space: pre-line; }
+  .ai-status > :is(.ai-icon, .spin) { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+  .ai-status > .spin { width: 10px; height: 10px; margin: 3px 2px; }
+  .ai-status.err { color: var(--bad); }
+
+  .stt { display: flex; gap: 8px; margin-bottom: 14px; padding: 8px 10px; border-radius: var(--r); background: var(--ground); }
+  .stt > .ai-icon { flex: none; margin-top: 2px; }
+  .rads { display: grid; gap: 8px; }
+  .rad { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--line2); border-radius: var(--r); cursor: pointer; }
+  .rad:hover { border-color: var(--ink3); }
+  .rad:has(input:checked) { border-color: var(--act); background: var(--act-bg); }
+  .rad:has(input:disabled) { cursor: default; }
+  .rad input { flex: none; margin: 4px 0 0; accent-color: var(--act); }
+  .rad b { font-weight: 600; }
+  .cprow { display: flex; align-items: center; gap: 8px; min-height: 32px; border-bottom: 1px solid var(--line); }
+  .cprow .grow { overflow-wrap: anywhere; }
+
+  .keys { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; align-items: baseline; }
+  .keys.ref { grid-template-columns: minmax(0, 190px) minmax(0, 1fr); }
+  .keys > .k { min-width: 0; }
+  .keys kbd { font-size: 12px; }
+  .keys b { font-weight: 600; }
+  .c-act { color: var(--act); }
+  .c-live { color: var(--live); }
+  .c-edit { color: var(--edit); }
+  .c-bad { color: var(--bad); }
+  .c-spot { padding: 0 4px; margin-left: -4px; background: var(--spot); }
+  .how { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+  .how code { font: 12px var(--mono); }
+  .form > p.mut { margin: 16px 0 0; font-size: 12px; }
+  .form > p.mut .ai-icon { display: inline; vertical-align: -2px; }
+}
+@container ax (max-width: 399px) {
+  .ax .cols { grid-template-columns: minmax(0, 1fr); }
+  .ax .keys.ref { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .ax .keys.ref > :nth-child(even) { margin-bottom: 8px; color: var(--ink2); }
+  .ax .join { flex-wrap: wrap; }
+  .ax .join input { flex: 1 1 100%; }
 }
 
 /* ---------- 正文后面：有外框的只有要读者决定的（等确认、选择题、出错以后），已经做完的只写一行 ---------- */
@@ -843,7 +927,7 @@
   .ax.dock :is(.offer, .ai-followups) { gap: 10px; }
 }
 @container ax (max-width: 359px) {
-  .ax:is(.body, .sheet) { --pad: 12px; }
+  .ax:is(.body, .sheet), .ax #aiSettingsSheet { --pad: 12px; }
 }
 @container ax (max-width: 439px) {
   .ax.dock .model > .ai-icon { display: none; }

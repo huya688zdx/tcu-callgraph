@@ -44,6 +44,8 @@ export function changesOf(message) {
     // 旧记录没有逐项计数，当时的摘要就是全部依据。
     then: unique(steps.filter(step => step.old && step.outcome === 'edit').map(step => step.why)).filter(Boolean).join(t('ai.prose.comma')),
     ids: unique(steps.filter(step => step.effect?.added || step.effect?.moved || step.effect?.edges).flatMap(step => step.ids || [])),
+    // 写进去时读者正在看历史画面。
+    late: steps.some(step => step.reviewing),
     lost: steps.filter(step => ['fail', 'dup', 'none', 'some'].includes(step.outcome) && step.fixedBy === undefined),
   };
 }
@@ -56,9 +58,10 @@ const waitingSteps = message => (message.tools || []).map(stepOf).filter(step =>
  * about(id)：名字、车型、文件和行。view：{ isLast, question, messages, busy } 都以消息为参数。
  * undo：见 ai-undo.js。figure(box, message)：路径图。mark(ids, 元素)、isMarkedNow(ids)：标在画布上。
  * act：{ allow, fix, choose, goOn, retry, inspect, restore, again, readThese, copy, latest }。
+ * history：{ at() 正在看历史画面, latest() 回到最新画面, timeline(改动编号) }。
  * popovers：弹层。onResize()：高度变了。
  */
-export function createPost({ about, view, undo, figure, link: canvas, act, popovers, readSource, onResize }) {
+export function createPost({ about, view, undo, figure, link: canvas, act, history, popovers, readSource, onResize }) {
   const opened = new Set(); // 展开了「是哪些」的改动
   const lists = new WeakMap(); // 一串名字 → 重画，车型标记晚到时用
   const drawn = new WeakMap(); // 回答元素 → 已经画好的路径图，重排后面的内容时留着用
@@ -95,9 +98,9 @@ export function createPost({ about, view, undo, figure, link: canvas, act, popov
   function changeEl(message, { running = false } = {}) {
     const id = message.changeset?.id;
     if (!id) return null;
-    const { state, error, reviewing } = undo.of(id), { total, then, ids, lost } = changesOf(message), off = state === 'undone', open = opened.has(id);
+    const { state, error, reviewing } = undo.of(id), { total, then, ids, lost, late } = changesOf(message), off = state === 'undone', open = opened.has(id), past = history.at() && (off ? reviewing : late);
     const words = changeWords(total), marked = canvas.isMarked(ids), line = (kind, ...content) => h('p.more' + (kind && '.' + kind), null, content);
-    const el = h('section.ai-change.ax' + (off ? '.off' : ''), { 'aria-label': t('ai.change.label'), 'data-changeset': id },
+    const el = h('section.ai-change.ax' + (off ? '.off' : ''), { 'aria-label': t('ai.change.label'), 'data-changeset': id, tabindex: -1 },
       h('div.r1', null, icon(off ? 'undo' : 'edit'), h('b.grow', null, off ? t('ai.change.undone') : words ? t('ai.change.title', { what: words }) : t('ai.change.plain'))),
       !words && then && !off ? line('', then) : null,
       open && !off ? h('div.more', null, nameList(ids), total.added > ids.length ? h('span.mut', null, ' ' + t('ai.change.alongside', { n: total.added - ids.length })) : null) : null,
@@ -105,21 +108,23 @@ export function createPost({ about, view, undo, figure, link: canvas, act, popov
       state === 'asking' && !running ? line('', h('i.spin'), t('ai.change.asking')) : null,
       state === 'conflict' ? line('bad', icon('warn', true), h('span', null, t('ai.change.conflict'))) : null,
       state === 'expired' ? line('', t('ai.change.expired')) : null,
+      past ? line('', t(off ? 'ai.undoWhileReviewing' : 'ai.change.past')) : null,
       state === 'ready' && error ? line('bad', icon('warn', true), h('span', null, t('ai.undoError', { error }))) : null,
       off && error ? line('bad', icon('warn', true), h('span', null, t('ai.undoRefreshError', { error }))) : null,
-      off && reviewing ? line('', t('ai.undoWhileReviewing')) : null,
-      off ? null : h('div.acts', null,
-        ['ready', 'busy'].includes(state) || running ? button(t(state === 'busy' ? 'ai.undoing' : 'ai.undo'), () => void undo.run(id), { kind: 'edit ai-undo-btn'.split(' ').join('.'), disabled: running || state === 'busy' }) : null,
+      off && !past ? null : h('div.acts', null,
+        past ? button(t('ai.change.latest'), () => void history.latest(), { 'data-change': 'latest' }) : null, off ? null : [
+        ['ready', 'busy'].includes(state) || running ? button(t(state === 'busy' ? 'ai.undoing' : 'ai.undo'), () => void undo.run(id), { kind: 'edit.ai-undo-btn', disabled: running || state === 'busy', 'data-change': 'undo' }) : null,
         ids.length ? link(t(marked ? 'ai.mark.unmark' : 'ai.mark.mark'), event => canvas.mark(ids, event.currentTarget), { 'data-change': 'mark', 'aria-pressed': String(marked) }) : null,
-        ids.length ? link(t(open ? 'ai.prose.fewer' : 'ai.change.which'), () => { if (open) opened.delete(id); else opened.add(id); repaint(el); }, { 'aria-expanded': String(open), 'data-change': 'which' }) : null));
+        ids.length ? link(t(open ? 'ai.prose.fewer' : 'ai.change.which'), () => { if (open) opened.delete(id); else opened.add(id); repaint(el); }, { 'aria-expanded': String(open), 'data-change': 'which' }) : null,
+        ['expired', 'conflict'].includes(state) ? link(t('ai.change.timeline'), () => void history.timeline(id), { 'data-change': 'timeline' }) : null]));
     changes.set(el, { message, running });
     return el;
   }
   const changes = new WeakMap(); // 回执元素 → 参数，状态变了照样再画一次
   function repaint(el) {
-    const { message, running } = changes.get(el), focus = el.contains(document.activeElement) && document.activeElement.dataset.change, next = changeEl(message, { running });
+    const { message, running } = changes.get(el), focused = el.contains(document.activeElement), focus = focused && document.activeElement.dataset.change, next = changeEl(message, { running });
     el.replaceWith(next);
-    if (focus) (next.querySelector(`[data-change="${focus}"]`) || next.querySelector('button'))?.focus({ preventScroll: true });
+    if (focused) (next.querySelector(`[data-change="${focus}"]`) || next.querySelector('button:not(:disabled)') || next).focus({ preventScroll: true });
     onResize();
   }
 

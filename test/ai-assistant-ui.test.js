@@ -14,12 +14,14 @@ test('助手界面不用表情符号充当图标，每个图标都有图形', ()
   // 允许文字里的箭头和对勾；其余图形符号在不同系统上样子不同。
   const symbols = /[\u2300-\u23ff\u25a0-\u26ff\u2702-\u2712\u2716-\u27bf\u2b00-\u2bff\ufe0f\u{1f000}-\u{1faff}]/u;
   for (const line of read('i18n.js').split('\n')) if (/^ {2}\["ai\.(?!rule\.)/.test(line)) assert.doesNotMatch(line, symbols, line.slice(0, 80));
-  assert.doesNotMatch(read('lib/ai-settings.js').replace(/^\s*\/\/.*$/gm, ''), symbols);
+  const modules = fs.readdirSync(new URL('../web/lib/', import.meta.url)).filter(name => name.startsWith('ai-')).map(name => read('lib/' + name).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')).join('\n');
+  assert.doesNotMatch(modules, symbols);
   const html = read('index.html');
   const drawer = html.slice(html.indexOf('id="aiDrawer"'), html.indexOf('<aside id="right">'));
   assert.doesNotMatch(drawer, symbols);
-  const used = [...drawer.matchAll(/data-ai-icon="(\w+)"/g)].map(match => match[1]);
-  assert.ok(used.length > 10);
+  // 大部分图标由脚本画，写在标记里的只剩顶栏和输入区。
+  const used = [...drawer.matchAll(/data-ai-icon="(\w+)"/g), ...modules.matchAll(/\bicon(?:Button)?\('(\w+)'/g)].map(match => match[1]);
+  assert.ok(used.length > 40);
   for (const name of used) assert.ok(ICON_NAMES.includes(name), name);
   for (const name of ICON_NAMES) assert.match(iconMarkup(name), /viewBox="0 0 16 16".*aria-hidden="true".*<path d="M[^"]+"/);
 });
@@ -148,7 +150,11 @@ test('芯片：候选、附加、固定三种状态，键盘可达，悬停高�
     window.chips = () => [...document.querySelectorAll('.ai-pinned-chip')].filter(chip => !chip.hidden).map(chip => chip.querySelector('.nm').dataset.n);`);
   const real = await browser.evaluate('__cg.view.nodes.filter(n => n.kind !== "var").slice(0, 2).map(n => ({ id: n.id, name: n.name, file: n.file }))');
   await browser.evaluate(`pick(fn(${JSON.stringify(real[0].id)}))`);
-  assert.deepEqual(await browser.evaluate('[aiSelectionRow.hidden, aiPinnedList.hidden, aiPinSelection.textContent]'), [false, true, `带入${real[0].name}()`]);
+  // 空白页上已经写着它和常问的几件，输入框上方不再重复；画布上点了线，那一行才说线。
+  assert.deepEqual(await browser.evaluate("[aiSelectionRow.hidden, aiPinnedList.hidden, document.querySelector('.blank .subj .ful').textContent, document.querySelectorAll('.blank [data-blank-job]').length]"), [true, true, `${real[0].name}()`, 4]);
+  await browser.evaluate("pick({ kind: 'file', path: 'can.c' })");
+  assert.deepEqual(await browser.evaluate("[aiSelectionRow.hidden, Boolean(document.querySelector('.blank .subj'))]"), [false, false]);
+  await browser.evaluate(`pick(fn(${JSON.stringify(real[0].id)}))`);
   await browser.evaluate('aiPinSelection.click()');
   assert.deepEqual(await browser.evaluate('[Boolean(document.getElementById("aiPinSelection")), chips().length]'), [false, 1], '带入以后不再重复显示名字，只留对它的常用问题');
 
@@ -375,20 +381,31 @@ test('首次配置：结果紧挨按钮可见，保存后回到对话并保留�
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view)');
   await browser.evaluate('aiBtn.click()');
-  await browser.waitFor('!aiSettingsSheet.hidden && !aiPaneApi.hidden && !aiSetupIntro.hidden');
-  await browser.evaluate(`aiSettingsBack.click(); aiPromptInput.value = '先写好的问题'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
+  // 还没有连接模型时，空白的对话里就是这张表单，不用先去设置页。
+  await browser.waitFor("aiSettingsSheet.hidden && Boolean(document.querySelector('#aiMessages .ai-form')?.offsetWidth)");
+  await browser.evaluate(`aiPromptInput.value = '先写好的问题'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
   const visible = id => browser.evaluate(`(() => { const r = ${id}.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return Boolean(${id}.textContent) && ${id}.contains(hit); })()`);
-  assert.equal(await browser.evaluate('aiSettingsSheet.hidden'), false);
   assert.equal(await visible('aiApiStatus'), true, '缺少配置的提示要看得见');
+  // 设置页用的是同一份：打开时搬过去，写到一半的内容不丢。
+  await browser.evaluate("aiBaseUrl.value = 'http://127.0.0.1:2/v1'; aiSettings.click()");
+  assert.deepEqual(await browser.evaluate("[aiPaneApi.contains(aiBaseUrl), aiBaseUrl.value, document.querySelectorAll('.ai-form').length]"), [true, 'http://127.0.0.1:2/v1', 1]);
+  await browser.evaluate('aiSettingsBack.click()');
+  assert.deepEqual(await browser.evaluate('[aiMessages.contains(aiBaseUrl), aiBaseUrl.value]'), [true, 'http://127.0.0.1:2/v1']);
   await browser.evaluate("aiBaseUrl.value = 'http://127.0.0.1:1/v1'; aiModel.value = 'x'; aiTestConn.click()");
   await browser.waitFor("!aiTestConn.disabled && aiApiStatus.classList.contains('err')");
   assert.match(await browser.evaluate('aiApiStatus.textContent'), /启动本地模型服务/);
   assert.equal(await visible('aiApiStatus'), true);
+  // 连不上也先存下来，并且说清楚两件事。
+  await browser.evaluate("aiModel.value = 'x'; aiSaveApi.click()");
+  await browser.waitFor("!aiSaveApi.disabled && aiApiStatus.classList.contains('err')");
+  assert.match(await browser.evaluate('aiApiStatus.textContent'), /^已保存。.*启动本地模型服务/s);
+  assert.equal((await (await fetch(srv.baseUrl + '/api/ai/config')).json()).config.model, 'x');
+  assert.equal(await browser.evaluate('aiMessages.contains(aiBaseUrl)'), true, '没有测通时表单还在，结果看得见');
   await browser.evaluate(`aiBaseUrl.value = 'http://127.0.0.1:${llm.address().port}/v1'; aiModel.value = 'local-27b'; aiTestConn.click()`);
   await browser.waitFor("!aiTestConn.disabled && !aiApiStatus.classList.contains('err')");
   await browser.evaluate('aiSaveApi.click()');
-  await browser.waitFor('aiSettingsSheet.hidden');
-  assert.deepEqual(await browser.evaluate('[aiPromptInput.value, document.activeElement.id, aiSetupBanner.hidden]'), ['先写好的问题', 'aiPromptInput', true]);
+  await browser.waitFor("!document.querySelector('#aiMessages .ai-form') && document.activeElement === aiPromptInput");
+  assert.equal(await browser.evaluate('aiPromptInput.value'), '先写好的问题');
 });
 
 test('只读模式拦下的修改可一键授权重做，断线时已收到的内容仍按正文显示', async t => {
