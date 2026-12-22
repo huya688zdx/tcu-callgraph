@@ -1189,7 +1189,7 @@ function growLayout({ view, shift }, previous, edges) {
     const e = priorRoute(edge, oldEdges), a = shift.get(e.from), b = shift.get(e.to);
     if (!e.points) return e;
     if (!a || !b) { e.points = undefined; return e; }
-    if (Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01) {
+    if (!a[2] && !b[2] && Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01) {
       if (a[0] || a[1]) for (const p of e.points) { p[0] += a[0]; p[1] += a[1]; }
     } else bent.push(e);
     return e;

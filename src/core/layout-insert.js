@@ -5,7 +5,7 @@
  * 往下推，再一级一级撑开外框，被推开的内容相对先后不变。整块新增的文件或目录先由 placement.js
  * 排好内部，再当成一块放入。只算矩形，不布线。
  */
-import { Placement, SPACE, TUNE, fileClearance, isDataEdge, isReverseFlow, screenArea, solve } from './placement.js';
+import { Placement, SPACE, TUNE, callRank, fileClearance, isDataEdge, isReverseFlow, screenArea, solve } from './placement.js';
 
 // 推动一个已有函数的代价（像素）：空位稍远也比挪动别人好，但不至于绕过大半张图。
 const PUSH = 60, PUSH_FAR = 0.4;
@@ -16,6 +16,8 @@ export const FRESH_RATIO = 1.3;
 const clearlyFine = (n, base) => Math.abs(n - base.n) <= 0.05 * n ? 1.25 : 1.15;
 // 每个新增项最多试推这么多处。
 const TRIES = 40;
+// 一次新增不到已有函数的这个比例时，不为了统一宽度去动别的函数。
+const WIDEN_FROM = 0.05;
 
 const parentOf = (id) => id.slice(0, Math.max(0, id.lastIndexOf('/')));
 
@@ -129,9 +131,12 @@ function giveWay(kids, grown, item, axis, gx, gy) {
 }
 
 /** 在 box 的 (x, y) 放一块 w × h，逐层推开和撑大；返回改动清单和价格，不改原状态。放不下返回 null。 */
-function planAt(box, x, y, w, h, axis, price) {
-  const steps = [], sizes = [];
-  let pushed = 0, far = 0, c = box, start = { x, y, w, h }, item = null;
+const planAt = (box, x, y, w, h, axis, price) => makeRoom(box, { x, y, w, h }, null, axis, price);
+
+/** start 是 c 里新占的矩形；item 是由此撑大的子框，新增项则为空。 */
+function makeRoom(c, start, item, axis, price) {
+  const steps = [], sizes = [], { x, y } = start;
+  let pushed = 0, far = 0, root = c;
   for (;;) {
     const [gx, gy] = gapsOf(c), moved = giveWay(c.kids, start, item, axis, gx, gy);
     if (!moved) return null;
@@ -151,7 +156,6 @@ function planAt(box, x, y, w, h, axis, price) {
     item = c;
     c = c.up;
   }
-  let root = box;
   while (root.up) root = root.up;
   const last = sizes.length && !sizes[sizes.length - 1][0].up ? sizes[sizes.length - 1] : [root, root.w, root.h];
   return { x, y, steps, sizes, pushed, cost: PUSH * pushed + PUSH_FAR * far + price * (screenArea(last[1], last[2]) - screenArea(root.w, root.h)) };
@@ -164,8 +168,32 @@ function closest(list, target, limit) {
   return sorted.sort((a, b) => Math.abs(a - target) - Math.abs(b - target) || a - b).slice(0, limit).sort((a, b) => a - b);
 }
 
+/**
+ * 与新增项有先后之分、已经放好的兄弟，before 为真的应当先读到：对一个函数是同一调用者在这个文件里
+ * 先后调用的函数，对一块新文件或新目录是调用它、被它调用的兄弟框。
+ */
+function matesOf({ node, links }, box, items, callers) {
+  const mates = [], net = new Map();
+  if (!node) for (const { other, out, data } of links) {
+    let peer = items.get(other);
+    while (peer && peer.up !== box) peer = peer.up;
+    if (peer && !data) net.set(peer, (net.get(peer) || 0) + (out ? -1 : 1));
+  }
+  for (const [peer, calls] of net) if (calls) mates.push({ peer, before: calls > 0 });
+  if (node) for (const calls of callers.get(node.id) || []) {
+    const at = calls.findIndex(c => c.id === node.id), rank = calls[at].rank;
+    for (const step of [-1, 1]) for (let i = at + step; calls[i]; i += step) {
+      const peer = items.get(calls[i].id);
+      if (!peer || peer.up !== box || calls[i].rank === rank) continue;
+      mates.push({ peer, before: step < 0 });
+      break;
+    }
+  }
+  return mates;
+}
+
 /** 把一块（一个函数，或排好内部的新文件 / 新目录）放进 box。 */
-function putUnit(box, unit, items, price) {
+function putUnit(box, unit, items, price, callers) {
   const [gx, gy] = gapsOf(box), pad = box.up ? SPACE.pad : SPACE.rootPad, head = box.up ? SPACE.top : SPACE.rootTop;
   const left = box.kids.length ? Math.min(...box.kids.map(k => k.x)) : box.x + pad;
   const top = box.kids.length ? Math.min(...box.kids.map(k => k.y)) : box.y + head;
@@ -174,8 +202,11 @@ function putUnit(box, unit, items, price) {
     const peer = items.get(other);
     if (peer) links.push({ port, peer, out, data });
   }
+  const mates = matesOf(unit, box, items, callers);
   const cost = (x, y) => {
     let sum = 0;
+    // 先调用的不能落在后调用的右侧或下方。
+    for (const { peer, before } of mates) if (before ? x <= peer.x && y <= peer.y : x >= peer.x && y >= peer.y) sum += TUNE.order;
     for (const { port, peer, out, data } of links) {
       const a = x + port.x, b = y + port.y;
       sum += out ? wire(a, b, port.w, port.h, peer.x, peer.y, peer.w, peer.h, data) : wire(peer.x, peer.y, peer.w, peer.h, a, b, port.w, port.h, data);
@@ -277,9 +308,27 @@ function unitsOf(state, edges, group) {
   return units;
 }
 
+function apply({ steps, sizes }) {
+  for (const [item, dx, dy] of steps) shiftAll(item, dx, dy);
+  for (const [c, w, h] of sizes) { c.w = w; c.h = h; }
+}
+
+/** 新函数的名字比同伴都长：整个文件一起加宽，后面各列依次右移，文件框照常往外撑。 */
+function widen(box, width, price) {
+  const kids = box.kids.slice().sort((a, b) => a.x - b.x), old = kids[0].w, column = new Map();
+  for (const k of kids) {
+    let at = 0;
+    for (const j of kids) { if (j.x + j.w > k.x) break; at = Math.max(at, column.get(j) + 1); }
+    column.set(k, at);
+  }
+  for (const [k, at] of column) { k.x += at * (width - old); k.w = width; }
+  const w = Math.max(box.w, ...kids.map(k => k.x + width + SPACE.pad - box.x));
+  if (w > box.w) apply(makeRoom(box.up, { x: box.x, y: box.y, w, h: box.h }, box, 'x', price));
+  box.w = w;
+}
+
 function commit(state, box, unit, plan) {
-  for (const [item, dx, dy] of plan.steps) shiftAll(item, dx, dy);
-  for (const [c, w, h] of plan.sizes) { c.w = w; c.h = h; }
+  apply(plan);
   const { boxes, items } = state;
   if (unit.node) {
     const item = { node: unit.node, x: plan.x, y: plan.y, w: unit.w, h: unit.h, up: box, count: 1, added: true };
@@ -322,7 +371,7 @@ export function priceOf(view) {
 const unitPrice = (nodes, edges) => TUNE.area * (0.36 * Math.max(4, edges.length) / Math.sqrt(nodes.reduce((sum, n) => sum + n.w * n.h, 0) * 5 || 1) + 0.003);
 
 /**
- * 返回放好新增项的画面（连线未处理），以及每个已有函数的位移；previous 不完整时返回 null。
+ * 返回放好新增项的画面（连线未处理），以及每个已有函数的位移和加宽；previous 不完整时返回 null。
  * fresh() 惰性给出重新摆放的画面，只在就地放入看起来不划算时才计算；放弃就地放入时返回的 view 为空。
  */
 export function insertIntoLayout(previous, nodes, edges, { group = true, fresh } = {}) {
@@ -331,8 +380,25 @@ export function insertIntoLayout(previous, nodes, edges, { group = true, fresh }
   if (!state) return null;
   const { root, boxes, items } = state, kept = items.size, added = state.fresh.length;
   if (!kept || !added) return null;
-  const unit = unitPrice(nodes, edges), before = new Map([...items].map(([id, i]) => [id, [i.x, i.y]]));
+  const unit = unitPrice(nodes, edges), before = new Map([...items].map(([id, i]) => [id, [i.x, i.y, i.w]]));
 
+  // 一次加入许多函数时反正要让位，顺便让每个文件的函数仍然一样宽。
+  if (group && added >= WIDEN_FROM * kept) for (const box of boxes.values()) {
+    const mine = state.fresh.filter(n => (n.file || 'unknown') === box.id), width = Math.max(...mine.map(n => n.w));
+    if (!mine.length || box.kids.some(k => k.kids || k.w !== box.kids[0].w)) continue;
+    if (width > box.kids[0].w) widen(box, width, unit);
+    for (const n of mine) n.w = box.kids[0].w;
+  }
+  // 每个调用者的被调者按调用先后排好，记在各个被调者名下。
+  const callers = new Map(), calls = new Map();
+  for (const e of edges) {
+    const rank = isDataEdge(e) || e.from === e.to ? 0 : callRank(e);
+    if (rank) (calls.get(e.from) || calls.set(e.from, []).get(e.from)).push({ id: e.to, rank });
+  }
+  for (const list of calls.values()) {
+    list.sort((a, b) => a.rank - b.rank);
+    for (const { id } of list) (callers.get(id) || callers.set(id, new Set()).get(id)).add(list);
+  }
   // 先放与画面联系最多的，后放的可以挨着先放的。
   const units = unitsOf(state, edges, group);
   while (units.length) {
@@ -341,16 +407,16 @@ export function insertIntoLayout(previous, nodes, edges, { group = true, fresh }
       const linked = u.links.reduce((sum, l) => sum + (items.has(l.other) ? 1 : 0), 0);
       if (linked > most) { most = linked; pick = i; }
     });
-    const [u] = units.splice(pick, 1), box = boxes.get(u.into), plan = putUnit(box, u, items, unit);
+    const [u] = units.splice(pick, 1), box = boxes.get(u.into), plan = putUnit(box, u, items, unit, callers);
     if (!plan) return null;
     commit(state, box, u, plan);
   }
 
   let moved = 0;
   const shift = new Map();
-  for (const [id, [x, y]] of before) {
+  for (const [id, [x, y, w]] of before) {
     const i = items.get(id), dx = i.x - x, dy = i.y - y;
-    shift.set(id, [dx, dy]);
+    shift.set(id, [dx, dy, i.w - w]);
     if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) moved++;
   }
   const end = canvasPrice(edges, id => items.get(id), root.w, root.h, unit), base = previous.layoutBase;

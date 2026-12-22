@@ -79,6 +79,37 @@ test('一次加入许多函数也合法；多于原有的一半时按价格决�
   }
 });
 
+test('新函数按调用顺序插进同伴之间', () => {
+  let same = 0, wrong = 0;
+  for (let seed = 1; seed <= 24; seed++) {
+    const all = tcuGraph({ functions: 70, seed }), nodes = sized(all.nodes), start = part({ nodes, edges: all.edges }, (n, i) => i < 45);
+    const { view } = insertIntoLayout(placed(start.nodes, start.edges), nodes, all.edges, { fresh: fresh(nodes, all.edges) });
+    if (!view) continue;
+    const at = where(view), known = new Set(start.nodes.map(n => n.id));
+    for (const list of Map.groupBy(all.edges, e => e.from).values()) for (let i = 1; i < list.length; i++) {
+      const a = at.get(list[i - 1].to), b = at.get(list[i].to);
+      if (a.group !== b.group || known.has(a.id) && known.has(b.id)) continue;
+      same++;
+      if (b.x <= a.x && b.y <= a.y) wrong++;
+    }
+  }
+  assert.ok(same > 100 && wrong <= same * 0.12, `${wrong} / ${same} 对与调用顺序相反`);
+});
+
+test('一次加入许多函数时整个文件统一加宽；只加一个时不动别的函数', () => {
+  const name = { a: 'Get', b: 'Set', c: 'Run' }, nodes = sized([...'abc'].map(id => ({ id, name: name[id], file: 'app/main.c' })).concat({ id: 'z', name: 'Mul', file: 'lib/math.c' }));
+  const edges = [['a', 'b'], ['a', 'c'], ['c', 'z']].map(([from, to], i) => ({ from, to, kind: 'direct', line: i + 1 })), view = placed(nodes, edges);
+  const long = { id: 'd', name: 'ClutchTorqueLimit', file: 'app/main.c' }, call = { from: 'a', to: 'd', kind: 'direct', line: 9 };
+  const grown = insertIntoLayout(view, [...nodes, ...sized([long])], [...edges, call], {}).view, own = grown.nodes.filter(n => n.file === 'app/main.c');
+  checkBoxes(grown, { gap: 9 });
+  assert.equal(new Set(own.map(n => n.w)).size, 1);
+  assert.ok(own[0].w > view.nodes[0].w);
+  // 四十个函数里加一个：不到二十分之一，原有函数的宽度不变。
+  const all = tcuGraph({ functions: 40 }), base = sized(all.nodes), before = placed(base, all.edges), file = before.groups.find(g => before.nodes.filter(n => n.group === g.id).length > 2).id;
+  const one = insertIntoLayout(before, [...base, { ...long, file, w: 190, h: 44 }], [...all.edges, { ...call, from: base.find(n => n.file === file).id }], {}).view;
+  for (const n of before.nodes) assert.equal(where(one).get(n.id).w, n.w);
+});
+
 test('比重新摆放贵三成以上才放弃原画面', () => {
   const all = tcuGraph({ functions: 80 }), nodes = sized(all.nodes), start = part({ nodes, edges: all.edges }, (n, i) => i < 79), view = placed(start.nodes, start.edges);
   const add = previous => insertIntoLayout(previous, nodes, all.edges, { fresh: fresh(nodes, all.edges) });
