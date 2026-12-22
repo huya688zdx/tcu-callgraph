@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sceneOf, segmentDistance } from '../web/lib/scene-index.js';
 import { coverPlan } from '../web/lib/layer-cache.js';
+import { createNamer } from '../web/lib/short-name.js';
 
 function random(seed) {
   let s = seed >>> 0;
@@ -126,4 +127,42 @@ test('平移时位图覆盖：视口内的每个像素都画过，且不重复�
     }
     assert.ok(total > 0);
   }
+});
+
+// 约等宽的测宽：窄字符窄一些，足以暴露按字符数估算的错误。
+const namer = () => createNamer((c) => (/[il1.,_]/.test(c) ? 0.3 : /[A-ZMW…]/.test(c) ? 0.68 : 0.54));
+
+test('缩小后不同的函数名写法仍不同，放得下时写全名，两行时在下划线处折行', () => {
+  const plan = (names, width, lines = 1) => namer().plan(names.map((name) => ({ name, suffix: '()', width, lines }))).map((l) => l.join('|'));
+  assert.deepEqual(plan(['Task_1ms'], 20), ['Task_1ms()']);
+  assert.deepEqual(plan(['Task_1ms'], 4.4), ['Task_1ms'], '先省括号');
+  assert.deepEqual(plan(['Shift_CalcOutputSpd23'], 8, 2), ['Shift_Calc|OutputSpd23']);
+  assert.deepEqual(plan(['Lib_Fixmath_Mul'], 7, 2), ['Lib_|Fixmath_Mul']);
+  const tasks = plan(['Task_1ms', 'Task_5ms', 'Task_10ms', 'Task_20ms', 'Task_100ms'], 3.4);
+  assert.equal(new Set(tasks).size, 5, tasks.join(' '));
+  assert.ok(tasks[4].endsWith('100ms') || tasks[4].endsWith('00ms'), tasks[4]);
+  // 差别只在中间时也要露出来
+  const middle = plan(['Shift_Update_TargetGear_Fast', 'Shift_Filter_TargetGear_Fast', 'Shift_Limit_TargetGear_Fast'], 4.6);
+  assert.equal(new Set(middle).size, 3, middle.join(' '));
+});
+
+test('随机函数名：写法不超宽，名称不同则写法不同，名称相同则写法相同', () => {
+  const VERB = ['Update', 'Calc', 'Get', 'Set', 'Check', 'Init', 'Filter', 'Limit'], NOUN = ['TargetGear', 'LinePress', 'ClutchTq', 'SlipSpeed', 'OilTemp'];
+  let shortened = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = random(seed), n = namer(), lines = 1 + r.int(2), width = 4.6 + r.next() * 8;
+    const names = Array.from({ length: 10 + r.int(150) }, () => `${r.pick(['Shift', 'Clutch', 'Lib_Fixmath', 'Nvm'])}_${r.pick(VERB)}${r.pick(NOUN)}${r.pick(['', '_1ms', '_10ms', String(r.int(40))])}`);
+    const out = n.plan(names.map((name) => ({ name, suffix: '()', width, lines })));
+    const labels = new Map();
+    out.forEach((l, i) => {
+      for (const line of l) assert.ok(n.textWidth(line) <= width + 1e-9, `${names[i]} → ${line}`);
+      const label = l.join('\n');
+      if (label.includes('…')) shortened++;
+      if (!labels.has(label)) labels.set(label, new Set());
+      labels.get(label).add(names[i]);
+    });
+    for (const [label, set] of labels) assert.equal(set.size, 1, `种子 ${seed} 宽 ${width.toFixed(1)}：${[...set]} 都写成 ${label}`);
+    assert.equal(new Set(names).size, labels.size);
+  }
+  assert.ok(shortened > 500, '用例应当真的触发缩写');
 });
