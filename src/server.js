@@ -2348,9 +2348,40 @@ function remapLegacyExt(id, model) {
   return matches.length === 1 || (!space.none && exclusive(space, matches)) ? matches.map(f => f.id) : [];
 }
 
-/** 只有名字、对应几份定义而没有放上画布的入口。 */
-const ambiguousNames = (ids, model) => [...new Set(ids)].filter(id => typeof id === 'string' && id.startsWith('ext::') &&
-  model._index.byName.has(id.slice(5)) && !remapLegacyExt(id, model).length).map(id => id.slice(5));
+/**
+ * 指不到哪一份定义、但工程里有这个名字的入口：旧画布只存了名字而对应几份，或者原来的文件挪走、改名了。
+ * 不替用户挑，也不悄悄丢掉：留在画布的展开范围里，用户指明或放弃之后才去掉。
+ */
+function unresolvedEntries(ids, model) {
+  return [...new Set(ids)].flatMap((id) => {
+    const node = model._index.byId.get(id);
+    if (typeof id !== 'string' || id.startsWith('var::') || (node && !node.external)) return [];
+    const at = id.indexOf('::'), moved = !id.startsWith('ext::'), name = id.slice(at + 2);
+    if (at < 0 || id.startsWith('header::') || !model._index.byName.has(name) || (!moved && remapLegacyExt(id, model).length)) return [];
+    return [{ id, name, moved }];
+  });
+}
+
+/** 从画布移出或恢复函数与连线：存档、时间轴、当前状态和其他页面一起更新。 */
+function setRemoved({ nodes = [], edges = [] }, restore, actor) {
+  const counts = store.transaction(() => {
+    const counts = store.setDeleted(PROJECT.id, { nodes, edges }, restore);
+    store.appendEvent(PROJECT.id, {
+      op: restore ? 'delete.restore' : 'delete',
+      target: nodes.length === 1 && !edges.length ? nodes[0] : null,
+      // 回放要区分节点和边，不能只留一个拼接字符串
+      after: { nodes, edges, view: currentViewSnapshot() },
+      actor,
+    });
+    return counts;
+  });
+  for (const [ids, removed] of [[nodes, overlay.deleted.nodes], [edges, overlay.deleted.edges]]) for (const id of ids) {
+    if (restore) delete removed[id];
+    else removed[id] = 1;
+  }
+  broadcastChange(restore ? 'delete.restore' : 'delete', actor);
+  return counts;
+}
 
 const outsideSources = new WeakMap();
 /**
@@ -2505,8 +2536,11 @@ async function buildView(
   }
   // 多个入口各自取子图，并将旧占位入口迁移为工程内定义。
   const roots = [...new Set(requestedRoots.flatMap((id) => remapLegacyExt(id, model)))].filter(Boolean);
-  const pending = ambiguousNames([...requestedRoots, ...(varSel.expansions || []).map(s => s.root)], model);
-  const unresolved = pending.length ? { ambiguousNames: pending } : {};
+  // 回看和比较时画布上缺了什么由那时的代码决定，不提示。
+  const pending = viewOverlay !== overlay || COMPARISON ? [] : unresolvedEntries([...requestedRoots, ...(varSel.expansions || []).map(s => s.root)], model);
+  const unresolved = pending.length ? { ambiguousNames: [...new Set(pending.map(({ name }) => name))],
+    ...(pending.some(({ moved }) => moved) && { movedFrom: Object.fromEntries(pending.filter(({ moved }) => moved).map(({ name, id }) => [name, id.slice(0, id.indexOf('::'))])) }) } : {};
+  const waiting = pending.map(({ id }) => ({ root: id, up: 0, down: 0 }));
   const perRoot = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
   const nodeMap = new Map();
   const edgeList = [];
@@ -2663,7 +2697,7 @@ async function buildView(
       : emptyCanvasView(groupMode);
     assertCurrent();
     return { ...emptyLayout, ...unresolved, root: g.root, roots, groupMode,
-      empty: true, projectId, expansions: cleanExpansions, comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: 0, truncated } : null };
+      empty: true, projectId, expansions: [...cleanExpansions, ...waiting], comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: 0, truncated } : null };
   }
 
   // 数据流（按需展开）：把相关的函数也拉进视图，否则只有连线看不到两端
@@ -2777,7 +2811,7 @@ async function buildView(
       e.label = labels[0];
     }
   }
-  const view = { ...laid, ...unresolved, root: g.root, roots, groupMode, expansions: cleanExpansions, truncated, layoutEngine: 'elk', projectId, macroNameMode,
+  const view = { ...laid, ...unresolved, root: g.root, roots, groupMode, expansions: [...cleanExpansions, ...waiting], truncated, layoutEngine: 'elk', projectId, macroNameMode,
     ...(!roots.length && !cleanExpansions.length ? { empty: true } : {}),
     comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: laid.nodes.length, truncated } : null };
   if (arrangement) viewLayouts.set(view, arrangement);

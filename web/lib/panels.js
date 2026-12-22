@@ -515,9 +515,13 @@ function openFunctionMenu(id, anchor, { variant, line } = {}) {
  * 从别处带着名字或 id 来到画布（助手里的名字、搜索回车）。已在画布上就定位；只有一份定义时直接问怎么加入，
  * 有几份时先请用户选。返回 false 表示工程里没有这个函数。
  */
+let namedSeq = 0;
 export async function openNamedFunction(name, anchor) {
+  // 接连点了几个名字时只认最后一个，前面的回答晚到了也不能顶掉它的菜单。
+  const seq = ++namedSeq;
   const open = (id, node) => (inCanvas(id) ? locateNode(id) : openFunctionMenu(id, anchor, { variant: variantCaption(node), line: node?.line }));
   const result = await api.definitions(name);
+  if (seq !== namedSeq) return true;
   const found = result?.definitions || [], own = found.filter(item => !outsideActive(item.file));
   // 选定了当前车型就是一次明确的选择：只有一份属于它时不再追问。
   const [only] = found.length === 1 ? found : own.length === 1 ? own : [];
@@ -759,6 +763,8 @@ function buildTreeNode(node, depth, expanded = new Map()) {
 let searchTimer;
 /** 当前列出的结果，回车时据此判断第一个名字是否有几份定义 */
 let resultList = [];
+/** 这些结果对应的查询词。刚键入、结果还没跟上时，回车不能作用在旧结果上。 */
+let resultQuery = '';
 els.search.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchSeq++;
@@ -782,6 +788,7 @@ shownFilter?.addEventListener('click', () => {
 /** 同名函数的各车型实现合成一组：名字只写一次，下面每个车型一行。 */
 function renderFunctionResults(list, { batch = false, total = list.length } = {}) {
   resultList = list;
+  resultQuery = els.search.value.trim();
   els.results.innerHTML = (list.length ? list.map((f, i) => {
     const same = i > 0 && f.variant !== undefined && list[i - 1].variant !== undefined && list[i - 1].name === f.name;
     const name = esc(f.displayName || f.name);
@@ -906,14 +913,21 @@ els.results.addEventListener('click', (e) => {
   searchPick(li.dataset.id, li.querySelector('[data-add-function]'));
 });
 
-els.search.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter') return;
+els.search.addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter' || e.isComposing) return;
   // 菜单一打开焦点就在第一项上，不拦下的话同一次回车会接着按下它，还没看到选项就已经加入。
   e.preventDefault();
+  const query = els.search.value.trim();
+  if (query !== resultQuery) {
+    clearTimeout(searchTimer);
+    await runSearch();
+    if (els.search.value.trim() !== query || resultQuery !== query) return;
+  }
   const first = els.results.querySelector('li[data-id]');
   if (!first) return;
-  // 第一个名字有几份定义时，回车不替用户挑排在最前的那一份，不论有没有识别出车型。
-  if (!shownOnly && resultList[0].namesakes > 1) void openNamedFunction(resultList[0].name, els.search);
+  // 第一个名字有几份定义时，回车不替用户挑排在最前的那一份，不论有没有识别出车型，也不论是不是只看已加入的。
+  const [top] = resultList;
+  if (shownOnly ? resultList.filter(item => item.name === top.name).length > 1 : top.namesakes > 1) void openNamedFunction(resultList[0].name, els.search);
   else searchPick(first.dataset.id, first.querySelector('[data-add-function]'));
 });
 

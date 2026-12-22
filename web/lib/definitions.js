@@ -87,6 +87,20 @@ export async function chooseDefinition(name, { pick }) {
   if (live()) outside.innerHTML = outsideHtml({ config: other?.config, matches: exact, total: exact.length });
 }
 
+/** 双击一份定义时，第二下会落在刚打开的菜单外面，把它又关掉。紧接着落在同一处的这一下不算。 */
+function ignoreSecondClick({ clientX, clientY, detail }) {
+  if (!detail) return; // 键盘按下的
+  const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick'], until = performance.now() + 500;
+  const release = () => { for (const type of types) window.removeEventListener(type, swallow, true); };
+  const swallow = (event) => {
+    if (performance.now() > until || Math.hypot(event.clientX - clientX, event.clientY - clientY) > 6) return release();
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  };
+  for (const type of types) window.addEventListener(type, swallow, true);
+  setTimeout(release, 500);
+}
+
 async function toggleSource(button) {
   const row = button.closest('[data-definition]'), code = row.querySelector('pre'), open = code.hidden;
   code.hidden = !open;
@@ -107,6 +121,7 @@ list?.addEventListener('click', (event) => {
   const row = event.target.closest('[data-pick-definition]')?.closest('[data-definition]');
   if (!row) return;
   const { pick, focused } = current;
+  ignoreSecondClick(event);
   closeModal();
   if (focused?.isConnected) focused.focus({ preventScroll: true });
   pick(row.dataset.definition);

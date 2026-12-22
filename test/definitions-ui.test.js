@@ -283,3 +283,95 @@ test('被挡住的函数要说明原因并给出路：移出过、仅看已加�
   await br.waitFor(`document.getElementById('buildConfigModal').classList.contains('show')`);
   await key('Escape', 27);
 });
+
+test('手快或网络慢时，生效的仍是最后一次选的那一份', async (t) => {
+  const project = namesakes('directories'), page = await open(t, project.files);
+  if (!page) return;
+  const { start, treeRow, click, type, key, rows, title, add, has, shown, ev, br } = page;
+  const insert = async (text) => { await ev(`$('#search').focus(); $('#search').select()`); await br.send('Input.insertText', { text }); };
+  // 结果还没跟上就按回车：作用在框里的词上，不是上一次的结果。
+  for (const [before, now] of [['Only_363', 'Only_281'], ['Shift_Main', 'Only_363']]) {
+    await start([project.run]);
+    await type(before);
+    await insert(now);
+    await key('Enter', 13);
+    assert.ok((await title()).startsWith(now), `${before} → ${now}：${await title()}`);
+    await key('Escape', 27);
+  }
+  // 先点的名字回答得慢，不能顶掉后点的那一个。
+  await start([project.run]);
+  await ev(`const {api}=await import('/lib/api.js'), ask=api.definitions; let slow=true; api.definitions=async name=>{ const answer=await ask(name); if(name==='Only_363'&&slow){ slow=false; await new Promise(r=>setTimeout(r,700)); window.__late=true; } return answer; };
+    const {openNamedFunction}=await import('/lib/panels.js'); void openNamedFunction('Only_363',$('#search')); void openNamedFunction('Only_281',$('#search'));`);
+  assert.match(await title(), /^Only_281/);
+  await br.waitFor('window.__late === true');
+  assert.match(await title(), /^Only_281/, '晚到的回答不算数');
+  await key('Escape', 27);
+  // 上一个还在排版就加下一个：两个都到，先后次序都一样。
+  for (const [first, second] of orders) {
+    await start([project.run]);
+    await ev(`const {api}=await import('/lib/api.js'); api.__view??=api.view; api.view=async(...args)=>{ const view=await api.__view(...args); await new Promise(r=>setTimeout(r,500)); return view; };`);
+    const buttons = [await treeRow(project[first]), await treeRow(project[second])];
+    for (const row of buttons) { await click(row); await add(); }
+    await has(project[first]);
+    await has(project[second]);
+    assert.deepEqual(await ev('return __alerts.splice(0)'), []);
+    await ev(`const {api}=await import('/lib/api.js'); api.view=api.__view;`);
+  }
+  // 「仅看已加入」时回车同样不替用户挑；双击一份定义，菜单仍然开着。
+  await start([project.run, project[363], project[281]]);
+  await click(`$('#shownFunctions')`);
+  await type('Shift_Main');
+  await key('Enter', 13);
+  assert.equal((await rows()).length, 2);
+  await key('Escape', 27);
+  await click(`$('#shownFunctions')`);
+  await start([project.run]);
+  await type('Shift_Main');
+  await key('Enter', 13);
+  await rows();
+  const at = await ev(`const r=$$('#definitionList [data-definition]').find(li=>li.dataset.definition===${J(project[363])}).querySelector('[data-pick-definition]').getBoundingClientRect(); return [r.x+60,r.y+r.height/2]`);
+  for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await br.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount });
+  assert.ok((await title()).includes(project[363].split('::')[0]));
+  await add();
+  await has(project[363]);
+  assert.ok(!(await shown()).includes(project[281]));
+});
+
+test('还没指明的名字、挪走了文件的函数，留到用户选定或放弃为止', async (t) => {
+  const fs = await import('node:fs'), path = await import('node:path');
+  const project = namesakes('noHint'), page = await open(t, project.files);
+  if (!page) return;
+  const { srv, click, rows, choose, has, shown, ev, br } = page;
+  const label = () => ev(`return $('#ambiguousName').hidden ? '' : $('#ambiguousName').textContent`);
+  const reload = async () => { await br.send('Page.reload'); await br.waitFor(`!!window.__cg?.view && !!document.querySelector('#tree .tn.file')`); await ev(`window.__alerts=[]; window.alert=text=>__alerts.push(String(text));`); };
+  await ev(`await hooks.loadView([${J(project.run)}],{up:0,down:0,expansions:[{root:'ext::Shift_Main',up:0,down:0}],vars:[],hiddenVars:[]})`);
+  assert.match(await label(), /Shift_Main/);
+  await reload();
+  assert.match(await label(), /指明是哪一个 Shift_Main/, '重新打开以后仍在');
+  await click(`$('#ambiguousName')`);
+  await rows();
+  await choose(project[363]);
+  await has(project[363]);
+  assert.equal(await label(), '');
+  await reload();
+  assert.equal(await label(), '', '选定以后不再提示');
+
+  // 文件挪了地方：说明原来在哪里，仍从同名定义里选。
+  const { path: dir } = await (await fetch(srv.baseUrl + '/api/project')).json();
+  fs.mkdirSync(path.join(dir, 'veh'), { recursive: true });
+  fs.renameSync(path.join(dir, 'new'), path.join(dir, 'veh/new'));
+  await fetch(srv.baseUrl + '/api/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: J({ path: dir }) });
+  await reload();
+  assert.match(await label(), /原来的 Shift_Main 找不到了/);
+  assert.match(await ev(`return $('#ambiguousName').title`), /new\/ctl\.c/);
+  assert.ok(!(await shown()).includes(project[281]), '不拿另一份顶上');
+  await click(`$('#ambiguousName')`);
+  await rows();
+  await choose('veh/' + project[363]);
+  await has('veh/' + project[363]);
+  await ev(`await hooks.loadView([${J(project.run)}],{up:0,down:0,expansions:[{root:'ext::Shift_Main',up:0,down:0}],vars:[],hiddenVars:[]})`);
+  await click(`$('#ambiguousDismiss')`);
+  assert.equal(await label(), '');
+  await reload();
+  assert.equal(await label(), '', '放弃以后不再提示');
+});

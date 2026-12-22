@@ -393,7 +393,8 @@
   .manual-node-known[hidden] { display: none; }
   .peer-place { color: #5F5E5A; }
   #ambiguousName { height: 24px; padding: 0 8px; border-color: #E8C48F; background: #FBF2E5; color: #854707; font-size: 12px; }
-  #ambiguousName[hidden] { display: none; }
+  #ambiguousDismiss { width: 24px; height: 24px; margin-left: 2px; padding: 0; border: 0; background: none; color: #854707; }
+  #ambiguousName[hidden], #ambiguousDismiss[hidden] { display: none; }
   .flowchart-crumbs small { align-self: center; color: #888780; overflow-wrap: anywhere; }
   .call-group-heading { margin: 8px 0 4px; font-size: 12px; font-weight: 600; }
   .call-group-heading.in { color: #854707; }
@@ -1983,7 +1984,7 @@
 <div id="app">
   <header>
     <div class="top-row">
-      <div class="brand"><span data-i18n="app.title">TCU 调用关系图 · ELK</span><small id="rootName"></small> <button id="ambiguousName" type="button" hidden></button></div>
+      <div class="brand"><span data-i18n="app.title">TCU 调用关系图 · ELK</span><small id="rootName"></small> <button id="ambiguousName" type="button" hidden></button><button id="ambiguousDismiss" type="button" data-i18n-title="definition.dismiss" data-i18n-aria-label="definition.dismiss" hidden>×</button></div>
       <button id="projectBtn" title="切换工程" data-i18n-title="btn.project" data-i18n="timeline.kindProject">工程</button>
       <span id="compareSummary" hidden></span>
       <button id="gitCompareRefresh" type="button" hidden data-i18n="git.refresh">检测到新代码改动 · 重新计算待导入函数</button>

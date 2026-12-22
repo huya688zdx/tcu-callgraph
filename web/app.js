@@ -92,7 +92,7 @@ function recordViewEvent(op = 'view.snapshot') {
     .catch((error) => console.warn(t('app.viewEventFailed'), error));
 }
 
-let ambiguousNames = [];
+let ambiguousNames = [], movedFrom = {};
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
   const startedSelected = state.selected;
@@ -187,7 +187,9 @@ async function loadView(rootId, opts = {}) {
     : '';
   if (data.truncated && !data.comparison) els.rootName.textContent += ` · ${t('compare.truncated')}`;
   els.rootName.title = els.rootName.textContent;
-  ambiguousNames = [...new Set([...(incremental ? ambiguousNames : []), ...data.ambiguousNames || []])];
+  // 还没指明的入口留在展开范围里，每次都由服务端重新给出，存档和重新打开以后仍在。
+  ambiguousNames = data.ambiguousNames || [];
+  movedFrom = data.movedFrom || {};
   syncAmbiguousName();
   syncTreeSelection(state.roots);
   renderVars();
@@ -222,16 +224,31 @@ async function loadView(rootId, opts = {}) {
 }
 
 /** 旧画布里只存了名字、工程里却有几份定义的入口：不替用户取第一份，留一个按钮请他指明。 */
-const ambiguousName = document.getElementById('ambiguousName');
+const ambiguousName = document.getElementById('ambiguousName'), ambiguousDismiss = document.getElementById('ambiguousDismiss');
 function syncAmbiguousName() {
   const [name] = ambiguousNames;
   ambiguousName.hidden = !name;
-  if (name) ambiguousName.textContent = t('definition.pending', { name });
+  ambiguousDismiss.hidden = !name;
+  if (!name) return;
+  ambiguousName.textContent = t(movedFrom[name] ? 'definition.moved' : 'definition.pending', { name });
+  ambiguousName.title = movedFrom[name] ? t('definition.movedHint', { file: movedFrom[name] }) : '';
 }
+const unresolvedRoot = (id, name) => (id === `ext::${name}` || (movedFrom[name] && id === `${movedFrom[name]}::${name}`));
+/** 从画布范围里去掉一个还没指明的入口。 */
+function settleName(name) {
+  state.expansions = state.expansions.filter(({ root }) => !unresolvedRoot(root, name));
+  state.roots = state.roots.filter((root) => !unresolvedRoot(root, name));
+  ambiguousNames = ambiguousNames.filter(other => other !== name);
+  syncAmbiguousName();
+}
+ambiguousDismiss?.addEventListener('click', () => {
+  settleName(ambiguousNames[0]);
+  void savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
+});
 ambiguousName?.addEventListener('click', () => {
   const [name] = ambiguousNames;
   void chooseDefinition(name, { pick: async (id) => {
-    ambiguousNames = ambiguousNames.filter(other => other !== name);
+    settleName(name);
     try { await (state.view?.nodes.length ? hooks.addFunction(id) : loadView(id, { recordOp: 'view.snapshot' })); }
     catch (error) { reportCanvasError(error); }
   } });
@@ -265,6 +282,14 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
     .map((id) => ({ root: id, up: 0, down: 0 }))];
   return loadView(state.roots, { incremental: true, selectAdded: true, expansions,
     addVars: varIds, recordOp: 'view.snapshot' });
+};
+// 上一个还在排版时又加一个：排队逐个加入，不互相顶掉。
+let lastAdd = Promise.resolve();
+const addNow = hooks.addFunction;
+hooks.addFunction = (...args) => {
+  const adding = lastAdd.then(() => addNow(...args));
+  lastAdd = adding.catch(() => {});
+  return adding;
 };
 hooks.removeFunction = (id) => removeFunctions([id]);
 hooks.removeFunctions = removeFunctions;
