@@ -144,9 +144,9 @@ export function directoryWhitespace({ groups, containers }) {
 
 /** 一张画面的布线状态：节点、文件框和全部折线的索引。折线只经 move 更换；节点一动就作废，重新建。 */
 export class RouteBoard {
-  constructor(view) {
+  constructor(view, obstacles = new ObstacleIndex(view.nodes)) {
     this.view = view;
-    this.obstacles = new ObstacleIndex(view.nodes);
+    this.obstacles = obstacles;
     this.boxes = new BoxIndex([...(view.groups || []), ...(view.containers || [])]);
     this.routes = new RouteIndex(this.obstacles, { scored: true });
     this.numbers = new Map(view.edges.map((e) => [e, this.routes.add(e)]));
@@ -160,6 +160,16 @@ export class RouteBoard {
     this.routes.replace(this.numbers.get(edge), points);
   }
 
+  /** 这条边（或它的另一条走法）压住其他样式的线的总长；按各线左端的次序累加，与整图统计一致。 */
+  conflict(edge, points = edge.points) {
+    const { routes } = this, self = this.numbers.get(edge), found = routes.foreign(points, routes.routes[self].style, self);
+    if (!found.length) return 0;
+    const left = routeBounds(points).minX, trial = { ...edge, points };
+    const before = (o) => routes.routes[o].bounds.minX - left || o - self;
+    return found.sort((o, p) => routes.routes[o].bounds.minX - routes.routes[p].bounds.minX || o - p)
+      .reduce((sum, o) => sum + (before(o) < 0 ? incompatibleOverlap(routes.routes[o].edge, trial) : incompatibleOverlap(trial, routes.routes[o].edge)), 0);
+  }
+
   /** 首选的出入面；没有语义流向时看两框的相对位置 */
   faces(edge, a, b) {
     return semanticFaces(edge, a, b, this.view.layoutDirection, this.callNodes, this.directions) || nearFacing(a, b);
@@ -167,9 +177,10 @@ export class RouteBoard {
 }
 
 /** 保留同线型的公共干线，处理不同线型相互遮盖及跨区绕行，只改动 subset。 */
-export function improveEdgeRoutes(view, subset, simplify = () => true, crossingPass = false) {
+export function improveEdgeRoutes(view, subset, simplify = () => true, crossingPass = false, board = null) {
   if (!subset.length) return;
-  const board = new RouteBoard(view), { obstacles, routes, numbers } = board;
+  board ||= new RouteBoard(view);
+  const { obstacles, routes, numbers } = board;
   if (crossingPass) {
     subset = subset.filter((e) => routes.hasJunction(numbers.get(e)));
     if (!subset.length) return;
@@ -403,10 +414,11 @@ function pairCost(A, B) {
 }
 
 /** 汇合同端点分支，消除容器壁冗余折返，并吸附同样式的平行走廊。 */
-export function mergeSharedRoutes(view, subset = view.edges) {
+export function mergeSharedRoutes(view, subset = view.edges, board = null) {
   const affected = new Set(subset);
   if (!affected.size) return;
-  const board = new RouteBoard(view), { obstacles, boxes, routes, numbers } = board;
+  board ||= new RouteBoard(view);
+  const { obstacles, boxes, routes, numbers } = board;
   const automatic = view.edges.filter((e) => !e.custom && !e.fromSide && !e.toSide && e.from !== e.to && e.points?.length >= 2);
 
   const clearsNodes = (edge, points) => {

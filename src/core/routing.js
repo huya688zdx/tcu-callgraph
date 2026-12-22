@@ -1146,9 +1146,9 @@ function unifySides(items, end) {
 
 // ---------------- 主入口 ----------------
 
-function createContext(nodes, opts) {
-  const obstacles = new ObstacleIndex(nodes), found = Number.isFinite(obstacles.minX);
-  const routes = new RouteIndex(obstacles), { existing } = opts;
+function createContext(nodes, { obstacles = new ObstacleIndex(nodes), routes, existing, ...opts }) {
+  const found = Number.isFinite(obstacles.minX);
+  routes ||= new RouteIndex(obstacles);
   if (existing) routes.occupy(existing);
   return {
     obstacles,
@@ -1217,9 +1217,9 @@ export function trialRouter(obstacles, routes) {
       ctx.lanes.left.length = ctx.lanes.right.length = 0;
       if (straightConnection(e, a, b) && !obstacles.pathBlocked([it.p0, it.p1], it.ka, it.kb)) it.points = [it.p0, it.p1];
       else {
-        const before = routes.at.length;
+        const before = routes.checkpoint();
         it.points = routeDraft(it, ctx);
-        routes.rollback(before);
+        routes.restore(before);
       }
       if (collides(it, ctx)) it.points = detour(it, ctx);
       if (it.points) separateStyles(it, ctx);
@@ -1241,11 +1241,12 @@ export function trialRouter(obstacles, routes) {
  * @param {Array} edges [{from,to,...}]；custom 且带 points 的边只做端点重锚定
  * @param {object} opts
  *   - existing: {h:[{y,x1,x2}], v:[{x,y1,y2}], edges} 其他已布边的线段（作为避让约束，增量路由用）
+ *   - obstacles、routes: 调用方已建好的节点索引和其他折线的索引，代替现建和 existing；routes 用完恢复原状
  *   - bounds: {minX, maxX} 侧边车道参考边界（缺省用节点包络）
  *   - preservePaths: 拖动时优先保留已有走廊，仅调整端部；碰撞时才重新寻路
  */
 export function routeEdges(nodes, edges, opts = {}) {
-  const ctx = createContext(nodes, opts), { obstacles, routes } = ctx;
+  const ctx = createContext(nodes, opts), { obstacles, routes } = ctx, checkpoint = opts.routes?.checkpoint();
   const callNodes = opts.callNodes || callEndpoints(edges);
   const autos = [];
   const restoreCustom = new Set();
@@ -1401,6 +1402,7 @@ export function routeEdges(nodes, edges, opts = {}) {
     e.blocked = !!first.e.blocked;
   }
   for (const e of restoreCustom) e.custom = true;
+  if (checkpoint) routes.restore(checkpoint);
 }
 
 /** 收集一组边当前折线里的水平/垂直线段（供增量路由做避让约束） */

@@ -274,15 +274,10 @@ export class BoxIndex {
     return !this.owns(a, b, i) && (this.parent[i] < 0 || a[d] === this.parent[i] || b[d] === this.parent[i]);
   }
 
-  /** 两个分组之间的连线是否穿过无关的框。 */
-  crossed(points, groupA, groupB) {
+  /** 两个分组之间的连线是否穿过无关的框；outer 时只看最外层的框。 */
+  crossed(points, groupA, groupB, outer = false) {
     const a = this.chain(groupA), b = this.chain(groupB);
-    return this.boxes.length > 0 && crossesBodies(this.rows, this.cols, points, this.boxes, (i) => !this.owns(a, b, i));
-  }
-
-  crossedOuter(points, groupA, groupB) {
-    const a = this.chain(groupA), b = this.chain(groupB);
-    return this.boxes.length > 0 && crossesBodies(this.rows, this.cols, points, this.boxes, (i) => this.outer(a, b, i));
+    return this.boxes.length > 0 && crossesBodies(this.rows, this.cols, points, this.boxes, (i) => outer ? this.outer(a, b, i) : !this.owns(a, b, i));
   }
 
   outerBoxes(groupA, groupB) {
@@ -470,7 +465,7 @@ export class RouteIndex {
         this.eachCell(axis, this.at[k], this.lo[k], this.hi[k], (c) => drop(this.cells[c], k));
       }
     }
-    if (this.scored && route.points.length) drop(this.ends.get(this.endsKey(route.points, route.style)), owner);
+    if (this.scored && route.points.length && route.uses & DRAWN) drop(this.ends.get(this.endsKey(route.points, route.style)), owner);
     route.segments = [];
     route.points = points;
     this.draw(owner);
@@ -480,7 +475,7 @@ export class RouteIndex {
     const from = this.at.length, { points, style, uses, segments } = this.routes[owner];
     this.trace(points, owner, style, uses);
     for (let k = from; k < this.at.length; k++) segments.push(k);
-    if (this.scored) {
+    if (this.scored && uses & DRAWN) {
       this.routes[owner].track = isPlain(points) ? points : crossingVertices(points);
       this.routes[owner].bounds = boundsOf(points);
       if (points.length) {
@@ -523,9 +518,12 @@ export class RouteIndex {
     if (uses & JUNCTION) each(crossingVertices(points), JUNCTION);
   }
 
-  /** 退回到登记第 count 段之前的状态；用于撤掉试布时临时占用的通道。 */
-  rollback(count) {
-    while (this.at.length > count) {
+  checkpoint() { return { segments: this.at.length, routes: this.routes.length }; }
+
+  /** 撤掉 checkpoint 之后登记的通道和折线；其间不能更换更早的折线。 */
+  restore({ segments, routes }) {
+    while (this.routes.length > routes) this.population[this.routes.pop().style]--;
+    while (this.at.length > segments) {
       const k = this.at.length - 1;
       this.slots[this.axis[k]][this.slot(this.axis[k], this.at[k])].pop();
       this.at.pop();
