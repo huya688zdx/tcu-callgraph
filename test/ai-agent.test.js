@@ -1028,6 +1028,7 @@ test('e2e：直连旧版无 tools 本地接口，MCP 关闭时仍可一键把 Gi
     await evaluate(`(() => {
       window.__chatProjectChanges = 0;
       document.addEventListener('cg:project-changed', () => { window.__chatProjectChanges++; });
+      document.getElementById('aiAccessMode').click();
       document.querySelector('#aiPromptInput').value = '把工作区改动加入比较画布';
       document.querySelector('#aiSendChat').click();
     })()`);
@@ -2938,6 +2939,7 @@ test('成功撤销 AI 组图后，较早发出的组图请求不能再覆盖页�
   await br.waitFor("document.getElementById('aiModel').value === 'mock'");
   await br.evaluate(`(() => {
     const prompt = document.getElementById('aiPromptInput');
+    document.getElementById('aiAccessMode').click();
     prompt.value = '请把 Gear_Apply 加入当前画布';
     prompt.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('aiSendChat').click();
@@ -3397,6 +3399,7 @@ test('浏览器在 AI 提问卡片中撤销已保存的书签', async t => {
   await br.evaluate("document.getElementById('aiBtn').click()");
   await br.waitFor("document.getElementById('aiModel').value === 'mock'");
   await br.evaluate(`const input = document.getElementById('aiPromptInput');
+    document.getElementById('aiAccessMode').click();
     input.value = '请保存书签，然后问我是否继续'; input.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('aiSendChat').click();`);
   await br.waitFor("document.querySelector('.ai-question-opts button')?.textContent.includes('继续')");
@@ -3421,7 +3424,7 @@ test('浏览器分步导览按当前步骤绘制，退出后可独立播放动�
     if (last.content.includes('独立动画')) {
       return [['canvas_visual', { action: 'play_flow', nodeIds: [ids[2]], edgeKeys: [ids[1] + '->' + ids[2] + ':2'] }]];
     }
-    return [['present_logic', { root: ids[0], direction: 'down', depth: 2, includeDataflow: false, mode: 'replace', title: '逐层查看' }]];
+    return [['present_logic', { root: ids[0], direction: 'down', depth: 2, includeDataflow: false, addToCanvas: false, title: '逐层查看' }]];
   });
   await post('/api/page', { roots: [ids[0]], up: 0, down: 2, groupMode: 'flat' });
   const br = await launchCdp({ url: srv.baseUrl });
@@ -3901,6 +3904,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
   await open();
   for (const scenario of ['error', 'stop', 'reload']) await t.test(scenario, async() => {
     fail = scenario === 'error'; second = Promise.withResolvers(); release = Promise.withResolvers();
+    await br.evaluate("(() => { const mode = document.getElementById('aiAccessMode'); if (mode.getAttribute('aria-pressed') !== 'true') mode.click(); })()");
     await br.evaluate("(() => { const p=document.getElementById('aiPromptInput'); p.value='保存书签'; p.dispatchEvent(new Event('input',{bubbles:true})); document.getElementById('aiSendChat').click(); })()");
     if (!fail) {
       try {
@@ -3910,6 +3914,8 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
       } finally { release.resolve(); }
     }
     await br.waitFor("!document.getElementById('aiSendChat').classList.contains('steering') && !!document.querySelector('.ai-msg.assistant:last-child')");
+    assert.equal(await br.evaluate("document.getElementById('aiAccessMode').getAttribute('aria-pressed')"),
+      scenario === 'reload' ? 'false' : 'true', '失败或停止不改变所选模式，页面重载恢复默认只读');
     assert.equal((await list()).filter(b => b.name === '可恢复的书签').length, 1);
     if (scenario === 'error') {
       assert.match(await br.evaluate("document.querySelector('.ai-msg.assistant:last-child').textContent"), /500/);
@@ -3942,4 +3948,374 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
     await br.waitFor("document.querySelector('.ai-msg.error .ai-undo-btn')?.textContent.includes('已撤销')");
     assert.equal((await list()).length, 0);
   });
+});
+
+test('刷新后恢复的撤销跟随原消息，继续提问和重开会话后仍可使用', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  const written = Promise.withResolvers(), release = Promise.withResolvers();
+  const { post } = await mockAiTurn(t, srv.baseUrl, async last => {
+    if (last.role === 'user' && last.content.includes('保存书签')) {
+      return [['manage_bookmarks', { action: 'save', name: '刷新后可撤销' }]];
+    }
+    if (last.role === 'tool') { written.resolve(); await release.promise; }
+    return [];
+  });
+  t.after(() => release.resolve());
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  const open = async () => {
+    await br.waitFor('Boolean(window.__cg?.view?.projectId)');
+    await br.evaluate('aiBtn.click()');
+    await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  };
+  const savedChats = () => br.evaluate("import('/lib/api.js').then(({api}) => api.aiChats())");
+  await open();
+  await br.evaluate("aiAccessMode.click(); aiPromptInput.value = '保存书签'; aiSendChat.click()");
+  await written.promise;
+  const pending = await savedChats();
+  const original = pending.threads.find(th => th.id === pending.activeId).messages[0];
+  assert.ok(original.pendingTurn?.turnId);
+  await br.send('Page.reload');
+  await open();
+  release.resolve();
+  await br.waitFor("Boolean(document.querySelector('.ai-undo-btn'))");
+  await br.evaluate("document.querySelector('[data-recovery=inspect]').click()");
+  await br.waitFor("aiStopChat.hidden && aiMessages.lastElementChild?.textContent.includes('已完成')");
+  const saved = await savedChats();
+  const history = saved.threads.find(th => th.id === saved.activeId).messages;
+  assert.equal(history[1].role, 'assistant');
+  assert.equal(history[1].changeset?.id, original.pendingTurn.turnId, '恢复的撤销记录持久绑定到原提问后的消息');
+  assert.equal(history[1].recovery?.turnId, original.pendingTurn.turnId);
+  assert.equal(history.at(-1).changeset, undefined);
+  await br.send('Page.reload'); await open();
+  await br.waitFor("Boolean(document.querySelector('.ai-msg.assistant .ai-undo-btn'))");
+  await br.evaluate(`aiNewChat.click(); aiChatSelect.value = ${JSON.stringify(saved.activeId)};
+    aiChatSelect.dispatchEvent(new Event('change'));`);
+  await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
+  assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
+
+  // 兼容已经写入历史的非末尾对象型 pendingTurn，即使当时没有保存恢复 UI 也能补回。
+  await post('/api/ai/chats', { activeId: saved.activeId, threads: [{ id: saved.activeId,
+    messages: [original, ...history.slice(2)] }] });
+  await br.send('Page.reload'); await open();
+  await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
+  assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
+  await br.evaluate("document.querySelector('.ai-undo-btn').click()");
+  await br.waitFor("document.querySelector('.ai-undo-btn')?.textContent.includes('已撤销')");
+  const bookmarks = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());
+  assert.deepEqual(bookmarks.list, []);
+});
+
+test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读选择', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'user' && last.content.includes('arrange_canvas')
+    ? [['arrange_canvas', { action: 'tidy' }]] : []);
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  await br.waitFor('Boolean(window.__cg?.view?.projectId)');
+  await br.evaluate('aiBtn.click()');
+  await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  await br.evaluate(`import('/lib/api.js').then(({api}) => {
+    const send = api.aiChat;
+    window.followupRequests = [];
+    api.aiChat = (body, signal) => { window.followupRequests.push(body); return send(body, signal); };
+  })`);
+  await br.evaluate("aiPromptInput.value = '你好'; aiSendChat.click()");
+  await br.waitFor("aiStopChat.hidden && Boolean(aiMessages.lastElementChild?.querySelector('.ai-followups'))");
+  await br.evaluate("Array.from(aiMessages.lastElementChild.querySelectorAll('.ai-followups button')).find(b => b.textContent.includes('整理画布')).click()");
+  await br.waitFor("window.followupRequests.length === 2 && aiStopChat.hidden");
+  const request = await br.evaluate('window.followupRequests.at(-1)');
+  assert.equal(request.accessMode, 'edit');
+  assert.notEqual(request.readOnly, true);
+  assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false');
+  assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 0);
+  assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true, '整理实际执行并产生可撤销变更');
+});
+
+test('选区和追问的数据流呈示操作保留编辑授权，只读解释仍阻止写入', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-flow-access-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'logic.c'), [
+    'int shared;', 'void writer(void) { shared = 1; }',
+    'int reader(void) { return shared; }', 'void other(void) {}',
+  ].join('\n'));
+  const srv = await launchServer({ target: dir });
+  t.after(srv.close);
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => {
+    if (last.role !== 'user') return [];
+    if (last.content.includes('检查数据流并生成追问')) return [['inspect_dataflow', { target: 'var::shared' }]];
+    // 解释按钮也收到模型的写入企图，以验证服务端确实执行只读约束。
+    return [['present_logic', { root: 'var::shared', direction: 'both', depth: 1, mode: 'replace' }]];
+  });
+  await post('/api/page', { roots: ['logic.c::other'], up: 0, down: 0 });
+  const page = async () => (await (await fetch(srv.baseUrl + '/api/page?saved=1')).json()).page;
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  await br.waitFor('window.__cg?.root === "logic.c::other"');
+  await br.evaluate('aiBtn.click()');
+  await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  await br.evaluate(`import('/lib/api.js').then(({api}) => {
+    const send = api.aiChat;
+    window.flowRequests = [];
+    api.aiChat = (body, signal) => { window.flowRequests.push(body); return send(body, signal); };
+  })`);
+  const select = detail => br.evaluate("document.dispatchEvent(new CustomEvent('cg:selection-changed', {detail:" + JSON.stringify(detail) + '}))');
+  let sent = 0;
+  const send = async action => {
+    await br.evaluate(action);
+    await br.waitFor(`window.flowRequests.length === ${++sent} && aiStopChat.hidden`);
+    return br.evaluate('window.flowRequests.at(-1)');
+  };
+  for (const selection of [
+    { kind: 'dataflow', targetId: 'var::shared', dir: 'both' },
+    { kind: 'pair', fromId: 'logic.c::writer', toId: 'logic.c::reader' },
+  ]) for (const entry of ['追问', '选区']) for (const mode of ['read', 'edit']) {
+    await t.test(`${selection.kind} ${entry} 输入栏 ${mode}`, async () => {
+      await br.evaluate('aiNewChat.click()');
+      if (mode === 'edit') await br.evaluate('aiAccessMode.click()');
+      const click = index => entry === '追问'
+        ? `aiMessages.lastElementChild.querySelectorAll('.ai-followups button')[${index}].click()`
+        : `aiSelectionQuestions.children[${index}].click()`;
+      const prepare = async () => {
+        await select(selection);
+        await send("aiPromptInput.value = '检查数据流并生成追问'; aiSendChat.click()");
+        assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-followups button').length"), 3);
+      };
+      await prepare();
+      const editing = await send(click(1));
+      assert.equal(editing.accessMode, 'edit');
+      assert.notEqual(editing.readOnly, true);
+      await br.waitFor("window.__cg.view.nodes.some(n => n.id === 'var::shared')");
+      assert.deepEqual((await page()).vars, ['var::shared']);
+      assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true);
+      assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), String(mode === 'edit'));
+      await br.evaluate("aiMessages.lastElementChild.querySelector('.ai-undo-btn').click()");
+      await br.waitFor("!window.__cg.view.nodes.some(n => n.id === 'var::shared')");
+      assert.deepEqual((await page()).roots, ['logic.c::other']);
+
+      await prepare();
+      const explaining = await send(click(0));
+      assert.equal(explaining.accessMode, 'read');
+      assert.equal(explaining.readOnly, true);
+      assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 1);
+      assert.deepEqual((await page()).roots, ['logic.c::other']);
+      assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), String(mode === 'edit'));
+    });
+  }
+});
+
+test('浏览器修改模式连续发送保持生效，切回只读后阻止画布和书签写入', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  let index = 0;
+  const target = 'gear.c::Gear_Apply';
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'user' ? [
+    ['add_to_canvas', { functions: [target], includeTasks: false }],
+    ['manage_bookmarks', { action: 'save', name: 'access-mode-' + ++index }],
+  ] : []);
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl, width: 390 });
+  t.after(() => br.close());
+  await br.waitFor('window.__cg?.root === "main.c::main"');
+  await br.evaluate("document.getElementById('aiBtn').click()");
+  await br.waitFor("document.getElementById('aiModel').value === 'mock' && !document.getElementById('aiAccessMode').disabled");
+  const mode = () => br.evaluate("document.getElementById('aiAccessMode').getAttribute('aria-pressed')");
+  const arm = () => br.evaluate("document.getElementById('aiAccessMode').click()");
+  const bookmarks = () => fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json()).then(r => r.list.map(b => b.name));
+  const send = async n => {
+    await br.evaluate(`document.getElementById('aiPromptInput').value = '请把 Gear_Apply 加入画布并保存书签';
+      document.getElementById('aiSendChat').click()`);
+    await br.waitFor(`document.querySelectorAll('.ai-msg.assistant').length === ${n} && document.getElementById('aiStopChat').hidden`);
+    return br.evaluate("Array.from(document.querySelectorAll('.ai-msg.assistant')).at(-1).querySelectorAll('.ai-step.blocked').length");
+  };
+  const onCanvas = `window.__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)})`;
+  assert.equal(await mode(), 'false');
+  assert.equal(await send(1), 2);
+  assert.deepEqual(await bookmarks(), []);
+  assert.equal(await br.evaluate(onCanvas), false);
+  await arm();
+  assert.equal(await mode(), 'true');
+  assert.equal(await send(2), 0);
+  await br.waitFor(onCanvas);
+  assert.deepEqual(await bookmarks(), ['access-mode-2']);
+  assert.equal(await mode(), 'true');
+  assert.equal(await send(3), 0);
+  assert.deepEqual(await bookmarks(), ['access-mode-3', 'access-mode-2']);
+  assert.equal(await mode(), 'true');
+  await arm();
+  assert.equal(await mode(), 'false');
+  assert.equal(await send(4), 2);
+  assert.deepEqual(await bookmarks(), ['access-mode-3', 'access-mode-2']);
+  const oldChat = await br.evaluate("document.getElementById('aiChatSelect').value");
+  await arm();
+  await br.evaluate("document.getElementById('aiNewChat').click()");
+  assert.equal(await mode(), 'false');
+  await arm();
+  await br.evaluate(`const select = document.getElementById('aiChatSelect');
+    select.value = ${JSON.stringify(oldChat)}; select.dispatchEvent(new Event('change'))`);
+  assert.equal(await mode(), 'false');
+});
+
+test('浏览器补充指令按提交时权限执行，只读快捷操作和书签命令保留修改模式', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const srv = await launchServer();
+  t.after(srv.close);
+  let failNext = true;
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => {
+    if (failNext && last.role === 'user' && last.content.includes('受控失败')) {
+      failNext = false;
+      return Response.json({ error: { message: '受控失败' } }, { status: 500 });
+    }
+    return [];
+  });
+  await post('/api/page', { roots: ['main.c::main'], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl });
+  t.after(() => br.close());
+  await br.waitFor('Boolean(window.__cg?.view?.projectId)');
+  await br.evaluate('aiBtn.click()');
+  await br.waitFor("aiModel.value === 'mock' && !aiAccessMode.disabled");
+  await br.evaluate(`import('/lib/api.js').then(({ api }) => {
+    const send = api.aiChat;
+    window.accessRequests = [];
+    api.aiChat = (body, signal) => {
+      window.accessRequests.push(body);
+      if (body.prompt === '挂起请求') {
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      }
+      return send(body, signal);
+    };
+  })`);
+  const type = text => `aiPromptInput.value = ${JSON.stringify(text)};
+    aiPromptInput.dispatchEvent(new Event('input', { bubbles: true })); aiSendChat.click();`;
+  const mode = () => br.evaluate("aiAccessMode.getAttribute('aria-pressed')");
+  const finished = () => br.waitFor("!aiSendChat.classList.contains('steering') && aiMessages.lastElementChild?.textContent.includes('已完成')");
+  await br.evaluate('aiAccessMode.click();' + type('挂起请求'));
+  await br.waitFor('window.accessRequests.length === 1');
+  assert.equal(await mode(), 'true', '发送进行中也保留修改状态');
+  // 排队后立即切回只读，不得追溯修改已提交的补充指令权限。
+  await br.evaluate(type('继续调整画布') + 'aiAccessMode.click();');
+  await br.waitFor('window.accessRequests.length === 2');
+  await finished();
+  assert.deepEqual(await br.evaluate('window.accessRequests.map(r => r.accessMode)'), ['edit', 'edit']);
+  assert.equal(await mode(), 'false');
+
+  await br.evaluate('aiAccessMode.click();' + type('挂起请求'));
+  await br.waitFor('window.accessRequests.length === 3');
+  await br.evaluate(type('/check'));
+  await br.waitFor('window.accessRequests.length === 4');
+  await finished();
+  assert.deepEqual(await br.evaluate('({ mode: window.accessRequests.at(-1).accessMode, readOnly: window.accessRequests.at(-1).readOnly })'),
+    { mode: 'read', readOnly: true });
+  assert.equal(await mode(), 'true', '只读快捷操作只限制本次请求');
+  await br.evaluate(type('继续调整画布'));
+  await br.waitFor('window.accessRequests.length === 5');
+  await finished();
+  assert.equal(await br.evaluate('window.accessRequests.at(-1).accessMode'), 'edit');
+  assert.equal(await mode(), 'true');
+
+  await br.evaluate(type('/bookmark 模式保持'));
+  await br.waitFor("aiChatStatus.textContent.includes('模式保持')");
+  assert.equal(await mode(), 'true', '保存书签后也保留修改模式');
+  assert.equal(await br.evaluate('window.accessRequests.length'), 5, '书签命令由本地直接执行');
+  const saved = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());
+  assert.ok(saved.list.some(b => b.name === '模式保持'));
+
+  await br.evaluate(type('请执行受控失败'));
+  await br.waitFor("!aiSendChat.classList.contains('steering') && aiMessages.lastElementChild?.textContent.includes('500')");
+  assert.equal(await mode(), 'true');
+  assert.equal(await br.evaluate('aiPromptInput.value'), '请执行受控失败', '无写入的失败仍恢复草稿供重试');
+  await br.evaluate('aiSendChat.click()');
+  await br.waitFor('window.accessRequests.length === 7');
+  await finished();
+  assert.equal(await mode(), 'true');
+  assert.equal(await br.evaluate('window.accessRequests.at(-1).accessMode'), 'edit');
+  assert.equal(await br.evaluate('window.accessRequests.at(-1).retryOf === window.accessRequests.at(-2).turnId'), true);
+});
+
+test('中断已落盘的助手改图仍可撤销，安全重试和只读模式隔离工程与会话', async t => {
+  const srv = await launchServer();
+  t.after(srv.close);
+  let release;
+  let reachedWrite;
+  const atWrite = new Promise(resolve => { reachedWrite = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  let pause = true;
+  const { post, run } = await mockAiTurn(t, srv.baseUrl, async last => {
+    if (last.role !== 'tool') return [['manage_bookmarks', { action: 'save', name: '恢复验证' }]];
+    if (pause) { reachedWrite(); await hold; }
+    return [];
+  });
+  const turn = { turnId: 'interrupted-write', threadId: 'work' };
+  const payload = { ...turn, prompt: '请将当前视图保存为书签' };
+  const get = url => fetch(srv.baseUrl + url).then(r => r.json());
+  const status = opts => post('/api/ai/turn-status', opts).then(r => r.json());
+  const bookmarks = () => get('/api/bookmarks').then(result => result.list);
+  const original = await bookmarks();
+  const controller = new AbortController();
+  const res = await fetch(srv.baseUrl + '/api/ai/chat', { method: 'POST', signal: controller.signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  assert.equal(res.status, 200);
+  await atWrite;
+  assert.equal((await status(turn)).state, 'running');
+  controller.abort();
+  release();
+  pause = false;
+  let result;
+  for (let i = 0; i < 30; i++) {
+    result = await status(turn);
+    if (result.state === 'settled') break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(result.changeset?.id);
+  assert.equal(result.canRetry, false);
+  assert.deepEqual(await status({ ...turn, threadId: 'another' }), { state: 'unknown', canRetry: false });
+  const repeat = await post('/api/ai/chat', { ...payload, retryOf: turn.turnId, turnId: 'retry-after-change' });
+  assert.equal(repeat.status, 409);
+  const read = { turnId: 'readonly-inspection', threadId: 'work', accessMode: 'read' };
+  const events = await run(payload.prompt, read);
+  assert.ok(events.some(ev => ev.type === 'tool_end' && ev.blocked));
+  assert.ok(events.some(ev => ev.type === 'tool_end' && ev.summary.includes('未修改画布或书签')));
+  const escalated = await post('/api/ai/chat', { ...read, prompt: payload.prompt,
+    accessMode: 'edit', turnId: 'read-retry-as-edit', retryOf: read.turnId });
+  assert.equal(escalated.status, 409);
+  assert.equal((await status(read)).canRetry, true);
+  assert.equal((await bookmarks()).length, original.length + 1);
+  assert.ok((await (await post('/api/ai/undo-changeset', { changesetId: result.changeset.id })).json()).ok);
+  assert.deepEqual(await bookmarks(), original);
+  await run(payload.prompt, { ...read, turnId: 'readonly-replayed', retryOf: read.turnId });
+  assert.equal((await status(read)).canRetry, false);
+  assert.equal((await post('/api/ai/chat', { ...payload, ...read })).status, 409);
+  const switched = await post('/api/switch', { path: path.resolve('samples/deep') });
+  assert.equal(switched.status, 200);
+  assert.deepEqual(await status(turn), { state: 'unknown', canRetry: false });
+  assert.equal((await post('/api/ai/undo-changeset', { changesetId: result.changeset.id })).status, 404);
+});
+
+test('源码证据来自成功读取的范围，工具结果保留短目标', async t => {
+  const srv = await launchServer();
+  t.after(srv.close);
+  const { run } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'tool' ? [] : [
+    ['read_source', { file: 'gear.c', startLine: 2, endLine: 4 }],
+    ['read_source', { file: 'absent.c', startLine: 1, endLine: 5 }],
+  ]);
+  const events = await run('只读检查源码', { accessMode: 'read' });
+  const result = events.filter(ev => ev.type === 'tool_end');
+  assert.equal(result.length, 2);
+  assert.equal(result[0].target, 'gear.c');
+  assert.equal(result[0].access, 'read');
+  assert.equal(result[0].evidence[0].startLine, 2);
+  assert.equal(result[0].evidence[0].endLine, 4);
+  const source = fs.readFileSync('samples/tcu/gear.c', 'utf8').split(/\r?\n/);
+  assert.equal(result[0].evidence[0].source, source.slice(1, 4).join('\n'));
+  assert.equal(result[1].ok, false);
+  assert.equal(result[1].evidence, undefined);
+  assert.deepEqual(events.at(-1).toolLog.map(item => item.target), ['gear.c', 'absent.c']);
 });

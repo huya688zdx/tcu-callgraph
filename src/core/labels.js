@@ -137,29 +137,6 @@ export function numberedCallLabel(labels) {
   return labels.find(savedCallNumber);
 }
 
-function savedCallOrders(view, callerId) {
-  const used = new Set();
-  const byEdge = new Map();
-  for (const edge of view?.edges || []) {
-    if (edge.from !== callerId) continue;
-    const raw = edge.labels ?? edge.label;
-    const labels = Array.isArray(raw) ? raw : raw ? [raw] : [];
-    for (const label of labels) {
-      const order = savedCallNumber(label);
-      if (!order) continue;
-      used.add(order);
-      if (!byEdge.has(edge)) byEdge.set(edge, order);
-    }
-  }
-  return { used, byEdge };
-}
-
-function firstFreeOrder(used, start = 1) {
-  while (used.has(start)) start++;
-  return start;
-}
-
-/** 当前画布按被调函数的首次调用分配编号，跳过同一调用方已保存的编号。 */
 export function visibleCallOrderMap(view, callerId) {
   const map = new Map();
   if (!view?.edges || !callerId) return map;
@@ -173,27 +150,20 @@ export function visibleCallOrderMap(view, callerId) {
       const ob = (b.callNumbers?.length ? parseInt(b.callNumbers[0], 10) : 0) || b.orderGroup || b.line || 0;
       return oa - ob || (a.line || 0) - (b.line || 0);
     });
-  const { used, byEdge } = savedCallOrders(view, callerId);
   let next = 1;
   for (const edge of calls) {
     if (map.has(edge.to)) continue;
-    const saved = byEdge.get(edge);
-    const order = saved || firstFreeOrder(used, next);
-    if (!saved) next = order + 1;
+    const order = next++;
     map.set(edge.to, { order, edge });
   }
   return map;
 }
 
-/** 给单条边添加标签时，复用其可见编号，或在其余边已占编号之外取一个空号。 */
+/** 编号来自源码调用顺序，不按已占号码分配空号。 */
 export function callOrderForEdge(view, edge) {
-  const orders = visibleCallOrderMap(view, edge?.from);
-  const entry = orders.get(edge?.to);
-  if (entry && entry.edge === edge) return entry.order;
-  const { used, byEdge } = savedCallOrders(view, edge?.from);
-  if (byEdge.has(edge)) return byEdge.get(edge);
-  for (const { order } of orders.values()) used.add(order);
-  return firstFreeOrder(used);
+  const existing = view?.edges || [];
+  const complete = existing.includes(edge) ? view : { ...view, edges: [...existing, edge] };
+  return visibleCallOrderMap(complete, edge?.from).get(edge?.to)?.order || 1;
 }
 
 export function displayEdgeLabels(edge, labels = [], viewOrCaller) {

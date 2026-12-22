@@ -42,8 +42,8 @@ export function svgMarkers(e, marker, first = true, last = true, reversed = fals
   ].join('');
 }
 
-/** 生成与画布一致的圆角正交折线 SVG path d（折点使用二次贝塞尔过渡） */
-export function buildRoundedSvgPath(pts, radius = 7) {
+/** 生成与画布一致的正交折线，默认直角，显式半径可保留圆角。 */
+export function buildRoundedSvgPath(pts, radius = 0) {
   if (!Array.isArray(pts) || pts.length < 2) return '';
   const clean = [pts[0]];
   for (let i = 1; i < pts.length; i++) {

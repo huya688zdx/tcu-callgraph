@@ -71,7 +71,6 @@ function buildSVG() {
   // 与画布一致：箭头跟随调用、变量访问和新增边的颜色。
   for (const [name, c] of [
     ['dark', THEME.edge.call],
-    ['fnptr', THEME.edge.fnptr],
     ['var', THEME.edge.var],
     ['red', THEME.edge.added],
   ]) {
@@ -112,18 +111,17 @@ function buildSVG() {
 
   for (let i = 0; i < v.edges.length; i++) {
     const e = v.edges[i];
-    const d = buildRoundedSvgPath(e.points || [], 7);
-    // 与画布 drawEdge 相同：新增=红，变量访问=自己的线色（虚线），函数指针=主题色（实线），其余=调用色
-    const isFnPtr = e.kind === 'fnptr';
-    const c = e.change === 'added' ? THEME.edge.added : isDataEdge(e) ? THEME.edge.var : isFnPtr ? THEME.edge.fnptr : THEME.edge.call;
-    const mk = e.change === 'added' ? 'mk-red' : isDataEdge(e) ? 'mk-var' : isFnPtr ? 'mk-fnptr' : 'mk-dark';
+    const d = buildRoundedSvgPath(e.points || [], 0);
+    // 与画布一致：函数指针调用使用普通调用样式。
+    const c = e.change === 'added' ? THEME.edge.added : isDataEdge(e) ? THEME.edge.var : THEME.edge.call;
+    const mk = e.change === 'added' ? 'mk-red' : isDataEdge(e) ? 'mk-var' : 'mk-dark';
     out.push(svgEdgeStroke(e, esc(d), c, 1.4, mk, `data-ei="${i}" data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
   }
 
   for (const n of v.nodes) {
     const isVar = n.kind === 'var';
-    const rx = isVar ? Math.min(16, n.h / 2) : 8;
+    const rx = isVar ? 3 : 8;
     out.push(`<g data-id="${esc(n.id)}">`);
     // 与画布保持一致：按变更分类上色，变量实线框、函数虚线框。
     const custom = HEX_COLOR.test(n.color || '') ? n.color : '';

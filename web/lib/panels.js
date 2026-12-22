@@ -4,6 +4,7 @@
 import { t } from '../i18n.js';
 import { els, state, esc, shortFile, edgeKey, nodeById } from './state.js';
 import { edgeCaption, isDataEdge } from './edge-flow.js';
+import { visibleCallEdge } from './relation-focus.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
@@ -613,10 +614,11 @@ function openTreeMenu(ev, kind, payload) {
 
 function buildTreeNode(node, depth, expanded = new Map()) {
   const wrap = document.createElement('div');
-  const row = document.createElement('div');
+  const row = document.createElement('button');
+  row.type = 'button';
   row.className = 'tn ' + node.type;
   row.dataset.path = node.path == null ? '' : node.path;
-  row.style.paddingLeft = depth * 8 + 4 + 'px';
+  row.style.paddingInlineStart = `min(${depth * 8 + 4}px, 28%)`;
 
   const children = visibleTreeChildren(node);
   const count = node.functions?.length || 0;
@@ -654,7 +656,7 @@ function buildTreeNode(node, depth, expanded = new Map()) {
       const fr = document.createElement('div');
       fr.className = 'tn fn';
       fr.dataset.fnid = f.id;
-      fr.style.paddingLeft = (depth + 1) * 8 + 18 + 'px';
+      fr.style.paddingInlineStart = `min(${(depth + 1) * 8 + 18}px, 32%)`;
       const lab = document.createElement('span');
       lab.className = 'nm';
       lab.textContent = f.name;
@@ -1059,6 +1061,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   els.detail.innerHTML = `
     <div class="detail-title">${esc(target.displayName || n.name)}</div>
     <div class="detail-meta">${esc(n.file)}${n.manual ? ' · ' + t('node.manualFn') : `:${n.line}`}${n.isStatic ? ' · ' + t('node.static') : ''}${n.external ? ' · ' + t('node.externalTag') : ''}</div>
+    ${comparison?.git && !n.external && !n.manual && !n.headerSymbol && !window.__EXPORT ? `<button class="flowchart-detail" type="button" data-node-dataflow>${t('df.openAccesses')}</button>` : ''}
     ${canOpenFlowchart(n) ? `<button class="flowchart-detail" type="button" data-node-flowchart>${t('flowchart.menu')}</button>` : ''}
     ${askAiButton}
     ${comparison ? comparisonDetail(n, comparison.changePoints ?? state.view?.comparison?.changePoints ?? d.changePoints) : ''}
@@ -1073,11 +1076,19 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     ${periodDetail(target)}
   `;
   els.detail.querySelector('[data-node-name]')?.addEventListener('change', (ev) => setNodeName(target, ev.target.value));
+  els.detail.querySelector('[data-node-dataflow]')?.addEventListener('click', (ev) => analyseDataflow(id, ev.currentTarget));
   els.detail.querySelector('[data-node-flowchart]')?.addEventListener('click', () => openFlowchart(id));
   bindStatusControl(els.detail, target);
 
   const inE = (d.inEdges || []).filter(e => !isDataEdge(e));
   const outE = (d.outEdges || []).filter(e => !isDataEdge(e));
+  const callsByPeer = new Map();
+  for (const edge of state.view.edges) {
+    if (isDataEdge(edge) || (edge.from !== id && edge.to !== id)) continue;
+    const peer = edge.from === id ? edge.to : edge.from;
+    if (!callsByPeer.has(peer)) callsByPeer.set(peer, []);
+    callsByPeer.get(peer).push(edge);
+  }
   const item = (e, dir) => {
     const other = dir === 'in' ? e.from : e.to;
     const nm = e.callee || other.split('::')[1] || other;
@@ -1089,7 +1100,10 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const cond = e.cond ? `<span class="chip">${esc(e.cond)}</span>` : '';
     const status = e.change && e.change !== 'existing' ? ` · ${statusLabel(e.change)}` : '';
     const arrow = `<span class="rel-dir ${dir}">${dir === 'in' ? '←' : '→'}</span>`;
-    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> <span style="color:#B4B2A9">:${e.line}</span>${status} ${chip}${cond}</span>${addFunctionButton(other)}</div>`;
+    const route = visibleCallEdge(e, callsByPeer.get(other) || []);
+    const file = dir === 'out' ? n.file : nodeById(other)?.file;
+    const location = file && e.line > 0 ? ` title="${esc(file)}:${esc(e.line)}${e.col > 0 ? ':' + esc(e.col) : ''}"` : '';
+    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> <span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other)}</div>`;
   };
 
   els.edges.innerHTML =
