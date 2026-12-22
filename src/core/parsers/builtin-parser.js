@@ -1081,99 +1081,116 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   };
 
   const indirectCalls = [];
-  for (const { fn, calls, nesting, mentions, taskEvidence, loops } of functionRecords) {
-    const edgeStart = edges.length;
-    const callerWorlds = fnWorlds(fn);
-    for (const call of headerCalls(fn, calls)) {
-      const callWorlds = call.worlds ? call.worlds & callerWorlds : callerWorlds;
-      const siteId = `${fn.id}@${call.line}:${call.col ?? 0}`;
-      const position = { line: call.line, col: call.col, orderGroup: call.orderGroup,
-        ...(call.onceWhenGatesMatch && { onceWhenGatesMatch: true }), cond: call.cond };
-      const macroEvidence = { macroChain: call.macroChain, macroDefinitions: call.macroDefinitions };
-      // 只在部分变体里成立的边标出 variants，并共用一个调用点，不会被当成多次调用。
-      const conditional = ({ worlds, foreign }) => ({
-        ...(worlds === callerWorlds || space.none ? {} : { siteId, variants: space.keys(worlds) }),
-        ...(foreign ? { foreign: true } : {}),
-      });
-      const site = new Map();
-      const addEdge = (target, worlds, detail) => {
-        const key = `${target.id}\0${detail.resolution}`, at = target.foreign ? target.worlds : target.worlds & worlds;
-        if (site.has(key)) { site.get(key).worlds |= at; return true; }
-        if (detail.dynamicDispatch && totalExpandedFnptrEdges++ >= MAX_FNPTR_EDGES_PER_MODEL) return false;
-        site.set(key, { worlds: at, foreign: target.foreign, edge: {
-          from: fn.id, to: target.id, callee: target.name, kind: 'fnptr', ...position, siteId, ...detail, ...macroEvidence } });
-        return true;
-      };
+  const siteIdOf = (fn, call) => `${fn.id}@${call.line}:${call.col ?? 0}`;
+  // 只在部分变体里成立的边标出 variants，并共用一个调用点，不会被当成多次调用。
+  const markVariants = (edge, siteId, { worlds, foreign }, callerWorlds) => {
+    if (!space.none && worlds !== callerWorlds) Object.assign(edge, { siteId, variants: space.keys(worlds) });
+    if (foreign) edge.foreign = true;
+    edges.push(edge);
+  };
+  const linkDirect = (fn, call, targets, callerWorlds) => {
+    for (const target of targets) {
+      const edge = { from: fn.id, to: target.id, callee: call.callee, kind: call.kind, line: call.line, col: call.col, orderGroup: call.orderGroup,
+        cond: call.cond, via: call.via, macroChain: call.macroChain, macroDefinitions: call.macroDefinitions };
+      if (call.onceWhenGatesMatch) edge.onceWhenGatesMatch = true;
+      markVariants(edge, siteIdOf(fn, call), target, callerWorlds);
+    }
+  };
+  /** 一处间接调用：逐组世界收集目标，同一目标的各组合并后一起写出。 */
+  const indirectSite = (fn, call, callerWorlds) => {
+    const siteId = siteIdOf(fn, call), found = new Map();
+    const add = (target, worlds, detail) => {
+      const key = `${target.id}\0${detail.resolution}`, at = target.foreign ? target.worlds : target.worlds & worlds;
+      if (found.has(key)) { found.get(key).worlds |= at; return true; }
+      if (detail.dynamicDispatch && totalExpandedFnptrEdges++ >= MAX_FNPTR_EDGES_PER_MODEL) return false;
+      found.set(key, { worlds: at, foreign: target.foreign, edge: {
+        from: fn.id, to: target.id, callee: target.name, kind: 'fnptr', line: call.line, col: call.col, orderGroup: call.orderGroup,
+        ...(call.onceWhenGatesMatch && { onceWhenGatesMatch: true }), cond: call.cond, siteId, ...detail,
+        macroChain: call.macroChain, macroDefinitions: call.macroDefinitions } });
+      return true;
+    };
+    return {
+      add,
       /** 展开全部静态候选。上限按被调函数计，同一函数的各车型实现只占一个名额。 */
-      const addPossible = (targets, worlds, via) => {
+      expand(targets, worlds, via) {
         const unique = new Map();
         for (const target of targets) {
           if (unique.has(target.id)) unique.get(target.id).worlds |= target.worlds;
           else unique.set(target.id, { ...target });
         }
-        const slotOf = target => (target.worlds & worlds) === worlds ? target.id : target.name;
+        const slotOf = target => ((target.worlds & worlds) === worlds ? target.id : target.name);
         const names = new Set([...unique.values()].map(slotOf)), allowed = new Set([...names].slice(0, MAX_FNPTR_EDGES_PER_SITE));
         for (const target of unique.values()) {
-          if (allowed.has(slotOf(target)) && !addEdge(target, worlds, { via, resolution: 'possible', dynamicDispatch: true })) break;
+          if (allowed.has(slotOf(target)) && !add(target, worlds, { via, resolution: 'possible', dynamicDispatch: true })) break;
         }
         return names.size > allowed.size;
-      };
-      const flush = () => {
-        for (const { edge, ...at } of site.values()) edges.push({ ...edge, ...conditional(at) });
-      };
-      const noteIndirect = (worlds, detail, targets) => indirectCalls.push({
-        caller: fn.id, callerName: fn.name, file: fn.file, line: call.line, col: call.col, siteId, ...detail,
-        ...(worlds === callerWorlds ? {} : { variants: space.keys(worlds) }),
-        candidates: targets.map(({ slot, name, id, worlds: at }) => ({ slot, name, id,
-          ...(space.none || (at & worlds) === worlds ? {} : { variants: space.keys(at) }) })),
-      });
-      const describeTable = table => (table ? { name: table.name, file: table.file, line: table.line, isStatic: table.isStatic } : null);
-
-      if (call.callee) {
-        if (dispatchPolicy === 'expand' && !byName.has(call.callee)) {
-          const scalarRef = { callee: null, receiver: call.callee, path: [], indexExprs: [], member: null, firstOp: null, via: call.callee, line: call.line, col: call.col };
-          const binding = declarationAt(call.callee, fn.file, call);
-          for (const worlds of dispatchParts(fn, [scalarRef], callWorlds)) {
-            const tbl = lookupTable(fn, scalarRef, worlds);
-            if (!tbl && (!binding || binding.isFunction)) continue;
-            const cands = new Map();
-            if (tbl) {
-              for (const slot of matchTableSlots(tbl, [], null)) {
-                for (const target of [slot.rawTarget, ...slot.candidateTargets || []]) {
-                  if (target) addTargets(cands, target, tbl.file, slot.slot || call.callee, worlds, slot.slot);
-                }
-              }
-              const loop = loops?.find(({ start, end }) => compareLocation(start, call) <= 0 && compareLocation(call, end) <= 0);
-              for (const w of (writesForCall(tbl, fn.file, call, worlds) || [])) {
-                if (w.path.length) continue;
-                // 同一循环内靠后的写入可能经回边到达下一轮调用。
-                if (w.fnId === fn.id && compareLocation(w, call) >= 0 && (!loop || compareLocation(w, loop.end) > 0)) continue;
-                for (const rhsT of (w.rhsTargets || [])) {
-                  if (targetKind(rhsT, w.file, { line: w.line, col: w.col }, w.fnId) !== 'function') continue;
-                  addTargets(cands, rhsT, w.file, `write:${w.line}`, worlds);
-                }
-              }
-            }
-            for (const rhsT of (binding?.rhsTargets || [])) {
-              if (targetKind(rhsT, binding.file, binding.declaration, tbl?.functionId) !== 'function') continue;
-              addTargets(cands, rhsT, binding.file, 'decl', worlds, 'decl:' + binding.declaration.line);
-            }
-            if (!cands.size) continue;
-            const targets = [...cands.values()];
-            const truncated = addPossible(targets, worlds, call.via || call.callee);
-            noteIndirect(worlds, { expr: call.via || call.callee, receiver: call.callee, member: null, indices: [],
-              resolution: 'possible', truncated, matchedSlots: targets.length, table: describeTable(tbl) }, targets);
+      },
+      note(worlds, table, detail, targets) {
+        indirectCalls.push({
+          caller: fn.id, callerName: fn.name, file: fn.file, line: call.line, col: call.col, siteId, ...detail, matchedSlots: targets.length,
+          table: table ? { name: table.name, file: table.file, line: table.line, isStatic: table.isStatic } : null,
+          ...(space.none || worlds === callerWorlds ? {} : { variants: space.keys(worlds) }),
+          candidates: targets.map(({ slot, name, id, worlds: at }) => ({ slot, name, id,
+            ...(space.none || (at & worlds) === worlds ? {} : { variants: space.keys(at) }) })),
+        });
+      },
+      flush() {
+        for (const { edge, ...at } of found.values()) markVariants(edge, siteId, at, callerWorlds);
+        return found.size > 0;
+      },
+    };
+  };
+  /** 直接调用形式的函数指针变量：fp()。没有任何候选时返回 false，按外部函数处理。 */
+  const linkScalarPointer = (fn, call, loops, callWorlds, callerWorlds) => {
+    const scalarRef = { callee: null, receiver: call.callee, path: [], indexExprs: [], member: null, firstOp: null, via: call.callee, line: call.line, col: call.col };
+    const binding = declarationAt(call.callee, fn.file, call);
+    let site;
+    for (const worlds of dispatchParts(fn, [scalarRef], callWorlds)) {
+      const tbl = lookupTable(fn, scalarRef, worlds);
+      if (!tbl && (!binding || binding.isFunction)) continue;
+      const cands = new Map();
+      if (tbl) {
+        for (const slot of matchTableSlots(tbl, [], null)) {
+          for (const target of [slot.rawTarget, ...slot.candidateTargets || []]) {
+            if (target) addTargets(cands, target, tbl.file, slot.slot || call.callee, worlds, slot.slot);
           }
-          if (site.size) { flush(); continue; }
         }
-        const targets = call.resolvedTarget ? [{ id: call.resolvedTarget, worlds: callWorlds }]
-          : resolveCallees(call.callee, fn.file, undefined, callWorlds);
-        for (const target of targets) {
-          edges.push({ from: fn.id, to: target.id, callee: call.callee, kind: call.kind, ...position, via: call.via, ...macroEvidence,
-            ...conditional(target) });
+        const loop = loops?.find(({ start, end }) => compareLocation(start, call) <= 0 && compareLocation(call, end) <= 0);
+        for (const w of (writesForCall(tbl, fn.file, call, worlds) || [])) {
+          if (w.path.length) continue;
+          // 同一循环内靠后的写入可能经回边到达下一轮调用。
+          if (w.fnId === fn.id && compareLocation(w, call) >= 0 && (!loop || compareLocation(w, loop.end) > 0)) continue;
+          for (const rhsT of (w.rhsTargets || [])) {
+            if (targetKind(rhsT, w.file, { line: w.line, col: w.col }, w.fnId) !== 'function') continue;
+            addTargets(cands, rhsT, w.file, `write:${w.line}`, worlds);
+          }
         }
+      }
+      for (const rhsT of (binding?.rhsTargets || [])) {
+        if (targetKind(rhsT, binding.file, binding.declaration, tbl?.functionId) !== 'function') continue;
+        addTargets(cands, rhsT, binding.file, 'decl', worlds, 'decl:' + binding.declaration.line);
+      }
+      if (!cands.size) continue;
+      const targets = [...cands.values()], via = call.via || call.callee;
+      site ??= indirectSite(fn, call, callerWorlds);
+      const truncated = site.expand(targets, worlds, via);
+      site.note(worlds, tbl, { expr: via, receiver: call.callee, member: null, indices: [], resolution: 'possible', truncated }, targets);
+    }
+    return site?.flush() || false;
+  };
+
+  for (const { fn, calls, nesting, mentions, taskEvidence, loops } of functionRecords) {
+    const edgeStart = edges.length;
+    const callerWorlds = fnWorlds(fn);
+    for (const call of headerCalls(fn, calls)) {
+      const callWorlds = call.worlds ? call.worlds & callerWorlds : callerWorlds;
+      if (call.callee) {
+        if (dispatchPolicy === 'expand' && !byName.has(call.callee) && linkScalarPointer(fn, call, loops, callWorlds, callerWorlds)) continue;
+        linkDirect(fn, call, call.resolvedTarget ? [{ id: call.resolvedTarget, worlds: callWorlds }]
+          : resolveCallees(call.callee, fn.file, undefined, callWorlds), callerWorlds);
         continue;
       }
+      const site = indirectSite(fn, call, callerWorlds);
       const binding = (call.firstOp === '->' || dispatchPolicy === 'expand') ? declarationAt(call.receiver, fn.file, call) : null;
       const aliasBinding = call.firstOp === '->' ? binding : null;
       const refs = aliasBinding?.alias ? [aliasBinding.alias, ...(aliasBinding.alternatives || [])] : [call];
@@ -1219,20 +1236,19 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
         if (strictSingle) {
           const exact = new Map();
           addTargets(exact, uniqueTargets[0], table.file, '', worlds);
-          for (const target of exact.values()) addEdge(target, worlds, { via: call.via, resolution: 'exact' });
+          for (const target of exact.values()) site.add(target, worlds, { via: call.via, resolution: 'exact' });
         } else if (dispatchPolicy === 'expand' && expanded.size > 0) {
           const targets = [...expanded.values()];
-          const truncated = addPossible(targets, worlds, call.via);
-          noteIndirect(worlds, { ...detail, resolution: 'possible', truncated, matchedSlots: targets.length, table: describeTable(table) }, targets);
+          const truncated = site.expand(targets, worlds, call.via);
+          site.note(worlds, table, { ...detail, resolution: 'possible', truncated }, targets);
         } else {
           // strict 模式或静态零候选的未解析函数指针：保留调用点供检查/诊断
           const candidates = new Map();
           for (const { slot, target, file } of matched) if (target !== null) addTargets(candidates, target, file, slot, worlds);
-          noteIndirect(worlds, { ...detail, resolution: 'unresolved', truncated: false, matchedSlots: candidates.size,
-            table: describeTable(table) }, [...candidates.values()]);
+          site.note(worlds, table, { ...detail, resolution: 'unresolved', truncated: false }, [...candidates.values()]);
         }
       }
-      flush();
+      site.flush();
     }
     const resolvedCalls = edges.slice(edgeStart);
     if (nesting && resolvedCalls.length > 1 && hasNestedCall(nesting, resolvedCalls)) fn.hasNestedCalls = true;
