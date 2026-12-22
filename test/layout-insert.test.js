@@ -186,20 +186,20 @@ test('随机画面上反复增删，重叠和归属始终正确', () => {
 });
 
 test('经过布线的新增：没动过的连线原样保留，只补新增和受影响的', async () => {
-  const all = tcuGraph({ functions: 34 }), base = part(all, (n, i) => i < 30), key = e => `${e.from}>${e.to}:${e.line}`;
+  const all = tcuGraph({ functions: 74 }), base = part(all, (n, i) => i < 70), key = e => `${e.from}>${e.to}:${e.line}`;
   const before = await layoutElk(base.nodes, base.edges, { rootLabel: 'demo' }), old = where(before), routes = new Map(before.edges.map(e => [key(e), JSON.stringify(e.points)]));
   const stayed = [];
-  for (let k = 30; k < 34; k++) {
-    const next = part(all, (n, i) => i < 30 || i === k), after = await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) });
+  for (let k = 70; k < 74; k++) {
+    const next = part(all, (n, i) => i < 70 || i === k), after = await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) });
     assert.ok(validLayout(after));
     const still = new Set(after.nodes.filter(n => old.has(n.id) && n.x === old.get(n.id).x && n.y === old.get(n.id).y).map(n => n.id));
     stayed.push(still.size);
     const both = after.edges.filter(e => still.has(e.from) && still.has(e.to)), same = both.filter(e => JSON.stringify(e.points) === routes.get(key(e)));
     assert.ok(same.length >= both.length * 0.7, `${same.length} / ${both.length} 条连线没有变`);
     // 同样的输入再来一次，结果相同。
-    if (k === 30) assert.deepEqual(await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) }), after);
+    if (k === 70) assert.deepEqual(await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) }), after);
   }
-  assert.ok(stayed.sort((a, b) => a - b)[2] >= 24, `留在原位的函数数 ${stayed}`);
+  assert.ok(stayed.sort((a, b) => a - b)[2] >= 56, `留在原位的函数数 ${stayed}`);
 });
 
 test('无头浏览器：连续新增两个函数再逐个撤销，每一步都回到当时的画面', async (t) => {

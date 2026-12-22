@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { Placement, placeCanvas, solve } from '../src/core/placement.js';
+import { routeView } from '../src/core/route-board.js';
+import { routeOverlapConflicts } from '../src/core/routing.js';
 import { randomGraph, seeded, tcuGraph } from '../scripts/lib/tcu-graph.mjs';
 import { apart, checkBoxes, sized } from './fixtures/canvas-checks.mjs';
 
@@ -48,7 +50,9 @@ test('同一文件的函数一样宽、中线对齐，上下相邻的调用画�
     assert.equal(new Set(own.map(n => n.w)).size, 1, `${g.id} 宽度不一`);
     for (const a of own) for (const b of own) if (Math.abs(a.y + a.h / 2 - b.y - b.h / 2) < 20) assert.equal(a.y + a.h / 2, b.y + b.h / 2, `${a.id} 与 ${b.id} 中线错开`);
   }
-  const routed = await layoutElk(nodes, edges), at = new Map(routed.nodes.map(n => [n.id, n]));
+  const routed = placeCanvas(sized(nodes), edges);
+  routeView(routed);
+  const at = new Map(routed.nodes.map(n => [n.id, n]));
   const stacked = routed.edges.filter((e) => { const a = at.get(e.from), b = at.get(e.to); return a.group === b.group && a.x === b.x && b.y - a.y - a.h > 0 && b.y - a.y - a.h < 45; });
   assert.ok(stacked.length >= 5);
   assert.ok(stacked.filter(e => e.points.length === 2).length >= stacked.length * 0.8);
@@ -133,4 +137,19 @@ test('大图布线后仍通过完整校验，横竖线不穿过函数和别的�
     assert.ok(validLayout(view), `${nodes.length} 个函数，分组 ${group}`);
     assert.deepEqual(view.edges.map(({ from, to, kind, line }) => ({ from, to, kind, line })), edges.map(({ from, to, kind, line }) => ({ from, to, kind, line })));
   }
+});
+
+test('大图里九成以上的调用朝着阅读方向走，不同调用方的线不走同一段', async () => {
+  let ahead = 0, all = 0;
+  for (const seed of [1, 2]) {
+    const { nodes, edges } = tcuGraph({ functions: 80, seed }), view = await layoutElk(nodes, edges), at = new Map(view.nodes.map(n => [n.id, n]));
+    assert.ok(validLayout(view));
+    for (const e of view.edges) if (e.from !== e.to) {
+      const a = at.get(e.from), b = at.get(e.to);
+      all++;
+      if (view.layoutDirection === 'DOWN' ? b.y >= a.y + a.h : b.x >= a.x + a.w) ahead++;
+    }
+    for (const [i, j] of routeOverlapConflicts(view.edges).pairs) assert.equal(view.edges[i].to, view.edges[j].to, '只有去往同一个函数的线在放不下时才汇在一起');
+  }
+  assert.ok(ahead > all * 0.9, `${ahead} / ${all}`);
 });

@@ -104,8 +104,7 @@ function segmentSnapTargets(view, edge, axis, across, endpoints, a, b) {
   const occupied = new Set();
   for (const other of view.edges) {
     if (other === edge) continue;
-    const related = ((edge.from && other.from === edge.from) || (edge.to && other.to === edge.to)) &&
-      other.kind === edge.kind && (edge.kind !== 'var' || other.via === edge.via) && canShareTrunk(edge, other);
+    const related = edge.from && other.kind === edge.kind && (edge.kind !== 'var' || other.via === edge.via) && canShareTrunk(edge, other);
     const corridors = collectSegments([other]);
     for (const s of horizontal ? corridors.h : corridors.v) {
       const from = s[direction + '1'], to = s[direction + '2'];

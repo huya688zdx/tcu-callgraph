@@ -1,5 +1,5 @@
 // 画面度量：文字宽度、线长、交叉与折弯、评分、目录留白。
-import { shortPortDeficit, edgeStyleKey, routeOverlapConflicts } from './routing.js';
+import { shortPortDeficit, trackKey, routeOverlapConflicts } from './routing.js';
 import { crossingVertices } from './route-index.js';
 
 export function textWidth(s) {
@@ -19,7 +19,7 @@ function measureLines(edges, { geometryOnly = false, independentOnly = false } =
   let rawLength = 0;
   for (const e of edges) {
     const pts = e.points || [];
-    const signature = edgeStyleKey(e) + ':' + pts.map((p) => `${Math.round(p[0])},${Math.round(p[1])}`).join(';');
+    const signature = trackKey(e) + ':' + pts.map((p) => `${Math.round(p[0])},${Math.round(p[1])}`).join(';');
     if (signature && !pathKeys.has(signature)) {
       pathKeys.add(signature);
       bends += Math.max(0, pts.length - 2);
@@ -45,7 +45,7 @@ function measureLines(edges, { geometryOnly = false, independentOnly = false } =
     const byLine = new Map();
     for (const s of segments) {
       const pixel = Math.round(s[axis]);
-      const key = edgeStyleKey(s.edge) + ':' + Math.round(pixel / 2) * 2;
+      const key = trackKey(s.edge) + ':' + Math.round(pixel / 2) * 2;
       if (!byLine.has(key)) byLine.set(key, []);
       byLine.get(key).push([s[coord[0]], s[coord[1]]]);
     }

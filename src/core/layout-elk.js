@@ -6,7 +6,7 @@ import { textWidth, routeScore, directoryWhitespace } from './layout-metrics.js'
 import { routeView, settleView, repairView } from './route-board.js';
 import { edgeStyleKey, routeOverlapConflicts, portAt } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
-import { callRank, fileClearance, flowSource, flowTarget, isReverseFlow, placeCanvas } from './placement.js';
+import { callRank, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas } from './placement.js';
 import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
 const require = createRequire(import.meta.url);
 // elkjs 体积大，载入要几百毫秒；只有用到它的小图才载入。
@@ -17,12 +17,16 @@ const ROOT_PAD = 24;
 const BOX_PAD = 10;
 const NODE_GAP = 18;
 const LAYER_GAP = 36;
-// 从这个数起由 placement.js 摆放：按同一套走线得分，20 个以上的图它几乎总是更好，摆放只要几毫秒。
-const FAST_FROM = 21;
+// 从这个数起由 placement.js 摆放。更小的图仍由 ELK 分层：文件、目录互相调用时，框只能并排或叠放的摆法
+// 有三成被调者落在调用者下方，分层能让九成以上的调用朝着阅读方向走。
+const FAST_FROM = 61;
 // 从这个数起，ELK 的分层候选之外再加上快速摆放的结果一起比；更小的图分层布局已经够紧凑。
 const COMPARE_FROM = 8;
-// 函数不多时布线便宜，几种偏好各布一次按实际走线取优：估价看不出的交叉平均少一成半。再大就只布一次。
-const TAKES = [{}, { hub: 0 }, { below: 300, side: 400 }], TAKES_TO = 60;
+// 被调者一定要排在调用者前方的摆法，宁可宽一些。
+const FORWARD = { below: 6000, above: 9000, left: 12000, belowLeft: 9000, hi: 3, area: 0.15 };
+// 函数不多时布线便宜，几种偏好各布一次按实际走线取优。
+const TAKES = [FORWARD, { ...FORWARD, hub: 0 }, { hub: 0 }];
+const ASTRAY = 40; // 一次调用不朝阅读方向走，和多一个交叉一样难读
 const MODEL_ORDER = 'elk.layered.considerModelOrder.strategy';
 const edgeKey = (e) => `${e.from}->${e.to}:${e.line}|${e.kind}|${e.change || 'existing'}`;
 function modelOrder(nodes, edges) {
@@ -255,10 +259,12 @@ export function facesOf(view) {
     [sideOf(nodes.get(e.from), e.points[0]), sideOf(nodes.get(e.to), e.points.at(-1))]);
 }
 
-/** 比较走线、相连节点距离、画布比例与目录间留白。 */
+/** 比较走线、调用是否朝着阅读方向、相连节点距离、画布比例与目录间留白。 */
 function quality(view, routed = true) {
   const byId = new Map(view.nodes.map((n) => [n.id, n]));
-  let distSum = 0, projectedWire = 0, edgeCnt = 0;
+  // 文件框可以有自己的方向：一条链在框里竖着排，照样顺着读
+  const own = new Map(view.groups?.map((g) => [g.id, g.layoutDirection]));
+  let distSum = 0, projectedWire = 0, edgeCnt = 0, astray = 0;
   for (const e of view.edges) {
     if (e.from === e.to) continue;
     const a = byId.get(e.from), b = byId.get(e.to);
@@ -267,10 +273,12 @@ function quality(view, routed = true) {
     distSum += Math.hypot(dx, dy);
     projectedWire += dx + dy + (dx > 0.5 && dy > 0.5 ? NODE_GAP * 2 : 0);
     edgeCnt++;
+    const down = (a.group === b.group && own.get(a.group) || view.layoutDirection) === 'DOWN';
+    if (!isDataEdge(e) && (down ? b.y < a.y + a.h : b.x < a.x + a.w)) astray++;
   }
   const avgDist = edgeCnt ? distSum / edgeCnt : 0;
   const aspect = Math.max(1, view.width) / Math.max(1, view.height);
-  return (routed ? routeScore(view.edges) : projectedWire / 50) +
+  return astray * ASTRAY + (routed ? routeScore(view.edges) : projectedWire / 50) +
     140 * Math.log(aspect) ** 2 + Math.sqrt(view.width * view.height) / 40 + avgDist * 0.22 +
     Math.sqrt(directoryWhitespace(view)) * 0.25;
 }
@@ -326,7 +334,12 @@ export function validLayout(view) {
     }
     return !barriers.crossed(pts, a.group, b.group, true) && !obstacles.pathBlocked(pts, obstacles.number(e.from), obstacles.number(e.to)) &&
       !obstacles.crossesBody(pts);
-  }) && !routeOverlapConflicts(view.edges).length;
+  }) && !misleading(view.edges);
+}
+
+/** 有没有样式不同或毫不相干的线走在同一段上；去往同一个函数的线汇在一起不会读错 */
+function misleading(edges) {
+  return routeOverlapConflicts(edges).pairs.some(([i, j]) => edges[i].to !== edges[j].to || edgeStyleKey(edges[i]) !== edgeStyleKey(edges[j]));
 }
 
 /** 保护基准布局已成立的同级调用顺序与跨顶层容器数据流向，源码行号同样生效。 */
@@ -1067,10 +1080,10 @@ function withRoot(view, rootLabel) {
   return view;
 }
 
-function repairRoutes(view, bent = []) {
+function repairRoutes(view, bent = [], keep = false) {
   const loose = new Set(bent);
   const marks = view.edges.map((e) => loose.has(e));
-  onCopies(view, (v) => repairView(v, v.edges.filter((_, i) => marks[i])));
+  onCopies(view, (v) => repairView(v, v.edges.filter((_, i) => marks[i]), keep));
   for (const e of view.edges) for (const [x, y] of e.points) {
     view.width = Math.max(view.width, x + ROOT_PAD);
     view.height = Math.max(view.height, y + ROOT_PAD);
@@ -1134,7 +1147,7 @@ function growLayout({ view, shift }, previous, edges) {
     } else bent.push(e);
     return e;
   });
-  repairRoutes(view, bent);
+  repairRoutes(view, bent, true);
   if (validLayout(view)) return view;
   // 窄缝里个别线修不好时，位置不变，整图重新布线。
   const whole = routeCandidate({ ...view, edges });
@@ -1231,16 +1244,8 @@ async function freshLayout(sized, edges, group, placed) {
     if (view) return view;
   }
   if (sized.length >= FAST_FROM) for (const loose of [1, 1.6, 2.4]) {
-    let best = null, score = Infinity;
-    for (const [i, tune] of TAKES.entries()) {
-      if (i && sized.length > TAKES_TO) break;
-      const view = routeCandidate(!i && loose === 1 && placed || placeCanvas(sized, edges, { group, loose, tune }));
-      if (!validLayout(view)) continue;
-      const next = quality(view);
-      if (next < score) { best = view; score = next; }
-    }
-    if (!best) continue;
-    return polishRoutes(best);
+    const view = routeCandidate(loose === 1 && placed || placeCanvas(sized, edges, { group, loose, tune: FORWARD }));
+    if (validLayout(view)) return polishRoutes(view);
   }
   return elkLayout(sized, edges, group);
 }
@@ -1289,7 +1294,7 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
     }
     // 新增函数、变量时已有内容尽量不动；明显不如重新摆放时才换成新摆的画面。
     const grown = insertIntoLayout(previous, sized, edges, { group,
-      fresh: sized.length >= FAST_FROM ? () => placeCanvas(sized, edges, { group }) : null });
+      fresh: sized.length >= FAST_FROM ? () => placeCanvas(sized, edges, { group, tune: FORWARD }) : null });
     if (grown?.view) {
       const view = growLayout(grown, previous, edges);
       if (view) return view;

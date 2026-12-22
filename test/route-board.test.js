@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { RouteBoard, followMove, routeView, settleRoutes } from '../src/core/route-board.js';
 import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
 import { effort } from '../src/core/route-index.js';
-import { pathCrossesBody, portAt, shortPortDeficit } from '../src/core/routing.js';
+import { pathCrossesBody, portAt, routeOverlapConflicts, shortPortDeficit } from '../src/core/routing.js';
 import { validLayout } from '../src/core/layout-elk.js';
 import { random, routeScene } from '../scripts/lib/route-scene.mjs';
 
@@ -47,7 +47,7 @@ test('一条边的代价等于画上它之后整图总分的增量', () => {
     for (let i = 0; i < 25; i++) {
       const edge = r.pick(view.edges), { points } = edge, others = view.edges.filter((e) => e !== edge);
       board.routes.replace(board.numbers.get(edge), []);
-      const { score } = board.added(edge, points), extra = board.offFace(edge) + board.titles.covered(points) * 20 / 26;
+      const { score } = board.added(edge, points), extra = board.offFace(edge) + board.titles.covered(points) * 100 / 26;
       board.routes.replace(board.numbers.get(edge), points);
       assert.ok(Math.abs(score - extra - (total(view.edges) - total(others))) < 1e-6, `seed=${seed} ${edge.from} → ${edge.to}`);
     }
@@ -196,4 +196,40 @@ test('画面里多出互不相干的内容时，布线和整理的工作量只�
   };
   const one = run(1), six = run(6);
   for (const key of Object.keys(one)) assert.ok(one[key] > 0 && six[key] <= 6.6 * one[key], `${key} ${one[key]} → ${six[key]}`);
+});
+
+test('不同调用方的线不走同一段，整张图读不出不存在的调用', () => {
+  for (const seed of [1, 2, 3]) {
+    const { edges } = drawn(60, seed), real = new Set(edges.map((e) => `${e.from}>${e.to}`));
+    const { pairs } = routeOverlapConflicts(edges);
+    for (const [i, j] of pairs) assert.ok(real.has(`${edges[i].from}>${edges[j].to}`) && real.has(`${edges[j].from}>${edges[i].to}`), `seed=${seed} ${edges[i].from} 与 ${edges[j].from}`);
+  }
+});
+
+test('端口和进出面指定后，择优只换中间的走法；有别的路就不压标题', () => {
+  const nodes = [{ id: 'a', x: 0, y: 200, w: 120, h: 44 }, { id: 'b', x: 0, y: 300, w: 120, h: 44 }, { id: 't', x: 500, y: 100, w: 120, h: 44 }];
+  const pin = { to: 't', kind: 'direct', fromSide: 'right', toSide: 'left' };
+  const edges = [{ from: 'a', ...pin, fromPort: 7, toPort: -7 }, { from: 'b', ...pin, toPort: 13 }, { from: 'b', to: 't', kind: 'direct', line: 2, fromPort: 9 }];
+  // 标题横在 a、b 与 t 之间唯一的直路上，左右留了空
+  const groups = [{ id: 'g', label: '很长的文件名.c', x: 250, y: 0, w: 140, h: 60 }], view = { nodes, edges, groups, containers: [], layoutDirection: 'RIGHT' };
+  const ends = () => edges.map((e) => [e.points[0], e.points.at(-1)]);
+  routeView(view);
+  const at = [[[120, 229], [500, 115]], [[120, 322], [500, 135]]];
+  assert.deepEqual(ends().slice(0, 2), at);
+  settleRoutes(new RouteBoard(view), edges, { rounds: 3, thorough: true });
+  assert.deepEqual(ends().slice(0, 2), at);
+  assert.ok([[120, 322], [60, 300], [60, 344], [0, 322]].some((p) => p.join() === edges[2].points[0].join()), '没有钉面的线不理会端口偏移');
+  assert.equal(routeOverlapConflicts(edges.slice(0, 2)).length, 0);
+  nodes[2].y = 160;
+  followMove(new RouteBoard(view), edges);
+  assert.deepEqual(ends().slice(0, 2).map((p) => p[1]), [[500, 175], [500, 195]], '节点移动后仍接在自己的端口上');
+
+  const high = { nodes: [{ id: 'p', x: 0, y: 0, w: 100, h: 40 }, { id: 'q', x: 0, y: 200, w: 100, h: 40, group: 'f' }],
+    groups: [{ id: 'f', label: 'control_main.c', x: -10, y: 150, w: 300, h: 110 }], containers: [], layoutDirection: 'DOWN', edges: [{ from: 'p', to: 'q', kind: 'direct' }] };
+  routeView(high);
+  const [x1, x2, y1, y2] = [-10, 100, 150, 176];
+  for (let i = 1; i < high.edges[0].points.length; i++) {
+    const [p, q] = [high.edges[0].points[i - 1], high.edges[0].points[i]];
+    assert.ok(Math.max(p[0], q[0]) <= x1 || Math.min(p[0], q[0]) >= x2 || Math.max(p[1], q[1]) <= y1 || Math.min(p[1], q[1]) >= y2, `压住了标题：${JSON.stringify(high.edges[0].points)}`);
+  }
 });

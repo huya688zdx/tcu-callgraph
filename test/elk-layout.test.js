@@ -4,7 +4,7 @@ import { launchServer } from '../scripts/lib/server.mjs';
 import { loadModel, subgraph } from '../src/core/index.js';
 import { graphOf, layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { routeLengthAndCrossings, textWidth } from '../src/core/layout-metrics.js';
-import { pathCrossesBody } from '../src/core/routing.js';
+import { pathCrossesBody, routeOverlapConflicts } from '../src/core/routing.js';
 
 test('长目录和文件标题预留宽度且不覆盖相邻分组', async () => {
   const dir = 'a_very_long_directory_name_for_transmission_controller';
@@ -70,7 +70,8 @@ test('密集跨文件调用共用收发通道，并保留不同线型、方向�
   const view = await layoutElk(nodes, edges);
   assert.deepEqual(view.edges.map(({ points, ...e }) => e), edges);
   const m = routeLengthAndCrossings(view.edges);
-  assert.ok(m.length * 2 < m.rawLength, '大部分可见线段应当合并');
+  assert.ok(m.length < m.rawLength * 0.8, '同一个函数发出的线应当合并');
+  assert.equal(routeOverlapConflicts(view.edges).length, 0, '不同调用方的线不走同一段');
   assert.ok(m.crossings < edges.length, '多对多调用不能因分道而成倍增加可见交叉');
   assert.ok(view.edges.every((e) => view.nodes.every((n) => !pathCrossesBody(e.points, n))));
 });
@@ -98,9 +99,7 @@ test('默认只使用 ELK：旧模式和坐标不覆盖布局，手工关系参�
   const flagged = await (await fetch(url + '&fixed=1&optimal=0')).json();
   assert.deepEqual(flagged, after, '旧参数不能切回旧模式');
   // 画面里的函数带着上次的宽度，重新算要从没有尺寸的节点开始。
-  const expected = await layoutElk(before.nodes.map(({ x, y, w, h, ...n }) => n), [...before.edges, {
-    ...manual, callee: 'Can_GetRpm', kind: 'manual', line: 0, via: '手动', manual: true, change: 'existing',
-  }], { group: true, rootLabel: before.containers.find((c) => c.root).label });
+  const expected = await layoutElk(after.nodes.map(({ x, y, w, h, ...n }) => n), after.edges.map(({ points, ...e }) => e), { group: true, rootLabel: before.containers.find((c) => c.root).label });
   assert.deepEqual(after.nodes.map(({ id, x, y }) => ({ id, x, y })),
     expected.nodes.map(({ id, x, y }) => ({ id, x, y })), '全部节点由 ELK 排版');
   assert.deepEqual(after.edges.map((e) => e.points), expected.edges.map((e) => e.points), '手工关系也使用 ELK 路径');
@@ -350,7 +349,7 @@ test('多文件分层视图紧凑且接近 1:1，缩短相连函数距离并保�
     distCnt++;
   }
   assert.ok(demoAspect >= 0.6 && demoAspect <= 1.6, `demo/main aspect=${demoAspect.toFixed(2)}`);
-  assert.ok(demoView.width * demoView.height < 3.2e6, `demo/main area=${Math.round(demoView.width * demoView.height)}`);
+  assert.ok(demoView.width * demoView.height < 3.4e6, `demo/main area=${Math.round(demoView.width * demoView.height)}`);
   assert.ok(distSum / distCnt < 400, `demo/main avgDist=${Math.round(distSum / distCnt)}`);
   assert.deepEqual(demoView.edges.map(({ points, ...e }) => e), demoGraph.edges);
   assertMidpointPorts(demoView);

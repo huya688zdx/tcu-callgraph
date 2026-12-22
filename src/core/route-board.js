@@ -14,12 +14,13 @@ const POINT = 40; // 1 分折合多少像素：从未画过的线每像素占 1/
 // 一条边在画面上的代价（分）。交点、线长、短引线与 routeScore 相同；折弯比它重，另加它没有计的标题和出入面，画面才整齐。
 const CROSS = 40;
 const BEND = 10;
-const TITLE = 20; // 竖着穿过一行标题；横着压住文字按长度折算
+const TITLE = 100; // 竖着穿过一行标题，比多两个交叉还难看：有别的路就不压标题；横着压住文字按长度折算
 const FACE = 12; // 出入面背离首选面；两端正对时减到 FACING
 const FACING = 8;
 const TITLE_H = 26; // 标题行高
 const REACH = 200; // 两端附近这么远以内，同源、同目标的线都值得并上去
 const SNAP = 36; // 自己走过的走廊旁边这么近的同样式走廊，也试着并进去
+const GATHER = 1e-6; // 汇进去往同一个函数的线，每像素只记这么多
 const SHARED = 0.2; // 沿着已有的同样式线走时，每像素只付走线长度那一份
 
 const automatic = (e) => e.from !== e.to && !(e.custom && e.points?.length > 1);
@@ -50,8 +51,8 @@ export class RouteBoard {
     this.directions = new Map(view.groups?.map((g) => [g.id, g.layoutDirection]));
     // 每条边的两组同伴：同一个起点、同一个终点的同样式的边，以及它们的走廊
     const groups = new Map();
-    this.kin = view.edges.map((e, number) => ['>' + e.from, '<' + e.to].map((end) => {
-      const key = `${this.routes.routes[number].style} ${end}`;
+    this.kin = view.edges.map((e) => ['>' + e.from, '<' + e.to].map((end) => {
+      const key = `${edgeStyleKey(e)} ${end}`;
       if (!groups.has(key)) groups.set(key, { members: [], lines: null });
       groups.get(key).members.push(e);
       return groups.get(key);
@@ -109,19 +110,31 @@ export class RouteBoard {
     return link;
   }
 
-  /** 这条边（或它的另一条走法）压住其他样式的线的总长 */
+  /**
+   * 这条边（或它的另一条走法）压住别的线的总长。同样式、去往同一个函数的线汇在一起不会让人读出多余的调用，
+   * 只记一点零头：有空位时仍然分开走，放不下时不算毛病，见 clashes。
+   */
   conflict(edge, points = edge.points) {
-    const { routes } = this, self = this.numbers.get(edge), trial = { ...edge, points };
-    return routes.foreign(points, routes.routes[self].style, self).reduce((sum, o) => sum + incompatibleOverlap(trial, routes.routes[o].edge), 0);
+    const { routes } = this, self = this.numbers.get(edge), trial = { ...edge, points }, look = edgeStyleKey(edge);
+    return routes.foreign(points, routes.routes[self].style, self).reduce((sum, o) => {
+      const other = routes.routes[o].edge;
+      return sum + incompatibleOverlap(trial, other) * (other.to === edge.to && edgeStyleKey(other) === look ? GATHER : 1);
+    }, 0);
   }
+
+  /** 压住了毫不相干或样式不同的线，会让人读错 */
+  clashes(edge, points = edge.points) { return this.conflict(edge, points) > 0.5; }
+
+  /** 与这条边同样式、去往同一个函数的线的编号 */
+  mates(edge) { return new Set(this.kin[this.numbers.get(edge)][1].members.map((e) => this.numbers.get(e))); }
 
   /** 折线是否穿过节点，或与两端无关的文件框、目录框 */
   trespasses(edge, points = edge.points) { return this.link(edge).world.crossesBody(points); }
 
-  /** 两个正对的端口之间一笔直达；被挡住或压住其他样式的线时返回 null */
+  /** 两个正对的端口之间一笔直达；被挡住、压住别的线或盖住标题时返回 null */
   direct(edge) {
     const { a, b, ka, kb, world } = this.link(edge), line = straightConnection(edge, a, b);
-    return line && !world.pathBlocked(line.points, ka, kb) && !this.conflict(edge, line.points) ? line.points : null;
+    return line && !world.pathBlocked(line.points, ka, kb) && !this.conflict(edge, line.points) && !this.titles.covered(line.points) ? line.points : null;
   }
 
   /** 折线的出入面背离首选面要加的分 */
@@ -193,7 +206,7 @@ export class RouteBoard {
     if (thorough || !now?.plain) {
       // 引出线在找路时按没画过计价，留出这点出入
       const fare = this.fare(edge, old, now && !now.overlap ? now.score * POINT + 2 * STUB : Infinity);
-      found = fairRoute(link, link.world, routes, fare);
+      found = fairRoute(link, link.world, routes, fare, () => this.mates(edge));
       better = found && !(now && samePoints(found.points, old)) && this.beats(edge, found.points, now);
       bundle.area = reachOf(fare.box, found?.area);
     } else bundle.area = routeBounds(old);
@@ -225,11 +238,11 @@ export function followMove(board, edges) {
   for (const e of edges) {
     if (!e.points?.length || e.from === e.to) { lost.push(e); continue; }
     const { clear } = followEnds(e, obstacles.get(e.from), obstacles.get(e.to), board.link(e).world);
-    if (clear && !board.conflict(e)) board.move(e, e.points);
+    if (clear && !board.clashes(e)) board.move(e, e.points);
     else lost.push(e);
   }
   for (const { edges: twins } of board.bundles(lost.filter((e) => e.from !== e.to))) {
-    const link = board.link(twins[0]), found = fairRoute(link, link.world, routes, board.plainFare(twins[0]));
+    const link = board.link(twins[0]), found = fairRoute(link, link.world, routes, board.plainFare(twins[0]), () => board.mates(twins[0]));
     // 手工线撞上东西时也改走自动路线，保留标记供继续编辑
     for (const e of twins) board.move(e, found ? found.points.map((p) => [...p]) : []);
   }
@@ -260,8 +273,8 @@ function stirred({ area, seen }, changes) {
  * 没有交点、不多于两个弯的线再找也省不下多少，只有 thorough 时才找。
  */
 export function settleRoutes(board, edges, { rounds = 2, thorough = false } = {}) {
-  // 畅通的直线已经最省；指定了连接面的边保留原路径
-  const done = (e) => (e.points?.length === 2 || (e.points?.length && (e.fromSide || e.toSide))) && !e.blocked && !board.trespasses(e) && !board.conflict(e);
+  // 畅通又不压标题的直线已经最省；指定了连接面的边保留原路径
+  const done = (e) => ((e.points?.length === 2 && !board.titles.covered(e.points)) || (e.points?.length && (e.fromSide || e.toSide))) && !e.blocked && !board.trespasses(e) && !board.clashes(e);
   const bundles = board.bundles(edges.filter((e) => automatic(e) && !done(e))), changes = [];
   for (let before = -1; rounds > 0 && changes.length > before; rounds--) {
     before = changes.length;
@@ -291,28 +304,62 @@ export function routeView(view) {
   routeRest(board, drawn);
   layRoutes(board, view.edges);
   routeRest(board, view.edges.filter((e) => !e.points.length));
+  makeWay(board);
 }
 
-/** 整理已经布好的画面 */
-export function settleView(view) { settleRoutes(new RouteBoard(view), view.edges); }
+/** 整理已经布好的画面。线很多时第二轮只再少百分之几的交叉，却要多等几秒 */
+export function settleView(view) { settleRoutes(new RouteBoard(view), view.edges, { rounds: view.edges.length > 300 ? 1 : 2 }); }
+
+/** 折线有没有一段穿过这块地方 */
+const passes = (points, box) => points.some((q, i) => i > 0 && boundsMeet(routeBounds([points[i - 1], q]), box));
+
+/** 还有线被别的线堵得无路可走时，请压着它的和挤在它两端的那几条先撤开，让它先走，它们再各找新路；其余的线不动。 */
+function makeWay(board) {
+  // 四面都挤不进去时 routeEdges 会给出贴着别的函数走的线，那也算没有路
+  const { routes, numbers, view, obstacles } = board;
+  const bad = (e) => { const { ka, kb } = board.link(e); return !e.points?.length || board.trespasses(e) || obstacles.pathBlocked(e.points, ka, kb); };
+  const around = (id) => {
+    const n = obstacles.get(id);
+    return { minX: n.x - 2 * STUB, maxX: n.x + n.w + 2 * STUB, minY: n.y - 2 * STUB, maxY: n.y + n.h + 2 * STUB };
+  };
+  for (let round = 0; round < 3; round++) {
+    const stuck = view.edges.filter((e) => automatic(e) && (bad(e) || board.clashes(e)));
+    if (!stuck.length) return;
+    const aside = new Set();
+    for (const e of stuck) for (const o of routes.foreign(e.points || [], routes.routes[numbers.get(e)].style, numbers.get(e), board.mates(e))) {
+      if (automatic(routes.routes[o].edge)) aside.add(routes.routes[o].edge);
+    }
+    // 端口外的窄缝被占满时，线根本伸不过去，也就看不出压住了谁
+    const ends = !round ? [] : stuck.filter(bad).flatMap((e) => [around(e.from), around(e.to)]);
+    if (ends.length) for (const e of view.edges) {
+      if (automatic(e) && !stuck.includes(e) && ends.some((box) => passes(e.points, box))) aside.add(e);
+    }
+    for (const e of [...aside, ...stuck]) board.move(e, []);
+    layRoutes(board, stuck);
+    layRoutes(board, [...aside].filter((e) => !e.points.length));
+    routeRest(board, [...stuck, ...aside].filter((e) => !e.points.length));
+  }
+}
 
 /**
  * 矩形已经定下，只修连线：旧路径能用就留着，没有路径、穿框、压住异色线、端口有折钩或本可直达的重新择优。
  * bent 是只有一端挪了位置的线：先保留原来的走廊、只调整端部，再同其他线一起择优。
+ * keep 时只修走不通和压住别的线的，仅仅不够好看的一律不动：新增一个函数不该让看熟了的线跟着变。
  */
-export function repairView(view, bent = []) {
+export function repairView(view, bent = [], keep = false) {
   const board = new RouteBoard(view), bad = (e) => !e.points?.length || board.trespasses(e), moved = new Set(bent);
   if (bent.length) followMove(board, bent);
   routeRest(board, view.edges.filter((e) => !automatic(e) && bad(e)));
-  const loose = view.edges.filter((e) => automatic(e) && (moved.has(e) || bad(e) || board.conflict(e) ||
-    (e.points.length > 2 && (shortPortDeficit(e.points) || board.direct(e)))));
+  const loose = view.edges.filter((e) => automatic(e) && (moved.has(e) || bad(e) || board.clashes(e) ||
+    (!keep && e.points.length > 2 && (shortPortDeficit(e.points) || board.direct(e)))));
   settleRoutes(board, loose);
   routeRest(board, loose.filter(bad));
+  makeWay(board);
 }
 
 /** 只改动 subset：压住其他样式、撞上东西的线一定重布，其余的由 loose 决定要不要重新择优。 */
 export function improveEdgeRoutes(view, subset, loose = () => true) {
   if (!subset.length) return;
   const board = new RouteBoard(view);
-  settleRoutes(board, subset.filter((e) => e.blocked || !e.points?.length || board.trespasses(e) || board.conflict(e) || loose(e)), { rounds: 1, thorough: true });
+  settleRoutes(board, subset.filter((e) => e.blocked || !e.points?.length || board.trespasses(e) || board.clashes(e) || loose(e)), { rounds: 1, thorough: true });
 }

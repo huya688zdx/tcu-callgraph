@@ -16,6 +16,11 @@ export const effort = { searches: 0, cells: 0, lines: 0 };
 
 /** 相同样式的虚线按世界坐标同相描边，可以汇流；虚线、实线和不同颜色分别占用走廊。 */
 export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') ? e.kind : 'direct'}|${e.change || 'existing'}${e.color ? '|' + e.color.toLowerCase() : ''}`;
+/**
+ * 哪些线可以走在同一条干线上：线型相同，而且是同一个函数发出的。
+ * 不同调用方的线并在一起再分开，读者会从这条进、从那条出，看出一次并不存在的调用。
+ */
+export const trackKey = (e) => `${edgeStyleKey(e)}|${e.from}`;
 
 /**
  * 线段方向统一用 axis 表示：0 为横线（at 是 y，lo/hi 是 x），1 为竖线（at 是 x，lo/hi 是 y）。
@@ -508,7 +513,7 @@ export class RouteIndex {
   }
 
   styleOf(edge) {
-    const key = edgeStyleKey(edge);
+    const key = trackKey(edge);
     let k = this.styles.get(key);
     if (k === undefined) this.styles.set(key, k = this.styles.size);
     return k;
@@ -687,8 +692,8 @@ export class RouteIndex {
     return false;
   }
 
-  /** 与折线共线的其他样式的边，按登记顺序。 */
-  foreign(points, style, self = -2) {
+  /** 与折线共线的其他样式的边，按登记顺序；exempt 里的编号不算。 */
+  foreign(points, style, self = -2, exempt = null) {
     const found = [];
     if (!this.hasForeign(style)) return found;
     for (let i = 1; i < points.length; i++) {
@@ -699,12 +704,26 @@ export class RouteIndex {
         if (list === undefined) continue;
         for (let j = 0; j < list.length; j++) {
           const k = list[j], o = this.owner[k];
-          if (this.use[k] & OVERLAP && this.style[k] !== style && o !== self && Math.abs(this.at[k] - at) < 0.5 &&
+          if (this.use[k] & OVERLAP && this.style[k] !== style && o !== self && !exempt?.has(o) && Math.abs(this.at[k] - at) < 0.5 &&
               Math.min(hi, this.hi[k]) > Math.max(lo, this.lo[k]) && !found.includes(o)) found.push(o);
         }
       }
     }
     return found.sort((a, b) => a - b);
+  }
+
+  /** 与 [lo, hi] 重叠、离 at 不超过 reach 的其他样式的平行线段，各为 [axis, at, lo, hi] */
+  foreignLanes(axis, at, lo, hi, reach, style, self = -2, exempt = null) {
+    const found = [];
+    for (let s = this.slot(axis, at - reach), end = this.slot(axis, at + reach); s <= end; s++) {
+      const list = this.slots[axis][s];
+      if (list === undefined) continue;
+      for (const k of list) {
+        if (this.use[k] & OVERLAP && this.style[k] !== style && this.owner[k] !== self && !exempt?.has(this.owner[k]) && Math.abs(this.at[k] - at) <= reach &&
+            Math.min(hi, this.hi[k]) > Math.max(lo, this.lo[k])) found.push([axis, this.at[k], this.lo[k], this.hi[k]]);
+      }
+    }
+    return found;
   }
 
   // ---- 计分查询：画上这条折线会怎样；它自己若已登记，要先撤下 ----

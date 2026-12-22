@@ -235,8 +235,8 @@ test('纵向控制链连接横向分支文件，跨框调用不穿第三方框',
   }
   const metrics = routeLengthAndCrossings(view.edges);
   assert.equal(metrics.crossings, 0);
-  // 端口之间只有 20px 时不再硬挤 10px 的短引线，改从上下面出线，线长仍低于统一方向的基线。
-  assert.ok(metrics.length < 604 && metrics.shortPorts === 0 && metrics.bends <= 5, `统一方向基线线长为 604，当前为 ${JSON.stringify(metrics)}`);
+  // 端口之间只有 20px 时不再硬挤 10px 的短引线，改从上下面出线；让开文件标题多走 14px，其余与统一方向的基线相当。
+  assert.ok(metrics.length < 620 && metrics.shortPorts === 0 && metrics.bends <= 5, `统一方向基线线长为 604，当前为 ${JSON.stringify(metrics)}`);
   // 浏览器的增量请求仅在文件框中保留局部方向。
   const previous = { ...view, nodes: view.nodes.map(({ layoutDirection, ...n }) => n) };
   const restored = await layoutElk(nodes, edges, { previous });
@@ -281,7 +281,8 @@ test('变量侧翼和纯变量文件按跨文件访问函数的空间顺序摆�
   }
   assert.ok(byId.get('v3').y < byId.get('v4').y);
   const metrics = routeLengthAndCrossings(view.edges);
-  assert.ok(metrics.length < 4000 && metrics.bends < 46);
+  // 三个文件的函数各读写同一批变量：不同函数的线不再并成一条，画出来的总长随之变大
+  assert.ok(metrics.length < 6000 && metrics.bends < 46, JSON.stringify(metrics));
 });
 
 test('混合方向跨文件边使用一个直角，亚像素错位的端口保留正交短段', () => {

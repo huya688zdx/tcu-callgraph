@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectSegments, incompatibleOverlap, routeEdges, SPACING } from '../src/core/routing.js';
+import { collectSegments, incompatibleOverlap, portAt, routeEdges, routeOverlapConflicts, SPACING } from '../src/core/routing.js';
 
-test('多源汇流避开已布虚线，保留水平直连和手工分支', () => {
+// 不同调用方的线并在一起再分开，会被读成一次不存在的调用，所以只有同一个函数发出的线才共用干线。
+test('多个调用方各走各的线进入同一目标，避开已布虚线并保留手工折线', () => {
   const nodes = [0, 100, 200, 300, 400].map((y, i) => ({ id: 's' + i, x: 40, y, w: 80, h: 40 }));
   const target = { id: 't', x: 640, y: 200, w: 80, h: 40 };
   const edges = nodes.map(n => ({ from: n.id, to: 't', kind: 'direct' }));
@@ -15,8 +16,8 @@ test('多源汇流避开已布虚线，保留水平直连和手工分支', () =>
   const route = () => routeEdges([...nodes, target], edges, { existing: collectSegments(data) });
   route();
   assert.deepEqual(saved.points, points);
-  assert.deepEqual(edges[2].points, [[120, 220], [640, 220]]);
   for (const e of edges) for (const d of data) assert.equal(incompatibleOverlap(e, d), 0);
+  assertApart(edges);
   assertNoNodePenetration(edges, [...nodes, target]);
   const once = edges.map(e => structuredClone(e.points));
   route();
@@ -24,19 +25,6 @@ test('多源汇流避开已布虚线，保留水平直连和手工分支', () =>
 });
 
 const EPS = 0.5;
-
-/** 收集折线的正交段：竖直段 {c:x, lo, hi} 与水平段 {c:y, lo, hi} */
-function orthoSegments(points) {
-  const v = [];
-  const h = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    const [x1, y1] = points[i];
-    const [x2, y2] = points[i + 1];
-    if (Math.abs(x1 - x2) < EPS) v.push({ c: x1, lo: Math.min(y1, y2), hi: Math.max(y1, y2) });
-    else if (Math.abs(y1 - y2) < EPS) h.push({ c: y1, lo: Math.min(x1, x2), hi: Math.max(x1, x2) });
-  }
-  return { v, h };
-}
 
 /** 断言 B（正交）：每条边每一段 |dx|<0.5 或 |dy|<0.5 */
 function assertOrthogonal(points, label) {
@@ -50,34 +38,10 @@ function assertOrthogonal(points, label) {
   }
 }
 
-/**
- * 断言 A（汇流）：存在一条直线（x=c 或 y=c），至少 minEdges 条边的折线各有一段
- * 长度 ≥ SPACING*2 的段落落在其上，且这些段的区间公共重叠 ≥ SPACING。
- * 命中时返回 {orient, c}，找不到时断言失败。
- */
-function assertSharedTrunk(edges, minEdges) {
-  for (const orient of ['v', 'h']) {
-    const lines = new Map();
-    edges.forEach((e, ei) => {
-      for (const s of orthoSegments(e.points)[orient]) {
-        if (s.hi - s.lo < SPACING * 2 - EPS) continue;
-        const key = Math.round(s.c * 2) / 2;
-        if (!lines.has(key)) lines.set(key, []);
-        lines.get(key).push({ edge: ei, lo: s.lo, hi: s.hi });
-      }
-    });
-    for (const [c, segs] of lines) {
-      // 公共重叠窗口的左端必是某段的左端：逐段左端试窗口 [lo, lo+SPACING]
-      for (const s of segs) {
-        const covered = new Set();
-        for (const t of segs) {
-          if (t.lo <= s.lo + EPS && t.hi >= s.lo + SPACING - EPS) covered.add(t.edge);
-        }
-        if (covered.size >= minEdges) return { orient, c };
-      }
-    }
-  }
-  assert.fail(`应有至少 ${minEdges} 条边共线成干线（段长 ≥ ${SPACING * 2}、公共重叠 ≥ ${SPACING}）`);
+/** 断言 A：不同调用方的线除了端口外的短引线，没有一段重合 */
+function assertApart(edges) {
+  const { pairs } = routeOverlapConflicts(edges);
+  assert.deepEqual(pairs.map(([i, j]) => [edges[i].from, edges[j].from]), [], '不同调用方的线不能走同一段');
 }
 
 /** 断言 C（不穿节点）：任何段的任何点不落在任何节点矩形内部（0.5 容差，贴边允许） */
@@ -108,7 +72,7 @@ function assertNoNodePenetration(edges, nodes) {
   }
 }
 
-test('多源汇入同一目标：入边汇成目标侧干线，端口按源位置展开', () => {
+test('多源汇入同一目标：各走各的通道，到目标边上才共用入口', () => {
   // 5 个源节点排成一列（x 各异），1 个目标在右侧；手工摆好节点再 routeEdges
   const nodes = [
     { id: 'src-1', x: 40, y: 40, w: 150, h: 60 },
@@ -125,15 +89,7 @@ test('多源汇入同一目标：入边汇成目标侧干线，端口按源位�
   }));
 
   routeEdges(nodes, edges);
-  const target = nodes[5];
-  const maxSourceRight = Math.max(...nodes.slice(0, 5).map((n) => n.x + n.w));
-
-  // 断言 A：至少 4 条边共线成干线
-  const trunk = assertSharedTrunk(edges, 4);
-  // 干线应落在源列与目标之间、平行于目标入侧、距目标边 SPACING 整数倍
-  assert.equal(trunk.orient, 'v', '目标在右侧，汇流干线应为竖直');
-  assert.ok(trunk.c > maxSourceRight && trunk.c < target.x, `干线 x=${trunk.c} 应贴近目标入侧`);
-  assert.equal((target.x - trunk.c) % SPACING, 0, '干线距目标入侧边应为 SPACING 整数倍');
+  assertApart(edges);
 
   // 断言 B：严格正交
   for (const e of edges) assertOrthogonal(e.points, `${e.from}->${e.to}`);
@@ -141,16 +97,12 @@ test('多源汇入同一目标：入边汇成目标侧干线，端口按源位�
   // 断言 C：不穿节点
   assertNoNodePenetration(edges, nodes);
 
-  // 每面一口制：多源汇入只并中段干线，箭头共用目标左面的同一个入口（不摊开多个口）
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const ends = edges.map((e) => ({ from: e.from, end: e.points.at(-1) }));
-  assert.equal(new Set(ends.map((u) => u.end.join(','))).size, 1, '目标侧入口应合为一个（每面一口制）');
-  for (const { from, end } of ends) {
-    assert.equal(end[0], nodeById.get('target').x, `${from} 的箭头应从目标左侧接入`);
-  }
+  // 每面一口制：不摊开多个口，箭头都落在某一面的中点
+  const middles = ['left', 'right', 'top', 'bottom'].map((side) => portAt(nodes[5], side).join());
+  for (const e of edges) assert.ok(middles.includes(e.points.at(-1).join()), `${e.from} 的箭头不在边中点`);
 });
 
-test('fan-out 与 fan-in 共存：同一目标的多入口汇流不破坏既有源出口合并', () => {
+test('fan-out 与 fan-in 共存：别的调用方汇入同一目标，不影响源出口合并', () => {
   // s1 横向扇出 t1/t2/t3（走既有 fan-out 干线）；s2、s3 与 s1 共同指向 t1（t1 侧 fan-in 汇流）
   const nodes = [
     { id: 's1', x: 40, y: 200, w: 150, h: 60 },
@@ -175,14 +127,14 @@ test('fan-out 与 fan-in 共存：同一目标的多入口汇流不破坏既有�
   assert.deepEqual(starts[1], starts[0], 's1 的扇出边应共用源出口');
   assert.deepEqual(starts[2], starts[0], 's1 的扇出边应共用源出口');
 
-  // fan-in 侧正常：s2->t1 与 s3->t1 汇成目标侧干线
-  assertSharedTrunk(edges.slice(3), 2);
+  // fan-in 侧：s2、s3 与 s1 各走各的
+  assertApart(edges);
 
   for (const e of edges) assertOrthogonal(e.points, `${e.from}->${e.to}`);
   assertNoNodePenetration(edges, nodes);
 });
 
-test('跨层长边从上方汇入：合并最后的横段和居中入口', () => {
+test('跨层长边从上方汇入：共用居中入口，横段分开', () => {
   const nodes = [
     { id: 'a', x: 40, y: 40, w: 120, h: 44 },
     { id: 'b', x: 200, y: 140, w: 120, h: 44 },
@@ -192,9 +144,8 @@ test('跨层长边从上方汇入：合并最后的横段和居中入口', () =>
     from, to: 'target', kind: 'direct', fromSide: 'bottom', toSide: 'top',
   }));
   routeEdges(nodes, edges);
-  assert.deepEqual(edges[0].points.slice(-2), edges[1].points.slice(-2), '目标前不能残留两层平行横线');
-  assert.deepEqual(edges[0].points.at(-1), [460, 500]);
-  assertSharedTrunk(edges, 2);
+  for (const e of edges) assert.deepEqual(e.points.at(-1), [460, 500]);
+  assertApart(edges);
   for (const e of edges) assertOrthogonal(e.points, `${e.from}->${e.to}`);
   assertNoNodePenetration(edges, nodes);
 });

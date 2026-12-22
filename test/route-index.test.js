@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ObstacleIndex, BoxIndex, RouteIndex, SPACING, crossingVertices } from '../src/core/route-index.js';
 import { routeEdges, collectSegments, incompatibleOverlap, routeOverlapConflicts, pathBlockedByNodes, pathCrossesBody,
-  portAt, shortPortDeficit, edgeStyleKey } from '../src/core/routing.js';
+  portAt, shortPortDeficit, trackKey } from '../src/core/routing.js';
 import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
 
 /** 固定种子的随机数，失败时可按种子重现。 */
@@ -108,7 +108,7 @@ test('换一条线的增量计分等于整组重新统计之差', () => {
       assert.equal(index.newJunctions(track), full.crossings - base.crossings, `交点 seed=${seed}`);
       const spread = index.spread(track, style);
       assert.ok(Math.abs(spread - (full.length - base.length)) < 1e-6, `占线 seed=${seed} ${spread} / ${full.length - base.length}`);
-      const twin = others.some((e) => edgeStyleKey(e) === edgeStyleKey(edges[i]) && e.points.map((p) => p.map(Math.round)).join() === points.map((p) => p.map(Math.round)).join());
+      const twin = others.some((e) => trackKey(e) === trackKey(edges[i]) && e.points.map((p) => p.map(Math.round)).join() === points.map((p) => p.map(Math.round)).join());
       assert.equal(index.repeats(points, style), twin, `重复 seed=${seed}`);
       assert.equal(full.bends - base.bends, twin ? 0 : points.length - 2);
       index.replace(i, points);

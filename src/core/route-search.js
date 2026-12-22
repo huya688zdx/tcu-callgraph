@@ -38,9 +38,9 @@ function reserve(W, H) {
   upright = new Float64Array(2 * cells);
 }
 
-/** 围出网格并标上长度；active 是要避开的障碍，lanes 是不许压住的线段 [axis, at, lo, hi]，lines 是另加的坐标线 [横线, 竖线] */
+/** 围出网格并标上长度；active 是要避开的障碍，lanes 是不许压住的线段 [axis, at, lo, hi, 旁边可走的坐标]，lines 是另加的坐标线 [横线, 竖线] */
 function layGrid(world, active, lanes, terminals, lines, snug) {
-  const need = 2 * (active.length + lanes.length) + terminals.length + (lines ? Math.max(lines[0].length, lines[1].length) : 0);
+  const need = 2 * active.length + lanes.reduce((n, lane) => n + (lane[4]?.length ?? 2), 0) + terminals.length + (lines ? Math.max(lines[0].length, lines[1].length) : 0);
   if (grid.xs.length < need) {
     grid.xs = new Float64Array(2 * need);
     grid.ys = new Float64Array(2 * need);
@@ -62,9 +62,9 @@ function layGrid(world, active, lanes, terminals, lines, snug) {
     W = insertTick(xs, insertTick(xs, W, n.x - room), n.x + n.w + room);
     H = insertTick(ys, insertTick(ys, H, n.y - room), n.y + n.h + room);
   }
-  for (const [axis, at] of lanes) {
-    if (axis) W = insertTick(xs, insertTick(xs, W, at - SPACING), at + SPACING);
-    else H = insertTick(ys, insertTick(ys, H, at - SPACING), at + SPACING);
+  for (const [axis, at, , , beside = [at - SPACING, at + SPACING]] of lanes) for (const free of beside) {
+    if (axis) W = insertTick(xs, W, free);
+    else H = insertTick(ys, H, free);
   }
   grid.W = W;
   grid.H = H;
@@ -252,7 +252,7 @@ function findPath(starts, goals, turn, floor, limit) {
  *   - limit: 只要比它便宜的路，没有就返回 null
  *   - lines: 另加的坐标线 [横线的 y, 竖线的 x]
  *   - price: 在标好长度的网格上改价，见 RouteIndex.price
- *   - clashes: 这条路压住了哪些不许压的线段 [axis, at, lo, hi]；返回 null 表示再怎么让都躲不开
+ *   - clashes: 这条路压住了哪些不许压的线段 [axis, at, lo, hi, beside]，beside 是让开后可走的坐标，缺省为两侧各一条；返回 null 表示再怎么让都躲不开
  * @returns {{start, goal, points, cost, area}} area 是找过的范围 [minX, maxX, minY, maxY]
  */
 export function cheapestRoute(world, starts, goals, active, { turn = STUB, floor = 1, limit = Infinity, lines = null, price = null, clashes = null } = {}) {

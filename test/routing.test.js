@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { routeEdges, routeOverlapConflicts, incompatibleOverlap, pathBlockedByNodes } from '../src/core/routing.js';
+import { routeEdges, routeOverlapConflicts, incompatibleOverlap, pathBlockedByNodes, portAt } from '../src/core/routing.js';
 import { improveEdgeRoutes } from '../src/core/route-board.js';
 import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
 import { exportSvg } from '../src/core/export-svg.js';
@@ -237,21 +237,28 @@ test('平行干线末端错开时借用邻线的末段，少拐两个弯，并�
   assert.deepEqual(before.edges[1].points.at(-1), [550, 600]);
 });
 
-test('不同起点和终点的同样式边可共线，跨样式共线计入冲突', () => {
+test('只有同一个函数发出的同样式边可共线，其余共线计入冲突', () => {
   const a = { from: 's1', to: 't1', kind: 'direct', points: [[20, 40], [20, 100], [320, 100], [320, 300]] };
   const b = { from: 's2', to: 't2', kind: 'direct', points: [[80, 40], [80, 100], [380, 100], [380, 300]] };
-  assert.equal(routeOverlapConflicts([a, b]).length, 0);
+  assert.equal(routeOverlapConflicts([a, { ...b, from: a.from }]).length, 0);
+  assert.equal(routeOverlapConflicts([a, b]).length, 240, '不同调用方的线并在一起会多读出一次调用');
   for (const style of [{ kind: 'var' }, { change: 'added' }]) {
-    assert.equal(routeOverlapConflicts([a, { ...b, ...style }]).length, 240);
+    assert.equal(routeOverlapConflicts([a, { ...b, from: a.from, ...style }]).length, 240);
   }
 });
 
-test('平行走廊吸附到同样式干线，保留不同节点的四个端口中点', () => {
+test('平行走廊吸附到同一个函数的干线，别的函数的干线不借用', () => {
   const nodes = [{ id: 's1', x: 0, y: 0, w: 40, h: 40 }, { id: 's2', x: 60, y: 0, w: 40, h: 40 },
     { id: 't1', x: 300, y: 300, w: 40, h: 40 }, { id: 't2', x: 360, y: 300, w: 40, h: 40 }];
-  const edges = [
+  const foreign = [
     { from: 's1', to: 't1', kind: 'direct', points: [[20, 40], [20, 100], [320, 100], [320, 300]] },
     { from: 's2', to: 't2', kind: 'direct', points: [[80, 40], [80, 130], [380, 130], [380, 300]] },
+  ];
+  improveEdgeRoutes({ nodes, edges: foreign, layoutDirection: 'DOWN' }, [foreign[0]]);
+  assert.equal(routeOverlapConflicts(foreign).length, 0);
+  const edges = [
+    { from: 's1', to: 't1', kind: 'direct', points: [[20, 40], [20, 100], [320, 100], [320, 300]] },
+    { from: 's1', to: 't2', kind: 'direct', points: [[20, 40], [20, 130], [380, 130], [380, 300]] },
   ];
   const original = structuredClone(edges);
   const endpoints = (edges) => edges.map((e) => [e.points[0], e.points.at(-1)]);
@@ -260,7 +267,7 @@ test('平行走廊吸附到同样式干线，保留不同节点的四个端口�
   assert.deepEqual(edges[0].points, [[20, 40], [20, 130], [320, 130], [320, 300]]);
   assert.deepEqual(edges[1], original[1]);
   assert.deepEqual(endpoints(edges), endpoints(original));
-  assert.equal(routeLengthAndCrossings(edges).length, before - 240);
+  assert.equal(routeLengthAndCrossings(edges).length, before - 330, '并进自己的干线后，横段只画一遍');
 
   for (const style of [{ kind: 'var' }, { kind: 'direct', change: 'added' }]) {
     const parallel = structuredClone(original);
@@ -268,7 +275,7 @@ test('平行走廊吸附到同样式干线，保留不同节点的四个端口�
     improveEdgeRoutes({ nodes, edges: [...parallel, protectedEdge], layoutDirection: 'DOWN' }, [parallel[0]]);
     assert.deepEqual(parallel[1], original[1]);
     assert.equal(routeLengthAndCrossings([...parallel, protectedEdge]).crossings, 0, '吸附不得遮盖或穿过其他样式的走线');
-    assert.equal(routeOverlapConflicts([...parallel, protectedEdge]).length, 0);
+    assert.equal(routeOverlapConflicts([parallel[0], protectedEdge]).length, 0);
   }
 });
 
@@ -370,7 +377,7 @@ test('每面一口制：目标入边方向不同也共用同一个源出口', ()
   assert.equal(edges[1].points.at(-1)[1], nodes[2].y, '上向箭头应从目标顶部进入');
 });
 
-test('每面一口制：同一目标的多个入口与同侧出口共用边中点', () => {
+test('每面一口制：同一目标的多个入口与同侧出口都在边中点，不同调用方不共线', () => {
   const nodes = [
     { id: 't1', x: 40, y: 40, w: 150, h: 60 },
     { id: 't2', x: 40, y: 200, w: 150, h: 60 },
@@ -385,14 +392,10 @@ test('每面一口制：同一目标的多个入口与同侧出口共用边中�
   routeEdges(nodes, edges);
 
   const ends = edges.slice(0, 2).map((edge) => edge.points.at(-1));
-  assert.deepEqual(ends[0], ends[1], '同目标同类型的入边应共用一个入端口');
-  assert.equal(ends[0][0], nodes[2].x, '入端口应落在 hub 左侧边界');
-  assert.deepEqual(ends[0], [nodes[2].x, nodes[2].y + nodes[2].h / 2]);
-  assert.deepEqual(edges[2].points[0], ends[0], '同侧出口不能再偏移出第二个连接点');
-  const ys = ends.map((p) => p[1]);
-  for (const y of ys) {
-    assert.ok(y > nodes[2].y && y < nodes[2].y + nodes[2].h, `入端口须在边界上：${y}`);
-  }
+  const middles = ['left', 'right', 'top', 'bottom'].map((side) => portAt(nodes[2], side).join());
+  for (const end of ends) assert.ok(middles.includes(end.join()), `入端口须在边中点：${end}`);
+  assert.deepEqual(edges[2].points[0], [nodes[2].x, nodes[2].y + nodes[2].h / 2], '钉住的出口不能再偏移出第二个连接点');
+  assert.equal(routeOverlapConflicts(edges).length, 0);
 });
 
 test('四个边中点：直连不绕弯，手工折线和节点移动后也不能增加连接点', () => {

@@ -5,7 +5,7 @@
  *  1. 几何分类：按两端节点相对位置决定出/入边方向（可被 e.fromSide/e.toSide 覆盖）
  *  2. 端口分配：每个节点只使用上下左右四个边中点，同侧进出线共用
  *  3. 共线合并：同一对节点的同类型调用边共用一条折线（不同调用行不再平行重复）
- *  4. 公用母线：同源（或同目标）的同类型同色直连边共享一条水平母线，只留竖直分支
+ *  4. 公用母线：同一个函数发出的同类型同色直连边共享一条母线，只留分支；不同调用方的线从不走同一段
  *  4.5 出线面统一：同源/同目标的边由多数面吸收少数面（代理交叉 + 折弯段数代价把关），
  *      使「每面一口」与母线覆盖率最大化
  *  5. 直连路由（相邻/同排）：单通道 Z 形，通道位置做「节点避障 + 已布通道避让」搜索
@@ -16,10 +16,10 @@
  *
  * 避障、避让都查 route-index.js 的索引，单通道走不通时用 route-search.js 找最便宜的路。方向统一用 axis 表示：0 为横线，1 为竖线。
  */
-import { ObstacleIndex, RouteIndex, SPACING, STUB, CLEAR, edgeStyleKey, segmentCrossesBody } from './route-index.js';
+import { ObstacleIndex, RouteIndex, SPACING, STUB, CLEAR, edgeStyleKey, trackKey, segmentCrossesBody } from './route-index.js';
 import { cheapestRoute } from './route-search.js';
 
-export { SPACING, STUB, CLEAR, edgeStyleKey };
+export { SPACING, STUB, CLEAR, edgeStyleKey, trackKey };
 export const LANE_BASE = 30; // 侧边车道离最外节点的起始距离
 export const LOOP_THRESHOLD = 200; // 跨度超过该值的长边走走廊/车道
 
@@ -35,7 +35,7 @@ const sideChoices = (preferred, pinned) => SIDES.has(pinned) ? [pinned] : [prefe
 const pointAt = (axis, along, across) => axis ? [across, along] : [along, across];
 
 export function canShareTrunk(a, b) {
-  return edgeStyleKey(a) === edgeStyleKey(b);
+  return trackKey(a) === trackKey(b);
 }
 
 // ---------------- 折线之间的关系 ----------------
@@ -85,7 +85,7 @@ export const boundsMeet = (a, b, margin = 0.5) => a.minX < b.maxX + margin && b.
 function foreignOverlap(ctx, it, points, portAllowance = STUB) {
   const { routes } = ctx;
   let length = 0;
-  for (const o of routes.foreign(points, it.style, ctx.self)) {
+  for (const o of routes.foreign(points, it.style, ctx.self, ctx.exempt)) {
     const other = routes.routes[o];
     length += collinearLength(it.e, points, other.edge, other.points, portAllowance);
   }
@@ -125,7 +125,7 @@ export function routeOverlapConflicts(edges, { routes = null } = {}) {
   }
   for (const [i, j] of pairs) {
     const overlap = incompatibleOverlap(edges[i], edges[j]);
-    if (!overlap) continue;
+    if (overlap < 1e-6) continue; // 坐标带小数时，恰好 15px 的引线会多出一点误差
     length += overlap;
     overlapping.push([i, j]);
     for (const e of [edges[i], edges[j]]) {
@@ -152,6 +152,18 @@ export function portAt(n, side) {
   }
 }
 
+/**
+ * 一条边在节点上的端口。缺省在面的中点；钉了面的边还可以用 fromPort / toPort 给出离中点多远（像素），
+ * 几条线进同一个面时各走各的口，不会在框边并成一条。
+ */
+export function portOf(e, end, n, side) {
+  const at = portAt(n, side), shift = SIDES.has(end ? e.toSide : e.fromSide) ? (end ? e.toPort : e.fromPort) || 0 : 0;
+  if (!shift) return at;
+  const along = 1 - AXIS[side], room = (along ? n.h : n.w) / 2 - 4; // 圆角和边框上不接线
+  at[along] += clamp(shift, -room, room);
+  return at;
+}
+
 /** 端口沿出线方向外移 distance */
 const outside = (port, side, distance) => AXIS[side]
   ? [port[0], port[1] + SIGN[side] * distance] : [port[0] + SIGN[side] * distance, port[1]];
@@ -168,7 +180,8 @@ export function straightConnection(e, a, b) {
   }
   if (!sides || (SIDES.has(e.fromSide) && e.fromSide !== sides[0]) ||
       (SIDES.has(e.toSide) && e.toSide !== sides[1])) return null;
-  return { sides, points: [portAt(a, sides[0]), portAt(b, sides[1])] };
+  const points = [portOf(e, 0, a, sides[0]), portOf(e, 1, b, sides[1])], along = 1 - AXIS[sides[0]];
+  return points[0][along] === points[1][along] ? { sides, points } : null;
 }
 
 /** 只计紧贴端口的弯；短直连及错位中点间的小段均无此代价。 */
@@ -349,7 +362,7 @@ function routeAroundNodes(it, sa0, sb0, ctx, { apart = false, fixedFrom = null, 
   let laneXs = null, laneYs = null;
   for (const sa of sideChoices(sa0, fixedFrom)) {
     for (const sb of sideChoices(sb0, fixedTo)) {
-      const p0 = portAt(a, sa), p1 = portAt(b, sb), s0 = outside(p0, sa, STUB), s1 = outside(p1, sb, STUB);
+      const p0 = portOf(it.e, 0, a, sa), p1 = portOf(it.e, 1, b, sb), s0 = outside(p0, sa, STUB), s1 = outside(p1, sb, STUB);
       if (lineBlocked(ctx, AXIS[sa], p0[1 - AXIS[sa]], p0[AXIS[sa]], s0[AXIS[sa]], ka, kb)) continue;
       if (lineBlocked(ctx, AXIS[sb], p1[1 - AXIS[sb]], p1[AXIS[sb]], s1[AXIS[sb]], ka, kb)) continue;
       let best = null;
@@ -399,16 +412,18 @@ const LEADS = [STUB, CLEAR + 1];
 const EVERY_LEAD = Array.from({ length: STUB - CLEAR }, (_, i) => STUB - i);
 
 /** 一端可用的引出线：端口、末端、方向和起步代价。few 时每面只取放得下的最长一条。 */
-function leadsOut(node, number, end, sides, leads, obstacles, fare, few = false) {
+function leadsOut(edge, node, number, end, sides, leads, obstacles, fare, few = false) {
   const out = [];
   for (const side of sides) for (const lead of leads) {
-    const port = portAt(node, side), axis = AXIS[side], tip = outside(port, side, lead);
+    const port = portOf(edge, end, node, side), axis = AXIS[side], tip = outside(port, side, lead);
     if (lineBlocked({ obstacles }, axis, port[1 - axis], port[axis], tip[axis], number)) continue;
     out.push({ port, x: tip[0], y: tip[1], axis, cost: lead + fare.short * (STUB - lead) + fare.face(end, side) });
     if (few) break;
   }
   return out;
 }
+
+const BESIDE = 2; // 让开一捆线时，两侧各试几条通道
 
 /** 找路时撞到过的障碍的序号，下次一开始就避开；开头是两端的节点 */
 const metBy = (it, obstacles) => it.met ||= [obstacles.numberOf.lastIndexOf(it.ka), obstacles.numberOf.lastIndexOf(it.kb)];
@@ -432,28 +447,41 @@ function scout(it, obstacles) {
  * apart 时还要让开其他样式的线。缺省只比线长和折弯；fare 按画面评分计价，见 RouteBoard.fare。
  * @returns {{points, area}} area 是找过的范围
  */
-function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart, fare = PLAIN) {
+function routeThroughGaps(it, starts, goals, { obstacles, routes, self, exempt = null }, apart, fare = PLAIN) {
   if (apart && routes.hasForeign(it.style)) {
-    const free = (end) => ({ port, x, y }) => !foreignOverlap({ routes, self }, it, end ? [[x, y], port] : [port, [x, y]]);
+    const free = (end) => ({ port, x, y }) => !foreignOverlap({ routes, self, exempt }, it, end ? [[x, y], port] : [port, [x, y]]);
     starts = starts.filter(free(0));
     goals = goals.filter(free(1));
   } else apart = false;
   if (!starts.length || !goals.length) return null;
   const whole = ({ start, goal, points }) => collapse([start.port, ...points, goal.port]);
-  // 压住了哪几条异色线，就把它们占用的走廊也当障碍重找
+  // 压住了别的线，就把那一带的平行线都当障碍重找。范围每轮加倍：一捆线并排时，一条一条地让要找几十遍。
   const avoided = new Set();
+  let reach = SPACING;
   const clashes = (route) => {
     const points = whole(route), lanes = [];
-    if (!foreignOverlap({ routes, self }, it, points)) return lanes;
-    for (const o of routes.foreign(points, it.style, self)) {
-      if (avoided.has(o)) continue;
-      avoided.add(o);
-      const other = routes.routes[o].points;
-      for (let i = 1; i < other.length; i++) {
-        const p = other[i - 1], q = other[i], axis = Math.abs(p[1] - q[1]) > 1e-6 ? 1 : 0;
-        lanes.push([axis, p[1 - axis], Math.min(p[axis], q[axis]), Math.max(p[axis], q[axis])]);
+    if (!foreignOverlap({ routes, self, exempt }, it, points)) return lanes;
+    for (let i = 1; i < points.length; i++) {
+      const p = points[i - 1], q = points[i], axis = p[1] === q[1] ? 0 : 1, at = q[1 - axis], lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
+      if (!routes.foreignLanes(axis, at, lo, hi, 0.5, it.style, self, exempt).length) continue;
+      const bundle = routes.foreignLanes(axis, at, lo, hi, reach, it.style, self, exempt), known = lanes.length;
+      for (const lane of bundle) {
+        const key = lane.join();
+        if (avoided.has(key)) continue;
+        avoided.add(key);
+        lanes.push([...lane, []]);
       }
+      // 整捆只在两侧各开几条通道，网格不随捆里的条数变大
+      const free = (sign) => {
+        const spots = [];
+        for (let spot = at + sign * SPACING; spots.length < BESIDE; spot += sign * SPACING) {
+          if (!bundle.some((lane) => Math.abs(lane[1] - spot) < SPACING * 0.8)) spots.push(spot);
+        }
+        return spots;
+      };
+      if (lanes.length > known) lanes[known][4] = [...free(-1), ...free(1)];
     }
+    reach *= 2;
     return lanes.length ? lanes : null;
   };
   const route = cheapestRoute(obstacles, starts, goals, metBy(it, obstacles), { ...fare, clashes: apart ? clashes : null });
@@ -463,14 +491,15 @@ function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart,
 /**
  * 其余折线都在 routes 里不动，按 fare 给一条边找最划算的走法；obstacles 是这条边要绕开的东西。不通时返回 null。
  * 两端可用的引出线只与节点位置有关，记在 it 上反复用。
+ * gather() 给出去往同一个函数的线：几十个函数调用它时，框边放不下这么多条，才让这条线汇进它们。
  */
-export function fairRoute(it, obstacles, routes, fare) {
+export function fairRoute(it, obstacles, routes, fare, gather = null) {
   const sides = (pinned) => SIDES.has(pinned) ? [pinned] : SIDES;
-  const out = (leads, few) => [leadsOut(it.a, it.ka, 0, sides(it.e.fromSide), leads, obstacles, fare, few), leadsOut(it.b, it.kb, 1, sides(it.e.toSide), leads, obstacles, fare, few)];
-  const find = ([starts, goals]) => routeThroughGaps(it, starts, goals, { obstacles, routes, self: -2 }, true, fare);
+  const out = (leads, few) => [leadsOut(it.e, it.a, it.ka, 0, sides(it.e.fromSide), leads, obstacles, fare, few), leadsOut(it.e, it.b, it.kb, 1, sides(it.e.toSide), leads, obstacles, fare, few)];
+  const find = ([starts, goals], exempt = null) => routeThroughGaps(it, starts, goals, { obstacles, routes, self: -2, exempt }, true, fare);
   it.leads ||= out(LEADS, true);
   if (fare.price && !it.scouted) scout(it, obstacles);
-  return find(it.leads) || (routes.hasForeign(it.style) && fare.limit === Infinity ? find(out(EVERY_LEAD)) : null);
+  return find(it.leads) || (routes.hasForeign(it.style) && fare.limit === Infinity ? find(out(EVERY_LEAD)) || (gather && find(it.leads, gather())) : null);
 }
 
 /** 直连通道被占时，沿所有节点包络之外绕行，避免退回穿过函数框。两端出线方向同轴时可用。 */
@@ -703,41 +732,6 @@ function routeFanoutBus(list, ctx) {
   return true;
 }
 
-/** 四面汇流：只调整到达目标前的末段，保留源端已有的分叉干线和手工走线。 */
-function routeFaninBus(list, ctx, covers) {
-  const side = list[0].side, axis = AXIS[side];
-  const p1 = portAt(list[0].it.b, side);
-  for (let k = Math.ceil(STUB / SPACING); k <= 32; k++) {
-    const bus = p1[axis] + SIGN[side] * k * SPACING;
-    const paths = [];
-    for (const { it } of list) {
-      const pts = it.points;
-      // 直线本身无需绕弯，其余入边可以接入这根直线。
-      if (pts.length === 2) {
-        paths.push(pts);
-        continue;
-      }
-      const hub = p1.slice();
-      hub[axis] = bus;
-      let prefix = pts.slice(0, -3).map((p) => p.slice());
-      let branch = pts.at(-3).slice();
-      if (!prefix.length) {
-        const stub = outside(pts[0], sideStart(...pts[0], ...pts[1]), STUB);
-        prefix = [pts[0], stub];
-        branch = stub.slice();
-      }
-      branch[axis] = bus;
-      const points = collapse([...prefix, branch, hub, p1]);
-      if (collides({ ...it, points }, ctx) || covers(it, points)) break;
-      paths.push(points);
-    }
-    if (paths.length !== list.length) continue;
-    list.forEach(({ it }, i) => { it.points = paths[i]; });
-    return true;
-  }
-  return false;
-}
-
 // ---------------- 路由：混合出线（源垂直 / 目标水平，或反之） ----------------
 
 /** axis 是源端引出线的方向：1 为上下出、左右进，0 为左右出、上下进。 */
@@ -879,8 +873,8 @@ function retargetCustom(e, a, b, keepBends = false) {
   const q1 = pts[pts.length - 2] || p1;
   const sa = SIDES.has(e.fromSide) ? e.fromSide : sideStart(...p0, ...q0);
   const sb = SIDES.has(e.toSide) ? e.toSide : sideEnd(...q1, ...p1);
-  const np0 = portAt(a, sa);
-  const np1 = portAt(b, sb);
+  const np0 = portOf(e, 0, a, sa);
+  const np1 = portOf(e, 1, b, sb);
   if (keepBends && pts.length >= 3) {
     // 端部平移会撞框时，接回原来的拐点，保留远处母线和走廊。
     const join = (p, q, side) => {
@@ -1055,8 +1049,8 @@ const detour = (it, ctx, apart = false) =>
 /** 简单通道都不可用时在整张网格上找；钉住的面不换 */
 function search(it, ctx, apart = false) {
   const leads = apart && ctx.routes.hasForeign(it.style) ? EVERY_LEAD : LEADS;
-  return routeThroughGaps(it, leadsOut(it.a, it.ka, 0, sideChoices(it.sa, it.e.fromSide), leads, ctx.obstacles, PLAIN),
-    leadsOut(it.b, it.kb, 1, sideChoices(it.sb, it.e.toSide), leads, ctx.obstacles, PLAIN), ctx, apart)?.points || null;
+  return routeThroughGaps(it, leadsOut(it.e, it.a, it.ka, 0, sideChoices(it.sa, it.e.fromSide), leads, ctx.obstacles, PLAIN),
+    leadsOut(it.e, it.b, it.kb, 1, sideChoices(it.sb, it.e.toSide), leads, ctx.obstacles, PLAIN), ctx, apart)?.points || null;
 }
 
 /** 初始折线不可用时换路；找不到合法路径时保留原折线并打 blocked 标记。 */
@@ -1160,10 +1154,10 @@ export function routeEdges(nodes, edges, opts = {}) {
   unifySides(items, 'from');
   unifySides(items, 'to');
 
-  // 每面一口：同一节点同一面的所有进出边共用该面的中心，用户钉的也是面而不是点位。
+  // 每面一口：同一节点同一面的进出边共用该面的中心，用户钉的也是面而不是点位；只有 fromPort / toPort 指定的另走一口。
   for (const it of items) {
-    it.p0 = portAt(it.a, it.sa);
-    it.p1 = portAt(it.b, it.sb);
+    it.p0 = portOf(it.e, 0, it.a, it.sa);
+    it.p1 = portOf(it.e, 1, it.b, it.sb);
   }
 
   // 稳定排序：直连 → 混合 → 长边；同类型按端口 y 再 x
@@ -1185,45 +1179,26 @@ export function routeEdges(nodes, edges, opts = {}) {
     it.points = [p0, p1];
     routes.lane(axis, p0[1 - axis], p0[axis], p1[axis]);
   }
-  const groupBy = (end, accepts) => {
+  const bySource = (accepts) => {
     const groups = new Map();
     for (const it of items) {
       if (it.points || !accepts(it)) continue;
-      const key = it.e[end] + '\u0000' + it.style;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(it);
+      if (!groups.has(it.style)) groups.set(it.style, []);
+      groups.get(it.style).push(it);
     }
     return groups.values();
   };
   // 先尝试完整的高扇出组合（不分目标文件——跨文件扇出共用一根干线是主要减线手段），
   // 避免简单母线先吃掉其中一部分后破坏整体汇流。
-  for (const list of groupBy('from', () => true)) routeFanoutBus(list, ctx);
-  for (const end of ['from', 'to']) for (const [sa, sb, axis, dir] of [['bottom', 'top', 0, 1], ['top', 'bottom', 0, -1],
+  for (const list of bySource(() => true)) routeFanoutBus(list, ctx);
+  for (const [sa, sb, axis, dir] of [['bottom', 'top', 0, 1], ['top', 'bottom', 0, -1],
     ['right', 'left', 1, 1], ['left', 'right', 1, -1]]) {
-    for (const list of groupBy(end, (it) => it.type === 'direct' && it.sa === sa && it.sb === sb)) {
+    for (const list of bySource((it) => it.type === 'direct' && it.sa === sa && it.sb === sb)) {
       if (list.length > 1) routeBus(list, ctx, axis, dir);
     }
   }
   for (const it of items) it.points ||= routeDraft(it, ctx);
   for (const it of items) routeClear(it, ctx);
-
-  // 统一末段汇流，包含已做源端分叉的边；不能因为共享了出口就放弃合并入口。
-  const fanins = new Map();
-  for (const it of items) {
-    if (it.e.blocked || it.points.length < 2) continue;
-    const side = sideEnd(...it.points.at(-2), ...it.points.at(-1)), key = it.e.to + '\u0000' + it.style + '\u0000' + side;
-    if (!fanins.has(key)) fanins.set(key, []);
-    fanins.get(key).push({ it, side });
-  }
-  let drawn = null; // 本轮各线此刻的位置；后面的汇流必须看到已经迁移的通道
-  if (routes.styles.size > 1) {
-    drawn = { ...ctx, routes: new RouteIndex(obstacles, { styles: routes.styles }) };
-    for (const it of items) it.drawn = drawn.routes.add(it.e, it.points, RouteIndex.OVERLAP);
-  }
-  const covers = (it, points) => drawn && (foreignOverlap(ctx, it, points) || foreignOverlap(drawn, it, points));
-  for (const list of fanins.values()) {
-    if (list.length > 1 && routeFaninBus(list, ctx, covers)) for (const { it } of list) drawn?.routes.replace(it.drawn, it.points);
-  }
 
   // 先保留手工线和可直连的线，再把冲突的长线分开。
   for (const straight of [true, false]) for (const it of items) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { routeEdges, pathCrossesBody, shortPortDeficit } from '../src/core/routing.js';
+import { routeEdges, routeOverlapConflicts, pathCrossesBody, portAt, shortPortDeficit } from '../src/core/routing.js';
 import { improveEdgeRoutes } from '../src/core/route-board.js';
 
 test('截图中的高低错位矩形从相向侧面连接，局部优化也会消除 3px 顶部折钩', () => {
@@ -84,8 +84,8 @@ test('少数出线面并入多数面，共用同一出口', () => {
   }
 });
 
-// 左侧三条线共用入口；正下方已经能直连的线不为并面而绕弯。
-test('入线面合并保留可直接接通的直线', () => {
+// 正左和正下方能直连的线保持直线，其余两条各走各的，都接在边中点上。
+test('可直接接通的直线不为并面而绕弯', () => {
   const nodes = [
     { id: 'hub', x: 500, y: 200, w: 140, h: 44 },
     { id: 's1', x: 100, y: 80, w: 140, h: 44 },
@@ -98,9 +98,10 @@ test('入线面合并保留可直接接通的直线', () => {
   routeEdges(nodes, edges);
 
   const ends = edges.map((e) => e.points[e.points.length - 1]);
-  for (let i = 1; i < 3; i++) {
-    assert.deepEqual(ends[i], ends[0], `第 ${i} 条边应与第 0 条共用入口`);
-  }
+  const middles = ['left', 'right', 'top', 'bottom'].map((side) => portAt(nodes[0], side).join());
+  for (const end of ends) assert.ok(middles.includes(end.join()), `入口 ${end} 不在边中点`);
+  assert.deepEqual(edges[1].points, [[240, 222], [500, 222]], '正左方源直接接入左边中点');
+  assert.equal(routeOverlapConflicts(edges).length, 0, '不同调用方的线不走同一段');
   assert.deepEqual(edges[3].points, [[570, 420], [570, 244]], '下方源直接接入底边中点');
 });
 
