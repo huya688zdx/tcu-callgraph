@@ -12,7 +12,7 @@ import { t } from '../i18n.js';
  * 回看历史（state.at > 0）时不刷新画面——历史是重放出来的，就地刷新会把
  * 「过去」和「现在」搅在一起；只弹提示，让用户自己决定何时回到最新。
  */
-import { state, cam, els, edgeKey, hasContent, scopeFingerprint } from './state.js';
+import { state, cam, els, currentViewScope, edgeKey, hasContent, isUnsaved, scopeFingerprint } from './state.js';
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
@@ -20,6 +20,7 @@ import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
+import { canvasOrigin, canvasOwner, dropDraft, inheritCanvas, leavingCanvas } from './drafts.js';
 import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
@@ -342,6 +343,9 @@ export function savePage(force = false) {
     ctxBox: state.ctxBox,
     cam: { ...cam },
     at: state.at,
+    owner: canvasOwner(),
+    from: canvasOrigin(),
+    unsaved: !state.at && isUnsaved(currentViewScope()),
   };
   const sig = JSON.stringify(page);
   if (sig !== queuedPage?.sig && (queuedPage || sig !== (reportingSig ?? lastSig))) queuedPage = { page, sig };
@@ -416,6 +420,9 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       state.up = 0; state.down = 0;
     }
     if (saved && state.view === view) {
+      inheritCanvas(saved.owner);
+      // 画布摆回来了，它的窗口被顶掉时转存的那份草稿就是多余的。
+      if (saved.owner) void dropDraft(leavingCanvas()).catch((error) => console.warn(error));
       state.selected = state.view.nodes.some((n) => n.id === saved.selected) ? saved.selected : null;
       state.selectedEdge = state.view.edges.find((e) => edgeKey(e) === saved.selectedEdge) || null;
       state.ctxBox = saved.ctxBox;

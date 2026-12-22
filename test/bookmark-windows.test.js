@@ -5,6 +5,73 @@ import { fn, openWorkspace } from './fixtures/workspace.js';
 
 const mine = 'shift_top / diag_clear / file', theirs = 'oil_top / adc_poll / file';
 
+test('最近画布被别的窗口顶掉时，没保存的改动转成草稿，全部关掉再启动也找得回', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const a = await ws.window();
+  await a.open('换挡');
+  await a.add('diag_clear');
+  const b = await ws.window();
+  assert.equal(await b.canvas(), `换挡 r1 * | ${mine}`, '新窗口接着最近的画布');
+  await b.open('油压');
+  await b.add('adc_poll');
+  assert.equal(await ws.page(), `油压 | ${theirs}`);
+  assert.equal((await ws.drafts()).换挡, mine);
+
+  // 甲窗口存过之后，它被顶掉时留下的旧样子不能再冒出来。
+  await a.add('diag_read');
+  await b.group('period');
+  await a.save();
+  assert.equal((await ws.drafts()).换挡, undefined);
+  await a.group('period');
+  await a.close();
+  await b.add('diag_read');
+  await b.close();
+  await ws.srv.close();
+  await ws.start();
+  const u = await ws.window();
+  assert.equal(await u.canvas(), '油压 r1 * | oil_top / adc_poll+diag_read / period');
+  await u.open('换挡');
+  assert.equal(await u.canvas(), '换挡 r2 * | shift_top / diag_clear+diag_read / period');
+});
+
+test('只有一个窗口时，刷新或重启后接着改不会留下多余的草稿', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  let u = await ws.window();
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.go();
+  await u.add('diag_read');
+  assert.equal((await ws.drafts()).换挡, undefined);
+  await u.close();
+  await ws.srv.close();
+  await ws.start();
+  u = await ws.window();
+  await u.add('adc_poll');
+  assert.equal((await ws.drafts()).换挡, undefined);
+  await u.save();
+  await u.open('油压');
+  await u.open('换挡');
+  assert.equal(await u.canvas(), '换挡 r2 | shift_top / diag_clear+diag_read+adc_poll / file');
+});
+
+test('页面没开着时 AI 替换画布，没保存的改动也转成草稿', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.post('/api/mcp-config', { level: 'readwrite' });
+  let u = await ws.window();
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.close();
+  await ws.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'cg_compose_view', arguments: { mode: 'replace', roots: [fn('adc_poll')], down: 0 } } });
+  u = await ws.window();
+  assert.equal(await u.canvas(), '- | adc_poll /  / file');
+  await u.open('换挡');
+  assert.equal(await u.canvas(), `换挡 r1 * | ${mine}`);
+});
+
 test('一个窗口在回看时，另一个窗口的改动照常进时间轴', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;

@@ -812,7 +812,8 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
     layout: Object.fromEntries(layout),
   };
   const remaining = list.filter((item) => !bindings.has(item.id));
-  let page = remapPage(savedPage);
+  // 改写后的画布以服务端为准，不再算哪个窗口的
+  let page = savedPage && { ...remapPage(savedPage), owner: null };
   store.replaceOverlay(projectId, next);
   saveManualNodes(projectId, remaining);
   const moved = new Map();
@@ -1681,6 +1682,8 @@ function composeMcpView(p, { chatClientId } = {}) {
     return { ok: true, page, ...scope.details, eventId: null };
   }
   store.transaction(() => {
+    // 页面没开着时也不能把没保存的画布换掉就算了
+    if (mode === 'replace' && before?.unsaved) parkPage(before);
     page.revision = store.appendEvent(PROJECT.id, {
       op: 'view.compose', actor: 'ai', target: roots[0] || functions[0], before,
       after: { ...page, count: roots.length + functions.length, rootCount: roots.length, reason, view: viewSnapshot(page) },
@@ -1881,6 +1884,20 @@ function parkDraft(p) {
   const cam = p.cam && [p.cam.x, p.cam.y, p.cam.k].every(Number.isFinite) && p.cam.k > 0 ? p.cam : null;
   return store.saveDraft(PROJECT.id, { bookmarkId, scope, cam, name: (text(p.name) || '').slice(0, 80),
     baseFingerprint: text(p.baseFingerprint), baseRevision: Number(p.baseRevision) || null, owner: text(p.owner)?.slice(0, 64) });
+}
+
+const parkPage = ({ activeBookmark: bm, ...page }) => parkDraft({ bookmarkId: bm?.id, name: bm?.name, scope: page, cam: page.cam,
+  owner: page.owner, baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision });
+
+/**
+ * 最近画布只有一份。被别的窗口顶掉时，原来那份没保存的改动转成草稿，它的窗口关掉或重启后仍找得回。
+ * 刷新或重启后接着改同一份画布不算被顶掉，除非原来的窗口还开着、两边各改各的。
+ */
+function parkDisplaced(previous, next) {
+  if (!previous?.unsaved || !previous.owner || !next.owner || previous.owner === next.owner) return null;
+  if (next.from === previous.owner && ![...sseClients].some((res) => res._clientId === previous.owner)) return null;
+  if (previous.activeBookmark?.id === next.activeBookmark?.id && sameViewScope(previous, next)) return null;
+  return parkPage(previous);
 }
 
 /**
@@ -6286,13 +6303,20 @@ export const server = http.createServer(async (req, res) => {
               at: Math.max(0, Number(p.at) || 0),
               ts: Date.now(),
               revision,
+              owner: str(p.owner)?.slice(0, 64) || null,
+              from: str(p.from)?.slice(0, 64) || null,
+              unsaved: p.unsaved === true,
             };
             if ((pageState.roots.length || pageState.expansions.length || p.empty === true) && !pageState.reviewing) {
               const cam = p.cam && [p.cam.x, p.cam.y, p.cam.k].every(Number.isFinite) && p.cam.k > 0 ? p.cam : null;
               const ctxBox = p.ctxBox && ['file', 'dir'].includes(p.ctxBox.kind) && typeof p.ctxBox.id === 'string' ? p.ctxBox : null;
               const saved = { ...pageState, cam, ctxBox };
               if (!COMPARISON) {
-                store.setSetting(key, saved);
+                const parked = store.transaction(() => {
+                  store.setSetting(key, saved);
+                  return parkDisplaced(previous, saved);
+                });
+                if (parked) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id });
                 if (!sameCanvasPage(previous, saved)) canvasEditRevision++;
               } else if (COMPARISON.composedPage) COMPARISON.composedPage = saved;
             }

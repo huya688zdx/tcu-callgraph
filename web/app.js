@@ -4,7 +4,7 @@
  */
 import { applyI18n, t } from './i18n.js';
 import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
-import { api, clientId } from './lib/api.js';
+import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
@@ -24,7 +24,7 @@ import { clearDataflow } from './lib/df.js';
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
 import { bookmarkBinding, bookmarkBindingAt, canvasStatus, installBinding, recheckBinding, reviseBookmark } from './lib/bookmarks.js';
-import { claimDraft, parkDraft, unsavedCanvas } from './lib/drafts.js';
+import { canvasOwner, claimDraft, dropDraft, inheritCanvas, leavingCanvas, parkDraft } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
 import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
@@ -160,7 +160,8 @@ async function loadView(rootId, opts = {}) {
   if (prior) rememberView(prior);
   // 比较和回看只是临时借用画布，原来的绑定留着等画布回来。
   const rebind = opts.binding !== undefined && !data.comparison && !state.at;
-  const left = rebind && !opts.restore && !opts.discard ? opts.leaving ?? unsavedCanvas() : null;
+  const left = rebind && !opts.restore ? opts.leaving ?? leavingCanvas() : null;
+  if (rebind) inheritCanvas(null);
   const snapshot = data.reviewSnapshot;
   state.up = snapshot?.up ?? up; state.down = snapshot?.down ?? down;
   state.group = snapshot?.group ?? group;
@@ -235,7 +236,7 @@ async function loadView(rootId, opts = {}) {
   hooks.syncBookmarkBadge?.();
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
   if (opts.recordOp) recordViewEvent(opts.recordOp);
-  if (left) await parkDraft(left).catch((error) => toast(error.message));
+  if (left) await (left.unsaved && !opts.discard ? parkDraft : dropDraft)(left).catch((error) => toast(error.message));
   // 查找完成时立即保存范围，避免紧接着刷新还读到定时上报前的旧入口。
   await savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
   if (seq !== viewSeq) return;
@@ -396,7 +397,7 @@ function updateActiveBookmark() {
     if (queue.failed || !isCurrent()) return;
     let result;
     try {
-      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, owner: clientId });
+      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, owner: canvasOwner(scope) });
     } catch (error) {
       queue.failed = true;
       if (isCurrent()) throw error;

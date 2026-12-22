@@ -12,7 +12,7 @@
 import { t } from '../i18n.js';
 import { api } from './api.js';
 import { bindingFor, currentViewScope, hasContent, state, cam, edgeKey } from './state.js';
-import { unsavedCanvas } from './drafts.js';
+import { leavingCanvas } from './drafts.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
@@ -403,7 +403,7 @@ async function exitReview() {
     const target = newer ? page : saved;
     state.at = 0;
     const view = await hooks.loadView(target.roots, { ...target, nav: false,
-      binding: newer ? pageBinding(page, latest.bookmark) : undefined, leaving: unsavedCanvas(saved) });
+      binding: newer ? pageBinding(page, latest.bookmark) : undefined, leaving: leavingCanvas(saved) });
     if (seq !== reviewSeq) return;
     if (!view) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(page?.revision);
@@ -435,7 +435,7 @@ restoreBtn?.addEventListener('click', async () => {
     const r = await api.restore(state.at);
     if (seq !== reviewSeq) return;
     if (!r?.ok) throw new Error(r?.error || t('timeline.restoreFailed'));
-    const left = unsavedCanvas(preReview);
+    const left = leavingCanvas(preReview);
     state.at = 0;
     hideBar();
     if (r.restoredView) await hooks.restoreTimelineView(r.restoredView, r.eventId, bindingFor(r.bookmark), left);
