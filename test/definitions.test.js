@@ -25,6 +25,37 @@ test('各车型自己的调用只链接自己的那一份，公共代码的调�
   }
 });
 
+test('车型号只写在文件名里、或两个车型的文件各叫各的名字时也认得出，变量和宏一样分开', async (t) => {
+  for (const kind of ['fileNames', 'otherNames']) {
+    const project = namesakes(kind);
+    project.files.set('cfg/veh_363.h', '#define VEH_FN() Only_363()\n').set('cfg/veh_281.h', '#define VEH_FN() Only_281()\n')
+      .set('common/use.c', '#include "veh.h"\nextern int g_gear;\nint Common_Use(void) { VEH_FN(); return g_gear; }\n');
+    const model = await buildIndex(writeProject(project.files, t));
+    assert.deepEqual(model.variants.dimensions.map(d => d.values), [['281', '363']], kind);
+    assert.deepEqual(model.variables.filter(v => v.name === 'g_gear').map(v => v.id).sort(), ['var::@281::g_gear', 'var::@363::g_gear'], kind);
+    // 363 的写入只会被 363 和公共代码读到。
+    const access = id => model.edges.filter(e => e.kind === 'var' && e.to === id).map(e => e.from).sort();
+    assert.deepEqual(access('var::@363::g_gear'), ['common/use.c::Common_Use', project.task[363], project[363]].sort(), kind);
+    assert.deepEqual(model.edges.filter(e => e.from === 'common/use.c::Common_Use' && e.kind === 'macro').map(e => [e.to.split('::')[1], e.variants]).sort(),
+      [['Only_281', ['281']], ['Only_363', ['363']]], kind);
+  }
+});
+
+test('文件名里的编号只有在外部函数互相冲突时才算车型', async (t) => {
+  const dimensions = async files => (await buildIndex(writeProject(new Map(files), t))).variants?.dimensions.map(d => d.values) ?? null;
+  const drivers = n => [[`drv/uart${n}.c`, `void Uart${n}_Init(void) {}`], [`drv/can_10${n}.c`, `void Can10${n}_Init(void) {}`], [`app/task_10${n}.c`, `void Task_10${n}(void) { Can10${n}_Init(); }`]];
+  assert.equal(await dimensions([...drivers(1), ...drivers(2), ...drivers(3)]), null, '各自的函数名不同，会一起编译');
+  assert.equal(await dimensions([['lib/crc16.c', 'int Crc_Init(void) { return 1; }\nint Crc_Calc(void) { return 1; }'], ['lib/crc32.c', 'int Crc_Init(void) { return 2; }\nint Crc_Calc(void) { return 2; }']]), null, '只有一个文件的编号是二选一的实现');
+  const layer = (n, other) => [[`net/layer_10${n}.c`, `void Send_${n}(void) { Send_${other}(); Recv_${other}(); }\nvoid Reset(void) {}`], [`net/recv_10${n}.c`, `void Recv_${n}(void) {}`]];
+  assert.equal(await dimensions([...layer(1, 2), ...layer(2, 1)]), null, '互相调用的编号是模块');
+  // 已有车型目录时，公共目录里按车型分开的文件归入同一维度。
+  const vehicle = v => [[`vehicle/${v}/a.c`, `int Cal(void) { return ${v.length}; }`], [`common/map_${v}.c`, `int Map(void) { return ${v.length}; }`]];
+  assert.deepEqual(await dimensions([...vehicle('Z144'), ...vehicle('Z155'), ['common/run.c', 'int Run(void) { return Cal() + Map(); }']]), [['Z144', 'Z155']]);
+  // 整个工程放在带年份的目录里，这个编号什么也区分不了。
+  const files = [...namesakes('fileNames').files].map(([rel, text]) => ['TCU2024/' + rel, text]);
+  assert.deepEqual(await dimensions(files), [['281', '363']]);
+});
+
 test('编号只有一个文件时不当成车型，仍凭编号链接到同一套', async (t) => {
   const model = await buildIndex(writeProject(new Map([['cal/cal_363.c', 'int Cal(void) { return 363; }'], ['cal/cal_281.c', 'int Cal(void) { return 281; }'],
     ['app/if_363.c', 'int If_363(void) { return Cal(); }'], ['app/run.c', 'int Run(void) { return Cal(); }']]), t));
