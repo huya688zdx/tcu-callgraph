@@ -11,8 +11,8 @@ import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
 import { MAX_CODE_ATTACHMENT_CHARS, sanitizeCodeAttachments } from '../../web/lib/ai-code-attachments.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit, IMAGE_TOKENS, MESSAGE_TOKENS, tokenWeight } from '../../web/lib/ai-tokens.js';
 import { renderToolOutput } from './ai-tool-view.js';
-import { createContentReader, extractThinkingAndText, flattenContent, mergeFunctionDelta, parsePromptToolCalls as parseTextCalls, providerMessage, readAnswer,
-  safeJsonParse, sanitizeSuggestions } from './ai-reply.js';
+import { createCallCollector, createContentReader, extractThinkingAndText, flattenContent, hasProseAfterCall, mergeFunctionDelta,
+  parsePromptToolCalls as parseTextCalls, providerMessage, readAnswer, readToolArguments, safeJsonParse, sanitizeSuggestions } from './ai-reply.js';
 export { estimateTokens, extractThinkingAndText, sanitizeSuggestions };
 
 const VALID_TOOL_MODES = new Set(['auto', 'tools', 'prompt']);
@@ -1050,7 +1050,7 @@ function normalizeLineBreaks(text) {
 
 async function readChatStream(body, signal, onDelta, onChunk, onProgress, tr) {
   const decoder = new TextDecoder();
-  const calls = new Map();
+  const calls = createCallCollector();
   const legacyCall = {};
   const msg = { content: '', reasoning_content: '' };
   const pendingWhitespace = [];
@@ -1110,14 +1110,7 @@ async function readChatStream(body, signal, onDelta, onChunk, onProgress, tr) {
     msg.content += content;
     readContent(content);
     signal.throwIfAborted();
-    for (const [index, part] of (delta.tool_calls || []).entries()) {
-      const key = part.index ?? index;
-      const call = calls.get(key) ?? { function: {} };
-      if (part.id) call.id = part.id;
-      if (part.type) call.type = part.type;
-      mergeFunctionDelta(call.function, part.function);
-      calls.set(key, call);
-    }
+    calls.add(delta.tool_calls);
     mergeFunctionDelta(legacyCall, delta.function_call);
     const hasDelta = content || thoughts.length || delta.function_call || delta.tool_calls?.length;
     if (hasDelta || choice.finish_reason) onProgress();
@@ -1160,12 +1153,11 @@ async function readChatStream(body, signal, onDelta, onChunk, onProgress, tr) {
   if (!done && (buffer += decoder.decode()).trim()) consume(buffer);
   if (!seenChoice || (!done && !finishReason)) throw new Error(tr('api.interrupted'));
   readContent('', true);
-  const toolCalls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
-  if (finishReason !== 'length' && finishReason !== 'content_filter') {
-    const functions = [...toolCalls.map(call => call.function), ...(Object.keys(legacyCall).length ? [legacyCall] : [])];
-    if (functions.some(fn => !fn.name || (fn.arguments?.trim() && !safeJsonParse(fn.arguments)))) {
-      throw new Error(tr('api.incomplete'));
-    }
+  const toolCalls = calls.list();
+  // 参数读不懂的调用退回给模型重发；连名称都没有的无从退回，只能当作传输不完整。
+  if (finishReason !== 'length' && finishReason !== 'content_filter' &&
+      [...toolCalls.map(call => call.function), ...(Object.keys(legacyCall).length ? [legacyCall] : [])].some(fn => !fn.name)) {
+    throw new Error(tr('api.incomplete'));
   }
   if (toolCalls.length) msg.tool_calls = toolCalls;
   if (legacyCall.name) msg.function_call = legacyCall;
@@ -1578,6 +1570,12 @@ export function readIntent(userText) {
 
 const NARRATION_CHARS = 200;
 const MAX_PARALLEL_TOOLS = 6;
+// 一步里执行的调用数，超出的逐个写明没有执行；列出的数量另有上限，防止失控的模型占满窗口。
+const MAX_CALLS_PER_STEP = 16;
+const MAX_LISTED_CALLS = 64;
+/** 参数读不懂、超出数量或只是举例的调用不执行，只回一条说明。 */
+const isRunnable = call => call.invalid === undefined && !call.skipped && !call.example;
+const isIndependent = call => !isRunnable(call) || canRunTogether(call);
 /** 互不影响的查询可以同时执行；提问、子调查和视觉动作仍按顺序独占。 */
 function canRunTogether({ name, arguments: args }) {
   return SUBAGENT_READONLY_TOOLS.has(name) || (name === 'manage_bookmarks' && args?.action === 'list') ||
@@ -1717,7 +1715,7 @@ async function runTurn({
   const seenChainIds = new Set();
   let latestPresentation = null;
   let latestHealthReport = null;
-  let switchedToPrompt = false;
+  let switchedToPrompt = false, nativeCalls = false;
   let reasoningDegraded = false;
   let streamMode = 'stream_usage';
   let emptyThinkRetries = 0, overflowRetries = 0;
@@ -1839,6 +1837,16 @@ async function runTurn({
 
   const reads = new Map();
   let readStateSeen = [];
+  const switchToPrompt = () => {
+    switchedToPrompt = true;
+    activeMode = 'prompt';
+    // 保留已执行的工具结果并转换为纯对话格式，绝不丢弃历史导致重复执行写工具。
+    messages = convertMessagesToPromptMode(messages, systemPrompt(), tr);
+    // 工具结果已并入新的对话消息，不再单独压缩。
+    work.length = 0;
+    reads.clear();
+    onEvent({ type: 'fallback', text: tr('fallbackTools') });
+  };
   let step = 0;
   for (; step < maxSteps; step++) {
     signal?.throwIfAborted();
@@ -1907,14 +1915,7 @@ async function runTurn({
       }
       const reason = [res.json?.error?.param, providerMessage(res.json)].filter(Boolean).join(' ') || res.text;
       if (config.toolMode === 'auto' && activeMode === 'tools' && !switchedToPrompt && isToolUnsupportedError(res.status, reason)) {
-        switchedToPrompt = true;
-        activeMode = 'prompt';
-        // 保留已执行的工具结果并转换为纯对话格式，绝不丢弃历史导致重复执行写工具。
-        messages = convertMessagesToPromptMode(messages, systemPrompt(), tr);
-        // 工具结果已并入新的对话消息，不再单独压缩。
-        work.length = 0;
-        reads.clear();
-        onEvent({ type: 'fallback', text: tr('fallbackTools') });
+        switchToPrompt();
         step--;
         continue;
       }
@@ -1937,7 +1938,7 @@ async function runTurn({
     }
 
     const { thinking, text: rawText } = extractThinkingAndText(msg.content ?? '', msg.reasoning_content ?? msg.reasoning ?? msg.thinking ?? '');
-    const { text, suggestions, toolText } = readAnswer(rawText);
+    const { text, reply, suggestions, toolText } = readAnswer(rawText);
     if (thinking) {
       allThoughts.push(thinking);
       onEvent({ type: 'thinking', step: step + 1, text: thinking });
@@ -1946,48 +1947,45 @@ async function runTurn({
     // 解析三种形态的工具调用：标准 tool_calls / 旧版 function_call / 纯文本 <tool_call>
     let calls = [];
     let callStyle = 'none';
-    let boundedToolCalls = null;
+    let sentCalls = null;
     if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
       callStyle = 'tool_calls';
       const usedIds = new Set();
-      boundedToolCalls = [];
-      for (const [idx, tc] of msg.tool_calls.slice(0, 6).entries()) {
+      sentCalls = [];
+      for (const [idx, tc] of msg.tool_calls.slice(0, MAX_LISTED_CALLS).entries()) {
         const name = tc?.function?.name;
         if (!name) continue;
         let id = typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim() : `call_${step}_${idx}`;
         if (usedIds.has(id)) id = `${id}_${idx}`;
         usedIds.add(id);
-        const argsStr = typeof tc.function?.arguments === 'string'
-          ? tc.function.arguments
-          : JSON.stringify(tc.function?.arguments ?? {});
-        boundedToolCalls.push({
-          id,
-          type: tc.type || 'function',
-          function: { name, arguments: argsStr },
-        });
-        calls.push({
-          id,
-          name,
-          arguments: safeJsonParse(tc.function?.arguments) ?? {},
-        });
+        const { text: args, ...parsed } = readToolArguments(tc.function.arguments);
+        sentCalls.push({ id, type: tc.type || 'function', function: { name, arguments: args } });
+        calls.push({ id, name, ...parsed });
       }
     } else if (msg.function_call?.name) {
       callStyle = 'function_call';
-      calls = [{
-        id: `fn_${step}`,
-        name: msg.function_call.name,
-        arguments: safeJsonParse(msg.function_call.arguments) ?? {},
-      }];
-    } else if (activeMode === 'prompt' || config.toolMode === 'auto') {
-      // 标准 tools 模式下仅接受显式 <tool_call> 标签，绝不把正文里的 JSON 示例当工具执行。
-      const parsed = parsePromptToolCalls(toolText, activeToolNames, { tagOnly: activeMode === 'tools' });
+      const { text: args, ...parsed } = readToolArguments(msg.function_call.arguments);
+      sentCalls = { name: msg.function_call.name, arguments: args };
+      calls = [{ id: `fn_${step}`, name: msg.function_call.name, ...parsed }];
+    } else if (activeMode === 'prompt' || (config.toolMode === 'auto' && !nativeCalls)) {
+      // 接口接受了标准 tools 却把标签留在正文里，说明它不解析工具调用。此时整条回复都是标签才算调用。
+      const parsed = parsePromptToolCalls(toolText, activeToolNames, { whole: activeMode === 'tools' });
       if (parsed.length) {
+        const example = activeMode === 'prompt' && hasProseAfterCall(toolText);
         callStyle = 'prompt';
-        calls = parsed.slice(0, 6).map((c, idx) => ({ id: `prompt_${step}_${idx}`, ...c }));
+        calls = parsed.slice(0, MAX_LISTED_CALLS).map((c, idx) => ({ id: `prompt_${step}_${idx}`, ...c,
+          ...(example && !isReadOnlyAiTool(c.name, c.arguments) && { example }) }));
       }
     }
+    nativeCalls ||= sentCalls !== null;
+    for (const call of calls.slice(MAX_CALLS_PER_STEP)) call.skipped = true;
 
     if (finishReason === 'length' || finishReason === 'content_filter') calls = [];
+    // 会改画布的调用不凭正文里的标签执行，换成兼容模式按约定格式再要一次。
+    if (callStyle === 'prompt' && activeMode === 'tools' && calls.some(call => !isReadOnlyAiTool(call.name, call.arguments))) {
+      switchToPrompt();
+      continue;
+    }
     if (!calls.length) {
       if (finishReason === 'length') {
         return await finish(text || tr('length'));
@@ -2005,9 +2003,9 @@ async function runTurn({
 
     signal?.throwIfAborted();
 
-    const ask = calls.find(call => call.name === 'ask_user');
+    const ask = calls.find(call => call.name === 'ask_user' && isRunnable(call));
     if (!calls.length) {
-      return await finish(text || (thinking
+      return await finish(reply || (thinking
         ? tr('reasonOnly')
         : finishReason === 'tool_calls' || finishReason === 'function_call'
           ? tr('emptyCall')
@@ -2029,17 +2027,18 @@ async function runTurn({
     }
 
     // 较长的过程说明往往就是用户要的解释，随最终回复一起保留；过渡短句只在执行时显示。
-    if (text.length >= NARRATION_CHARS && !(callStyle === 'prompt' && !/<tool_call>/i.test(toolText))) {
+    if ((text.length >= NARRATION_CHARS || calls.some(call => call.example)) && !(callStyle === 'prompt' && !/<tool_call>/i.test(toolText))) {
       narration.push(normalizeLineBreaks(text));
       onEvent({ type: 'narration', step: step + 1, text: narration.at(-1) });
     }
     // 把模型本轮输出加入历史（确保 tool_calls 数量与后续 role:tool 回复一一对应）
     if (callStyle === 'tool_calls' && activeMode === 'tools') {
-      messages.push({ role: 'assistant', content: msg.content ?? '', tool_calls: boundedToolCalls });
+      messages.push({ role: 'assistant', content: msg.content ?? '', tool_calls: sentCalls });
     } else if (callStyle === 'function_call' && activeMode === 'tools') {
-      messages.push({ role: 'assistant', content: msg.content ?? null, function_call: msg.function_call });
+      messages.push({ role: 'assistant', content: msg.content ?? null, function_call: sentCalls });
     } else {
-      messages.push({ role: 'assistant', content: text || JSON.stringify(calls) });
+      messages.push({ role: 'assistant', content: reply || calls.map(({ name, arguments: args }) =>
+        `<tool_call>${JSON.stringify({ name, arguments: args })}</tool_call>`).join('\n') });
     }
 
     const promptMessage = callStyle === 'prompt' || activeMode !== 'tools'
@@ -2050,6 +2049,9 @@ async function runTurn({
         `${tr('toolOutput', { name: part.name })}\n${part.text}`).join('\n\n')}\n${tr('continue')}` });
     }
     const runCall = async (call) => {
+      if (call.skipped) return { ok: false, skipped: true, error: tr('call.skipped', { name: call.name, max: MAX_CALLS_PER_STEP }) };
+      if (call.example) return { ok: false, skipped: true, error: tr('call.example', { name: call.name }) };
+      if (call.invalid !== undefined) return { ok: false, error: tr('call.badArguments', { name: call.name }), received: call.invalid.slice(0, 300) };
       try {
         if (!activeToolNames.has(call.name)) {
           return { ok: false, error: TOOL_NAME_SET.has(call.name) ? tr('unavailableTool', { name: call.name }) : tr('unknownTool', { name: call.name }) };
@@ -2133,7 +2135,7 @@ async function runTurn({
     if (promptMessage) messages.push(promptMessage);
     for (let first = 0; first < calls.length;) {
       let last = first + 1;
-      if (canRunTogether(calls[first])) while (last < calls.length && canRunTogether(calls[last])) last++;
+      if (isIndependent(calls[first])) while (last < calls.length && isIndependent(calls[last])) last++;
       const batch = calls.slice(first, last);
       first = last;
       signal?.throwIfAborted();
@@ -2146,7 +2148,7 @@ async function runTurn({
       for (const call of batch) {
         onEvent({ type: 'tool_start', callId: call.id, name: call.name, arguments: call.arguments, target: toolTarget(call.arguments) });
         // 相同参数的查询在画布和源码未变时只执行一次。
-        const key = canRunTogether(call) && activeToolNames.has(call.name) ? call.name + sortedJson(call.arguments) : '';
+        const key = isRunnable(call) && canRunTogether(call) && activeToolNames.has(call.name) ? call.name + sortedJson(call.arguments) : '';
         const known = key && reads.get(key);
         const job = { call, known };
         if (!known) {
@@ -2161,14 +2163,14 @@ async function runTurn({
       fresh.forEach((job, i) => { job.output = outputs[i]; });
       for (const job of jobs) {
         const source = job.known || job;
-        const output = await (canRunTogether(job.call) ? abandonOnAbort(source.output, signal) : source.output);
+        const output = await (isIndependent(job.call) ? abandonOnAbort(source.output, signal) : source.output);
         signal?.throwIfAborted();
         // 抛错多为瞬时故障，暂定结果等后台算完会变，再次请求时都重新执行。
         if (source.key && (output?.thrown || isProvisional(output))) reads.delete(source.key);
         const part = commitResult(job.call, output, job.known ? source.part : null);
         if (!job.known || source.part?.dropped) source.part = part;
       }
-      if (batch.some(call => !isReadOnlyAiTool(call.name, call.arguments))) reads.clear();
+      if (batch.some(call => isRunnable(call) && !isReadOnlyAiTool(call.name, call.arguments))) reads.clear();
     }
   }
 
@@ -2214,5 +2216,5 @@ async function runTurn({
     ? tr('maxStepsDone', { n: toolLog.length, steps: toolLog.map(t => t.summary).join(tr('stepSep')) })
     : tr('maxSteps');
   const parsed = readAnswer(answer);
-  return await finish(parsed.text, parsed.suggestions);
+  return await finish(parsed.reply, parsed.suggestions);
 }

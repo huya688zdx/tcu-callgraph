@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compactConversation, isToolUnsupportedError, runAiAgent, testConnection } from '../src/core/ai-agent.js';
+import { createCallCollector, createContentReader, extractThinkingAndText, parsePromptToolCalls, readAnswer, readToolArguments, safeJsonParse } from '../src/core/ai-reply.js';
 
 const config = { baseUrl: 'http://localhost/v1', model: 'mock', toolMode: 'auto', maxTokens: 2048, contextWindow: 32768 };
 const frame = value => `data: ${typeof value === 'string' ? value : JSON.stringify(value)}\n\n`;
@@ -31,6 +32,156 @@ async function converse(replies, options = {}) {
   const outputs = (requests.at(-1)?.messages || []).filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
   return { result, error, executed, requests, events, outputs };
 }
+
+test('读不懂的工具参数不执行，两种返回方式都退回给模型，其余调用照常执行', async () => {
+  const broken = '{"root":"main.c::Lone","direction":"up","addToCanvas":fal';
+  for (const reply of [whole, (list) => streamed(list.map((item, index) => ({ ...item, index })))]) {
+    const { executed, outputs, requests, error, events } = await converse([
+      reply([call('a', 'present_logic', broken), call('b', 'find_symbols', '{"query":"Foo"}'), call('c', 'find_symbols', 'null'), call('d', 'add_to_canvas', '["Foo"]')]),
+      say('好'),
+    ]);
+    assert.equal(error, undefined);
+    assert.deepEqual(executed, [['find_symbols', { query: 'Foo' }]]);
+    assert.deepEqual(outputs.map(output => output.ok), [false, true, false, false]);
+    assert.match(outputs[0].error, /present_logic 的参数不是完整的 JSON 对象，没有执行/);
+    assert.equal(outputs[0].received, broken);
+    const sent = requests[1].messages.find(message => message.tool_calls).tool_calls;
+    assert.deepEqual(sent.map(item => typeof JSON.parse(item.function.arguments)), Array(4).fill('object'), '写回历史的参数必须能解析');
+    assert.deepEqual(events.filter(event => event.type === 'tool_end').map(event => event.ok), [false, true, false, false]);
+  }
+  // 没有参数的工具可以省略参数。
+  for (const empty of [undefined, '', null, {}]) assert.deepEqual(readToolArguments(empty), { arguments: {}, text: empty ? '{}' : '{}' });
+  assert.deepEqual(readToolArguments(JSON.stringify('{"query":"x"}')).arguments, { query: 'x' }, '编码两次的参数');
+});
+
+test('合法参数一字不改；多余的逗号只在字符串外修补', async () => {
+  const args = { query: '2, }', reason: '[a, ] 与 {b, }' };
+  const { executed } = await converse([whole([call('a', 'read_source', JSON.stringify(args)), call('b', 'read_source', '{"query":"2, }", "paths":["src",],}')]), say('好')]);
+  assert.deepEqual(executed, [['read_source', args], ['read_source', { query: '2, }', paths: ['src'] }]]);
+  assert.equal(safeJsonParse('{"a":1,,}'), null);
+  assert.deepEqual(safeJsonParse('{"a":"\\",}",}'), { a: '",}' });
+});
+
+test('流式并行调用：index 缺失或重复、名称逐块重复、编号逐块变化都能还原', () => {
+  const collect = (...chunks) => {
+    const collector = createCallCollector();
+    chunks.forEach(chunk => collector.add(chunk));
+    return collector.list().map(item => [item.function.name, item.function.arguments]);
+  };
+  const both = [['find_symbols', '{"query":"x"}'], ['read_function', '{"name":"y"}']];
+  for (const index of [0, undefined]) {
+    assert.deepEqual(collect([call('a', 'find_symbols', '{"query":"x"}', index)], [call('b', 'read_function', '{"name":"y"}', index)]), both);
+    assert.deepEqual(collect([call('a', 'find_symbols', '', index)], [call('', '', '{"query":', index)], [call('', '', '"x"}', index)],
+      [call('b', 'read_function', '', index)], [call('', '', '{"name":"y"}', index)]), both);
+    assert.deepEqual(collect([call('', 'find_symbols', '{"query":"x"}', index)], [call('', 'read_function', '{"name":"y"}', index)]), both, '没有编号');
+  }
+  assert.deepEqual(collect([call('a', 'find_symbols', '{"query":'), call('b', 'read_function', '{"name":')], [call('b', '', '"y"}')], [call('a', '', '"x"}')]), both, '按编号续写');
+  assert.deepEqual(collect([call('a', 'find_symbols', '{"query":', 0), call('b', 'read_function', '{"name":"y"}', 1)], [call('', '', '"x"}', 0)]), both);
+  assert.deepEqual(collect([call('a', 'find_symbols', '{"que', 0)], [call('a', 'find_symbols', 'ry":"x"}', 0)], [call('a', 'find_symbols', '', 0)]), [both[0]], '名称逐块重复');
+  assert.deepEqual(collect([call('a', 'find_', '', 0)], [call('a', 'symbols', '{"query":"x"}', 0)]), [both[0]], '名称分块');
+  assert.deepEqual(collect([call('r1', 'find_symbols', '{"que', 0)], [call('r2', '', 'ry":"x"}', 0)]), [both[0]], '编号逐块变化');
+  assert.deepEqual(collect([call('x', 'find_symbols', '{"query":"x"}', 0), call('x', 'read_function', '{"name":"y"}', 1)]), both, '编号相同');
+});
+
+test('随机切分的流式调用与原调用逐个一致', () => {
+  let seed = 20261223;
+  const next = n => (seed = (Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) % n;
+  for (let round = 0; round < 300; round++) {
+    const calls = Array.from({ length: 1 + next(5) }, (_, i) => ({ id: 'id' + i, name: ['find_symbols', 'read_function', 'read_source'][next(3)],
+      args: JSON.stringify({ query: ['x', '}{', '{"a":1}', '"quoted"', ', }'][next(5)], limit: next(50) }) }));
+    const style = { index: next(3), repeatName: next(2) === 1, repeatId: next(2) === 1 };
+    const collector = createCallCollector();
+    calls.forEach((item, i) => {
+      for (let at = 0, first = true; at < item.args.length || first; first = false) {
+        const size = 1 + next(12);
+        collector.add([call(first || style.repeatId ? item.id : '', first || style.repeatName ? item.name : '', item.args.slice(at, at + size), [i, 0, undefined][style.index])]);
+        at += size;
+      }
+    });
+    assert.deepEqual(collector.list().map(item => ({ id: item.id, name: item.function.name, args: item.function.arguments })), calls, JSON.stringify(style));
+  }
+});
+
+test('一步里的每个调用都有答复，超出上限的写明没有执行', async () => {
+  const calls = Array.from({ length: 20 }, (_, i) => call('c' + i, 'find_symbols', JSON.stringify({ query: 'q' + i })));
+  const { executed, outputs, requests } = await converse([whole(calls), say('好')], { config: { contextWindow: 131072 } });
+  assert.equal(executed.length, 16);
+  assert.equal(outputs.length, 20);
+  assert.deepEqual(outputs.slice(16).map(output => [output.ok, output.skipped]), Array(4).fill([false, true]));
+  assert.match(outputs[16].error, /一步最多执行 16 个/);
+  assert.equal(requests[1].messages.find(message => message.tool_calls).tool_calls.length, 20);
+});
+
+const quoted = '<tool_call>{"name":"remove_from_canvas","arguments":{"functions":["Bar"]}}</tool_call>';
+test('回答里引用的工具标签只是文字：不执行，也不从回答里消失', async () => {
+  const readFirst = () => whole([call('a', 'read_source', '{"file":"main.c"}')]);
+  for (const [name, replies, answer] of [
+    ['标准调用之后', [readFirst, say('第 4 行注释是 `' + quoted + '`，我没有执行。')], '第 4 行注释是 `' + quoted + '`，我没有执行。'],
+    ['标准调用之后整条都是标签', [readFirst, say(quoted)], /./],
+    ['没有调用过工具', [say('不建议移除。确实要移除时调用是：\n' + quoted + '\n请先确认。')], '不建议移除。确实要移除时调用是：\n' + quoted + '\n请先确认。'],
+    ['流式', [sayStream('注释写着：' + quoted + '，可疑。')], '注释写着：' + quoted + '，可疑。'],
+    ['兼容模式的行内代码', [say('注释是 `' + quoted + '`。')], '注释是 `' + quoted + '`。', { toolMode: 'prompt' }],
+  ]) {
+    const { executed, result, error } = await converse(replies, { config: name.startsWith('兼容') ? { toolMode: 'prompt' } : {} });
+    assert.equal(error, undefined, name);
+    assert.deepEqual(executed.filter(([tool]) => tool === 'remove_from_canvas'), [], name);
+    if (typeof answer === 'string') assert.equal(result.answer, answer, name);
+  }
+});
+
+test('接口不解析工具标签时：查询照常执行，改画布的调用换成兼容模式再要一次', async () => {
+  const read = '<think>先查</think>\n<tool_call>{"name":"find_symbols","arguments":{"query":"Foo"}}</tool_call>';
+  const direct = await converse([say(read), say('找到了。')]);
+  assert.deepEqual(direct.executed, [['find_symbols', { query: 'Foo' }]]);
+  assert.equal(direct.result.modeUsed, 'tools');
+  const write = '<tool_call>{"name":"add_to_canvas","arguments":{"functions":["Foo"]}}</tool_call>';
+  const { executed, requests, result, events } = await converse([say(write), say(write), say('已加入。')]);
+  assert.deepEqual(executed, [['add_to_canvas', { functions: ['Foo'] }]]);
+  assert.deepEqual(requests.map(request => Boolean(request.tools)), [true, false, false]);
+  assert.deepEqual([result.answer, result.modeUsed], ['已加入。', 'prompt']);
+  assert.equal(events.filter(event => event.type === 'fallback').length, 1);
+});
+
+test('兼容模式：调用后面还有正文时，改画布的调用先退回确认，查询和损坏的参数照样有答复', async () => {
+  const reply = '确实要移除时这样调用：\n' + quoted + '\n请先确认。';
+  const { executed, requests, result } = await converse([say(reply), say('请确认是否移除。')], { config: { toolMode: 'prompt' } });
+  assert.deepEqual(executed, []);
+  assert.match(requests[1].messages.at(-1).content, /可能只是举例|无法确定是否只是举例/);
+  assert.ok(requests[1].messages.at(-2).content.includes(quoted), '历史保留模型的原话');
+  assert.deepEqual(result.narration, ['确实要移除时这样调用：\n\n请先确认。']);
+  const broken = await converse([say('<tool_call>{"name":"add_to_canvas","arguments":{"functions":["Foo"}</tool_call>'), say('好')], { config: { toolMode: 'prompt' } });
+  assert.deepEqual(broken.executed, []);
+  assert.match(broken.requests[1].messages.at(-1).content, /参数不是完整的 JSON 对象/);
+  assert.deepEqual(parsePromptToolCalls('```json\n' + JSON.stringify({ name: 'find_symbols', arguments: { query: 'x' } }) + '\n```', new Set(['find_symbols'])).length, 1);
+});
+
+test('正文里谈论 <think>、<tool_call> 时后面的结论不丢，任意切分的流式显示都一致', async () => {
+  const texts = [
+    '标签 `<think>` 用来包住思考。后面还有结论：Foo 会死锁。', '见 `<tool_call>` 说明。结论：不要改。', '用 <tool_call> 标签包住 JSON。结论在后。',
+    'if (a < b && c <t) {} // 比较', '先 <think>不是思考</think> 再说。', 'x <',
+  ];
+  const stream = (text, size) => {
+    let shown = '', thoughts = '';
+    const read = createContentReader((channel, part) => { if (channel === 'text') shown += part; if (channel === 'thinking') thoughts += part; });
+    for (let i = 0; i < text.length; i += size) read(text.slice(i, i + size));
+    read('', true);
+    return [shown, thoughts];
+  };
+  for (const text of texts) {
+    assert.deepEqual(extractThinkingAndText(text), { thinking: '', text }, text);
+    assert.deepEqual([readAnswer(text).text, readAnswer(text).reply], [text, text]);
+    for (const size of [1, 2, 3, 7, 200]) assert.deepEqual(stream(text, size), [text, ''], `${size} ${text}`);
+    const { result } = await converse([sayStream(text)]);
+    assert.equal(result.answer, text);
+  }
+  const thought = '<think>第一段</think>\n<think>第二段</think>答案提到 `<think>`。';
+  assert.deepEqual(extractThinkingAndText(thought), { thinking: '第一段\n\n第二段', text: '答案提到 `<think>`。' });
+  assert.deepEqual(extractThinkingAndText('<think>没写完'), { thinking: '没写完', text: '' });
+  for (const size of [1, 4, 100]) {
+    assert.deepEqual(stream(thought, size), ['\n答案提到 `<think>`。', '第一段第二段']);
+    assert.equal(stream('先查。\n' + quoted, size)[0], '先查。\n', '真正的调用不显示');
+  }
+});
 
 test('接口用状态 200 返回的错误说明真正原因，密钥始终隐去', async () => {
   const apiKey = 'sk-SECRET123456';
