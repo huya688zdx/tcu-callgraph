@@ -320,9 +320,12 @@ export function preprocess(tokens, macros, file, {
     if (/^if/.test(dir)) depth++;
     else if (dir === 'endif') closed = --depth === 0;
   }
-  const currentCond = () => {
-    const parts = frames.map((f) => f.expr).filter(Boolean);
-    return parts.length ? parts.join(' && ') : undefined;
+  // 各层条件合并后的结果，进入或离开分支时更新，不必每条指令重新遍历整个嵌套栈。
+  const outside = { cond: undefined, inactive: false, uncertain: false, primary: true };
+  let state = outside;
+  const update = () => {
+    const frame = frames.at(-1);
+    state = frame ? frame.state : outside;
   };
   /**
    * 每组条件选一条主分支：括号配平以它为准，分支里互相矛盾的宏定义也以它为准。
@@ -351,24 +354,28 @@ export function preprocess(tokens, macros, file, {
     frame.primary = isPrimary(frame, condition, line);
     if (first) balancer.openGroup(frame.primary);
     else balancer.nextBranch(frame.primary);
+    const { parent } = frame;
+    frame.state = {
+      cond: frame.expr ? (parent.cond ? parent.cond + ' && ' : '') + frame.expr : parent.cond,
+      inactive: parent.inactive || Boolean(frame.inactive),
+      uncertain: parent.uncertain || Boolean(frame.uncertain),
+      primary: parent.primary && frame.primary,
+    };
+    state = frame.state;
   };
   const define = (name, def, line) => {
-    const primary = frames.every(f => f.primary);
+    const { primary } = state;
     const prior = macros.get(name, line);
     // 非主分支只补充没有别的定义的宏，不能盖掉主分支的结果。
     const chosen = primary ? def : prior || (def && { ...def, tentative: true });
-    if (isUncertain()) (macros.forget || macros.delete).call(macros, name, line, chosen);
+    if (state.uncertain) (macros.forget || macros.delete).call(macros, name, line, chosen);
     else if (chosen === prior) return;
     else if (chosen) macros.set(name, chosen);
     else macros.delete(name, line);
   };
-  const isInactive = () => frames.some((f) => f.inactive);
-  const isUncertain = () => frames.some((f) => f.uncertain);
-  let cond;
-  let inactive = false;
   let assembly = false;
   let spliced = false;
-  const conditioned = token => cond ? { ...token, cond } : token;
+  const conditioned = token => state.cond ? { ...token, cond: state.cond } : token;
   /**
    * 花括号藏在宏里的写法要先展开，否则数不清括号，也看不到宏生成的函数：
    * BEGIN / END、TASK_ENTRY(x) ... TASK_EXIT，以及文件作用域的 DEFINE_ISR(x, y)。
@@ -395,7 +402,7 @@ export function preprocess(tokens, macros, file, {
     const tk = tokens[k];
 
     if (tk.t !== 'preproc') {
-      if (inactive || assembly) continue;
+      if (state.inactive || assembly) continue;
       if (expand) { pending.push(conditioned(tk)); continue; }
       const next = tk.t === 'id' ? spliceBraceMacro(k) : 0;
       spliced = next > 0;
@@ -421,10 +428,10 @@ export function preprocess(tokens, macros, file, {
       dir = 'elif';
     }
 
-    if ((dir === 'define' || dir === 'undef') && inactive) continue;
+    if ((dir === 'define' || dir === 'undef') && state.inactive) continue;
 
     if (dir === 'define') {
-      const def = parseMacroDefinition(rest, file, tk.line, currentCond());
+      const def = parseMacroDefinition(rest, file, tk.line, state.cond);
       if (def) define(def.name, def, tk.line);
       continue;
     }
@@ -436,7 +443,7 @@ export function preprocess(tokens, macros, file, {
     }
 
     if (dir === 'include' || (onInclude && dir === 'include_next')) {
-      if (inactive) continue;
+      if (state.inactive) continue;
       const operand = onInclude && !/^[<"]/.test(rest)
         ? expandSeq(lex(rest, file).map(t => ({ ...t, line: tk.line })), macros).map(t => t.v).join('')
         : rest;
@@ -444,13 +451,13 @@ export function preprocess(tokens, macros, file, {
       if (im) {
         const entry = { file, target: im[1], line: tk.line };
         if (onInclude) entry.resolved = onInclude(entry, operand.startsWith('"'), dir === 'include_next',
-          isUncertain() && (frames.every(f => f.primary) ? 'primary' : 'other')) ?? null;
+          state.uncertain && (state.primary ? 'primary' : 'other')) ?? null;
         includes.push(entry);
       } else onUnresolvedInclude?.();
       continue;
     }
 
-    if (dir === 'pragma' && rest === 'once' && !inactive && !isUncertain()) {
+    if (dir === 'pragma' && rest === 'once' && !state.inactive && !state.uncertain) {
       onPragmaOnce?.();
       continue;
     }
@@ -458,11 +465,11 @@ export function preprocess(tokens, macros, file, {
     if (dir === 'ifdef' || dir === 'ifndef') {
       const nm = MACRO_NAME.exec(rest);
       const n = nm ? nm[0] : '?';
-      const parentInactive = inactive;
+      const parentInactive = state.inactive;
       let condition = (dir === 'ifdef' ? '' : '!') + `defined(${n})`;
       if (guardName && tk === guard) {
         const taken = !parentInactive && (!pruneInactive || !macros.get(n));
-        frames.push({ expr: null, inactive: !taken, definitelyTaken: taken });
+        frames.push({ parent: state, expr: null, inactive: !taken, definitelyTaken: taken });
         condition = null;
       } else if (pruneInactive) {
         const definition = nm ? macros.get(n, tk.line) : null;
@@ -470,24 +477,24 @@ export function preprocess(tokens, macros, file, {
         const defined = Boolean(definition);
         const taken = dir === 'ifdef' ? defined : !defined;
         frames.push({
+          parent: state,
           expr: dir === 'ifdef' ? n : `!${n}`,
           inactive: parentInactive || (!uncertain && !taken),
           definitelyTaken: !parentInactive && !uncertain && taken,
           uncertain,
         });
       } else {
-        frames.push({ expr: dir === 'ifdef' ? n : `!${n}` });
+        frames.push({ parent: state, expr: dir === 'ifdef' ? n : `!${n}` });
       }
       enterBranch(frames.at(-1), condition, tk.line, true);
-      cond = currentCond();
-      inactive = isInactive();
       continue;
     }
     if (dir === 'if') {
-      const parentInactive = inactive;
+      const parentInactive = state.inactive;
       if (pruneInactive) {
         const decision = parentInactive ? 0 : evalPreprocExpr(rest, macros, tk.line, hasUnresolvedIncludes?.());
         frames.push({
+          parent: state,
           expr: rest.replace(/\s+/g, ' '),
           inactive: decision === 0,
           definitelyTaken: decision !== undefined && decision !== 0,
@@ -495,17 +502,15 @@ export function preprocess(tokens, macros, file, {
         });
       } else {
         const truth = literalCondition(rest);
-        frames.push({ expr: rest.replace(/\s+/g, ' '), inactive: truth === false, definitelyTaken: truth === true });
+        frames.push({ parent: state, expr: rest.replace(/\s+/g, ' '), inactive: truth === false, definitelyTaken: truth === true });
       }
       enterBranch(frames.at(-1), rest, tk.line, true);
-      cond = currentCond();
-      inactive = isInactive();
       continue;
     }
     if (dir === 'elif') {
       if (frames.length) {
         const frame = frames[frames.length - 1];
-        const parentInactive = frames.slice(0, -1).some((f) => f.inactive);
+        const parentInactive = frame.parent.inactive;
         frame.expr = rest.replace(/\s+/g, ' ');
         if (pruneInactive) {
           if (parentInactive || frame.definitelyTaken) {
@@ -522,29 +527,24 @@ export function preprocess(tokens, macros, file, {
           frame.definitelyTaken ||= truth === true;
         }
         enterBranch(frame, rest, tk.line);
-        cond = currentCond();
-        inactive = isInactive();
       }
       continue;
     }
     if (dir === 'else') {
       if (frames.length) {
         const frame = frames[frames.length - 1];
-        const parentInactive = frames.slice(0, -1).some((f) => f.inactive);
+        const parentInactive = frame.parent.inactive;
         const cur = frame.expr || '';
         // 只有 !X 整体取反才能去掉叹号：!A && B 的反面不是 A && B。
         frame.expr = /^![\w$]+$/.test(cur) ? cur.slice(1) : `!(${cur})`;
         frame.inactive = parentInactive || !!frame.definitelyTaken;
         enterBranch(frame, null, tk.line);
-        cond = currentCond();
-        inactive = isInactive();
       }
       continue;
     }
     if (dir === 'endif') {
       if (frames.pop()) balancer.closeGroup();
-      cond = currentCond();
-      inactive = isInactive();
+      update();
       continue;
     }
   }
@@ -686,8 +686,13 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
   return out;
 }
 
-// 宏可以层层自我复制，十几行就能展开出上亿个 token。超出预算后剩余部分保留原样。
-const MAX_EXPANDED = 400000;
+// 展开结果可能有几十万个 token，push(...list) 会超出调用栈。
+const append = (out, list) => { for (const token of list) out.push(token); };
+
+// 宏可以层层自我复制，十几行就能展开出上亿个 token。一次使用超出预算的宏此后不再展开。
+// 按处理过的 token 数计，正常的大型宏表用不到十分之一。
+const MAX_EXPANDED = 500000;
+const runaway = new WeakSet();
 let expandedTokens = 0;
 
 /**
@@ -696,13 +701,14 @@ let expandedTokens = 0;
  */
 export function expandSeq(tokens, macros, depth = 0, seen = new Set(), onExpand) {
   if (depth === 0) expandedTokens = 0;
-  if (depth > 12 || expandedTokens > MAX_EXPANDED) return tokens.slice();
+  else if (depth > 12 || (expandedTokens += tokens.length) > MAX_EXPANDED) return tokens.slice();
   const out = [];
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i];
     const m = tk.t === 'id' ? macros.get(tk.v, tk.line) : undefined;
+    if (depth === 0) expandedTokens = 0;
     // 不太可能编译的宏若会带出调用，要等知道工程里有没有同名函数或对象再决定，见 scanCalls。
-    if (!m || seen.has(tk.v) || tk.macroOrigins?.includes(tk.v) || (m.params !== null && tokens[i + 1]?.v !== '(') ||
+    if (!m || seen.has(tk.v) || runaway.has(m) || tk.macroOrigins?.includes(tk.v) || (m.params !== null && tokens[i + 1]?.v !== '(') ||
         (m.tentative && (tokens[i + 1]?.v === '(' || m.body.some(t => t.v === '(')))) {
       out.push(tk);
       continue;
@@ -723,7 +729,7 @@ export function expandSeq(tokens, macros, depth = 0, seen = new Set(), onExpand)
         ? expandSeq(arg, macros, depth + 1, seen, onExpand) : arg));
       i = next - 1;
     }
-    expandedTokens += body.length + 1;
+    expandedTokens += body.length;
     const nextSeen = new Set(seen).add(tk.v);
     let expanded = expandSeq(body, macros, depth + 1, nextSeen, onExpand);
     // 替换结果末尾的函数式宏可以使用原序列中紧跟的实参，例如 MAKE -> MATRIX。
@@ -733,12 +739,13 @@ export function expandSeq(tokens, macros, depth = 0, seen = new Set(), onExpand)
       if (!fn?.params || fn.tentative || nextSeen.has(tail.v) || tail.macroOrigins?.includes(tail.v)) break;
       const [args, next] = collectArgs(tokens, i + 1);
       onExpand?.(fn, tail, tokens[next - 1]);
-      out.push(...expanded.slice(0, -1));
+      append(out, expanded.slice(0, -1));
       nextSeen.add(tail.v);
       expanded = expandSeq(substitute(fn, args, tail), macros, depth + 1, nextSeen, onExpand);
       i = next - 1;
     }
-    out.push(...expanded);
+    append(out, expanded);
+    if (depth === 0 && expandedTokens > MAX_EXPANDED) runaway.add(m);
   }
   return out;
 }
