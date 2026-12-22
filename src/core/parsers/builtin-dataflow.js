@@ -7,7 +7,7 @@ import { taskDeclarations } from '../task-declarations.js';
 import { lex } from '../lexer.js';
 import { fileMacroScope, preprocess } from '../preproc.js';
 import { macroContexts } from './builtin-variants.js';
-import { linkVariables, nodeWorlds, variableId, variantsOf } from '../variants.js';
+import { isSpareFile, linkVariables, nodeWorlds, variableId, variantsOf } from '../variants.js';
 
 
 // 联合体成员共享存储。保守识别含联合体的聚合类型；对无法解析的类型，工程中
@@ -181,7 +181,7 @@ export async function buildBuiltinDataflow(model) {
           const same = prev.find((d) => d.id === id);
           if (same) {
             // extern 只是声明，真实定义优先
-            if (same.isExtern && !g.isExtern) Object.assign(same, def);
+            if ((same.isExtern && !g.isExtern) || (same.isExtern === g.isExtern && !space.none && isSpareFile(same.file) && !isSpareFile(f.rel))) Object.assign(same, def);
             continue;
           }
           defs.push(def);
@@ -219,9 +219,10 @@ export async function buildBuiltinDataflow(model) {
     const calleesOf = (rec, name) => {
       const linkedTo = new Set((model._index.outAdj?.get(rec.id) || []).filter(e => e.callee === name && (e.kind === 'direct' || e.kind === 'macro')).map(e => e.to));
       if (linkedTo.size) return [...linkedTo].map(target => records.get(target)).filter(Boolean);
-      const all = model._index.byName.get(name) || [];
-      const fn = all.find((f) => f.file === rec.file) || all.find((f) => !f.isStatic);
-      return fn && records.has(fn.id) ? [records.get(fn.id)] : [];
+      const all = model._index.byName.get(name) || [], own = all.find((f) => f.file === rec.file);
+      // 分车型时只取同一次构建里的，各车型的实现都算。
+      const found = own ? [own] : space.none ? [all.find((f) => !f.isStatic)] : all.filter(f => !f.isStatic && (nodeWorlds(space, f) & rec.worlds));
+      return found.flatMap(fn => (fn && records.has(fn.id) ? [records.get(fn.id)] : []));
     };
     const queue = [...records.keys()];
     const queued = new Set(queue);
