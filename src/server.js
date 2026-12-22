@@ -158,6 +158,16 @@ const parserOptionsFor = (id, scanRoot = scanRootFor(root)) => {
   }
   return { dispatchPolicy, ...(buildProfileId ? { buildProfileId } : {}) };
 };
+// 当前车型：每个工程各存一份，只影响展开、搜索和 AI 工具看到的范围，模型不需要重新解析。
+const activeVariantsKey = projectId => 'variants.active.' + projectId;
+const activeVariants = () => store.getSetting(activeVariantsKey(PROJECT.id), {}) || {};
+const activeWorlds = (model = MODEL) => variantsOf(model).select(variantsOf(model).none ? {} : activeVariants());
+const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants()) });
+/** 给 AI 取证用的图。明确点名的函数属于别的车型时仍用完整的图，不当成不存在。 */
+const activeModel = (model, ids = []) => {
+  const projected = projectModel(model, activeWorlds(model), rebuildIndex);
+  return ids.every(id => projected._index.byId.has(id)) ? projected : model;
+};
 const parserInfo = () => ({ id: MODEL.parserId, name: MODEL.parserName });
 let parserFallback = null;
 async function compareProjects(...args) {
@@ -1218,6 +1228,9 @@ function normalizeAiLabel(raw) {
   return { preset, text, ...style, ...(cleanNote === undefined ? {} : { note: cleanNote }), ...(num === undefined ? {} : { num }), id, dx, dy };
 }
 
+/** 同一处调用在各车型的实现，本来就是同一个顺序号。 */
+const sameCallSite = (a, b) => Boolean(a.variants && b.variants && a.siteId === b.siteId);
+
 function checkAiCallOrders(index, updates) {
   const pending = new Map();
   for (const [key, labels] of updates) {
@@ -1227,8 +1240,8 @@ function checkAiCallOrders(index, updates) {
       const order = callLabelOrder(label.text);
       if (!Number.isSafeInteger(order) || order < 1) continue;
       const id = JSON.stringify([edge.from, order]);
-      if (pending.has(id)) throw new Error(`${edge.from} 的 ${label.text} 重复`);
-      pending.set(id, key);
+      if (pending.has(id) && !sameCallSite(pending.get(id), edge)) throw new Error(`${edge.from} 的 ${label.text} 重复`);
+      pending.set(id, edge);
     }
   }
   if (!pending.size) return;
@@ -1239,7 +1252,8 @@ function checkAiCallOrders(index, updates) {
         updates.has(canvasEdgeKey(edge)) || overlay.deleted.edges[key] || overlay.deleted.edges[canvasEdgeKey(edge)] ||
         overlay.deleted.nodes[edge.from] || overlay.deleted.nodes[edge.to]) continue;
     for (const label of normalizeLabels(annotation.labels ?? annotation.label)) {
-      if (pending.has(JSON.stringify([edge.from, callLabelOrder(label.text)]))) {
+      const claimed = pending.get(JSON.stringify([edge.from, callLabelOrder(label.text)]));
+      if (claimed && !sameCallSite(claimed, edge)) {
         throw new Error(`${edge.from} 的 ${label.text} 已用于 ${key}`);
       }
     }
@@ -1293,8 +1307,9 @@ async function readMcpChanges(q, req, { bypassMcpAccess = false, forceGit = fals
     comparisonId: !forceGit ? (COMPARISON?.id ?? null) : null, ...result };
 }
 
-function callEvidenceSides(model, comparison) {
-  return comparison ? [['before', comparison.beforeModel], ['after', comparison.afterModel]] : [['current', model]];
+function callEvidenceSides(model, comparison, ids = []) {
+  const sides = comparison ? [['before', comparison.beforeModel], ['after', comparison.afterModel]] : [['current', model]];
+  return sides.map(([version, side]) => [version, activeModel(side, ids.filter(id => side._index.byId.has(id)))]);
 }
 
 function isCallEvidence(edge) {
@@ -1322,17 +1337,19 @@ function taskCallEvidence(model, id, limit) {
 
 function shortestCallPath(model, from, to, version, comparison) {
   if (overlay.deleted.nodes[from] || overlay.deleted.nodes[to]) return null;
-  const queue = [{ id: from, path: [from], possible: false }], seen = new Set([from]);
+  // 与子图同一口径：一条路径上的函数必须能同时出现在一次构建里。
+  const walk = variantWalk(model), queue = [{ id: from, path: [from], possible: false, worlds: walk.start(from) }];
   const deletedEdges = Object.keys(overlay.deleted.edges).length > 0;
   for (let i = 0; i < queue.length; i++) {
-    const { id, path, possible } = queue[i];
+    const { id, path, possible, worlds } = queue[i];
     if (path.length > 5) continue;
     for (const edge of model._index.outAdj.get(id) || []) {
       if (!isCallEvidence(edge) || overlay.deleted.nodes[edge.to] ||
-          (deletedEdges && overlay.deleted.edges[evidenceEdgeKey(edge, version, comparison)]) || seen.has(edge.to)) continue;
-      const next = { id: edge.to, path: [...path, edge.to], possible: Boolean(possible || possibleCall(edge)) };
+          (deletedEdges && overlay.deleted.edges[evidenceEdgeKey(edge, version, comparison)])) continue;
+      const onward = walk.next(worlds, edge, edge.to);
+      if (!onward) continue;
+      const next = { id: edge.to, path: [...path, edge.to], possible: Boolean(possible || possibleCall(edge)), worlds: onward };
       if (edge.to === to) return next;
-      seen.add(edge.to);
       queue.push(next);
     }
   }
@@ -1461,7 +1478,8 @@ function fallbackCallerPaths(model, id, isNode, includePaths, excludePaths) {
   const maxNodes = 25; // 目标函数和最多 24 个上游调用者
   const maxDepth = 6;
   const matches = file => includePaths.some(prefix => fileMatchesPathPrefix(file, prefix));
-  const queue = [{ id, path: [], matched: !includePaths.length || matches(fileOfNodeId(model, id)) }];
+  const walk = variantWalk(model);
+  const queue = [{ id, path: [], matched: !includePaths.length || matches(fileOfNodeId(model, id)), worlds: walk.start(id, activeWorlds(model)) || walk.start(id) }];
   const seenMatched = new Set([id]), seenUnmatched = new Set([id]);
   const retained = new Set([id]), roots = new Set();
 
@@ -1476,8 +1494,9 @@ function fallbackCallerPaths(model, id, isNode, includePaths, excludePaths) {
       if (excludePaths.some(prefix => fileMatchesPathPrefix(file, prefix))) continue;
       const matched = current.matched || matches(file);
       const seen = matched ? seenMatched : seenUnmatched;
-      if (seen.has(caller) || path.some(step => step.id === caller)) continue;
-      const next = { id: caller, path, matched };
+      const worlds = walk.step(current.worlds, edge, caller);
+      if (!worlds || seen.has(caller) || path.some(step => step.id === caller)) continue;
+      const next = { id: caller, path, matched, worlds };
       if (matched) {
         // 只有完整链路命中所选目录后才占用名额，共通中间函数随链路一起保留。
         const newNodes = Number(!retained.has(caller)) + path.filter(step => !retained.has(step.id)).length;
@@ -2251,16 +2270,19 @@ function applyArrangedPositions(view, positions, groupMode, previous) {
   for (const box of view.containers) if (box.root) Object.assign(box, { w: view.width, h: view.height });
 }
 
-// 旧存档的外部占位节点若已有真实定义，优先绑定到生产源码。
+// 旧存档的外部占位节点若已有真实定义，优先绑定到生产源码；各车型都有实现时取所选车型，未选则全部列出。
 function remapLegacyExt(id, model) {
-  if (typeof id !== 'string' || !id.startsWith('ext::')) return id;
+  if (typeof id !== 'string' || !id.startsWith('ext::')) return [id];
   const list = model._index?.byName?.get(id.slice(5));
-  if (!list?.length) return null;
-  const prod = list.find((f) => !/(^|\/)(tests?|unit|stubs?|mocks?|host|sim)(\/|_|-)/i.test(f.file));
-  return (prod || list[0]).id;
+  if (!list?.length) return [];
+  const prod = list.filter((f) => !/(^|\/)(tests?|unit|stubs?|mocks?|host|sim)(\/|_|-)/i.test(f.file));
+  const space = variantsOf(model), found = prod.length ? prod : list, worlds = activeWorlds(model);
+  const chosen = found.filter(f => nodeWorlds(space, f) & worlds);
+  const matches = chosen.length ? chosen : found;
+  return matches.length > 1 && !space.none && exclusive(space, matches) ? matches.map(f => f.id) : [matches[0].id];
 }
 
-const remapLayoutRoot = (root, model) => root.split('+').map((id) => remapLegacyExt(id, model) ?? id).join('+');
+const remapLayoutRoot = (root, model) => root.split('+').map((id) => remapLegacyExt(id, model).join('+') || id).join('+');
 
 function legacyManualKeys(layout, root, mode, model) {
   const suffix = `::${mode}`;
@@ -2271,35 +2293,60 @@ function legacyManualKeys(layout, root, mode, model) {
 
 const CALL_KINDS = new Set(['direct', 'macro', 'fnptr']);
 
-function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edges) {
+/** 预览可临时指定车型："all" 或标签列表，如 "Z144"、"Z144/hw1"。 */
+function chosenWorlds(model, variant) {
+  const space = variantsOf(model);
+  return variant === 'all' ? space.all : space.maskOf(variant.split(',').filter(Boolean)) || space.all;
+}
+
+/** 同样的展开范围不限车型时会遇到哪些车型的函数，供用户选择按哪个车型添加。 */
+function variantChoices(model, root, { up, down }) {
+  const space = variantsOf(model);
+  if (space.none) return [];
+  const names = new Map();
+  for (const node of subgraph(model, root, { up, down, maxNodes: 600, includeVariables: false }).nodes) {
+    for (const label of space.tag(node.file).split('/').filter(Boolean)) {
+      if (!names.has(label)) names.set(label, new Set());
+      names.get(label).add(node.name);
+    }
+  }
+  return space.dimensions.map(({ id, name, values }) => ({ id, name,
+    values: values.filter(value => names.has(value)).map(value => ({ value, functions: names.get(value).size })) }))
+    .filter(({ values }) => values.length > 1);
+}
+
+function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edges, worlds) {
   const sourceModel = comparison ? (comparison.afterModel._index.byId.has(root)
     ? comparison.afterModel : comparison.beforeModel) : model;
   const periods = taskPeriods(sourceModel);
   const { byId, inAdj, outAdj } = sourceModel._index;
   const nodeInfo = (id) => {
     const fn = byId.get(id);
-    return fn ? { id, name: fn.name, file: fn.file, line: fn.line } : { id, name: id };
+    return fn ? { id, name: fn.name, file: fn.file, line: fn.line, ...distinguish(sourceModel, fn) } : { id, name: id };
   };
+  // 建议只看所选车型；预览起点自己属于某个车型时，也不推荐别的车型的函数。
+  const walk = variantWalk(sourceModel), here = walk.start(root, worlds) || walk.start(root);
+  const reachable = (edge, id) => (walk.step(here, edge, id) & (edge.foreign ? variantsOf(sourceModel).all : worlds)) !== 0n;
   const candidate = (id) => ({ ...nodeInfo(id), taskPeriods: periods.get(id) || [] });
   // 预览只附第一页，入口较多时通过 trace-to-task 续查完整路径。
-  const trace = traceToTasks(sourceModel, root);
+  const trace = traceToTasks(sourceModel, root, { worlds });
   const taskChains = trace.upstreamChains.flatMap(({ path, taskId }, i) => {
     const task = trace.upstreamTasks[i];
     const nodes = path.map(nodeInfo);
     return task.periods.map(({ us, source }) => ({ taskId, taskName: task.name, us, source, path, nodes }));
   });
   const isRealFn = (id) => !id.startsWith('ext::') && !byId.get(id)?.external;
-  const directCalls = (outAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.to));
+  const directCalls = (outAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.to) && reachable(e, e.to));
   const numbers = callNumbers(callSequence(sourceModel, root));
   const callees = [...new Set(directCalls.map(e => e.to))].map(id => ({
     ...candidate(id), callNumbers: numbers.get(id) || [],
   })).sort((a, b) => (parseInt(a.callNumbers[0], 10) || Infinity) - (parseInt(b.callNumbers[0], 10) || Infinity));
-  const callers = [...new Set((inAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.from)).map(e => e.from))].slice(0, 8);
+  const callers = [...new Set((inAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.from) && reachable(e, e.from)).map(e => e.from))].slice(0, 8);
   const siblings = callers.flatMap(callerId => {
     const orders = callNumbers(callSequence(sourceModel, callerId));
     const target = orders.get(root);
     if (!target?.length) return [];
-    return [...orders].filter(([id]) => id !== root && isRealFn(id)).map(([id, callNumbers]) => {
+    return [...orders].filter(([id]) => id !== root && isRealFn(id) && (nodeWorlds(variantsOf(sourceModel), byId.get(id)) & here)).map(([id, callNumbers]) => {
       const position = parseInt(callNumbers.at(-1), 10) < parseInt(target[0], 10) ? 'before'
         : parseInt(callNumbers[0], 10) > parseInt(target.at(-1), 10) ? 'after' : 'same';
       return { ...candidate(id), callerId, callerName: nodeInfo(callerId).name, callNumbers, position };
@@ -2358,19 +2405,20 @@ async function buildView(
     void ensureAnalysis(model).catch(() => {});
   }
   // 多个入口各自取子图，并将旧占位入口迁移为工程内定义。
-  const roots = requestedRoots.map((id) => remapLegacyExt(id, model)).filter(Boolean);
+  const roots = [...new Set(requestedRoots.flatMap((id) => remapLegacyExt(id, model)))].filter(Boolean);
   const perRoot = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
   const nodeMap = new Map();
   const edgeList = [];
   const seenEdge = new Set();
   let truncated = false;
   const cleanExpansions = normalizeExpansions((varSel.expansions || [])
-    .map((s) => ({ ...s, root: remapLegacyExt(s.root, model) }))
+    .flatMap((s) => remapLegacyExt(s.root, model).map((root) => ({ ...s, root })))
     .filter((s) => model._index.byId.has(s.root) && model._index.byId.get(s.root).kind !== 'var'));
   const scopes = [...roots.map((root) => ({ root, up, down })), ...cleanExpansions];
+  const worlds = varSel.variant === undefined ? activeWorlds(model) : chosenWorlds(model, varSel.variant);
   for (const scope of scopes) {
     const part = subgraph(model, scope.root, { up: scope.up, down: scope.down,
-      maxNodes: perRoot, includeVariables: !!COMPARISON });
+      maxNodes: perRoot, includeVariables: !!COMPARISON, worlds });
     truncated ||= part.truncated;
     for (const n of part.nodes) if (!nodeMap.has(n.id)) nodeMap.set(n.id, n);
     for (const e of part.edges) {
@@ -2387,7 +2435,8 @@ async function buildView(
     edges: edgeList,
   };
   const recommendations = (nodes, edges) => g.root ? {
-    recommendations: previewRecommendations(g.root, model, COMPARISON, viewOverlay.deleted.nodes, nodes, edges),
+    recommendations: { ...previewRecommendations(g.root, model, COMPARISON, viewOverlay.deleted.nodes, nodes, edges, worlds),
+      variantChoices: variantChoices(model, g.root, { up, down }) },
   } : {};
   // 局部范围补当前已显示节点之间的关系，不带入邻接函数；同时补齐当前可见节点之间经 AI 核实的推断调用边。
   const allowedIds = new Set(nodeMap.keys());
@@ -2577,7 +2626,7 @@ async function buildView(
   const macroNameMode = macroNameDefault();
   clean = clean.map((n) => withMacroName(n, viewOverlay, macroNameMode));
   if (varSel.preview) return {
-    nodes: clean.map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind,
+    nodes: clean.map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind, ...distinguish(model, n),
       ...(COMPARISON ? comparisonItem(n) : {}) })),
     edges: viewEdges.map(({ from, to, kind, line, change }) => ({ from, to, kind, line, change })),
     projectId,
@@ -2585,7 +2634,7 @@ async function buildView(
     ...(COMPARISON ? { comparison: comparisonInfo() } : {}),
     ...recommendations(clean, viewEdges),
   };
-  clean = withTaskPeriods(clean, model, COMPARISON).map(publicNode);
+  clean = withTaskPeriods(clean, model, COMPARISON).map((n) => ({ ...publicNode(n), ...distinguish(model, n) }));
   const visibleNodes = new Set(clean.map((n) => n.id));
   const getCallOrder = callOrderForEdges(model, COMPARISON, visibleNodes);
   for (const e of viewEdges) {
@@ -3116,7 +3165,7 @@ export const server = http.createServer(async (req, res) => {
         if (images.length === 2) break;
       }
       const attachments = sanitizeCodeAttachments(p.attachments);
-      const canvasLayoutRoots = (ids) => ids.map(id => remapLegacyExt(id, MODEL)).filter(Boolean);
+      const canvasLayoutRoots = (ids) => ids.flatMap(id => remapLegacyExt(id, MODEL)).filter(Boolean);
       let canvasSnapshot = reviewingPage(pageState) ? null : sanitizeCanvasLayout(p.canvasLayout);
       const snapshotPage = canvasSnapshot && latestPage();
       const snapshotView = snapshotPage ? viewSnapshot(snapshotPage) : null;
@@ -3163,6 +3212,18 @@ export const server = http.createServer(async (req, res) => {
         }
       };
 
+      // 重名时先看当前车型；仍不唯一就把候选连同车型交给调用方，绝不取第一个。
+      const narrowToActive = (model, nodes) => {
+        const space = variantsOf(model), worlds = activeWorlds(model);
+        if (nodes.length < 2 || worlds === space.all) return nodes;
+        const live = nodes.filter(n => nodeWorlds(space, n) & worlds), own = live.filter(n => space.size(n.file));
+        return own.length ? own : live.length ? live : nodes;
+      };
+      const ambiguity = (model, query, nodes) => {
+        const candidates = nodes.slice(0, 24), tags = candidates.map(n => distinguish(model, n).variant);
+        return { query, candidates: candidates.map(n => n.id), ...(tags.some(Boolean) ? { variants: tags.map(tag => tag || '') } : {}),
+          ...(nodes.length > candidates.length ? { total: nodes.length } : {}) };
+      };
       const resolveSymbols = (model, rawList, kind, matchPath) => {
         const resolved = [];
         const seen = new Set();
@@ -3182,17 +3243,20 @@ export const server = http.createServer(async (req, res) => {
           }
           if (kind === 'var') {
             const prefixed = model._index.byId.get('var::' + clean);
-            if (prefixed && prefixed.kind === 'var' && !overlay.deleted.nodes[prefixed.id]) {
+            // 公共定义与各车型定义并存时，裸名字不能直接当成公共的那个。
+            const alone = !model._index.varsByName?.get(clean)?.some(v => v.id !== prefixed?.id && !v.isStatic);
+            if (alone && prefixed && prefixed.kind === 'var' && !overlay.deleted.nodes[prefixed.id]) {
               if (!seen.has(prefixed.id)) { seen.add(prefixed.id); resolved.push(prefixed.id); }
               continue;
             }
             let byName = (model.variables || []).filter(v => !overlay.deleted.nodes[v.id] &&
               (v.name === clean || v.name.toLowerCase() === clean.toLowerCase()));
             if (byName.length > 1 && matchPath) byName = byName.filter(matchPath);
+            byName = narrowToActive(model, byName);
             if (byName.length === 1) {
               if (!seen.has(byName[0].id)) { seen.add(byName[0].id); resolved.push(byName[0].id); }
             } else if (byName.length > 1) {
-              ambiguous.push({ query: text, candidates: byName.slice(0, 8).map(v => v.id) });
+              ambiguous.push(ambiguity(model, text, byName));
             } else notFound.push(text);
           } else {
             let matches = (model._index.byName.get(clean) || []).filter(n => !n.external && !overlay.deleted.nodes[n.id]);
@@ -3201,10 +3265,11 @@ export const server = http.createServer(async (req, res) => {
               matches = (model.functions || []).filter(n => !n.external && !overlay.deleted.nodes[n.id] && n.name.toLowerCase() === lower);
             }
             if (matches.length > 1 && matchPath) matches = matches.filter(matchPath);
+            matches = narrowToActive(model, matches);
             if (matches.length === 1) {
               if (!seen.has(matches[0].id)) { seen.add(matches[0].id); resolved.push(matches[0].id); }
             } else if (matches.length > 1) {
-              ambiguous.push({ query: text, candidates: matches.slice(0, 8).map(n => n.id) });
+              ambiguous.push(ambiguity(model, text, matches));
             } else notFound.push(text);
           }
         }
@@ -3212,9 +3277,9 @@ export const server = http.createServer(async (req, res) => {
       };
 
       const collectCanvasLabelContext = async (model, page) => {
-        const roots = (page?.roots || []).map((id) => remapLegacyExt(id, model)).filter((id) => model._index.byId.has(id));
+        const roots = (page?.roots || []).flatMap((id) => remapLegacyExt(id, model)).filter((id) => model._index.byId.has(id));
         const expansions = normalizeExpansions((page?.expansions || [])
-          .map((s) => ({ ...s, root: remapLegacyExt(s.root, model) }))
+          .flatMap((s) => remapLegacyExt(s.root, model).map((root) => ({ ...s, root })))
           .filter((s) => model._index.byId.has(s.root) && model._index.byId.get(s.root).kind !== 'var'));
         const scopes = [
           ...roots.map((r) => ({ root: r, up: Number(page?.up) || 0, down: Number(page?.down) || 0 })),
@@ -3224,7 +3289,7 @@ export const server = http.createServer(async (req, res) => {
         const edgeMap = new Map();
         const perRoot = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
         for (const scope of scopes) {
-          const part = subgraph(model, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false });
+          const part = subgraph(model, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false, worlds: activeWorlds(model) });
           for (const n of part.nodes) {
             if (!overlay.deleted.nodes[n.id] && n.kind !== 'var') nodeIds.add(n.id);
           }
@@ -3457,7 +3522,7 @@ export const server = http.createServer(async (req, res) => {
           for (const id of targetSet) {
             if (!model._index?.byId?.has(id)) continue;
             try {
-              const trace = traceToTasks(model, id, { limit: 60 });
+              const trace = traceToTasks(model, id, { limit: 60, worlds: activeWorlds(model) });
               for (const chain of trace.upstreamChains || []) {
                 for (const nodeId of chain.path || []) {
                   if (targetSet.has(nodeId) || seenNode.has(nodeId)) continue;
@@ -3468,20 +3533,20 @@ export const server = http.createServer(async (req, res) => {
               }
             } catch { /* ignore */ }
             // 同时向上回溯最多 6 层直接调用者，确保非标准命名（无正式 TASK）的多车型上游分支也能被发现
-            const queue = [{ node: id, depth: 0 }];
-            const visited = new Set([id]);
+            const walk = variantWalk(model);
+            const queue = [{ node: id, depth: 0, worlds: walk.start(id, activeWorlds(model)) || walk.start(id) }];
             for (let qi = 0; qi < queue.length; qi++) {
-              const { node, depth } = queue[qi];
+              const { node, depth, worlds } = queue[qi];
               if (depth >= 6) continue;
               for (const e of model._index.inAdj.get(node) || []) {
-                if (e.kind === 'var' || visited.has(e.from)) continue;
-                visited.add(e.from);
+                const onward = e.kind !== 'var' && walk.next(worlds, e, e.from);
+                if (!onward) continue;
                 if (!targetSet.has(e.from) && !seenNode.has(e.from)) {
                   seenNode.add(e.from);
                   const file = fileOfNodeId(model, e.from);
                   collectedNodes.push({ id: e.from, file, segs: dirSegsOfFile(file), isTask: false });
                 }
-                queue.push({ node: e.from, depth: depth + 1 });
+                queue.push({ node: e.from, depth: depth + 1, worlds: onward });
               }
             }
           }
@@ -3589,6 +3654,9 @@ export const server = http.createServer(async (req, res) => {
           const siblings = (model._index.byName.get(fn.name) || [])
             .filter((n) => !n.external && !overlay.deleted.nodes[n.id]);
           if (siblings.length < 2) continue;
+          // 用户已经在界面上选定了这个车型，不必再问。
+          const active = activeWorlds(model), space = variantsOf(model);
+          if (active !== space.all && space.size(fn.file) && (nodeWorlds(space, fn) & active)) continue;
           const siblingBranches = branchesFromIds(model, siblings.map((n) => n.id));
           if (siblingBranches.length < 2) continue;
           const chosenFile = fileOfNodeId(model, id);
@@ -4270,7 +4338,7 @@ export const server = http.createServer(async (req, res) => {
           };
           const trace = (side, version, id) => {
             const tr = direction === 'down' ? { upstreamTasks: [], upstreamChains: [], totalTasks: 0 }
-              : traceToTasks(side, id, { limit });
+              : traceToTasks(side, id, { limit, worlds: activeWorlds(side) });
             const keyFor = edge => evidenceEdgeKey(edge, version, COMPARISON);
             for (const chain of tr.upstreamChains.slice(0, 4)) {
               addChain(side, version, 'up', chain.path, chain.edges.map(keyFor), chain.edges.some(possibleCall));
@@ -4285,11 +4353,13 @@ export const server = http.createServer(async (req, res) => {
               .map((e) => ({ to: e.to, kind: e.kind, line: e.line, ...(e.via ? { via: e.via } : {}), ...(e.inferred ? { inferred: true } : {}), ...(e.resolution ? { resolution: e.resolution } : {}) }));
             const downstreamPaths = [];
             if (direction === 'down' || direction === 'both') {
-              const stack = [{ node: id, path: [id], edgeKeys: [], possible: false }];
+              const walk = variantWalk(side);
+              const stack = [{ node: id, path: [id], edgeKeys: [], possible: false, worlds: walk.start(id) }];
               while (stack.length && downstreamPaths.length < 12) {
                 const cur = stack.shift();
                 const outs = (side._index?.outAdj?.get(cur.node) || [])
-                  .filter((e) => isCallEvidence(e) && !overlay.deleted.nodes[e.to] && !overlay.deleted.edges[keyFor(e)] && !cur.path.includes(e.to));
+                  .filter((e) => isCallEvidence(e) && !overlay.deleted.nodes[e.to] && !overlay.deleted.edges[keyFor(e)] && !cur.path.includes(e.to) &&
+                    walk.step(cur.worlds, e, e.to));
                 if (!outs.length || cur.path.length > depth) {
                   if (cur.path.length > 1) {
                     downstreamPaths.push(cur.path);
@@ -4299,7 +4369,7 @@ export const server = http.createServer(async (req, res) => {
                 }
                 for (const e of outs.slice(0, 6)) {
                   stack.push({ node: e.to, path: [...cur.path, e.to], edgeKeys: [...cur.edgeKeys, keyFor(e)],
-                    possible: cur.possible || possibleCall(e) });
+                    possible: cur.possible || possibleCall(e), worlds: walk.step(cur.worlds, e, e.to) });
                 }
               }
             }
@@ -4314,7 +4384,7 @@ export const server = http.createServer(async (req, res) => {
               totalTasks: tr.totalTasks || 0,
             };
           };
-          const sides = callEvidenceSides(MODEL, COMPARISON);
+          const sides = callEvidenceSides(MODEL, COMPARISON, resolved);
           const traces = sides.flatMap(([version, side]) => resolved.slice(0, 15)
             .filter(id => side._index.byId.has(id)).map(id => trace(side, version, id)));
           const pathBranches = sides.flatMap(([version, side]) => summarizeVehicleBranches(side, resolved)
@@ -4337,16 +4407,8 @@ export const server = http.createServer(async (req, res) => {
           if (!excludePaths.length && !rawFns.length) {
             return { ok: false, error: '请提供要移除的 functions 或 excludePaths（例如 ["z144"]）' };
           }
-          const removeIdSet = new Set();
-          for (const raw of rawFns) {
-            const clean = String(raw || '').trim().replace(/\(\s*\)$/, '');
-            if (!clean) continue;
-            if (MODEL._index.byId.has(clean)) {
-              removeIdSet.add(clean);
-            } else {
-              for (const fn of MODEL._index.byName.get(clean) || []) removeIdSet.add(fn.id);
-            }
-          }
+          const nameOf = raw => String(raw || '').trim().replace(/\(\s*\)$/, '');
+          const removeIdSet = new Set(rawFns.map(nameOf).filter(id => MODEL._index.byId.has(id)));
           const shouldRemove = (id) => removeIdSet.has(id) ||
             (excludePaths.length > 0 && excludePaths.some((pref) => fileMatchesPathPrefix(fileOfNodeId(MODEL, id), pref)));
 
@@ -4357,9 +4419,9 @@ export const server = http.createServer(async (req, res) => {
           }
           // 展开当前画布实际可见节点，确保通过 up/down 带进来的被排除车型节点也能彻底去掉。
           const visibleFnIds = new Set();
-          const baseRoots = (before.roots || []).map((id) => remapLegacyExt(id, MODEL)).filter((id) => MODEL._index.byId.has(id));
+          const baseRoots = (before.roots || []).flatMap((id) => remapLegacyExt(id, MODEL)).filter((id) => MODEL._index.byId.has(id));
           const baseExps = normalizeExpansions((before.expansions || [])
-            .map((s) => ({ ...s, root: remapLegacyExt(s.root, MODEL) }))
+            .flatMap((s) => remapLegacyExt(s.root, MODEL).map((root) => ({ ...s, root })))
             .filter((s) => MODEL._index.byId.has(s.root)));
           const scopes = [
             ...baseRoots.map((r) => ({ root: r, up: Number(before.up) || 0, down: Number(before.down) || 0 })),
@@ -4367,11 +4429,19 @@ export const server = http.createServer(async (req, res) => {
           ];
           const perRoot = Math.max(120, Math.floor(600 / Math.max(1, baseRoots.length)));
           for (const scope of scopes) {
-            const part = subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false });
+            const part = subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false, worlds: activeWorlds() });
             for (const n of part.nodes) {
               if (!overlay.deleted.nodes[n.id] && n.kind !== 'var') visibleFnIds.add(n.id);
             }
           }
+          // 名字只在画布上找；画布上有几个车型的同名函数时说清楚要移除哪一个。
+          const picked = resolveSymbols(MODEL, rawFns.filter(raw => !removeIdSet.has(nameOf(raw))), 'fn', n => visibleFnIds.has(n.id));
+          if (picked.ambiguous.length) {
+            const ambBranches = branchesFromIds(MODEL, picked.ambiguous.flatMap(entry => entry.candidates));
+            return { ok: false, needsVehicleChoice: true, ambiguous: picked.ambiguous,
+              ...(ambBranches.length > 1 ? { pathBranches: ambBranches } : {}), error: tr('ambiguousFn') };
+          }
+          for (const id of picked.resolved) removeIdSet.add(id);
           const removedIds = [...visibleFnIds].filter(shouldRemove);
           if (!removedIds.length) {
             return { ok: true, removedCount: 0, removed: [], remainingCount: visibleFnIds.size, note: '当前画布上没有匹配该条件的函数' };
@@ -4478,9 +4548,11 @@ export const server = http.createServer(async (req, res) => {
             }));
             const page = latestPage();
             const labelCtx = await collectCanvasLabelContext(activeModel, page);
+            const { dimensions } = variantInfo();
             return {
               ok: true,
               project: PROJECT.name,
+              ...(dimensions.length ? { vehicles: dimensions.map(({ id, active, values }) => ({ dimension: id, active, values: values.map(v => v.value) })) } : {}),
               canvasRoots: (page?.roots || []).slice(0, 20),
               tasks,
               ...labelCtx,
@@ -4488,13 +4560,14 @@ export const server = http.createServer(async (req, res) => {
           }
           const matches = [];
           if (kind !== 'var') {
-            for (const fn of search(activeModel, query)) {
+            // limit 按名字计：同一函数的各车型实现一起返回，不占掉别的名字的位置。
+            for (const fn of search(activeModel, query, limit, { worlds: activeWorlds(activeModel) })) {
               if (overlay.deleted.nodes[fn.id]) continue;
-              matches.push({ id: fn.id, name: fn.name, kind: 'fn', file: fn.file, line: fn.line, fanIn: fn.fanIn, fanOut: fn.fanOut });
-              if (matches.length >= limit) break;
+              matches.push({ id: fn.id, name: fn.name, kind: 'fn', file: fn.file, line: fn.line, ...distinguish(activeModel, fn), fanIn: fn.fanIn, fanOut: fn.fanOut });
             }
           }
-          if (kind !== 'fn' && matches.length < limit) {
+          const found = new Set(matches.map(match => match.name));
+          if (kind !== 'fn' && found.size < limit) {
             if (!COMPARISON && activeModel.source !== 'dot') {
               await ensureAnalysis(activeModel);
               assertActive();
@@ -4505,8 +4578,9 @@ export const server = http.createServer(async (req, res) => {
             for (const v of vars) {
               if (overlay.deleted.nodes[v.id]) continue;
               if (!v.name.toLowerCase().includes(lower) && !v.id.toLowerCase().includes(lower)) continue;
-              matches.push({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, writers: v.writers?.length || 0, readers: v.readers?.length || 0 });
-              if (matches.length >= limit) break;
+              if (!found.has(v.name) && found.size >= limit) continue;
+              found.add(v.name);
+              matches.push({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, ...distinguish(activeModel, { ...v, kind: 'var' }), writers: v.writers?.length || 0, readers: v.readers?.length || 0 });
             }
           }
           return { ok: true, query, matches, total: matches.length };
@@ -5373,7 +5447,7 @@ export const server = http.createServer(async (req, res) => {
           const addToCanvas = args.addToCanvas !== false;
           if (addToCanvas && COMPARISON) return { ok: false, error: tr('walk.compare') };
           // 一份导览只能讲述一个版本。优先修改后，删除的根可回到修改前。
-          const side = callEvidenceSides(MODEL, COMPARISON).reverse().find(([, m]) => !COMPARISON || seedIds.every(id => m._index.byId.has(id)));
+          const side = callEvidenceSides(MODEL, COMPARISON, seedIds).reverse().find(([, m]) => !COMPARISON || seedIds.every(id => m._index.byId.has(id)));
           if (!side) return { ok: false, error: tr('walk.versions') };
           const [traceVersion, source] = side;
           const sliceNodes = new Map(); // 节点 ID → 相对根的有向层级
@@ -5405,10 +5479,10 @@ export const server = http.createServer(async (req, res) => {
           };
           for (const upstream of [true, false]) {
             if (upstream ? direction === 'down' : direction === 'up') continue;
-            const visited = new Set(seedIds.filter(id => sliceNodes.has(id)));
-            const queue = [...visited].map(id => ({ id, d: 0 }));
+            const walk = variantWalk(source);
+            const queue = seedIds.filter(id => sliceNodes.has(id)).map(id => ({ id, d: 0, worlds: walk.start(id) })).filter(item => item.worlds);
             while (queue.length && sliceNodes.size < 40) {
-              const { id, d } = queue.shift();
+              const { id, d, worlds } = queue.shift();
               if (d >= depth) continue;
               let edges;
               if (source._index.byId.get(id)?.kind === 'var') {
@@ -5423,11 +5497,12 @@ export const server = http.createServer(async (req, res) => {
               for (const e of edges) {
                 const peer = upstream ? e.from : e.to;
                 const key = presentationEdgeKey(e);
-                if (!allowId(peer) || overlay.deleted.edges[key]) continue;
+                if (!allowId(peer) || overlay.deleted.edges[key] || !walk.step(worlds, e, peer)) continue;
                 const relation = e.df ? e.kind + ':' + key : key;
                 if (!seenEdge.has(relation)) { seenEdge.add(relation); sliceEdges.push(e); }
                 if (!sliceNodes.has(peer)) sliceNodes.set(peer, (upstream ? -1 : 1) * (d + 1));
-                if (!visited.has(peer)) { visited.add(peer); queue.push({ id: peer, d: d + 1 }); }
+                const onward = walk.next(worlds, e, peer);
+                if (onward) queue.push({ id: peer, d: d + 1, worlds: onward });
                 if (sliceNodes.size >= 40) break;
               }
             }
@@ -6355,7 +6430,7 @@ export const server = http.createServer(async (req, res) => {
     function pickEntryId() {
       if (!MODEL.functions.length) return null;
       const pool = MODEL.focusFile ? MODEL.functions.filter((f) => f.file === MODEL.focusFile) : MODEL.functions;
-      const deg = (id) => (MODEL._index.outAdj.get(id) || []).length;
+      const deg = (id) => countCalls(MODEL._index.outAdj.get(id) || []);
       const entries = pool
         .filter((f) => !(MODEL._index.inAdj.get(f.id) || []).length)
         .sort((a, b) => deg(b.id) - deg(a.id));
@@ -6689,6 +6764,29 @@ export const server = http.createServer(async (req, res) => {
           edges: Object.keys(overlay.deleted.edges).length,
         },
       });
+    }
+
+    // 车型：列出识别到的维度与取值，设置当前车型（value 为 null 表示全部）。
+    if (u.pathname === '/api/variants') {
+      if (req.method !== 'POST') return json(res, variantInfo());
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      if (p.projectId != null && p.projectId !== PROJECT.id) return json(res, { ok: false, error: '工程已切换，请重试' }, 409);
+      const dimensions = variantsOf(MODEL).dimensions;
+      if (!dimensions.length) return bad(res, '当前工程没有识别到互斥的车型目录');
+      const wanted = isPlainObject(p.active) ? p.active : { [p.dimension ?? dimensions[0].id]: p.value ?? null };
+      const next = { ...activeVariants() };
+      for (const [id, value] of Object.entries(wanted)) {
+        const dimension = dimensions.find(d => d.id === id);
+        if (!dimension) return bad(res, `没有这个维度：${id}，可选：${dimensions.map(d => d.id).join('、')}`);
+        if (value !== null && !dimension.values.includes(value)) return bad(res, `没有这个取值：${value}，可选：${dimension.values.join('、')}`);
+        if (value === null) delete next[id];
+        else next[id] = value;
+      }
+      store.setSetting(activeVariantsKey(PROJECT.id), next);
+      broadcastChange('variants.active', p.actor === 'ai' ? 'ai' : 'user', { active: next });
+      return json(res, { ok: true, ...variantInfo() });
     }
 
     if (u.pathname === '/api/tree') {
@@ -7403,7 +7501,7 @@ export const server = http.createServer(async (req, res) => {
 
     if (u.pathname === '/api/search') {
       const q = u.searchParams.get('q') || '';
-      const list = search(MODEL, q, 40);
+      const list = search(MODEL, q, 40, { worlds: activeWorlds() });
       return json(
         res,
         list.map((f) => ({
@@ -7412,8 +7510,9 @@ export const server = http.createServer(async (req, res) => {
           file: f.file,
           line: f.line,
           isStatic: f.isStatic,
-          inCount: (MODEL._index.inAdj.get(f.id) || []).length,
-          outCount: (MODEL._index.outAdj.get(f.id) || []).length,
+          ...distinguish(MODEL, f),
+          inCount: countCalls(MODEL._index.inAdj.get(f.id) || []),
+          outCount: countCalls(MODEL._index.outAdj.get(f.id) || []),
         }))
       );
     }
@@ -7530,7 +7629,7 @@ export const server = http.createServer(async (req, res) => {
         const pool = MODEL.focusFile
           ? [...MODEL.functions, ...(MODEL.headerSymbols || [])].filter((f) => f.file === MODEL.focusFile)
           : MODEL.functions.length ? MODEL.functions : MODEL.headerSymbols;
-        const deg = (id) => (MODEL._index.outAdj.get(id) || []).length;
+        const deg = (id) => countCalls(MODEL._index.outAdj.get(id) || []);
         const entries = pool
           .filter((f) => !(MODEL._index.inAdj.get(f.id) || []).length)
           .sort((a, b) => deg(b.id) - deg(a.id));
@@ -7568,11 +7667,12 @@ export const server = http.createServer(async (req, res) => {
         ...(COMPARISON ? comparisonStatus(e, COMPARISON.statusOverrides.edges, e.comparisonKey || edgeKeyOf(e))
           : { ...e, change: overlay.edges?.[annotationEdgeKey(overlay.edges, e, MODEL)]?.change || 'existing' }),
         callNumbers: getCallOrder(e),
+        peer: distinguish(MODEL, MODEL._index.byId.get(e.from === id ? e.to : e.from)),
       });
       const chain = new Set(fn.impactChainIds);
       return json(res, {
-        node: publicNode(COMPARISON ? comparisonStatus(fn, COMPARISON.statusOverrides.nodes, id) : fn),
-        traceVersion, ...traceToTasks(traceModel, id),
+        node: { ...publicNode(COMPARISON ? comparisonStatus(fn, COMPARISON.statusOverrides.nodes, id) : fn), ...distinguish(MODEL, fn) },
+        traceVersion, ...traceToTasks(traceModel, id, { worlds: activeWorlds(traceModel) }),
         callSequence: callSequence(COMPARISON?.afterModel || MODEL, id),
         ...(COMPARISON ? { previousCallSequence: callSequence(COMPARISON.beforeModel, id),
           changePoints: COMPARISON.changePoints.filter(point => chain.has(point.id)),
