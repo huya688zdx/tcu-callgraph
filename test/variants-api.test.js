@@ -43,7 +43,7 @@ test('车型接口：列出维度、选定车型后展开与搜索只看这个�
   assert.equal(all.nodes.filter(n => n.name === 'Cal_GetShiftPoint').length, 3);
   const node = all.nodes.find(n => n.id === cal('Z144'));
   assert.equal(node.variant, 'Z144');
-  assert.equal(node.place, 'Z144/calib/cal_shift.c');
+  assert.equal(node.place, undefined, '车型标签已经足够区分');
   assert.equal(all.nodes.find(n => n.name === 'Lib_Log').variant, undefined, '名字唯一的公共函数不加标签');
   // Lib_Log、Cal_GetShiftPoint、Shift_End 依次是第 1、2、3 个调用，三个车型的实现同为 2。
   assert.deepEqual(all.edges.filter(e => e.from === 'app/shift.c::Shift_Main').map(e => [e.callee, e.callNumbers[0]]).sort(),
@@ -56,7 +56,7 @@ test('车型接口：列出维度、选定车型后展开与搜索只看这个�
   assert.deepEqual(ids(await get(url)), ['app/shift.c::Shift_End', 'app/shift.c::Shift_Main', 'lib/log.c::Lib_Log', 'vehicle/Z155/calib/cal_shift.c::Cal_GetShiftPoint', 'vehicle/Z155/calib/cal_shift.c::Cal_Interp']);
   assert.equal((await get('/api/stats')).stats.elapsedMs, stamp, '切换车型不重新解析');
   const found = await get('/api/search?q=Cal_GetShift');
-  assert.deepEqual(found.map(f => [f.variant, f.place]), [['Z155', 'Z155/calib/cal_shift.c'], ['A88T', 'A88T/calib/cal_shift.c'], ['Z144', 'Z144/calib/cal_shift.c']]);
+  assert.deepEqual(found.map(f => f.variant), ['Z155', 'A88T', 'Z144']);
   // 明确打开别的车型时照常显示，并沿那个车型展开。
   assert.deepEqual(ids(await get(`/api/view?root=${encodeURIComponent(cal('Z144'))}&up=0&down=2`)), [cal('Z144'), 'vehicle/Z144/calib/cal_shift.c::Cal_Interp']);
   const detail = await get('/api/node?id=app/shift.c::Shift_Main');

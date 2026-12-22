@@ -23,6 +23,7 @@ import {
 } from './labels.js';
 import { boundsMeet, routeBounds } from './routing.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from '../../web/lib/period-text.js';
+import { nodeSubtitle } from '../../web/lib/variant-text.js';
 
 export function layoutExportEdgeLabels(view) {
   const placed = [];
@@ -91,12 +92,6 @@ const esc = (s) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-
-const shortFile = (f) => {
-  if (!f) return '';
-  const parts = String(f).split(/[\\/]/);
-  return parts.slice(-2).join('/');
-};
 
 /** 与 i18n 的 node.external 对应；服务端不引入 i18n，写死中文 */
 const EXTERNAL_LABEL = '外部符号';
@@ -213,13 +208,13 @@ export function exportSvg(view, { title = '' } = {}) {
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(n.displayName || n.name)}</text>`
     );
-    const subtitle = period || (n.external
+    const subtitle = period ? nodeSubtitle(n, period) : (n.external
       ? EXTERNAL_LABEL
       : n.manual
       ? (n.kind === 'var' ? (n.typeText || '手工变量') : '手工函数')
       : n.kind === 'var'
       ? (n.typeText || '变量')
-      : `${shortFile(n.file)}:${n.line}`);
+      : nodeSubtitle(n));
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(subtitle)}</text>`
     );

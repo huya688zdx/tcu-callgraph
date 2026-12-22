@@ -6785,7 +6785,7 @@ export const server = http.createServer(async (req, res) => {
         else next[id] = value;
       }
       store.setSetting(activeVariantsKey(PROJECT.id), next);
-      broadcastChange('variants.active', p.actor === 'ai' ? 'ai' : 'user', { active: next });
+      broadcastChange('variants.active', p.actor === 'ai' ? 'ai' : 'user', { active: next, clientId: req.headers['x-callgraph-client'] });
       return json(res, { ok: true, ...variantInfo() });
     }
 
@@ -6984,7 +6984,7 @@ export const server = http.createServer(async (req, res) => {
           if (!currentSession(req) || MODEL !== model || requestId !== comparisonRequest) return sessionConflict(res);
           const candidates = (comparison.git?.noSourceChanges ? [] : [...comparison.model.functions, ...comparison.model.variables])
             .filter((n) => !n.external)
-            .map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind, ...comparisonItem(n) }));
+            .map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind, ...distinguish(comparison.model, n), ...comparisonItem(n) }));
           comparisonPreview = comparison.model ? { id: randomUUID(), projectId: PROJECT.id, model: MODEL, comparison,
             refresh, candidateIds: new Set(candidates.map((n) => n.id)) } : null;
           return json(res, { ok: true, preview: { id: comparisonPreview?.id ?? null, projectId: PROJECT.id, refresh,

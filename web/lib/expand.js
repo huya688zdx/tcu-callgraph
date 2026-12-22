@@ -5,6 +5,7 @@ import { hooks } from './hooks.js';
 import { api } from './api.js';
 import { openModal, closeModal, esc } from './modal.js';
 import { isDataEdge } from './edge-flow.js';
+import { conflictsWith, dominantVariant, variantCaption, variantTag } from './variants.js';
 
 const pickList = document.getElementById('addFunctionsList');
 const pickApply = document.getElementById('addFunctionsApply');
@@ -14,6 +15,7 @@ const pickModal = document.getElementById('addFunctionsModal');
 const pickScope = document.getElementById('addFunctionsScope');
 const pickControls = document.getElementById('addFunctionsControls');
 const pickCustomDepth = document.getElementById('addFunctionsCustomDepth');
+const pickVariants = document.getElementById('addFunctionsVariants');
 let previewOptions = null;
 let previewSequence = 0;
 let previewView = null;
@@ -44,7 +46,7 @@ function pickRow(node, { group, checked = false, varId, version, chips = [], des
   const selected = previewOptions.checked.get(key) ?? checked;
   const details = [node.file && (node.line ? `${node.file}:${node.line}` : node.file), description].filter(Boolean);
   return `<label class="function-pick"><input type="checkbox" data-pick-key="${esc(key)}" data-function-id="${esc(node.id)}"${varId ? ` data-var-id="${esc(varId)}"` : ''}${selected ? ' checked' : ''}>
-    <span class="function-pick-info"><b>${esc(node.name)}</b>${chips.length ? `<span class="function-pick-chips">${chips.join('')}</span>` : ''}
+    <span class="function-pick-info"><b>${variantTag(node)}${esc(node.name)}</b>${chips.length ? `<span class="function-pick-chips">${chips.join('')}</span>` : ''}
     ${details.map(text => `<small>${esc(text)}</small>`).join('')}</span></label>`;
 }
 
@@ -54,6 +56,27 @@ function pickGroup(group, title, rows) {
   return `<section class="function-pick-group ${group}"><div class="function-pick-heading"><h3>${esc(title)}</h3>${toggle}</div>
     ${rows || `<p class="empty">${esc(t('expand.noCandidates'))}</p>`}</section>`;
 }
+
+/**
+ * 范围内的函数在几个车型各有实现时，先选车型再勾选。
+ * 默认用当前车型或画布上占多数的车型；都没有就列出全部，但不替用户勾选任何一个车型的函数。
+ */
+function renderVariantChoices(choices) {
+  previewOptions.choices = choices;
+  const { variant } = previewOptions;
+  pickVariants.innerHTML = choices.map(({ id, name, values }) => {
+    const title = choices.length > 1 && name ? name : t('variant.title');
+    const button = (value, text) => {
+      const on = value ? variant?.includes(value) : variant !== null && !values.some(v => variant.includes(v.value));
+      return `<button type="button" data-pick-variant="${esc(value)}" data-dimension="${esc(id)}" aria-pressed="${on}">${esc(text)}</button>`;
+    };
+    return `<div class="scope-row" role="group" aria-label="${esc(title)}"><span class="scope-label">${esc(title)}</span>
+      ${values.map(({ value, functions }) => button(value, `${value} (${functions})`)).join('')}${button('', t('variant.all'))}</div>`;
+  }).join('');
+}
+
+/** 还没有车型依据、也没有明确选「全部」时，各车型的函数都不预先勾选。 */
+const undecided = node => previewOptions.variant === null && !!node.variant && previewOptions.choices.length > 0;
 
 // 每个方向独立广搜，同一个函数在递归链上可能既是调用方也是被调函数。
 function callPaths(root, adjacent, depth) {
@@ -81,7 +104,8 @@ function renderRecommendations(fn, view, dataflow, shown) {
   const nodes = new Map(view.nodes.filter(node => node.kind !== 'var' && !hidden.has(node.id)).map(node => [node.id, node]));
   const target = nodes.get(fn.id);
   const name = target?.name || fn.name;
-  document.getElementById('addFunctionsTarget').textContent = name;
+  document.getElementById('addFunctionsTarget').textContent = [name, variantCaption(target)].filter(Boolean).join(' · ');
+  renderVariantChoices(rec.variantChoices || []);
   const targetRow = target && !shown.has(fn.id)
     ? `<div class="function-pick-target">${pickRow(target, {
       group: 'target', checked: true, chips: [chip(t('expand.targetBadge'))],
@@ -107,7 +131,7 @@ function renderRecommendations(fn, view, dataflow, shown) {
       const order = !isUp && path.length === 2 ? callNumbers.get(id) : null;
       const chips = [chip(t(badge), style)];
       if (order?.length) chips.push(chip(t('expand.callOrder', { n: order.join(' / ') })));
-      return pickRow(nodes.get(id), { group, checked: true, chips, description: names.join(' → ') });
+      return pickRow(nodes.get(id), { group, checked: !path.some(step => step !== fn.id && undecided(nodes.get(step))), chips, description: names.join(' → ') });
     });
     return pickGroup(group, t(`expand.group.${group}`, { name, n: rows.length }), rows.join(''));
   };
@@ -124,7 +148,9 @@ function renderRecommendations(fn, view, dataflow, shown) {
     pickRow(node, { group: 'siblings', chips: [...labels].map(label => chip(label)) })).join('');
 
   const canRestoreVars = !state.at && !state.view?.comparison;
-  const sharedVars = (dataflow?.vars || []).filter(v => canRestoreVars || !hidden.has(v.id));
+  const chosen = previewOptions.variant || [];
+  const sharedVars = (dataflow?.vars || []).filter(v => (canRestoreVars || !hidden.has(v.id)) && !conflictsWith(v.file || fn.file, chosen))
+    .map(v => ({ ...v, peers: v.peers.filter(peer => !conflictsWith(peer.file, chosen)) }));
   const accessByVariable = new Map();
   for (const v of sharedVars) {
     const key = `${v.version || ''}|${v.id}`;
@@ -163,7 +189,9 @@ export async function previewAddition(fn, depths = state.addDepths) {
   if (!pickList || !state.view || window.__EXPORT) return;
   const name = fn.name || state.view.nodes.find(node => node.id === fn.id)?.name || fn.id.split('::').pop();
   const { up, down } = depths;
-  previewOptions = { fn: { ...fn, name }, up, down, customDepth: Math.max(up, down), checked: new Map() };
+  const usual = dominantVariant();
+  previewOptions = { fn: { ...fn, name }, up, down, customDepth: Math.max(up, down), checked: new Map(),
+    variant: usual.length ? usual : null, choices: [] };
   openModal('addFunctionsModal');
   const pending = loadPreview();
   const first = pickControls.querySelector('[data-scope-direction][aria-pressed="true"]') ||
@@ -206,7 +234,8 @@ async function loadPreview() {
   pickMessage.textContent = t('expand.previewLoading');
   try {
     const [view, dataflow] = await Promise.all([
-      api.view({ root: fn.id, up, down, group: false, at: state.at, preview: true }),
+      api.view({ root: fn.id, up, down, group: false, at: state.at, preview: true,
+        ...(state.variants?.dimensions.length ? { variant: previewOptions.variant?.join('/') || 'all' } : {}) }),
       api.dataflow(fn.id, 'both').catch(() => null),
     ]);
     if (seq !== previewSequence || !pickModal.classList.contains('show')) return;
@@ -217,6 +246,7 @@ async function loadPreview() {
     missingEdges = view.edges.filter((edge) => shown.has(edge.from) && shown.has(edge.to) && !existingEdges.has(edgeKey(edge)));
     renderRecommendations(fn, view, dataflow, shown);
     pickMessage.textContent = missingEdges.length ? t('expand.linkPreview', { n: missingEdges.length })
+      : previewOptions.variant === null && previewOptions.choices.length ? t('expand.variantHint')
       : pickList.querySelector('input') ? (view.truncated ? t('expand.limit') : t('expand.cancelHint'))
       : t('expand.noItems');
     syncPickCount();
@@ -236,6 +266,17 @@ pickControls?.addEventListener('click', (event) => {
     current.checked.set(input.dataset.pickKey, input.checked);
   }
   Object.assign(current, { up, down });
+  void loadPreview();
+});
+
+pickVariants?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-pick-variant]');
+  if (!button || !previewOptions || pickControls.disabled) return;
+  const { choices } = previewOptions, value = button.dataset.pickVariant;
+  const own = choices.find(choice => choice.id === button.dataset.dimension).values.map(v => v.value);
+  previewOptions.variant = [...(previewOptions.variant || []).filter(label => !own.includes(label)), ...(value ? [value] : [])];
+  // 换车型等于换一批候选，之前的勾选不再适用。
+  previewOptions.checked.clear();
   void loadPreview();
 });
 

@@ -631,7 +631,7 @@ export function describeVariants(model, active = {}) {
 }
 
 /**
- * 同名节点之间靠什么区分：variant 是车型标签，place 是能区分的最短路径。
+ * 同名节点之间靠什么区分：variant 是车型标签（空串为公共代码），place 是同一车型内还需要的最短路径。
  * 名字唯一时两者都不给，界面照旧显示文件末两级。
  */
 export function distinguish(model, node) {
@@ -643,7 +643,8 @@ export function distinguish(model, node) {
   const others = peers.filter(peer => peer.id !== node.id && peer.file);
   const result = {};
   if (others.some(peer => space.tag(peer.file) !== tag)) result.variant = tag;
-  const files = new Set(others.map(peer => peer.file));
+  // 车型标签已经区分开的不必再靠路径区分。
+  const files = new Set(others.filter(peer => space.tag(peer.file) === tag).map(peer => peer.file));
   files.delete(node.file);
   let n = 2;
   const depth = node.file.split('/').length;

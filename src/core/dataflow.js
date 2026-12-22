@@ -3,7 +3,7 @@ import { rebuildIndex } from './index.js';
 import { taskPeriods } from './task-periods.js';
 import { getParser } from './parsers/registry.js';
 import { applyDataflow, validateDataflow } from './parsers/ir.js';
-import { nodeWorlds, variantsOf } from './variants.js';
+import { distinguish, nodeWorlds, variantsOf } from './variants.js';
 
 const MAX_VARS = 16;
 const MAX_PEERS = 24;
@@ -35,7 +35,7 @@ const fnNodeOf = (model, id) => {
   const n = model._index.byId.get(id);
   if (!n) return null;
   const { bodyTokens, ...rest } = n;
-  return { ...rest, kind: rest.kind === 'var' ? 'var' : 'fn' };
+  return { ...rest, kind: rest.kind === 'var' ? 'var' : 'fn', ...distinguish(model, n) };
 };
 
 /**
@@ -69,6 +69,7 @@ export async function dataflowFor(model, fnId, dir = 'out') {
     edges.push({ from, to, kind, via, line, callee: via, df: true });
   };
 
+  const labels = ({ variant, place } = {}) => ({ ...(variant === undefined ? {} : { variant }), ...(place ? { place } : {}) });
   const firstLine = (rec) => (rec && rec.lines.size ? Math.min(...rec.lines) : 0);
 
   const periods = taskPeriods(model);
@@ -115,14 +116,14 @@ export async function dataflowFor(model, fnId, dir = 'out') {
         const pn = fnNodeOf(model, peer);
         if (pn) addNode(pn);
         pushEdge(def.id, peer, 'df-read', def.name, firstLine(idx.fnAccess.get(peer)?.reads.get(varId)));
-        entry.peers.push({ id: peer, name: pn?.name || peer, file: pn?.file || '', taskPeriods: periods.get(peer) || [] });
+        entry.peers.push({ id: peer, name: pn?.name || peer, file: pn?.file || '', ...labels(pn), taskPeriods: periods.get(peer) || [] });
       }
     } else {
       for (const peer of list) {
         const pn = fnNodeOf(model, peer);
         if (pn) addNode(pn);
         pushEdge(peer, def.id, 'df-write', def.name, firstLine(idx.fnAccess.get(peer)?.writes.get(varId)));
-        entry.peers.push({ id: peer, name: pn?.name || peer, file: pn?.file || '', taskPeriods: periods.get(peer) || [] });
+        entry.peers.push({ id: peer, name: pn?.name || peer, file: pn?.file || '', ...labels(pn), taskPeriods: periods.get(peer) || [] });
       }
       pushEdge(def.id, fnId, 'df-read', def.name, firstLine(rec));
     }
@@ -146,11 +147,11 @@ export async function dataflowFor(model, fnId, dir = 'out') {
         addNode(peer);
         const rec = idx.fnAccess.get(id)?.[writers ? 'writes' : 'reads'].get(fnId);
         pushEdge(writers ? id : fnId, writers ? fnId : id, kind, variable.name, firstLine(rec));
-        peers.push({ id, name: peer.name, file: peer.file, taskPeriods: periods.get(id) || [] });
+        peers.push({ id, name: peer.name, file: peer.file, ...labels(peer), taskPeriods: periods.get(id) || [] });
       }
       if (peers.length) vars.push({ id: fnId, name: fn.name, mode: writers ? 'write' : 'read', peers });
     }
-    return { ok: true, fn: { id: fn.id, name: fn.name, file: fn.file, line: fn.line }, dir, vars,
+    return { ok: true, fn: { id: fn.id, name: fn.name, file: fn.file, line: fn.line, ...distinguish(model, fn) }, dir, vars,
       nodes: [...nodes.values()], edges, writes: idx.writers.get(fnId)?.size || 0,
       reads: idx.readers.get(fnId)?.size || 0, truncated };
   }
@@ -181,7 +182,7 @@ export async function dataflowFor(model, fnId, dir = 'out') {
 
   return {
     ok: true,
-    fn: { id: fn.id, name: fn.name, file: fn.file, line: fn.line },
+    fn: { id: fn.id, name: fn.name, file: fn.file, line: fn.line, ...distinguish(model, fn) },
     dir,
     vars,
     nodes: list,
@@ -233,6 +234,7 @@ export async function listGlobals(model) {
   return idx.defs
     .map((d) => ({
       id: d.id,
+      ...distinguish(model, { ...d, kind: 'var' }),
       name: d.name,
       typeText: d.typeText,
       file: d.file,

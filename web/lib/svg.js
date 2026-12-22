@@ -4,7 +4,8 @@ import { buildRoundedSvgPath, isDataEdge, svgEdgeStroke } from './edge-flow.js';
  * 注意：这里的样式与 render.js 是两套实现，改动样式时两边都要动
  */
 import { t } from '../i18n.js';
-import { state, els, FONT, THEME, hexToRgba, esc, shortFile } from './state.js';
+import { state, els, FONT, THEME, hexToRgba, esc } from './state.js';
+import { nodeSubtitle } from './variant-text.js';
 import { labelLayout } from './edge-labels.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
@@ -142,12 +143,12 @@ function buildSVG() {
       ? (isVar ? n.typeText || t('node.manualVar') : t('node.manualFn'))
       : isVar
       ? n.typeText || t('node.variable')
-      : `${shortFile(n.file)}:${n.line}`;
+      : nodeSubtitle(n);
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 8).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(label)}</text>`
     );
     out.push(
-      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period || sub)}</text>`
+      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period ? nodeSubtitle(n, period) : sub)}</text>`
     );
     const badge = !v.comparison && !period && canvasPeriodBadge(n);
     if (badge) out.push(periodBadgeSvg(n, badge, esc, (text, size) => {

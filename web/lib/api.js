@@ -65,9 +65,10 @@ const guardWrite = (name) => {
 export const api = {
   /** 取子图：root 为空时由服务端挑选入口函数；at>0 时渲染历史某一刻的状态 */
   view({ root, roots, up = 1, down = 1, group = true, groupMode = group ? 'file' : 'flat', vars, hiddenVars, expansions = [], at = 0, previous = null,
-    preview = false, empty = false, useSnapshot = false, signal }) {
+    preview = false, variant, empty = false, useSnapshot = false, signal }) {
     const q = new URLSearchParams({ down, up, group: groupMode === 'flat' ? '0' : '1', groupMode });
     if (preview) q.set('preview', '1');
+    if (variant) q.set('variant', variant);
     if (empty) q.set('empty', '1');
     if (useSnapshot) q.set('useSnapshot', '1');
     // 支持多入口：勾选多个函数时一起入图
@@ -150,6 +151,9 @@ export const api = {
   /** 全工程全局变量 / 常量清单 */
   vars: () => get('/api/vars', { timeout: ANALYSIS_TIMEOUT }),
   tree: () => get('/api/tree'),
+  /** 互斥的车型目录：列出维度与取值；value 为 null 表示看全部 */
+  variants: () => get('/api/variants').catch(() => null),
+  setVariant: (dimension, value) => post('/api/variants', { dimension, value }),
   search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {

@@ -4,6 +4,7 @@ import { state, esc, edgeKey } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { periodCaption, periodText } from './period-text.js';
+import { nameHtml } from './variants.js';
 
 export const df = { root: null, result: null, selected: 0, query: '' };
 let querySeq = 0;
@@ -200,7 +201,7 @@ function renderDataflowResult(error = '') {
       const hint = comparison ? t('common.relAdd') : t('df.toggleHint');
       const html = `<div class="edge-item df-relation${df.selected === index ? ' selected' : ''}" data-search="${esc(search)}" data-added="${present}"><label class="df-choice" title="${esc(peer.file)}${line && !evidence ? `:${line}` : ''} · ${hint}">
         <input type="radio" name="dfRelation" value="${index}" ${df.selected === index ? 'checked' : ''}>
-        <span>${mode === 'read' ? '←' : '→'}</span> <b class="df-peer-name">${esc(peer.name)}</b>${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
+        <span>${mode === 'read' ? '←' : '→'}</span> <b class="df-peer-name">${nameHtml(peer.name, peer)}</b>${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
         ${period ? `<span class="compare-badge period" title="${t('df.period')}">${esc(period)}</span>` : ''}
         ${line && !evidence ? `<span class="df-access-line">:${line}</span>` : ''}
         <span class="chip df-via" data-var="${esc(v.id)}" style="--df-var-hue:${hue}" title="${esc(t('df.via', { name: v.name }))} · ${esc(v.file)}:${v.line}${v.indirect ? ` · ${t('df.viaPtr')}` : ''}">${esc(v.name)}</span>${variableVersion && !evidence ? `<span class="chip">${esc(variableVersion)}</span>` : ''}
@@ -218,7 +219,7 @@ function renderDataflowResult(error = '') {
       ${truncated ? `<div class="detail-meta">${t('df.truncated')}</div>` : ''}</div>`
       : '';
   };
-  showPanel(`<div data-df-list><div class="detail-title" title="${esc(res.fn.file || '')}:${res.fn.line || ''}">${esc(res.fn.name)}</div>
+  showPanel(`<div data-df-list><div class="detail-title" title="${esc(res.fn.file || '')}:${res.fn.line || ''}">${nameHtml(res.fn.name, res.fn)}</div>
     <div class="df-tools"><input id="dfFilter" type="search" aria-label="${t('df.filter')}" placeholder="${t('df.filter')}" value="${esc(df.query)}">
     <div class="df-actions"><button class="primary" data-df="toggle">${t('common.relAdd')}</button>
       ${window.__EXPORT ? '' : `<button type="button" data-df="askAi" title="${t('ai.addFlowHint')}">${t('ai.addToChat')}</button>`}
