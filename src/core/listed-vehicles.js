@@ -25,8 +25,8 @@ const isNumber = key => /^\d{3,}$/.test(key);
 // CAN1、uart0、K2：单词加一位序号，多半是同类硬件的编号。
 const isIndexed = key => isCode(key) && key.replace(/\D/g, '').length < 2;
 const lettersOf = key => /^\p{L}*/u.exec(key)[0];
-// 两个代号写法相近：X222 与 Z144D 相近，与 can1、tja1043 不同。
-const shapeOf = key => `${lettersOf(key).length} ${isIndexed(key)}`;
+// 两个代号写法相近：X222 与 Z144D 相近，与 can1、tja1043 不同；F9S 与 b1 也不同。
+const shapeOf = key => `${lettersOf(key).length} ${isIndexed(key) && (/\d$/.test(key) ? 'index' : 'inner')}`;
 // 目录名在分隔符、括号和中日文字的边界处分段。
 const WORDS = /[^\p{L}\p{N}]+|(?<=[\x21-\x7e])(?=[^\x00-\x7f])|(?<=[^\x00-\x7f])(?=[\x21-\x7e])/u;
 
