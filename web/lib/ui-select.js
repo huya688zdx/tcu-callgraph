@@ -7,6 +7,8 @@ pop.setAttribute('role', 'listbox');
 document.body.append(pop);
 let active = null;
 let highlighted = -1;
+/** 浮层里与 select.options 一一对应的条目；分组标题不算。 */
+const items = () => [...pop.querySelectorAll('[role=option]')];
 
 function sync(sel) {
   const control = controls.get(sel);
@@ -16,6 +18,9 @@ function sync(sel) {
   const ariaLabel = sel.getAttribute('aria-label');
   if (ariaLabel) control.button.setAttribute('aria-label', ariaLabel);
   else control.button.removeAttribute('aria-label');
+  // 原 select 不显示，提示要放到按钮上才看得到。
+  if (sel.title) control.button.title = sel.title;
+  else control.button.removeAttribute('title');
   if (active === sel && sel.disabled) close();
 }
 
@@ -50,8 +55,8 @@ export function positionPopover(panel, rect, maxHeight, alignEnd = false) {
 
 function highlight(index) {
   highlighted = index;
-  [...pop.children].forEach((item, i) => item.classList.toggle('focus', i === index));
-  pop.children[index]?.scrollIntoView({ block: 'nearest' });
+  items().forEach((item, i) => item.classList.toggle('focus', i === index));
+  items()[index]?.scrollIntoView({ block: 'nearest' });
 }
 
 function choose(index) {
@@ -76,10 +81,18 @@ function open(sel) {
   const { wrap, button } = controls.get(sel);
   pop.replaceChildren();
   for (const opt of sel.options) {
+    const group = opt.parentElement;
+    if (group.matches('optgroup') && group.firstElementChild === opt) {
+      const heading = document.createElement('div');
+      heading.className = 'fsel-group';
+      heading.textContent = group.label;
+      pop.append(heading);
+    }
     const item = document.createElement('button');
     item.type = 'button';
     item.setAttribute('role', 'option');
     item.textContent = opt.textContent;
+    if (opt.title) item.title = opt.title;
     item.disabled = opt.disabled || opt.parentElement.disabled;
     item.classList.toggle('on', opt.selected);
     item.setAttribute('aria-selected', String(opt.selected));
@@ -133,7 +146,7 @@ function upgrade(sel) {
 
 pop.addEventListener('click', (event) => {
   const item = event.target.closest('button');
-  if (item && active) choose([...pop.children].indexOf(item));
+  if (item && active) choose(items().indexOf(item));
 });
 // 窗口捕获阶段早于弹窗的 document 捕获处理：第一次 Escape 只收起选项。
 window.addEventListener('keydown', (event) => {
@@ -163,4 +176,4 @@ new MutationObserver((records) => {
     if (sel) sync(sel);
   }
   if (active && !active.isConnected) close();
-}).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['disabled', 'selected', 'label', 'aria-label'] });
+}).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['disabled', 'selected', 'label', 'aria-label', 'title'] });
