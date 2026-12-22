@@ -758,7 +758,22 @@ export function projectModel(model, worlds, rebuildIndex) {
 
 const tail = (file, n) => file.split('/').slice(-n).join('/');
 
-/** 界面和 AI 列出车型时用的概况。 */
+const LABEL_COLUMNS = 3;
+/** 机种表里的一行写成一句话：名字在前，再取前几列。 */
+const rowLabel = ({ name, cells }, column) => [name, ...cells.filter((_, i) => i !== column).slice(0, LABEL_COLUMNS)].join(' · ');
+
+/** 把机种表并进车型清单：次序照文件，多行写同一车型时合成一项。 */
+function withTable(dimension, { file, section, column, rows }) {
+  const at = new Map(dimension.values.flatMap(item => item.directories.map(dir => [dir, item])));
+  const describe = group => ({ label: rowLabel(group[0], column), rows: group.map(({ cells }) => cells.join('  ')) });
+  const own = Map.groupBy(rows.filter(row => at.has(row.directory)), row => at.get(row.directory));
+  if (!own.size) return dimension;
+  return { ...dimension, source: { file, section, rows: rows.length },
+    values: [...[...own].map(([item, group]) => ({ ...item, ...describe(group) })), ...dimension.values.filter(item => !own.has(item))],
+    absent: [...Map.groupBy(rows.filter(row => !row.directory), row => plainName(row.name)).values()].map(group => ({ name: group[0].name, ...describe(group) })) };
+}
+
+/** 界面和 AI 列出车型时用的概况。工程带有机种表时附上文件里的说明；表里没有写当前是哪个车型，因此不代为选择。 */
 export function describeVariants(model, active = {}) {
   const space = variantsOf(model);
   if (space.none) return { dimensions: [], common: null };
@@ -773,12 +788,14 @@ export function describeVariants(model, active = {}) {
     return { of: label => totals.get(label) || 0, common };
   };
   const functions = count(model.functions, 'file'), files = count(model.files, 'rel');
+  const dimensions = space.dimensions.map(({ id, name, values, entries }) => ({
+    id, name, active: values.includes(active?.[id]) ? active[id] : null,
+    values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value),
+      directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
+  }));
+  const { table } = model.variants;
   return {
-    dimensions: space.dimensions.map(({ id, name, values, entries }) => ({
-      id, name, active: values.includes(active?.[id]) ? active[id] : null,
-      values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value),
-        directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
-    })),
+    dimensions: table ? dimensions.map(dimension => withTable(dimension, table)) : dimensions,
     common: { functions: functions.common, files: files.common },
   };
 }

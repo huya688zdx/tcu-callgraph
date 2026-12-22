@@ -9,7 +9,7 @@ import { detectClang } from '../src/core/parsers/clang-config.js';
 import { parseProjectDef, plainName, tableCandidates } from '../src/core/project-def.js';
 import { listProjectDefs } from '../src/core/source-files.js';
 import { cacheKey } from '../src/core/store.js';
-import { detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
+import { describeVariants, detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
 import { randomTable, vehicleTree } from './fixtures/project-def.js';
 import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
@@ -203,6 +203,22 @@ test('表与源码识别一致时只多出这张表，每个车型看到的调�
       assert.deepEqual([...callsOf(projected)].filter(e => !generated.auxiliary(e)).sort(), [...generated.truth(world)].sort(), `${label} ${world.label}`);
     }
   }
+});
+
+test('车型清单照文件次序，同一目录的几行合成一项，没有目录的另列，不代为选择', async (t) => {
+  const def = '[general data]\n#soft\nX333 F21_556 333 AC 16M\nX222 F21_555 222 AB\nX999 F21_999 999 AD\nx222 F21_557 222 AE\n';
+  const files = project({ ...alone(), 'vehicle/K1/same.c': 'int Same(void) { return 1; }', 'vehicle/K2/same.c': 'int Same(void) { return 2; }', 'cfg/project.def': def });
+  const model = await buildIndex(writeProject(files, t)), { dimensions: [vehicle] } = describeVariants(model);
+  assert.equal(vehicle.active, null);
+  assert.deepEqual(vehicle.source, { file: 'cfg/project.def', section: 'general data', rows: 4 });
+  assert.deepEqual(vehicle.values.map(({ value, label, rows, functions }) => [value, label, rows, functions]), [
+    ['X333', 'X333 · F21_556 · 333 · AC', ['X333  F21_556  333  AC  16M'], 1],
+    ['x222', 'X222 · F21_555 · 222 · AB', ['X222  F21_555  222  AB', 'x222  F21_557  222  AE'], 1],
+    ['K1', undefined, undefined, 1], ['K2', undefined, undefined, 1]]);
+  assert.deepEqual(vehicle.absent, [{ name: 'X999', label: 'X999 · F21_999 · 999 · AD', rows: ['X999  F21_999  999  AD'] }]);
+  // 名字不在第一列时仍放在最前。
+  files.set('cfg/project.def', '[general data]\nF21_555 222 X222 AB\nF21_556 333 X333 AC\n');
+  assert.equal(describeVariants(await buildIndex(writeProject(files, t))).dimensions[0].values[0].label, 'X222 · F21_555 · 222 · AB');
 });
 
 test('扫描单独交出 Project.def，改动它会换掉解析缓存的 key', (t) => {

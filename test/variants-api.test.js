@@ -210,3 +210,43 @@ test('AI 工具：重名先报候选和车型，选定车型后直接用这个�
   assert.deepEqual(trace.functions, ['vehicle/Z155/calib/cal_shift.c::Cal_Interp']);
   assert.ok(!JSON.stringify(trace).includes('Z144'), '追踪结果不掺入别的车型');
 });
+
+test('改动 Project.def 后重新打开工程，车型随之更新；没改时照用解析缓存', async (t) => {
+  const table = (...rows) => `[general data]\n#soft\n\n${rows.join('\n')}\n`;
+  const x222 = 'X222      F21_555       222   AB', x333 = 'x333      F21_556       333   AC';
+  const { dir, srv, get, post, request } = await serve(t, { 'v/x222/map.c': 'int g_mode = 1;\nint Map222(void) { return g_mode; }\n', 'v/x333/ctrl.c': 'int g_mode = 2;\nint Ctrl333(void) { return g_mode; }\n',
+    'app/main.c': 'int main(void) { return Map222() + Ctrl333(); }\n', 'v/Project.def': table(x222) });
+  let log = '';
+  srv.child.stdout.on('data', chunk => { log += chunk; });
+  const reopen = async ({ cached }) => {
+    log = '';
+    await post('/api/switch', { path: dir });
+    const info = await get('/api/variants');
+    assert.equal(/\[就绪\].*解析缓存/.test(log), cached, log);
+    return info;
+  };
+  assert.deepEqual((await get('/api/variants')).dimensions, [], '表里只有一个车型，另一个目录看不出是车型');
+  assert.deepEqual((await get('/api/vars')).list.map(v => v.id), ['var::g_mode']);
+  await post('/api/overlay', { nodeId: 'var::g_mode', data: { note: '模式' } });
+
+  fs.writeFileSync(path.join(dir, 'v/Project.def'), table(x333, x222, 'X999 F21_999 999 AD'));
+  const { dimensions: [vehicle] } = await reopen({ cached: false });
+  assert.deepEqual(vehicle.values.map(v => [v.value, v.label]), [['x333', 'x333 · F21_556 · 333 · AC'], ['x222', 'X222 · F21_555 · 222 · AB']]);
+  assert.deepEqual([vehicle.active, vehicle.source, vehicle.absent.map(v => v.name)], [null, { file: 'v/Project.def', section: 'general data', rows: 3 }, ['X999']]);
+  // 变量随车型分开，标注跟着迁移。
+  const split = ['var::@x222::g_mode', 'var::@x333::g_mode'];
+  assert.deepEqual((await get('/api/vars')).list.filter(v => v.name === 'g_mode').map(v => v.id).sort(), split);
+  const { overlay } = await get('/api/session/export');
+  assert.deepEqual(split.map(v => overlay.nodes[v]?.note), ['模式', '模式']);
+  assert.equal((await post('/api/variants', { value: 'x222' })).dimensions[0].active, 'x222');
+  assert.equal((await request('/api/variants', { value: 'X999' })).status, 400, '没有目录的车型不能选');
+  // 未改动时命中缓存，选择仍在。
+  const again = await reopen({ cached: true });
+  assert.equal(again.dimensions[0].active, 'x222');
+  assert.deepEqual(again.dimensions[0].values, vehicle.values);
+  const listed = await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cg_variants', arguments: {} } });
+  assert.equal(JSON.parse(listed.result.content[0].text).dimensions[0].values[1].label, 'X222 · F21_555 · 222 · AB');
+
+  fs.writeFileSync(path.join(dir, 'v/Project.def'), table(x222));
+  assert.deepEqual((await reopen({ cached: false })).dimensions, [], '从表里删掉后恢复原样');
+});

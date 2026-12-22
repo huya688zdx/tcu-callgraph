@@ -175,7 +175,7 @@ const TOOLS = [
   },
   {
     name: 'cg_variants',
-    description: '工程里互斥的车型 / 硬件目录（同名文件、同名函数各有一份，不会同时编译）：各维度的取值、函数数和当前选定的取值。active 为 null 表示未选定，此时同名函数须由用户指明车型，不能任取一个。',
+    description: '工程里互斥的车型 / 硬件目录（同名文件、同名函数各有一份，不会同时编译）：各维度的取值、函数数和当前选定的取值。active 为 null 表示未选定，此时同名函数须由用户指明车型，不能任取一个。工程带有机种一览表 Project.def 时，取值按文件次序排列并附该行内容（label、rows），source 是来源文件，absent 是表里有但没有源码目录的车型；文件不说明当前是哪个车型。',
     access: 'read',
     inputSchema: { type: 'object', properties: {} },
     run: (_a, ctx) => get(ctx, '/api/variants'),
