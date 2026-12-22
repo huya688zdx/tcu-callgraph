@@ -128,17 +128,17 @@ test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、�
   }; true`);
   const view = () => evaluate('__chart.view()');
   const box = (text, nth = 0) => evaluate(`__chart.box(${JSON.stringify(text)}, ${nth})`);
-  // 画面连续两次取样不变才算停下。
-  const settle = async () => {
-    let last = '';
-    for (let i = 0; i < 60; i++) {
-      await new Promise(resolve => setTimeout(resolve, 60));
-      const now = JSON.stringify(await view());
-      if (now === last) return;
+  // 按动画帧判断停下：机器很忙时两次定时取样之间可能一帧都没画，会误以为已经停了。
+  const settle = () => evaluate(`(async () => {
+    let last = '', same = 0;
+    for (let frame = 0; frame < 900 && same < 12; frame++) {
+      await new Promise(requestAnimationFrame);
+      const now = JSON.stringify(__chart.view());
+      same = now === last ? same + 1 : 0;
       last = now;
     }
-    assert.fail('视角一直在动');
-  };
+    if (same < 12) throw new Error('视角一直在动');
+  })()`);
   const button = async id => {
     const [x, y] = await evaluate(`(() => { const r = document.getElementById('flowchart${id}').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     await press(x, y);
