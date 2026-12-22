@@ -5,7 +5,7 @@ import { hooks } from './hooks.js';
 import { api } from './api.js';
 import { openModal, closeModal, esc } from './modal.js';
 import { isDataEdge } from './edge-flow.js';
-import { conflictsWith, dominantVariant, variantCaption, variantTag } from './variants.js';
+import { conflictsWith, dimensionText, dominantVariant, variantCaption, variantTag } from './variants.js';
 
 const pickList = document.getElementById('addFunctionsList');
 const pickApply = document.getElementById('addFunctionsApply');
@@ -64,14 +64,14 @@ function pickGroup(group, title, rows) {
 function renderVariantChoices(choices) {
   previewOptions.choices = choices;
   const { variant } = previewOptions;
-  pickVariants.innerHTML = choices.map(({ id, name, values }) => {
-    const title = choices.length > 1 && name ? name : t('variant.title');
+  pickVariants.innerHTML = choices.map(({ id, values }) => {
+    const { title, all } = dimensionText(id);
     const button = (value, text) => {
       const on = value ? variant?.includes(value) : variant !== null && !values.some(v => variant.includes(v.value));
       return `<button type="button" data-pick-variant="${esc(value)}" data-dimension="${esc(id)}" aria-pressed="${on}">${esc(text)}</button>`;
     };
     return `<div class="scope-row" role="group" aria-label="${esc(title)}"><span class="scope-label">${esc(title)}</span>
-      ${values.map(({ value, functions }) => button(value, `${value} (${functions})`)).join('')}${button('', t('variant.all'))}</div>`;
+      ${values.map(({ value, functions }) => button(value, `${value} (${functions})`)).join('')}${button('', all)}</div>`;
   }).join('');
 }
 

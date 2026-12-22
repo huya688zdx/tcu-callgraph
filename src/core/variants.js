@@ -344,7 +344,12 @@ function dimensionsOf(sites, files) {
     const name = parents.size === 1 ? [...parents][0] : '';
     return { name, values: names.map(n => labels.get(n)), entries: [...entries].sort(([a], [b]) => byText(a, b)) };
   });
-  dimensions.sort((a, b) => byText(a.name || '~', b.name || '~') || byText(a.values.join('\0'), b.values.join('\0')));
+  // 涉及文件最多的维度在前，多半就是车型；标签和界面都按这个次序。
+  for (const dimension of dimensions) {
+    const dirs = new Set(dimension.entries.map(([dir]) => dir));
+    dimension.weight = files.filter(({ rel }) => { for (let end = rel.indexOf('/'); end !== -1; end = rel.indexOf('/', end + 1)) if (dirs.has(rel.slice(0, end))) return true; return false; }).length;
+  }
+  dimensions.sort((a, b) => b.weight - a.weight || byText(a.name, b.name) || byText(a.values.join('\0'), b.values.join('\0')));
 
   let worlds = 1;
   const kept = [];
@@ -652,7 +657,8 @@ function labelNames(space, files) {
       for (const file of open.filter(settled)) {
         const parts = tail(file, n).split('/');
         result.set(file, {
-          ...(byTag.size > 1 ? { variant: tag } : {}),
+          // 测试桩和仿真副本不属于任何车型，也不是公共实现，只写路径。
+          ...(byTag.size > 1 && (tag || !auxiliary(file)) ? { variant: tag } : {}),
           // 车型标签已经区分开的不必再靠路径区分。
           ...(n > 2 ? { place: n > 4 ? [parts[0], '…', ...parts.slice(-2)].join('/') : parts.join('/') } : {}),
         });

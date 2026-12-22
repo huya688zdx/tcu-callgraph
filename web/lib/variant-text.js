@@ -15,8 +15,13 @@ export function variantColor(label, order = []) {
 
 export const shortFile = (file) => String(file || '').split(/[\\/]/).slice(-2).join('/');
 
-/** 能与同名节点区分开的最短路径；服务端没给时就是文件末两级。 */
-export const nodePlace = node => node?.place || shortFile(node?.file);
+/** 能与同名节点区分开的最短路径；服务端没给时就是文件末两级。车型标签已经写出的目录不再重复。 */
+export function nodePlace(node) {
+  const place = node?.place || shortFile(node?.file);
+  if (!node?.variant) return place;
+  const labels = node.variant.toLowerCase().split('/'), parts = place.split('/'), name = parts.pop();
+  return [...parts.filter(part => !part.toLowerCase().split(/[_\-. ]+/).some(word => labels.includes(word))), name].join('/');
+}
 
 /** 画布副标题：车型在前，文件名在后；显示周期时车型仍保留。 */
 export function nodeSubtitle(node, period = '') {

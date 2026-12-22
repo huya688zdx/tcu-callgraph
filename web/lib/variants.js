@@ -15,6 +15,12 @@ const dimensions = () => state.variants?.dimensions || [];
 const dimensionOf = label => dimensions().find(d => d.values.some(v => v.value === label));
 export const activeValues = () => dimensions().flatMap(d => (d.active ? [d.active] : []));
 
+/** 维度的称呼与「全部」选项的文字；只有一个维度时统一叫车型。 */
+export const dimensionText = id => {
+  const name = dimensions().length > 1 && dimensions().find(d => d.id === id)?.name;
+  return name ? { title: name, all: t('variant.allOf', { name }) } : { title: t('variant.title'), all: t('variant.all') };
+};
+
 /** 车型标签。variant 缺省表示名字不需要区分，空串是公共代码里的那一份。 */
 export function variantTag(node) {
   if (node?.variant === undefined) return '';
@@ -72,17 +78,16 @@ export function countCallSites(edges) {
 function renderPicker() {
   if (!picker) return;
   picker.hidden = !dimensions().length;
-  picker.replaceChildren(...dimensions().map((dimension, i) => {
+  picker.replaceChildren(...dimensions().map((dimension) => {
     const select = document.createElement('select');
     select.className = 'toolbar-select variant-select';
     select.dataset.dimension = dimension.id;
-    const name = dimension.name && dimensions().length > 1 ? dimension.name : t('variant.title');
-    select.setAttribute('aria-label', name);
-    select.append(new Option(dimensions().length > 1 ? t('variant.allOf', { name }) : t('variant.all'), ''),
+    const { title, all } = dimensionText(dimension.id);
+    select.setAttribute('aria-label', title);
+    select.append(new Option(all, ''),
       ...dimension.values.map(({ value }) => new Option(value, value)));
     select.value = dimension.active || '';
     select.disabled = !!window.__EXPORT;
-    select.dataset.index = String(i);
     return select;
   }));
   picker.title = t('variant.hint');

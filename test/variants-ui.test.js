@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp } from '../scripts/lib/cdp.mjs';
 import { writeProject } from './fixtures/variant-project.js';
-import { nodeSubtitle, variantColor } from '../web/lib/variant-text.js';
+import { nodePlace, nodeSubtitle, variantColor } from '../web/lib/variant-text.js';
 import { exportSvg } from '../src/core/export-svg.js';
 
 const vehicle = (name, id) => ({
@@ -21,6 +21,9 @@ test('副标题带车型，显示周期时也保留；同一维度内颜色互�
   assert.equal(nodeSubtitle(node, '10ms'), 'Z144 · 10ms');
   assert.equal(nodeSubtitle({ file: 'a/b/c.c', line: 3 }), 'b/c.c:3');
   assert.equal(nodeSubtitle({ file: 'a/b/x/c.c', place: 'b/x/c.c', line: 3 }), 'b/x/c.c:3');
+  assert.equal(nodePlace({ file: 'shift/z144/map.c', variant: 'z144' }), 'map.c', '标签已经写出车型，路径不重复');
+  assert.equal(nodePlace({ file: 'vehicle/Z144/calib/cal_z144/map.c', variant: 'Z144' }), 'map.c');
+  assert.equal(nodePlace(node), 'calib/cal_shift.c');
   const order = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
   assert.equal(new Set(order.map(v => variantColor(v, order).join())).size, 8);
   assert.deepEqual(variantColor('Z144'), variantColor('Z144'), '没有清单时按名字固定');

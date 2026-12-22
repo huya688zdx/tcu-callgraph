@@ -265,21 +265,24 @@ test('标签只在同名时出现；同一车型内还重名才补路径，宏�
 });
 
 test('搜索把同名实现排在一起，车型再多也不挤掉别的名字', async (t) => {
-  const files = { 'common/cal.c': 'int Cal_Zero(void) { return 0; }\nint Cal_Last(void) { return 0; }' };
+  const files = { 'common/cal.c': 'int Cal_Zero(void) { return 0; }\nint Cal_Last(void) { return 0; }', 'aaa/test/cal_stub.c': 'int Cal_Aaa(void) { return 0; }' };
   const vehicles = Array.from({ length: 12 }, (_, i) => `V${i + 10}`);
   for (const v of vehicles) files[`car/${v}/cal/a.c`] = 'int Cal_Aaa(void) { return 1; }\nint Cal_Bbb(void) { return 2; }\nint Cal_Ccc(void) { return 3; }';
   const model = await buildIndex(writeProject(project(files), t)), space = model._index.variants;
   const names = list => [...new Set(list.map(fn => fn.name))];
   const found = search(model, 'Cal_', 5);
-  assert.deepEqual(names(found).sort(), ['Cal_Aaa', 'Cal_Bbb', 'Cal_Ccc', 'Cal_Last', 'Cal_Zero']);
-  assert.equal(found.length, 3 * 12 + 2, '一组只占一个名额，组内实现全部列出');
+  assert.equal(names(found).length, 4, '桩另占一个名额');
+  assert.equal(names(search(model, 'Cal_', 6)).length, 5);
+  assert.equal(found[12].file, 'aaa/test/cal_stub.c', '测试桩排在各车型之后');
+  assert.deepEqual([distinguish(model, found[12]), distinguish(model, found[0])], [{}, { variant: 'V10' }], '桩不标成公共代码');
+  assert.equal(found.length, 3 * 12 + 2, '一份文件的各车型版本只占一个名额，组内全部列出');
   for (const name of ['Cal_Aaa', 'Cal_Bbb']) {
     const at = found.flatMap((fn, i) => (fn.name === name ? [i] : []));
     assert.equal(at.at(-1) - at[0] + 1, at.length, `${name} 连续排列`);
   }
   const active = search(model, 'Cal_Aaa', 5, { worlds: space.select({ car: 'V15' }) });
   assert.equal(active[0].file, 'car/V15/cal/a.c');
-  assert.equal(active.length, 12);
+  assert.equal(active.length, 13);
   assert.deepEqual(search(model, 'v13 cal_b').map(fn => fn.id), ['car/V13/cal/a.c::Cal_Bbb']);
 });
 

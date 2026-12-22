@@ -4,7 +4,7 @@ import path from 'node:path';
 import { SRC_EXT, HDR_EXT } from './source-files.js';
 import { getParser, resolveParserForTarget } from './parsers/registry.js';
 import { normalizeGraphIR } from './parsers/ir.js';
-import { countCalls, nodeWorlds, relationKey, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
+import { countCalls, isHostSimFile, isTestFile, nodeWorlds, relationKey, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
 export { decodeSource, listSourceFiles, scanSources } from './source-files.js';
 
 /**
@@ -420,7 +420,7 @@ export function subgraph(model, rootId, {
 
 /**
  * 按名字模糊搜索，空格分开的多个词须同时命中名字或路径（如「z155 fill」）。
- * 同名函数在各车型的实现排在一起：所选车型、公共代码、其余车型；一组只占一个结果名额，
+ * 同名函数在各车型的实现排在一起：所选车型、公共代码、其余车型、测试桩；一份文件的各车型版本只占一个结果名额，
  * 车型再多也不会把别的名字挤出去。
  */
 export function search(model, q, limit = 30, { worlds } = {}) {
@@ -449,7 +449,8 @@ export function search(model, q, limit = 30, { worlds } = {}) {
     if (!families.has(family)) families.set(family, []);
     families.get(family).push(fn);
   }
-  const rank = fn => (!space.size(fn.file) ? 1 : worlds !== undefined && worlds !== space.all && (space.mask(fn.file) & worlds) ? 0 : 2);
+  // 测试桩和仿真副本排在各车型之后。
+  const rank = fn => (!space.size(fn.file) ? (isTestFile(fn.file) || isHostSimFile(fn.file) ? 3 : 1) : worlds !== undefined && worlds !== space.all && (space.mask(fn.file) & worlds) ? 0 : 2);
   const groups = [...byName.values()].flatMap(families => [...families.values()]
     .map(group => group.sort((a, b) => rank(a) - rank(b))).sort(([a], [b]) => rank(a) - rank(b)));
   return groups.slice(0, limit).flat();
