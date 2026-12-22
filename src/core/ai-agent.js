@@ -590,9 +590,13 @@ export function estimateMessagesTokens(messages, includeTools = false, toolDefs 
   return Math.ceil(messages.reduce((total, message) => total + messageTokens(message), includeTools ? toolSchemaTokens(toolDefs) : 0));
 }
 
-/** 仅裁剪 [start, end) 中的旧对话；移除提问时也移除它后面的回答。 */
+// 压缩摘要代替了更早的全部对话，裁剪时最后才动它。
+const summaryMessages = new WeakSet();
+
+/** 仅裁剪 [start, end) 中的旧对话，返回移除的条数；移除提问时也移除它后面的回答。 */
 function trimOldTurns(messages, start, end, excessTokens, excessCount = 0) {
   let freed = 0, count = 0;
+  if (start < end && summaryMessages.has(messages[start])) start++;
   while (start + count < end) {
     const message = messages[start + count];
     if (freed >= excessTokens && count >= excessCount && !(count && message.role === 'assistant')) break;
@@ -600,7 +604,42 @@ function trimOldTurns(messages, start, end, excessTokens, excessCount = 0) {
     count++;
   }
   if (count) messages.splice(start, count);
-  return freed;
+  return count;
+}
+
+const translators = SUPPORTED_LANGS.map(lang => aiTranslator(lang));
+const recordPrefixes = ['userPrefix', 'assistantPrefix', 'filesPrefix', 'notesPrefix'].flatMap(key => translators.map(tr => tr(key)));
+const notesPrefixes = translators.map(tr => tr('notesPrefix'));
+const summaryHeaders = new Set(translators.map(tr => tr('summaryHeader')));
+const omittedLines = translators.map(tr => new RegExp('^' + tr('factsCut', { n: '#' }).replace(/[()]/g, '\\$&').replace('#', '(\\d+)') + '$'));
+
+/** 摘要由逐条记录组成。拆回记录后才能只舍去最早的几条，而不是整份丢掉；已略去的条数继续累加。 */
+function splitSummary(text) {
+  const records = [];
+  let omitted = 0;
+  for (const line of text.split('\n')) {
+    const cut = omittedLines.map(pattern => pattern.exec(line)?.[1]).find(Boolean);
+    if (cut) omitted += Number(cut);
+    else if (summaryHeaders.has(line) && !records.length) continue;
+    else if (!records.length || recordPrefixes.some(prefix => line.startsWith(prefix))) records.push(line);
+    else records[records.length - 1] += '\n' + line;
+  }
+  return { records, omitted };
+}
+
+/** 超出预算时先舍去最早的记录，写明一共略去多少条。至少留下最新的一条。 */
+function fitRecords(records, omitted, budget, tr) {
+  let tokens = records.reduce((sum, record) => sum + tokenWeight(record), 0), dropped = 0;
+  while (tokens > budget && records.length - dropped > 1) tokens -= tokenWeight(records[dropped++]);
+  return [...(omitted + dropped ? [tr('factsCut', { n: omitted + dropped })] : []), ...records.slice(dropped)];
+}
+
+/** 其余对话都已移除仍放不下时，才缩短摘要本身。 */
+function shortenSummary(messages, excessTokens, tr) {
+  const summary = excessTokens > 0 && messages.find(message => summaryMessages.has(message));
+  if (!summary) return;
+  const { records, omitted } = splitSummary(summary.content);
+  summary.content = [tr('summaryHeader'), ...fitRecords(records, omitted, tokenWeight(summary.content) - excessTokens - 40, tr)].join('\n');
 }
 
 function openAiToolsPayload(toolDefs = AGENT_TOOLS) {
@@ -836,8 +875,8 @@ function buildReasoningPayload(effort) {
 }
 
 /** 把已包含 tool_calls / role:tool / role:function 的会话无损转为纯 system/user/assistant，避免回退时重跑写工具。 */
-function convertMessagesToPromptMode(messages, role, toolDefs, tr) {
-  const out = [{ role: 'system', content: buildSystemPrompt(role, true, toolDefs, tr) }];
+function convertMessagesToPromptMode(messages, systemPrompt, tr) {
+  const out = [{ role: 'system', content: systemPrompt }];
   let pendingToolTexts = [];
   const flushTools = () => {
     if (!pendingToolTexts.length) return;
@@ -854,7 +893,7 @@ function convertMessagesToPromptMode(messages, role, toolDefs, tr) {
       continue;
     }
     flushTools();
-    if (m.role === 'assistant') {
+    if (m.role === 'assistant' && !summaryMessages.has(m)) {
       const textParts = [];
       if (typeof m.content === 'string' && m.content.trim()) textParts.push(m.content.trim());
       if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
@@ -1415,7 +1454,9 @@ export function buildModelHistory(history, maxLength = 4000, maxAttachmentChars 
       isLatestAssistant, tr,
       includeDetails: false,
     });
-    return { role: m.role, content };
+    const message = { role: m.role, content };
+    if (m.isSummary) summaryMessages.add(message);
+    return message;
   }).filter(m => m.content);
 }
 
@@ -1437,12 +1478,17 @@ export async function compactConversation({ config, messages, language, fetchImp
   const older = messages.slice(0, -4);
   const contextWindow = validContextWindow(config?.contextWindow) ? config.contextWindow : DEFAULT_AI_CONFIG.contextWindow;
   const facts = [];
+  let omitted = 0;
   const assistantNotes = [];
   const quote = value => value.length > FACT_CHARS ? value.slice(0, FACT_CHARS) + '…' : value;
   for (const message of older) {
     const text = String(message.text ?? message.content ?? '').trim();
-    if (message.role === 'user' || message.isSummary) {
-      if (text) facts.push(message.isSummary ? text.replace(/^\[(?:上下文摘要|コンテキスト要約|Context summary)\]\n/u, '') : tr('userPrefix') + quote(text));
+    if (message.isSummary) {
+      const earlier = splitSummary(text);
+      facts.push(...earlier.records);
+      omitted += earlier.omitted;
+    } else if (message.role === 'user') {
+      if (text) facts.push(tr('userPrefix') + quote(text));
     } else if (text) {
       assistantNotes.push(text.split(/(?<=[。！？\n])/u, 1)[0].slice(0, 180));
       const references = fileReferences(text);
@@ -1451,13 +1497,6 @@ export async function compactConversation({ config, messages, language, fetchImp
     const structured = historyContent({ ...message, text: '' }, Infinity, 0, { tr });
     if (structured) facts.push(structured);
   }
-  // 摘要本身也要给后续对话留出空间，超出时先舍去最早的记录并注明条数。
-  const kept = [...new Set(facts)];
-  const factBudget = Math.floor(contextWindow * 0.25);
-  let factTokens = kept.reduce((sum, fact) => sum + tokenWeight(fact), 0), dropped = 0;
-  while (factTokens > factBudget && kept.length - dropped > 1) factTokens -= tokenWeight(kept[dropped++]);
-  if (dropped) kept.splice(0, dropped, tr('factsCut', { n: dropped }));
-
   let modelSummary = '';
   if (config?.baseUrl && config?.model) {
     try {
@@ -1492,8 +1531,11 @@ export async function compactConversation({ config, messages, language, fetchImp
       // 模型不可用时，根据原记录生成结构化摘要。
     }
   }
-  const notes = modelSummary || [...new Set(assistantNotes)].map(note => tr('assistantPrefix') + note).join('\n');
-  const summary = [...kept, notes].filter(Boolean).join('\n') || tr('emptyHistory');
+  // 新的总结是读着旧总结写的，旧的不再重复保留。
+  const records = [...new Set(facts)].filter(fact => !modelSummary || !notesPrefixes.some(prefix => fact.startsWith(prefix)));
+  const notes = modelSummary ? tr('notesPrefix') + modelSummary : [...new Set(assistantNotes)].map(note => tr('assistantPrefix') + note).join('\n');
+  // 摘要本身也要给后续对话留出空间。
+  const summary = [...fitRecords(records, omitted, Math.floor(contextWindow * 0.25), tr), notes].filter(Boolean).join('\n') || tr('emptyHistory');
   const compacted = [{ role: 'assistant', text: tr('summaryHeader') + '\n' + summary, isSummary: true }, ...messages.slice(-4)];
   return { ok: true, compacted: true, byModel: Boolean(modelSummary), summary, messages: compacted, beforeTokens, afterTokens: historyTokens(compacted) };
 }
@@ -1617,8 +1659,9 @@ async function runTurn({
   const historyBudget = Math.floor(config.contextWindow * 0.65);
   const historyAttachmentChars = Math.min(MAX_CODE_ATTACHMENT_CHARS, Math.floor(historyBudget / 3));
   const cleanHistory = buildModelHistory(history, historyMessageChars(config.contextWindow), historyAttachmentChars, tr);
-  trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget,
+  let omittedHistory = trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget,
     cleanHistory.length - historyMessageLimit(config.contextWindow));
+  shortenSummary(cleanHistory, estimateMessagesTokens(cleanHistory) - historyBudget, tr);
   const { explaining, hasEditIntent } = readIntent(userText);
   const hasProblemReport = /(?:有点问题|有问题|不对|错了|漏了|少了|缺了|没连上|没加上|乱了|重了|重叠|挤在一起)/u.test(userText);
   const readOnlyQuestion = context.readOnly === true || (explaining && !hasEditIntent);
@@ -1653,11 +1696,10 @@ async function runTurn({
     onEvent({ type: 'fallback', text: tr('imageFallback') });
     return true;
   };
-  let messages = [
-    { role: 'system', content: buildSystemPrompt(rolePrompt, activeMode === 'prompt', activeToolDefs, tr) },
-    ...cleanHistory,
-    userMessage,
-  ];
+  // 历史没有带全时写明条数，模型才不会以为对话从中间开始。
+  const systemPrompt = () => buildSystemPrompt(omittedHistory ? rolePrompt + '\n' + tr('historyOmitted', { n: omittedHistory }) : rolePrompt,
+    activeMode === 'prompt', activeToolDefs, tr);
+  let messages = [{ role: 'system', content: systemPrompt() }, ...cleanHistory, userMessage];
   const allThoughts = [];
   const narration = [];
   const collectedChains = [];
@@ -1703,13 +1745,16 @@ async function runTurn({
   };
   const countTokens = request => Math.ceil(estimateMessagesTokens(request.messages, Boolean(request.tools), activeToolDefs) * tokenScale);
   const fitRequest = (request) => {
-    const tokens = countTokens(request);
-    if (tokens <= inputBudget) return tokens;
+    const excess = () => (countTokens(request) - inputBudget) / tokenScale;
+    if (excess() <= 0) return countTokens(request);
     // 先移除本轮之前的消息，附件全文和已执行工具的调用/返回配对始终保留。
-    trimOldTurns(request.messages, 1, request.messages.indexOf(userMessage), (tokens - inputBudget) / tokenScale);
-    const rest = countTokens(request);
-    if (rest <= inputBudget) return rest;
-    shrinkWork(request, (rest - inputBudget) / tokenScale);
+    const omitted = trimOldTurns(request.messages, 1, request.messages.indexOf(userMessage), excess());
+    if (omitted) {
+      omittedHistory += omitted;
+      request.messages[0].content = systemPrompt();
+    }
+    if (excess() > 0) shrinkWork(request, excess());
+    if (excess() > 0) shortenSummary(request.messages, excess(), tr);
     return countTokens(request);
   };
   const selectionTokens = estimateTokens(buildTurnUserText('', context.uiContext, [], tr));
@@ -1853,7 +1898,7 @@ async function runTurn({
         switchedToPrompt = true;
         activeMode = 'prompt';
         // 保留已执行的工具结果并转换为纯对话格式，绝不丢弃历史导致重复执行写工具。
-        messages = convertMessagesToPromptMode(messages, rolePrompt, activeToolDefs, tr);
+        messages = convertMessagesToPromptMode(messages, systemPrompt(), tr);
         // 工具结果已并入新的对话消息，不再单独压缩。
         work.length = 0;
         reads.clear();
