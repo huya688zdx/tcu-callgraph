@@ -205,6 +205,8 @@ export const api = {
   aiDescribe: (ids, names, waitVariables) => post('/api/ai/describe', { ids, ...(names && { names }), ...(waitVariables && { waitVariables }) },
     waitVariables ? { timeout: ANALYSIS_TIMEOUT } : {}),
   aiSource: (body) => post('/api/ai/source', body),
+  /** 一个函数或变量的完整关系清单 { kind, id }，或只要各种关系的数目 { id, counts: [种类] }。 */
+  aiList: (body) => post('/api/ai/list', body, { timeout: ANALYSIS_TIMEOUT }),
   aiChats: () => Promise.resolve(chatWrites.get(state.view?.projectId)).catch(() => {}).then(() => get('/api/ai/chats')),
   saveAiChats(body) {
     const id = body.projectId;

@@ -4,7 +4,8 @@ import path from 'node:path';
 import { mergeChats, sanitizeChats } from './core/ai-chats.js';
 import { localizeToolError, toolErrorCode } from './core/ai-errors.js';
 import { canvasEffect, mergeEffects } from './core/ai-tool-outcome.js';
-import { describeNames, searchObjects } from './core/ai-lookup.js';
+import { LIST_KINDS, relationCounts, relationList } from './core/ai-lists.js';
+import { describeNames, periodsOf, searchObjects } from './core/ai-lookup.js';
 import { lineDiff } from './core/line-diff.js';
 import { searchSources } from './core/ai-source-search.js';
 import { nearMisses, variantLens } from './core/ai-variants.js';
@@ -2859,6 +2860,34 @@ export const server = http.createServer(async (req, res) => {
         const errorCode = err.errorCode || toolErrorCode(err.message) || (err.code === 'ENOENT' ? 'notFound' : 'other');
         return json(res, { ok: false, errorCode, error: localizeToolError(String(err.message || err), p.language) }, errorCode === 'notFound' ? 404 : 400);
       }
+    }
+
+    // 查看全部、函数卡上的数字：直接读静态图，和模型无关。
+    if (u.pathname === '/api/ai/list' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const id = typeof p.id === 'string' ? p.id : '', counted = Array.isArray(p.counts) ? p.counts.filter(kind => LIST_KINDS.includes(kind)) : null;
+      if (p.kind === 'changes') {
+        const comparison = COMPARISON, quick = await quickGitChanges(MODEL);
+        if (COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
+        const lens = variantLens(MODEL);
+        const items = (quick?.changedFunctions || []).map(({ id: fn, name, file, line, change }) => {
+          const node = MODEL._index.byId.get(fn), twin = node && lens.distinguish(node);
+          return { id: fn, kind: 'fn', name, file, lines: [line], change, ...(twin && { tag: twin.tag }), periods: node ? periodsOf(MODEL, node) : [] };
+        });
+        return json(res, { ok: true, projectId: PROJECT.id, items, total: items.length, files: quick?.changedFiles.length || 0, unknown: [], ...(!quick && { unavailable: true }) });
+      }
+      if (!id || !(counted || LIST_KINDS.includes(p.kind))) return bad(res, 'kind 或 id 无效');
+      const { model } = traceContext(id), needsVariables = (counted || [p.kind]).some(kind => ['access', 'uses'].includes(kind)) || id.startsWith('var::');
+      // 变量要等首次变量分析。只要数字时先答其余的，页面随后带 waitVariables 再问。
+      if (needsVariables && !model._df && MODEL.source !== 'dot' && (!counted || p.waitVariables === true)) await ensureAnalysis(model).catch(() => {});
+      if (!currentSession(req)) return sessionConflict(res);
+      const options = { hidden: node => Boolean(!COMPARISON && overlay.deleted.nodes[node]), isCall: isCallEvidence };
+      if (counted) return json(res, { ok: true, projectId: PROJECT.id, counts: relationCounts(model, id, model._df ? counted : counted.filter(kind => !['access', 'uses'].includes(kind)), options), ...(needsVariables && !model._df && { variablesPending: true }) });
+      const list = relationList(model, { kind: p.kind, id }, options);
+      if (!list) return json(res, { ok: false, errorCode: 'notFound', error: localizeToolError(`无法找到函数源码：${id}`, p.language) }, 404);
+      return json(res, { ok: true, projectId: PROJECT.id, id, ...list });
     }
 
     if (u.pathname === '/api/ai/models' && req.method === 'POST') {

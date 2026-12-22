@@ -1,5 +1,5 @@
 /** 助手页面按名字和路径找工程里的对象。同名定义一律全部给出，由页面标明是哪一个。 */
-import { nodeTaskPeriods } from './task-periods.js';
+import { nodeTaskPeriods, projectTasks } from './task-periods.js';
 import { variablesByName, variantLens } from './ai-variants.js';
 
 const MAX_CANDIDATES = 16;
@@ -13,12 +13,36 @@ function filesByName(model) {
   return fileIndexes.get(files);
 }
 
+/** 源码里就能确定是谁的调用；经函数表、指针或补上的连线到达的只是候选。 */
+export const certainEdge = edge => !edge.inferred && !edge.dynamicDispatch && !(edge.kind === 'fnptr' && edge.resolution !== 'exact') && edge.resolution !== 'unresolved';
+const surelyReached = new WeakMap(); // 调用边 → { 任务: 只沿确定的调用能到达的函数 }
+function reachedFrom(model, task) {
+  const { outAdj } = model._index;
+  if (!surelyReached.has(outAdj)) surelyReached.set(outAdj, new Map());
+  const known = surelyReached.get(outAdj);
+  if (!known.has(task)) {
+    const seen = new Set([task]);
+    for (const id of seen) for (const edge of outAdj.get(id) || []) if (edge.kind !== 'var' && !edge.headerReference && certainEdge(edge)) seen.add(edge.to);
+    known.set(task, seen);
+  }
+  return known.get(task);
+}
+/** 所在的任务周期。maybe：从那个任务只能经过候选调用到达，写成「可能」。 */
+export function periodsOf(model, node) {
+  const tasks = new Set(projectTasks(model).map(task => task.id)), out = new Map();
+  for (const { task, us, kind } of nodeTaskPeriods(model, node)) {
+    const maybe = node.kind !== 'var' && tasks.has(task) && !reachedFrom(model, task).has(node.id), key = `${kind} ${us}`, old = out.get(key);
+    if (!old || (old.maybe && !maybe)) out.set(key, { task, us: us ?? null, kind, ...(maybe && { maybe: true }) });
+  }
+  return [...out.values()].slice(0, MAX_PERIODS);
+}
+
 /** 一个定义的完整身份：位置、车型标记、同名总数和所在任务的周期。 */
 function describeNode(model, lens, node) {
-  const twin = lens.distinguish(node), periods = nodeTaskPeriods(model, node);
+  const twin = lens.distinguish(node), periods = periodsOf(model, node);
   return { id: node.id, kind: node.kind === 'var' ? 'var' : 'fn', name: node.name, file: node.file || '', line: node.line || 0,
     ...(node.endLine && { end: node.endLine }), ...(twin && { tag: twin.tag, count: twin.count }),
-    ...(periods.length && { periods: periods.slice(0, MAX_PERIODS).map(({ task, us, kind }) => ({ task, us: us ?? null, kind })) }) };
+    ...(periods.length && { periods }) };
 }
 
 /**
