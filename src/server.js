@@ -2854,6 +2854,11 @@ export const server = http.createServer(async (req, res) => {
       const restorePage = canvas && !sameCanvasPage(canvas.before.page, canvas.after.page);
       const bookmarkEvents = [];
       let nextPage;
+      // 上一轮改图之后没有其他修改时，本轮改图前的状态就是上一轮改图后的状态。撤销会写入新的事件和版本号，
+      // 内容却与那时相同，所以撤销后让上一轮重新可撤，才能依次往回撤。
+      const earlier = !canvas ? [] : [...aiChangesets.values()].filter(change => change !== snap && change.projectId === PROJECT.id &&
+        change.canvas && !change.canvas.stale && sameSavedCanvas(change.canvas.after, canvas.before));
+      const restoredRevisions = new Map();
       const eventId = store.transaction(() => {
         if (canvas && (canvas.stale || !sameSavedCanvas(canvas.after, savedCanvasState()))) return null;
         const restoredNames = new Set();
@@ -2876,6 +2881,7 @@ export const server = http.createServer(async (req, res) => {
           if (!before) continue;
           const bookmark = revision === null ? store.restoreDeletedBookmark(PROJECT.id, before, lastRevision)
             : store.updateBookmarkById(PROJECT.id, id, before).bookmark;
+          restoredRevisions.set(id, { from: before.revision, to: bookmark.revision });
           bookmarkEvents.push(['bookmark.save', { bookmark }]);
         }
         const restored = canvas ? canvas.before.overlay : store.loadOverlay(PROJECT.id);
@@ -2912,6 +2918,15 @@ export const server = http.createServer(async (req, res) => {
         if (restorePage) pageState = nextPage;
       }
       aiChangesets.delete(changesetId);
+      const restoredState = earlier.length ? savedCanvasState() : null;
+      for (const change of earlier) change.canvas.after = restoredState;
+      for (const change of aiChangesets.values()) {
+        if (change.projectId !== PROJECT.id) continue;
+        for (const [id, revision] of restoredRevisions) {
+          const saved = change.bookmarks.get(id);
+          if (saved && saved.revision === revision.from) Object.assign(saved, { revision: revision.to, lastRevision: revision.to });
+        }
+      }
       for (const [op, detail] of bookmarkEvents) broadcastChange(op, 'user', { projectId: PROJECT.id, ...detail });
       broadcastChange('restore_point', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
       return json(res, { ok: true, eventId, canvasChanged: Boolean(canvas), scopeChanged: Boolean(restorePage), undoneOps: snap.ops || [] });

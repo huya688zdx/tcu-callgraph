@@ -1,8 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { mergeChats } from '../src/core/ai-chats.js';
 
 const range = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+const define = (name, body = '', type = 'void') => `${type} ${name}(void)\n{\n${body && `    ${body}\n`}}\n`;
+const base = id => String(id).split('::').pop();
+
+test('改图可以一轮一轮往回撤；中间有用户修改时仍然拒绝', async t => {
+  const { run, post, get } = await toolBench(t, { 'main.c': ['Foo', 'Bar', 'Lone', 'Lone2', 'Lone3'].map(name => define(name)).join('') });
+  const undo = async changesetId => { const response = await post('/api/ai/undo-changeset', { changesetId }); return response.status; };
+  const add = async (name, extra) => (await run([['add_to_canvas', { functions: [name], includeTasks: false, ...extra }]], { prompt: '请把函数加入画布' })).changeset;
+  const shown = async () => { const { page } = await get('/api/page?saved=1'); return [...page.roots, ...page.expansions.map(item => item.root)].map(base); };
+  await post('/api/page', { roots: ['main.c::Bar'], up: 0, down: 0 });
+  const first = await add('Lone', { bookmarkName: '共用' }), second = await add('Lone2', { bookmarkName: '共用' }), third = await add('Lone3', { mode: 'add' });
+  assert.equal(await undo(first), 409, '后面还有别的改动');
+  assert.deepEqual([await undo(third), await undo(second), await undo(first)], [200, 200, 200]);
+  assert.deepEqual(await shown(), ['Bar']);
+  assert.deepEqual((await get('/api/bookmarks')).list, []);
+  const again = await add('Lone', { mode: 'add' });
+  await post('/api/overlay', { nodeId: 'main.c::Foo', data: { note: '用户标注' } });
+  const last = await add('Lone2', { mode: 'add' });
+  assert.deepEqual([await undo(last), await undo(again)], [200, 409]);
+});
 
 test('两个窗口保存对话：互不删除，都改过的合并，只按明确的名单删除', async t => {
   const say = (...texts) => texts.map((text, i) => ({ role: i % 2 ? 'assistant' : 'user', text }));
