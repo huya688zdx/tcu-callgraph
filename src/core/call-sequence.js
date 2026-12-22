@@ -13,6 +13,16 @@ const callKinds = new Set(['direct', 'macro', 'fnptr']);
 export function evaluationRanks(tokens, closeOf, statementEnd, sites, breaks) {
   const ranks = new Int32Array(tokens.length);
   const openOf = new Map();
+  const bodyEnds = new Map();
+  /** 循环体结束位置。for (;;) for (;;) 逐层共用同一个结尾，一次算好。 */
+  const bodyEnd = (start, to) => {
+    const starts = [];
+    let at = start;
+    while (!bodyEnds.has(at) && tokens[at]?.v === 'for' && closeOf[at + 1] > 0) { starts.push(at); at = closeOf[at + 1] + 1; }
+    if (!bodyEnds.has(at)) bodyEnds.set(at, statementEnd(tokens, at, to));
+    for (const s of starts) bodyEnds.set(s, bodyEnds.get(at));
+    return bodyEnds.get(at);
+  };
   let frame = { base: 0, end: 0 };
   const stack = [];
   const settle = end => { if (end > frame.end) frame.end = end; };
@@ -35,7 +45,7 @@ export function evaluationRanks(tokens, closeOf, statementEnd, sites, breaks) {
           else if (part === ';' && !depth) semicolons++;
         }
         if (semicolons < 2 || close >= to) continue;
-        const at = Math.min(to, Math.max(close + 1, statementEnd(tokens, close + 1, to)));
+        const at = Math.min(to, Math.max(close + 1, bodyEnd(close + 1, to)));
         sequence();
         visit(i + 2, step - 1);
         sequence();

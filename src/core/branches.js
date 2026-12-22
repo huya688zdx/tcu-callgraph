@@ -18,6 +18,17 @@ const CLOSER = { '(': ')', '[': ']', '{': '}' };
 const NOT_CALL = new Set(['if', 'for', 'while', 'switch', 'catch']);
 const ASM = new Set(['asm', '__asm', '__asm__', '_asm', '__ASM']);
 
+/** 函数头或替换它的宏展开结果是完整的：没有花括号，圆括号成对。 */
+function selfContained(tokens) {
+  let depth = 0;
+  for (const { v } of tokens) {
+    if (v === '{' || v === '}') return false;
+    if (v === '(' || v === '[') depth++;
+    else if ((v === ')' || v === ']') && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
 /**
  * @param {Array} out 输出 token 数组，由本对象独占写入
  * @param {object} options.expand 展开宏的回调 (tokens) => tokens，用来识别由宏拼出的函数头
@@ -27,8 +38,9 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
   // 括号栈用链表保存，进入分支时只需记住一个指针就能恢复。
   let top = null;
   let seq = 0;
-  let outer = -1; // 正处于非主分支时，序号不大于它的括号都是分支外打开的
+  let outer = -1; // 正处于非主分支时，序号不大于它的括号都是该分支之外打开的
   const groups = [];
+  let retry = false; // 第一遍证据不足、但确实在函数体里见到了顶格的函数头
 
   const synthetic = (v) => {
     const prev = out.at(-1);
@@ -63,9 +75,10 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
       }
       if (!out.slice(from).some(t => t.t === 'id' && macroAt(t))) return null;
     }
+    if (!selfContained(out.slice(from))) return header;
     const text = expand(out.slice(from));
     const expanded = functionHeader(text, text.length);
-    if (!expanded || (!expanded.typed && header)) return header;
+    if (!expanded || (!expanded.typed && header) || !selfContained(text)) return header;
     out.length = from;
     for (const t of text) out.push(t);
     return expanded;
@@ -84,11 +97,12 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
     if (before.v !== ';' && before.v !== '}') return;
     const outdented = headerColumn(header) <= fn.col;
     if (!(fn.suspect && top === fn) && !(outdented && (eager || (before.v === '}' && before.col <= fn.col)))) {
-      if (outdented) fn.candidate = true;
+      if (outdented) retry = true;
       return;
     }
+    if (!selfContained(out.slice(header.start))) return;
     const tail = out.splice(header.start);
-    for (let node = top; node !== fn.up; node = node.up) synthetic(CLOSER[node.v]);
+    for (let node = top; node !== fn.up; node = node.up) if (!node.transparent) synthetic(CLOSER[node.v]);
     for (const t of tail) out.push(t);
     for (const group of groups) {
       for (let node = group.entry; node; node = node.up) if (node === fn) { group.entry = fn.up; break; }
@@ -160,7 +174,7 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
       return;
     }
     switch (tok.v) {
-      case '{': return top?.asm ? open(tok) : openBrace(tok);
+      case '{': return top?.asm ? open(tok, { transparent: true }) : openBrace(tok);
       case '}': return top?.asm && top.up?.asm ? void (top = top.up) : closeBrace(tok);
       case '(': case '[': if (!top?.asm) { out.push(tok); open(tok); } return;
       case ')': case ']': if (!top?.asm) closeParen(tok); return;
@@ -171,7 +185,7 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
   function startBranch(group, primary) {
     group.primary = primary;
     group.from = seq;
-    if (!primary && outer < 0) outer = seq;
+    if (!primary) outer = seq;
   }
 
   function endBranch(group) {
@@ -223,8 +237,6 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
 
   function finish() {
     while (groups.length) closeGroup();
-    let retry = false;
-    for (let node = top; node; node = node.up) if (node.candidate) retry = true;
     if (retry && !eager) {
       const second = createBalancer([], { eager: true });
       for (const tok of out) second.push(tok);

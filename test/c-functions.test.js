@@ -217,6 +217,16 @@ void after(void) { two(); }`);
   assert.deepEqual(found.map(f => f.lines), [[2, 2], [4, 7], [10, 12], [13, 13]]);
 });
 
+test('测试框架一类未定义的包装宏取实参作函数名，收尾宏不当成返回类型', () => {
+  assert.deepEqual(names(`START_TEST(first) { a(); }
+END_TEST
+START_TEST(second) { b(); }
+END_TEST
+TEST_F(Suite, Case) { c(); }
+VOID Plain(x) int x; { }
+MAIN_LOOP() { }`), ['first', 'second', 'Suite_Case', 'Plain', 'MAIN_LOOP']);
+});
+
 test('与函数式宏同名的普通定义保留原名', () => {
   assert.deepEqual(names('#define xQueueCreate(a, b) xQueueGenericCreate((a), (b), 0)\nvoid *xQueueCreate(int a, int b) { return 0; }'), ['xQueueCreate']);
 });

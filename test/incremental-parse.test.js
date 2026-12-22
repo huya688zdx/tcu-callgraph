@@ -239,6 +239,18 @@ test('头文件看不到排在它后面的宏，也不会因为它们改动而�
   assertSame(model, loadModel(space.root));
 });
 
+test('展开超出预算的宏在每个文件里结果相同，与先处理过哪些文件无关', async (t) => {
+  const levels = repeat(9, i => `#define D${i + 1} D${i} D${i} D${i} D${i}`).join('\n');
+  const use = name => `#include "big.h"\nvoid ${name}(void)\n{\n    BIG;\n}\n`;
+  const space = project(t, { 'big.h': `#define D0 x x x x x x x x\n${levels}\n#define BIG Leaf(1); D9\n`, 'a.c': use('A'), 'b.c': use('B') });
+  const { model } = await space.load();
+  assert.deepEqual(model.edges.filter(e => e.callee === 'Leaf').map(e => e.from), ['a.c::A', 'b.c::B']);
+  space.write('b.c', use('B') + 'void C(void) {}\n');
+  const edited = await space.load();
+  assert.equal(edited.extracted, 1);
+  assertSame(edited.model, loadModel(space.root));
+});
+
 test('枚举沿 include 可见，与头文件的扫描次序和互相包含无关', async (t) => {
   const source = '#include "a.h"\nvoid Open(void);\nvoid Close(void);\nstatic const Slots slots = { .list = { [LATER] = Close, [0] = Open } };\nvoid Run(void) { slots.list[1](); }\n';
   const calls = (model) => model.edges.filter(edge => edge.kind === 'fnptr').map(edge => [edge.callee, edge.resolution]);

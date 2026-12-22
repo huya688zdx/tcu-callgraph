@@ -63,7 +63,8 @@ function templateStart(tokens, idx) {
     else if (v === '>>') depth += 2;
     else if (v === '<') { if (--depth === 0) return i; }
     else if (v === '<<') depth -= 2;
-    else if (v === ';' || v === '{' || v === '}') return -1;
+    else if (v === ')') i = matchOpenBack(tokens, i);
+    else if (v === ';' || v === '{' || v === '}' || v === '(') return -1;
   }
   return -1;
 }
@@ -122,9 +123,12 @@ function declaratorFunction(tokens, lo, hi, params = null) {
 
 /** operator+ / operator[] / operator() / operator bool：返回 operator 的下标，否则 -1。 */
 function operatorBefore(tokens, open) {
-  for (let k = open - 1; k >= 0 && k > open - 5; k--) {
-    if (tokens[k].v === 'operator') return k === open - 1 ? -1 : k;
-    if (tokens[k].v === ';' || tokens[k].v === '{' || tokens[k].v === '}' || (tokens[k].t === 'id' && k < open - 2)) return -1;
+  for (let k = open - 2; k >= 0 && k > open - 6; k--) {
+    if (tokens[k].v !== 'operator') continue;
+    const symbol = tokens.slice(k + 1, open);
+    const text = symbol.map(t => t.v).join('');
+    return /^(?:\[\]|\(\)|(?:new|delete)(?:\[\])?|[^\s\w()[\]{};]+)$/.test(text) ||
+      symbol.every(t => t.t === 'id' || t.v === '*' || t.v === '&' || t.v === '::') ? k : -1;
   }
   return -1;
 }
@@ -132,11 +136,11 @@ function operatorBefore(tokens, open) {
 /** 形参写成了声明（带类型），而不是宏实参或老式定义里的裸名字。 */
 export function declaresParams(tokens, open, close) {
   if (close === open + 1) return false;
-  if (close === open + 2) return TYPE_KEYWORDS.has(tokens[open + 1].v) || tokens[open + 1].v === '...';
+  if (close === open + 2 && tokens[open + 1]) return TYPE_KEYWORDS.has(tokens[open + 1].v) || tokens[open + 1].v === '...';
   let words = 0;
-  for (let k = open + 1; k <= close; k++) {
+  for (let k = open + 1; k < close && k < tokens.length; k++) {
     const t = tokens[k];
-    if (t.v === ',' || k === close) words = 0;
+    if (t.v === ',') words = 0;
     else if (t.v === '*' || (t.t === 'id' && ++words > 1)) return true;
     else if (t.v === '(' || t.v === '.' || t.v === '->') return false;
   }
@@ -285,7 +289,10 @@ export function functionHeader(tokens, end) {
       }
       k = matchOpenBack(tokens, k);
       if (k < 0) break;
-    }
+    } else if (tokens[k].v === '>' || tokens[k].v === '>>') {
+      k = templateStart(tokens, k);
+      if (k < 0) break;
+    } else if (tokens[k].t === 'punct' && !['*', '&', '&&', '::', '@'].includes(tokens[k].v)) break;
     start = k;
   }
   return { nameTok, name, scope, open, close, start, typed, macroTyped: type?.v === ')', knr, alt };

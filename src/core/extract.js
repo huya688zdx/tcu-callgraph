@@ -44,22 +44,41 @@ export function matchBrace(tokens, openIdx) {
   return tokens.length - 1;
 }
 
-/** 返回一条完整 C 语句后的下标，包括复合语句、else 分支和 do-while 尾部。 */
+/** openIdx 处圆括号的闭合位置之后一位；未闭合时为末尾。 */
+function afterParens(tokens, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i++) {
+    const { v } = tokens[i];
+    if (v === '(' || v === '[' || v === '{') depth++;
+    else if ((v === ')' || v === ']' || v === '}') && --depth === 0) return i + 1;
+  }
+  return tokens.length;
+}
+
+/** 返回一条完整 C 语句后的下标，包括复合语句、else 分支和 do-while 尾部。用显式栈，嵌套层数不受调用栈限制。 */
 export function statementEnd(tokens, i, end = tokens.length) {
-  const op = tokens[i]?.v;
-  if (op === '{') return matchBrace(tokens, i) + 1;
-  if (['if', 'for', 'while', 'switch'].includes(op) && tokens[i + 1]?.v === '(') {
-    const start = collectArgs(tokens, i + 1)[1];
-    const next = statementEnd(tokens, start, end);
-    return op === 'if' && tokens[next]?.v === 'else' ? statementEnd(tokens, next + 1, end) : next;
+  const outer = [];
+  for (;;) {
+    const op = tokens[i]?.v;
+    if (['if', 'for', 'while', 'switch'].includes(op) && tokens[i + 1]?.v === '(') {
+      outer.push(op);
+      i = afterParens(tokens, i + 1);
+      continue;
+    }
+    if (op === 'do') { outer.push(op); i++; continue; }
+    if (op === '{') i = matchBrace(tokens, i) + 1;
+    else {
+      while (i < end && tokens[i].v !== ';') i++;
+      i = Math.min(i + 1, end);
+    }
+    let open = false;
+    while (outer.length && !open) {
+      const kind = outer.pop();
+      if (kind === 'if' && tokens[i]?.v === 'else') { i++; outer.push('else'); open = true; }
+      else if (kind === 'do' && tokens[i]?.v === 'while' && tokens[i + 1]?.v === '(') i = Math.min(end, afterParens(tokens, i + 1) + 1);
+    }
+    if (!open) return i;
   }
-  if (op === 'do') {
-    const next = statementEnd(tokens, i + 1, end);
-    if (tokens[next]?.v !== 'while' || tokens[next + 1]?.v !== '(') return next;
-    return Math.min(end, collectArgs(tokens, next + 1)[1] + 1);
-  }
-  while (i < end && tokens[i].v !== ';') i++;
-  return Math.min(i + 1, end);
 }
 
 /** 从一段参数 token 里取参数名，追加进 names（重名只留一个） */
@@ -123,12 +142,14 @@ export function findFunctions(tokens, file) {
     for (let h = header; h; h = h.alt) {
       const owner = [...classes.map(c => c.name).filter(Boolean), ...(h.scope ? [h.scope] : [])].join('::');
       let token = h.nameTok, name = h.name;
-      if (!h.typed) {
+      // } END_TEST START_TEST(next) {：前一个定义的收尾宏不是返回类型。
+      const types = tokens.slice(h.start, tokens.indexOf(token, h.start));
+      if (!h.typed || (types.every(t => t.t === 'id' && macroLike(t.v)) && wrappedName(tokens, h))) {
         const constructor = owner.split('::').at(-1) === name.replace('~', '') || h.scope || name.startsWith('operator');
         const wrapped = constructor ? null : wrappedName(tokens, h);
         // 类体里的无类型函数头只可能是构造函数；块注释宏、标签一类写法不算定义。
         if (wrapped) ({ token, name } = wrapped);
-        else if (!constructor && classes.length) continue;
+        else if (!constructor && classes.length && !h.macroTyped) continue;
       }
       definitions.unshift({ header: h, token, name: owner ? owner + '::' + name : name });
     }
@@ -200,10 +221,9 @@ const NON_FN_IDENTS = new Set(['NULL', 'nullptr', 'true', 'false', 'TRUE', 'FALS
 /** 仅移除包住整个表达式的括号，保留强制转换、实参列表等内部结构。 */
 function stripOuterParens(tokens) {
   let start = 0, end = tokens.length - 1;
-  while (tokens[start]?.v === '(' && tokens[end]?.v === ')' && matchOpenBack(tokens, end) === start) {
-    start++;
-    end--;
-  }
+  if (tokens[0]?.v !== '(' || tokens[end]?.v !== ')') return tokens;
+  const closeOf = matchParens(tokens);
+  while (start < end && closeOf[start] === end) { start++; end--; }
   return start ? tokens.slice(start, end + 1) : tokens;
 }
 
@@ -575,7 +595,11 @@ export function collectEnumValues(tokens, macros = null, imports = []) {
     const token = tokens[i];
     importBefore(token.line);
     while (scopes.at(-1).stop === i) scopes.pop().end = token;
-    if (token.v === 'for') scopes.push({ stop: statementEnd(tokens, i), end: null });
+    if (token.v === 'for' && tokens[i + 1]?.v === '(') {
+      // 直接嵌套的 for 共用外层的结尾，不必每层都扫到语句末尾。
+      const parent = scopes.at(-1);
+      scopes.push({ stop: parent.body === i ? parent.stop : statementEnd(tokens, i), body: afterParens(tokens, i + 1), end: null });
+    }
     if (token.v === '{') {
       const prev = tokens[i - 1];
       const isRecord = ['struct', 'union'].includes(prev?.v) ||
@@ -1185,6 +1209,9 @@ function aliasReference(tokens, macros, enumValues = null) {
   return { receiver: ref.receiver, path: ref.path, indexExprs: ref.indexExprs, address, line: value[0].line, col: value[0].col };
 }
 
+// 一个下标或赋值右侧的合理长度。超过时按未知处理，避免超长表达式逐层重复扫描。
+const MAX_OPERAND = 2000;
+
 /** 收集可能改写分派表、结构体成员或改变局部/全局指针绑定的位置，等作用域收齐后再绑定。 */
 export function findDispatchWrites(body, macros, aliasUses = [], enumValues = null) {
   const tokens = expandSeq(body, macros);
@@ -1215,12 +1242,12 @@ export function findDispatchWrites(body, macros, aliasUses = [], enumValues = nu
       if (tokens[end]?.v === '[') {
         const first = ++end;
         let depth = 1;
-        while (end < tokens.length && depth) {
+        while (end < tokens.length && depth && end - first < MAX_OPERAND) {
           if (tokens[end].v === '[') depth++;
           if (tokens[end].v === ']') depth--;
           end++;
         }
-        const index = parseConstIndex(tokens.slice(first, end - 1), null, enumValues);
+        const index = depth ? null : parseConstIndex(tokens.slice(first, end - 1), null, enumValues);
         indices.push(index);
         path.push(index);
       } else if (['.', '->'].includes(tokens[end]?.v) && tokens[end + 1]?.t === 'id') {
@@ -1246,7 +1273,7 @@ export function findDispatchWrites(body, macros, aliasUses = [], enumValues = nu
       let rhs = null;
       if (assigned) {
         let rhsEnd = end + 1, rhsDepth = 0;
-        while (rhsEnd < tokens.length) {
+        while (rhsEnd < tokens.length && rhsEnd - end < MAX_OPERAND) {
           const v = tokens[rhsEnd].v;
           if (v === '(' || v === '[' || v === '{') rhsDepth++;
           else if (v === ')' || v === ']' || v === '}') {
@@ -1255,7 +1282,8 @@ export function findDispatchWrites(body, macros, aliasUses = [], enumValues = nu
           } else if (rhsDepth === 0 && (v === ';' || v === ',')) break;
           rhsEnd++;
         }
-        rhs = extractWriteRhs(tokens.slice(end + 1, rhsEnd), null, enumValues);
+        rhs = rhsEnd - end >= MAX_OPERAND ? { rhsTargets: [], rhsAlias: null, rhsUnknown: true }
+          : extractWriteRhs(tokens.slice(end + 1, rhsEnd), null, enumValues);
       }
       writes.push({
         receiver: name.v, line: name.line, col: name.col, cond: name.cond,
@@ -1318,7 +1346,8 @@ function opaquePointers(tokens, closeOf) {
     if (tokens[i].t !== 'id' || (i && ![';', '{', '}'].includes(tokens[i - 1].v))) continue;
     const end = skipPointerDeclarator(tokens, i, closeOf);
     if (end > i) {
-      const open = tokens.findIndex((t, k) => k >= i && t.v === '(');
+      let open = i;
+      while (tokens[open].v !== '(') open++;
       const name = tokens.slice(open, closeOf[open]).findLast(t => t.t === 'id' && !KEYWORDS.has(t.v));
       if (name) names.add(name.v);
       continue;
@@ -1573,7 +1602,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
 
     // 宏调用：按当前行号查定义（修复同文件 #undef / 重定义宏错连）
     const m = ctx.macros.get(tk.v, tk.line);
-    if (m && !macroChain.includes(tk.v)) {
+    if (m && macroChain.length < 64 && !macroChain.includes(tk.v)) {
       if (m.params === null) {
         // 对象宏也可能是函数别名：展开时必须带上调用括号和实参，
         // 否则只剩一个裸函数名，递归扫描无法识别调用。
