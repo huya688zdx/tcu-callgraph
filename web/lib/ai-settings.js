@@ -3888,10 +3888,9 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
   if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
   if (!contextPopover.hidden) { hideUsageDetails(); return; }
+  // 一次收一层，最后才是画布上的标记。Esc 从不收起助手：多按一下就把正在读的回答关掉了。
   if (answers.closeSource()) return;
-  // 点完高亮焦点还在抽屉里，先取消画布高亮，再按一次才收起抽屉。
-  if (clearAiOverlay()) return;
-  closeDrawer();
+  clearAiOverlay();
 });
 for (const tab of tabs) tab.addEventListener('click', () => setTab(tab.dataset.aiTab));
 if (goConfigBtn) goConfigBtn.addEventListener('click', () => setTab('api'));

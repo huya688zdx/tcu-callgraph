@@ -98,14 +98,14 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
     assert.deepEqual(await seen(), idle);
   });
 
-  await t.test('焦点在抽屉里按 Esc 先取消高亮，再按才收起抽屉', async () => {
+  await t.test('焦点在助手里按 Esc 取消高亮，再按几次也不会收起助手', async () => {
     await click(button(0, 1));
     assert.ok(await page.evaluate("Boolean(document.activeElement.closest('#aiDrawer'))"));
     await escape();
     assert.deepEqual(await seen(), idle);
     await escape();
-    assert.equal((await seen()).drawer, false);
-    await page.evaluate("document.getElementById('aiBtn').click()");
+    await escape();
+    assert.deepEqual(await seen(), idle);
   });
 
   await t.test('输入法选字和上层弹窗的 Esc 都不会动到高亮', async () => {
