@@ -1,11 +1,13 @@
 /**
  * 底图位图缓存：内容画一次，之后平移只搬位图。
  *
- * 位图比视口四周各大一圈。平移先消耗这一圈，用完才补画前进方向的一条，不是每帧都补几像素；
- * 缩放、拖动时内容每帧都变，只画视口本身，不为用不上的边缘付出代价。
+ * 位图比视口四周各大一圈。停下来时把这一圈也画好，平移先消耗它；快用完时每帧只替一张位图在前进方向补一窄条，
+ * 不让几张位图在同一帧里一起补。缩放、拖动时内容每帧都变，只画视口本身，不为用不上的边缘付出代价。
  * 坐标：「内容像素」= 世界坐标 × 缩放 × dpr，与镜头位置无关；镜头偏移取整像素，旧图可以原样搬动。
  */
 export const MARGIN = 200;
+/** 余量用完时一次补多宽。 */
+const LEAD = 64;
 
 const contains = (a, b) => a && a.l <= b.l && a.t <= b.t && a.r >= b.r && a.b >= b.b;
 
@@ -23,8 +25,9 @@ export function coverPlan(valid, need, size, margin) {
     // 朝哪边露出就朝哪边多画一截；放不下时舍弃身后的部分。
     let a = from < lo ? from - margin : lo, b = to > hi ? to + margin : hi;
     if (b - a > limit) {
-      if (from < lo) b = Math.max(to, a + limit);
-      else a = Math.min(from, b - limit);
+      // 身后的一次让到视口边上：接下来好几条都有空位，不必每补一条就把整张位图搬一次。
+      if (from < lo) b = Math.max(to, Math.min(b, a + limit - margin));
+      else a = Math.min(from, Math.max(a, b - limit + margin));
       if (b - a > limit) { a = from; b = to; }
     }
     return [a, b];
@@ -46,24 +49,51 @@ export class Layer {
     this.ctx = canvas.getContext('2d');
     this.valid = null;
     this.key = null;
-    this.patched = false; // 有补画过的边条
+    this.whole = false; // 连同余量一次画成，没有补画过的边条
     this.x = this.y = 0; // 内容像素 + (x, y) = 位图像素
   }
 
   /**
    * 保证 need 范围内的内容与 key 一致。paint(ctx, rect) 负责画出 rect（内容像素），
    * 调用时坐标系已对齐到内容像素，超出的部分会被裁掉或在下次补画时清掉。
+   * spare：从头画时四周多画多少（最多 MARGIN）。
    */
-  update(key, need, dpr, paint) {
+  update(key, need, dpr, paint, spare = 0) {
     const margin = Math.round(MARGIN * dpr);
     const w = need.r - need.l + margin * 2, h = need.b - need.t + margin * 2;
-    const { canvas, ctx } = this;
+    const { canvas } = this;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; this.valid = null; }
     if (this.key !== key) { this.key = key; this.valid = null; }
-    const { fresh, valid, strips } = coverPlan(this.valid, need, { w, h }, margin);
+    const plan = coverPlan(this.valid, need, { w, h }, Math.round(LEAD * dpr));
+    if (plan.fresh && spare) {
+      const by = Math.min(margin, Math.round(spare * dpr)), wide = { l: need.l - by, t: need.t - by, r: need.r + by, b: need.b + by };
+      this.apply({ fresh: true, valid: wide, strips: [wide] }, need, w, h, margin, paint);
+    } else this.apply(plan, need, w, h, margin, paint);
+  }
+
+  /** 前进方向剩下的余量（设备像素），取两个方向里较紧的一个；不动的方向不算。 */
+  slack(need, dx, dy) {
+    const { valid: v } = this;
+    if (!v) return Infinity;
+    return Math.min(dx > 0 ? v.r - need.r : dx < 0 ? need.l - v.l : Infinity, dy > 0 ? v.b - need.b : dy < 0 ? need.t - v.t : Infinity);
+  }
+
+  /** 在前进方向提前补一条，宽 step。只补较紧的那个方向。 */
+  ahead(need, dx, dy, step, dpr, paint) {
+    const { valid: v } = this, margin = Math.round(MARGIN * dpr);
+    const slackX = dx > 0 ? v.r - need.r : dx < 0 ? need.l - v.l : Infinity, slackY = dy > 0 ? v.b - need.b : dy < 0 ? need.t - v.t : Infinity;
+    const want = { ...need }, reach = Math.min(margin, Math.min(slackX, slackY) + step);
+    if (slackX <= slackY) want[dx > 0 ? 'r' : 'l'] += Math.sign(dx) * reach;
+    else want[dy > 0 ? 'b' : 't'] += Math.sign(dy) * reach;
+    const w = need.r - need.l + margin * 2, h = need.b - need.t + margin * 2;
+    this.apply(coverPlan(v, want, { w, h }, 0), need, w, h, margin, paint);
+  }
+
+  apply({ fresh, valid, strips }, need, w, h, margin, paint) {
+    const { canvas, ctx } = this;
     if (!strips.length) return;
     this.valid = valid;
-    this.patched = !fresh;
+    this.whole = fresh && valid.r - valid.l > need.r - need.l;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (fresh) {
       this.x = margin - need.l;
@@ -71,7 +101,7 @@ export class Layer {
       // 不设裁剪区的整幅清除会直接丢弃旧位图，比先复制再覆盖快。
       ctx.clearRect(0, 0, w, h);
       ctx.setTransform(1, 0, 0, 1, this.x, this.y);
-      paint(ctx, need);
+      paint(ctx, valid);
       return;
     }
     // 新范围超出位图时，先把还用得上的部分搬到另一侧。
@@ -99,7 +129,7 @@ export class Layer {
   release() {
     this.canvas.width = this.canvas.height = 0;
     this.valid = this.key = null;
-    this.patched = false;
+    this.whole = false;
   }
 
   /** 把当前视口对应的部分贴到目标画布。x, y 为镜头偏移（整像素）。 */

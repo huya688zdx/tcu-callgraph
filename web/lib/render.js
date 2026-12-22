@@ -19,7 +19,7 @@ import { flowPulseColor, mergeFlowStreams } from './flow-geometry.js';
 import { edgeDirection } from './edge-flow.js';
 import { mixHex, roleColor, focusModel, sharedRoles } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
-import { Layer } from './layer-cache.js';
+import { Layer, MARGIN } from './layer-cache.js';
 import { pickedBox } from './selection-state.js';
 import { exitPoint, offscreenHints, placeHints } from './offscreen-hints.js';
 import { placePlate } from './plate.js';
@@ -133,25 +133,44 @@ function layerUpdater(scene, labels, content, skip, { x, y, width, height, dpr }
     labels: (ctx, area) => paintLabels(ctx, labels, area, k) };
   // 角标、箭头和外溢的标题会伸出对象自身，取图范围相应放宽。
   const pad = 24 / k + 24;
-  return (name) => layers[name].update(name === 'labels' ? `${content}/${labelsStamp}` : content, need, dpr, (ctx, s) => {
+  const painter = (name) => (ctx, s) => {
     const { e, f } = ctx.getTransform();
     ctx.setTransform(scale, 0, 0, scale, e, f);
     paints[name](ctx, { left: s.l / scale - pad, right: s.r / scale + pad, top: s.t / scale - pad, bottom: s.b / scale + pad });
-  });
+  };
+  return {
+    update: (name, spare) => layers[name].update(name === 'labels' ? `${content}/${labelsStamp}` : content, need, dpr, painter(name), spare),
+    /** 平移时替余量最少的那张位图往前补一条，每帧最多一张。dx, dy 为视口这一帧移动的设备像素。 */
+    ahead(names, dx, dy) {
+      if (!dx && !dy) return;
+      const slack = names.map((name) => layers[name].slack(need, dx, dy)), least = Math.min(...slack), speed = Math.max(Math.abs(dx), Math.abs(dy));
+      if (least > MARGIN * dpr / 2) return;
+      const step = Math.round(Math.max(40 * dpr, Math.min(speed * names.length * 2.5, MARGIN * dpr)));
+      const name = names[slack.indexOf(least)];
+      layers[name].ahead(need, dx, dy, step, dpr, painter(name));
+      settle();
+    },
+  };
 }
 
 const SETTLE_MS = 140;
-let lastContent = null;
+let lastContent = null, lastOrigin = null;
 let stillRev = 0; // 拖动开始前的位置版本：拖动途中其余对象都没有动
 let settleTimer = 0;
+let painting = null; // 最近一次重绘用的位图和更新方法
+/** 停下来之后一张一张地重画位图，连同四周的余量：再次平移时直接搬，不必当场补画。 */
 function settle() {
   clearTimeout(settleTimer);
-  settleTimer = setTimeout(() => {
-    if (!state.view || document.hidden || panOrigin) return;
-    // 补画的边条在接缝处可能让文字少一行抗锯齿像素（浏览器按字体框裁掉了它），停下后整张重画一次。
-    for (const layer of Object.values(layers)) if (layer.patched) layer.valid = null;
-    draw({ cameraOnly: true });
-  }, SETTLE_MS);
+  const rebuild = (names) => {
+    if (!state.view || document.hidden || panOrigin || !painting) return;
+    const [name, ...rest] = names;
+    if (!name) { draw({ cameraOnly: true }); return; }
+    // 补画的边条在接缝处可能让文字少一行抗锯齿像素（浏览器按字体框裁掉了它），所以补过的整张重来。
+    if (!layers[name].whole) layers[name].valid = null;
+    painting.update(name, MARGIN);
+    settleTimer = setTimeout(() => rebuild(rest));
+  };
+  settleTimer = setTimeout(() => rebuild(painting?.names || []), SETTLE_MS);
 }
 
 // ---------------- 平移 ----------------
@@ -481,14 +500,14 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   if (!dragged || !state.dragNode) stillRev = scene.geomRev;
   const geometry = dragged ? `${dragged.id}/${stillRev}/${scene.boxRev}` : scene.geomRev;
   const content = [scene.id, geometry, scene.lookRev, k, dpr, cv.width, cv.height, appearanceStamp()].join('/');
-  const update = layerUpdater(scene, labels, content, skip, { ...origin, width: cv.width, height: cv.height, dpr });
+  const tiles = layerUpdater(scene, labels, content, skip, { ...origin, width: cv.width, height: cv.height, dpr });
   const layer = (name, alpha) => {
-    update(name);
+    tiles.update(name);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = alpha;
     layers[name].blit(ctx, origin.x, origin.y);
     ctx.globalAlpha = 1;
-    if (layers[name].patched) settle();
+    if (!layers[name].whole) settle();
     world();
   };
   const labelsOn = labels.length && !focus.labelEdges;
@@ -496,7 +515,10 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   // 停下来之后由 settle() 补建位图，悬停和点选从那时起只做合成。
   const direct = repaint || content !== lastContent;
   lastContent = content;
+  painting = { names: ['under', 'over', ...(labelsOn ? ['labels'] : [])], update: tiles.update };
   if (direct) settle();
+  const moved = cameraOnly && !direct && lastOrigin ? [lastOrigin.x - origin.x, lastOrigin.y - origin.y] : [0, 0];
+  lastOrigin = origin;
   world();
   if (direct && !focus.dim) {
     paintUnder(ctx, scene, area, k, skip);
@@ -521,6 +543,8 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
     for (const g of lit.files) drawBoxBody(ctx, g, false, k);
     layer('over', focus.dim ? DIM.over : 1);
     if (labelsOn) layer('labels', 1);
+    tiles.ahead(painting.names, ...moved);
+    world();
   }
 
   effectCamera = { x: origin.x / dpr, y: origin.y / dpr, k, dpr };

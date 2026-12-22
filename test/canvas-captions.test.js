@@ -150,3 +150,14 @@ test('双击解锁后底图就备好，拖动中每帧只画被拖的函数和�
   assert.ok(seen.counts.every((c) => c < 25), JSON.stringify(seen.counts)); // 整张画要六十次左右
   assert.ok(seen.different < 300, `${seen.different} 个通道不同`);
 });
+
+test('停下来后四周的余量已经画好；平移中一帧最多补一条，不会几张位图一起补', async (t) => {
+  const ctx = await open(t);
+  if (!ctx) return;
+  const { run } = ctx;
+  const strips = await run(`T.show(T.makeView(240, 3), { x: -300, y: -300, k: 0.8 }); await new Promise(r => setTimeout(r, 2500)); // 标签在后台摆好、位图补全
+    let clips = 0; const P = CanvasRenderingContext2D.prototype, clip = P.clip; P.clip = function (...a) { clips++; return clip.apply(this, a); };
+    const out = []; for (let i = 0; i < 60; i++) { T.cam.x -= 14; T.cam.y -= 5; clips = 0; T.draw({ cameraOnly: true }); out.push(clips); } P.clip = clip; return out;`);
+  assert.deepEqual([...new Set(strips)].sort(), [0, 1]);
+  assert.ok(strips.slice(0, 6).every((n) => n === 0), '起步时直接搬位图');
+});
