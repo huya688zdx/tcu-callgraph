@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { resolveGroupMode } from './store.js';
 import { normalizeExpansions } from './expansion.js';
 
@@ -24,6 +25,11 @@ export function normalizeViewScope(scope = {}) {
     hiddenVars: sortStrings(s.hiddenVars),
     expansions: normalizeExpansions(s.expansions || []),
   };
+}
+
+/** 旧库里可能有归一化不了的坏书签，当作不同，不能让它挡住别的画布。 */
+export function sameViewScope(a, b) {
+  try { return isDeepStrictEqual(normalizeViewScope(a), normalizeViewScope(b)); } catch { return false; }
 }
 
 /** 计算视图作用域的稳定 SHA-1 指纹，用于判断书签是否有未保存改动。 */

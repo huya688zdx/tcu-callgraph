@@ -20,12 +20,13 @@ const SERVER = path.join(ROOT, 'src', 'server.js');
  * @param {string} opts.target     扫描目标目录（相对仓库根）
  * @param {number} opts.port       端口；0 = 系统分配
  * @param {number} opts.timeoutMs  启动超时
+ * @param {string} opts.dbPath     沿用已有的库（测重启用），由调用方清理
  * @returns {Promise<{baseUrl:string, port:number, close:() => Promise<void>, child:object}>}
  */
-export async function launchServer({ target = 'samples/tcu', port = 0, timeoutMs = 30000 } = {}) {
+export async function launchServer({ target = 'samples/tcu', port = 0, timeoutMs = 30000, dbPath: keptDb } = {}) {
   // 每个实例一份临时库：E2E 会改标注、删节点，绝不能写进用户真实的 userData 库
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-e2e-'));
-  const dbPath = path.join(tmpDir, 'callgraph.db');
+  const dbPath = keptDb || path.join(tmpDir, 'callgraph.db');
 
   const child = fork(SERVER, [target, String(port)], {
     cwd: ROOT,

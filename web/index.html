@@ -978,30 +978,77 @@
   .bm-split.dirty { border-color: #D97706; }
   .bm-split > button {
     border: 0 !important; border-radius: 0 !important; background: transparent;
-    min-height: 28px; height: auto; box-shadow: none;
+    min-height: 28px; height: auto; align-self: stretch; box-shadow: none;
   }
   #bookmarkBtn { flex: auto; min-width: 0; }
+  .bm-status { flex: none; color: #5F5E5A; font-weight: 400; }
+  .bm-split.dirty .bm-status { color: #B45309; font-weight: 600; }
+  /* 各语言里「已保存」和「未保存」不一样长，留够位置，状态变化时工具栏不重排 */
+  .bm-name + .bm-status { min-width: 5.6em; }
+  .bm-name { min-width: 0; overflow-wrap: anywhere; }
   #bookmarkBtn:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
-  .bm-split > button:hover { background: rgba(24, 95, 165, 0.08); }
+  .bm-split > button:not(:disabled):hover { background: rgba(24, 95, 165, 0.08); }
+  /* 长书签名优先占位置，按钮里放不下名字时只写动作（旁边和提示里都有全名） */
   #bookmarkQuickSave {
-    flex: none;
+    flex: 0 100 auto; min-width: 5em;
     border-left: 1px solid rgba(31, 31, 29, 0.12) !important;
     font-size: 11.5px; font-weight: 600; color: #185FA5; padding: 0 8px;
+    max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  #bookmarkQuickSave.short { flex: none; min-width: 0; }
   #bookmarkQuickSave.dirty { background: #FFF7ED; color: #B45309; }
+  /* 最右边的按钮有底色，直角会盖住胶囊的圆角边框 */
+  #bookmarkQuickSave:has(+ [hidden]), #bookmarkDiscard { border-radius: 0 6px 6px 0 !important; }
+  #bookmarkDiscard {
+    flex: none; border-left: 1px solid rgba(31, 31, 29, 0.12) !important;
+    display: inline-flex; align-items: center; font-size: 11.5px; color: #5F5E5A; padding: 0 8px;
+  }
+  #bookmarkDiscard[hidden] { display: none; }
+  /* 窗口不够宽时只留图标，少占一行 */
+  @media (max-width: 1599px) {
+    #bookmarkDiscard span { display: none; }
+  }
+  @media (min-width: 1600px) { #bookmarkDiscard svg { display: none; } }
   .bm-summary {
     margin: 10px 12px 0; padding: 8px 10px; border: 1px solid #DFEAF4;
     border-radius: 8px; background: #F4F8FC; color: #124B71; font-size: 12px;
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere;
   }
+  .bm-summary > span:first-child { flex: 1 1 16em; min-width: 0; }
+  .bm-summary b { display: block; font-size: 13px; }
+  .bm-missing { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #7A3E06; }
+  .bm-missing span { flex: 1 1 16em; }
+  .bm-summary[data-status=unsaved], .bm-summary[data-status=changed] { background: #FFF7ED; border-color: #F3D3A6; color: #7A3E06; }
+  .bm-summary[data-status=review] { background: #FAEEDA; border-color: #EF9F27; color: #633806; }
+  #bookmarkModal button:disabled, #timelineModal button:disabled { opacity: .45; cursor: default; }
+  #bookmarkModal input:disabled, #timelineModal input:disabled { opacity: .6; cursor: default; }
+  /* 矮窗口里说明文字会把列表挤没，改成整个面板一起滚动，保存栏留在底部 */
+  @media (max-height: 560px) {
+    #bookmarkModal { max-height: calc(100vh - 24px); overflow: auto; }
+    #bookmarkList { flex: none; overflow: visible; }
+    #bookmarkModal .modal-foot { position: sticky; bottom: 0; }
+    #bookmarkFeedback:not(:empty) { position: sticky; bottom: 51px; padding-top: 6px; background: #fff; }
+  }
   .save-hint { margin: 0; padding: 6px 14px; font-size: 12px; line-height: 1.45; color: #495966; overflow-wrap: anywhere; }
   #tlSaveHint { border-bottom: 1px solid #e3e7ea; }
-  .bm-summary-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-  .bm-summary-actions button { height: 24px; padding: 0 8px; font-size: 11.5px; }
+  .bm-summary-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+  .bm-summary-actions button {
+    height: 24px; padding: 0 8px; font-size: 11.5px;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .bm.is-active { border-color: #8FC0EB; background: #F4F9FE; }
   .bm-active-tag {
     display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 999px;
     background: #185FA5; color: #fff; font-size: 10.5px; font-weight: 500;
+  }
+  .bm-draft { border-style: dashed; }
+  .bm-sub { margin-left: 18px; }
+  .bm-older { margin-bottom: 5px; }
+  #bookmarkModal:focus { outline: none; }
+  .bm-older summary { padding: 4px 10px; font-size: 12px; color: #5F5E5A; cursor: pointer; }
+  .bm-draft-tag {
+    display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 999px;
+    background: #FFF1DC; color: #92400E; font-size: 10.5px; font-weight: 500;
   }
   .tl-extra-tools {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 14px 8px;
@@ -1773,13 +1820,15 @@
 
   /* 回看横幅：贴在画布顶部（图例下方），提示当前不是最新状态 */
   .review-bar {
-    display: none; flex-wrap: wrap; align-items: center; justify-content: center; max-width: 100%; gap: 6px 8px; pointer-events: auto;
+    display: none; flex-wrap: wrap; align-items: center; justify-content: center; max-width: min(100%, 48em); gap: 6px 8px; pointer-events: auto;
     background: #FAEEDA; border: 1px solid #EF9F27; color: #633806;
     padding: 5px 8px 5px 12px; border-radius: 20px; font-size: 12px;
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08); overflow-wrap: anywhere;
   }
   .review-bar.show { display: flex; }
   .review-bar button { height: 24px; font-size: 11.5px; border-radius: 12px; }
+  #reviewHint { flex-basis: 100%; text-align: center; line-height: 1.4; }
+  #reviewHint:empty { display: none; }
   .review-bar.blocked { animation: shake 0.3s; }
   @keyframes shake {
     25% { transform: translateX(-4px); }
@@ -2067,7 +2116,8 @@
       <div class="top-actions" aria-label="工程工具" data-i18n-aria-label="toolbar.projectTools">
         <div class="bm-split" id="bookmarkSplit">
           <button id="bookmarkBtn" data-i18n="btn.bookmark">书签</button>
-          <button id="bookmarkQuickSave" type="button" title="保存当前视图或书签改动 (Ctrl+S)" data-i18n-title="bookmark.quickHint" hidden data-i18n="common.save">保存</button>
+          <button id="bookmarkQuickSave" type="button" hidden></button>
+          <button id="bookmarkDiscard" type="button" hidden aria-label="放弃改动" data-i18n-aria-label="bookmark.discard"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5v4h4M3.3 6.5a5.2 5.2 0 1 1-.2 3.2"/></svg><span data-i18n="bookmark.discard">放弃改动</span></button>
         </div>
         <button id="timelineBtn" data-i18n="btn.timeline">时间轴</button>
         <details class="tool-menu" id="exportMenu">
@@ -2134,7 +2184,7 @@
     <canvas id="cv" tabindex="-1"></canvas>
     <section id="canvasEmptyGuide" aria-labelledby="canvasEmptyTitle" hidden>
       <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">当前画布为空</h2>
-      <p data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>
+      <p id="canvasEmptyHint" data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>
       <div class="canvas-guide-actions">
         <button id="emptyGuideSearch" class="primary" type="button" data-i18n="canvas.emptySearch">🔍 搜索函数</button>
         <button id="emptyGuideCompare" type="button" data-i18n="canvas.emptyCompare">⚖️ 工程比较</button>
@@ -2157,6 +2207,7 @@
         <span id="reviewText" aria-live="polite"></span>
         <button id="reviewRestore" class="primary" data-i18n="timeline.restore">恢复为最新</button>
         <button id="reviewExit" data-i18n="timeline.exit">回到最新</button>
+        <small id="reviewHint"></small>
       </div>
     </div>
     <div id="tooltip"></div>
@@ -2526,13 +2577,13 @@
     <div class="modal-body" id="timelineList"></div>
   </div>
 
-  <div id="bookmarkModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="bookmarkTitle">
+  <div id="bookmarkModal" class="modal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="bookmarkTitle">
     <div class="modal-head">
       <h2 id="bookmarkTitle" data-i18n="bookmark.title">视图书签</h2>
       <button class="modal-close" data-close="bookmarkModal" aria-label="关闭" data-i18n-aria-label="common.close">&times;</button>
     </div>
     <div id="bookmarkSummary" class="bm-summary"></div>
-    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存入口、深度、分组和变量范围。修改已有书签请点对应行的“更新”。</p>
+    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存：入口、加入的函数、深度、分组、变量。标注、标签和隐藏的函数属于整个工程，拖动的位置不保存。</p>
     <div class="modal-body" id="bookmarkList"></div>
     <div id="bookmarkFeedback" class="bm-feedback" role="status"></div>
     <div class="modal-foot">

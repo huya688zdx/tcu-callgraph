@@ -139,6 +139,7 @@ export const api = {
     guardWrite('viewEvent') ||
     post('/api/view-event', {
       op: 'view.checkpoint',
+      at: state.at,
       projectId: state.view?.projectId,
       label: checkpointName,
       view,
@@ -153,6 +154,11 @@ export const api = {
   updateBookmark: (body) => guardWrite('bookmarks') || post('/api/bookmarks/update', body),
   renameBookmark: (id, name) => guardWrite('bookmarks') || post('/api/bookmarks/rename', { id, name }),
   deleteBookmark: (id) => guardWrite('bookmarks') || post('/api/bookmarks/delete', { id }),
+  /** 撤销删除：eventId 是删除时返回的时间轴事件 */
+  restoreBookmark: (eventId) => guardWrite('bookmarks') || post('/api/bookmarks/restore', { eventId }),
+  /** 离开画布时没保存的改动；书签列表连同草稿一起返回。先后顺序由 drafts.js 排 */
+  saveDraft: (body) => post('/api/drafts', body),
+  deleteDraft: (body) => post('/api/drafts/delete', body),
   /** 导入 .cgx 会话（导出走浏览器直接下载，不需要接口封装） */
   importSession: (body) => guardWrite('session') || post('/api/session/import', body),
   /** 全工程全局变量 / 常量清单 */

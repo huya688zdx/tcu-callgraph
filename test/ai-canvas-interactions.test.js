@@ -312,8 +312,9 @@ test('浏览器延迟书签保存回复时保留当前画布绑定', async t => 
       await br.evaluate(`${row(bookmark.name)}.querySelector('.bm-open').click()`);
       await br.waitFor(`window.bmState.activeBookmark?.id === ${bookmark.id} && !document.querySelector('.modal.show')`);
     };
+    // 在当前书签的画布上换入口。「仅看此函数」会另起一份未命名画布，不能再当作对书签的编辑。
     const navigate = async n => {
-      await br.evaluate(`(async () => { await (await import('/lib/hooks.js')).hooks.openFunctionAlone(${JSON.stringify(scope(n).roots[0])}); })()`);
+      await br.evaluate(`(async () => { await (await import('/lib/hooks.js')).hooks.loadView(${JSON.stringify(scope(n).roots[0])}, { recordOp: 'view.snapshot' }); })()`);
       await br.waitFor(`window.__cg.root === ${JSON.stringify(scope(n).roots[0])}`);
     };
     const quick = () => br.pressKey({ key: 's', code: 'KeyS', vk: 83, modifiers: 2 });

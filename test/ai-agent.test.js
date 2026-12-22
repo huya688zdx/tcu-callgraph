@@ -2834,6 +2834,26 @@ test('浏览器在发起 AI 删除的窗口解除书签，再用 Ctrl+S 另存�
   assert.notEqual(list[0].id, id);
 });
 
+test('AI 替换的画布存成书签后再撤销 AI 改动，换回来的画布仍属于原来的书签', async t => {
+  const srv = await launchServer(); t.after(srv.close);
+  const { post, run } = await mockAiTurn(t, srv.baseUrl, last => last.role === 'user' ?
+    [['add_to_canvas', { functions: ['gear.c::Gear_Init'], mode: 'replace', includeTasks: false }]] : []);
+  const jsonPost = (url, p) => post(url, p).then(r => r.json());
+  const saved = async () => (await (await fetch(srv.baseUrl + '/api/page?saved=1')).json()).page;
+  const scope = { roots: ['main.c::main'], up: 0, down: 1 };
+  const { bookmark } = await jsonPost('/api/bookmarks', { ...scope, name: '原来的' });
+  await jsonPost('/api/page', { ...scope, down: 2, canvas: 'mine', activeBookmark: bookmark, unsaved: true });
+  const events = await run('换成齿轮初始化');
+  const composed = await saved();
+  assert.equal(composed.activeBookmark, null);
+  const other = await jsonPost('/api/bookmarks', { ...composed, name: '助手画的' });
+  await jsonPost('/api/page', { ...composed, activeBookmark: other.bookmark });
+  const undone = await jsonPost('/api/ai/undo-changeset', { changesetId: events.find(e => e.type === 'changeset').changesetId });
+  assert.equal(undone.ok, true);
+  const page = await saved();
+  assert.deepEqual([page.canvas, page.down, page.activeBookmark?.name], ['mine', 2, '原来的']);
+});
+
 test('浏览器成功撤销 AI 标签和范围后立即刷新，保留视口、书签和回看位置', async t => {
   try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
   for (const mode of ['仅标签', '标签及范围', '历史回看', '刷新失败']) {

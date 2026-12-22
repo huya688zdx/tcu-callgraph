@@ -19,6 +19,10 @@ export const hooks = {
   applyComparison: async () => {},
   restoreComparison: async () => {},
   syncComparison: () => {},
-  /** 应用一个书签：恢复入口集合、深度、模式并重新加载视图 */
+  /** 打开书签，有草稿就打开草稿；{ discard: true } 放弃草稿，回到书签保存的样子 */
   applyBookmark: async () => {},
+  /** 打开指定的一份草稿，第二个参数是它所属的书签 */
+  openDraft: async () => {},
+  /** 按画布编号回到刚离开的那份草稿 */
+  reopenDraft: async () => {},
 };

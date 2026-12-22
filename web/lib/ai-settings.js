@@ -14,6 +14,7 @@ import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimate
 import { hydrateIcons, icon, setIconText } from './ai-icons.js';
 import { createMarkdownView, renderMarkdown } from './ai-markdown.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit, recentMessages } from './ai-tokens.js';
+import { saveCanvasAs } from './bookmarks.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { refreshAfterAiUndo } from './live.js';
@@ -22,7 +23,7 @@ import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
 import { runSearch } from './panels.js';
 import { captureBoxImage, compositeEffects, draw } from './render.js';
-import { edgeKey, els, state } from './state.js';
+import { edgeKey, els, hasContent, state } from './state.js';
 
 const btn = document.getElementById('aiBtn');
 const drawer = document.getElementById('aiDrawer');
@@ -2919,9 +2920,13 @@ async function saveViewBookmark(name) {
     inputEl.focus();
     return;
   }
+  if (state.at) {
+    setChatStatus(() => t('timeline.blocked'), true);
+    return;
+  }
   const projectId = state.view?.projectId;
-  if (projectId == null || !state.roots.length) {
-    setChatStatus(() => t('ai.bookmarkRoot'), true);
+  if (projectId == null || !hasContent()) {
+    setChatStatus(() => t('bookmark.noRoot'), true);
     return;
   }
   const threadId = activeChatId;
@@ -2930,12 +2935,10 @@ async function saveViewBookmark(name) {
   inputEl.value = '';
   setChatStatus(() => t('ai.savingBookmark'));
   try {
-    const result = await api.saveBookmark({
-      projectId, name, roots: state.roots, expansions: state.expansions,
-      up: state.up, down: state.down, group: state.group, groupMode: state.groupMode, vars: [...state.vars],
-    });
-    if (!result?.ok) throw new Error(result?.error || t('common.requestFailed'));
-    if (isCurrent()) setChatStatus(() => t(result.overwritten ? 'ai.bookmarkUpdated' : 'ai.bookmarkSaved', { name }));
+    await saveCanvasAs(name);
+    // 书签就是在这个对话里存的，不必再问要不要为它另开对话。
+    hideBookmarkBanner();
+    if (isCurrent()) setChatStatus(() => t('ai.bookmarkSaved', { name }));
   } catch (err) {
     if (isCurrent()) {
       if (!inputEl.value) inputEl.value = draft;

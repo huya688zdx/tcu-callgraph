@@ -33,6 +33,8 @@ const state = {
   roots: [],
   /** 右键按函数添加的局部查找范围，独立于顶部默认层数。 */
   expansions: [],
+  /** 上面的范围里当前代码找不到的函数和变量。它们仍留在范围里，换回分支就会重新出现。 */
+  missing: [],
   /** 新添加函数的调用关系查找层数，不改动已有画布范围。 */
   addDepths: { up: 1, down: 1 },
   /** 右侧变量面板的范围：{ kind:'file'|'dir', id, of }。of 为带出它的函数；没有 of 才是用户点选了这个框 */
@@ -45,8 +47,8 @@ const state = {
   at: 0,
   /** 当前绑定的书签：{ id, name, revision, baseFingerprint }，未绑定为 null */
   activeBookmark: null,
-  /** 切换书签时暂存各视图的未保存草稿，防止切换丢失范围改动 */
-  bookmarkDrafts: new Map(),
+  /** 画布上是哪一份画布：{ id, from, created, browsed, orphan, left }，见 drafts.js 的 installCanvas */
+  canvas: { id: null },
   selected: null,
   hover: null,
   /** 鼠标指着的连线（共线时有多条）；没有点选时加粗，选中函数时只突出这条关系。 */
@@ -237,6 +239,9 @@ const currentViewScope = () => ({
   expansions: state.expansions || [],
 });
 
+/** 画布上有东西可存：入口、直接加入的函数或单独放上去的变量，任一种都算。 */
+const hasContent = ({ roots, expansions, vars } = currentViewScope()) => roots.length + expansions.length + vars.length > 0;
+
 const sortUnique = (arr) => [...new Set((Array.isArray(arr) ? arr : []).filter((v) => typeof v === 'string' && v))].sort();
 
 const scopeFingerprint = (scope = {}) => {
@@ -257,10 +262,25 @@ const scopeFingerprint = (scope = {}) => {
   });
 };
 
-const isBookmarkDirty = () => {
-  if (!state.activeBookmark?.baseFingerprint) return false;
-  return scopeFingerprint(currentViewScope()) !== state.activeBookmark.baseFingerprint;
+/** 书签对应的画布绑定。baseFingerprint 是保存过的范围，画布和它不同就是有未保存改动。 */
+const bindingFor = (b) => (b?.id
+  ? { id: b.id, name: b.name, revision: b.revision || 1, baseFingerprint: scopeFingerprint(b) }
+  : null);
+
+const differsFromBookmark = (scope) => {
+  const saved = state.activeBookmark?.baseFingerprint;
+  return !!saved && scopeFingerprint(scope) !== saved;
 };
+
+/** 回看时画布是历史，不是对书签的改动。 */
+const isBookmarkDirty = () => !state.at && differsFromBookmark(currentViewScope());
+
+/**
+ * 离开后会丢东西的画布：和书签保存的范围不同，或还没起名。移空的画布没有东西可留，
+ * 点一下就能重开的（仅看此函数、单独打开文件）没改过也不算。
+ */
+const isUnsaved = (scope) => hasContent(scope) && (state.activeBookmark ? differsFromBookmark(scope)
+  : !(state.canvas.browsed && state.canvas.created === scopeFingerprint(scope)));
 
 export {
   els,
@@ -273,6 +293,9 @@ export {
   nodeById,
   edgeKey,
   currentViewScope,
+  hasContent,
   scopeFingerprint,
+  bindingFor,
+  isUnsaved,
   isBookmarkDirty,
 };

@@ -11,12 +11,13 @@
  */
 import { t } from '../i18n.js';
 import { api } from './api.js';
-import { currentViewScope, isBookmarkDirty, state, cam } from './state.js';
+import { bindingFor, currentViewScope, hasContent, state, cam, edgeKey } from './state.js';
+import { leavingCanvas } from './drafts.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
 import { draw } from './render.js';
-import { acceptRestoredRevision, savePage } from './live.js';
+import { acceptRestoredRevision, isNewerPage, mergedPage, pageOwner, savePage } from './live.js';
 import { renderLabelPanel } from './label-panel.js';
 import { restoreSelection } from './selection-state.js';
 
@@ -31,6 +32,7 @@ const checkpointInput = document.getElementById('tlCheckpointInput');
 const checkpointBtn = document.getElementById('tlCheckpointBtn');
 const bar = document.getElementById('reviewBar');
 const barText = document.getElementById('reviewText');
+const hintText = document.getElementById('reviewHint');
 const restoreBtn = document.getElementById('reviewRestore');
 const exitBtn = document.getElementById('reviewExit');
 
@@ -139,7 +141,8 @@ function describe(e) {
     case 'manual.variable.bind':
       return t('op.manual.variable.bind');
     case 'bookmark.save': {
-      const act = e.ctx?.action === 'update' ? t('timeline.updateBookmark') : e.ctx?.action === 'rename' ? t('timeline.renameBookmark') : t('op.bookmark.save');
+      const act = e.ctx?.action === 'update' ? t('timeline.updateBookmark') : e.ctx?.action === 'rename' ? t('timeline.renameBookmark')
+        : e.ctx?.action === 'restore' ? t('timeline.undeleteBookmark') : t('op.bookmark.save');
       return [
         act,
         e.ctx?.diffSummary || '',
@@ -291,13 +294,13 @@ let reviewSeq = 0;
 let changingReview = false;
 let restoringSnapshot = false;
 let reviewAfterRestore = null;
-let latestUpdated = false;
+let latestUpdated = ''; // 回看期间最新画布变了，记下说明用的词条
 let reviewSessionChanged = false;
 
 export const reviewTransition = () => changingReview || restoringSnapshot;
-export function markReviewUpdated(sessionChanged = false) {
+export function markReviewUpdated(sessionChanged = false, reason = 'live.reviewLatestUpdated') {
   if (latestUpdated && (!sessionChanged || reviewSessionChanged)) return;
-  latestUpdated = true;
+  latestUpdated = reason;
   reviewSessionChanged ||= sessionChanged;
   showBar();
 }
@@ -314,9 +317,21 @@ function showBar() {
   const key = changingReview ? 'timeline.reviewLoading'
     : state.view?.reviewSnapshot ? 'timeline.reviewSnapshot' : 'timeline.reviewOverlay';
   barText.textContent = [t(key, { time, n: state.view?.nodes.length || 0 }),
-    latestUpdated && t('live.reviewLatestUpdated')].filter(Boolean).join(' · ');
+    latestUpdated && t(latestUpdated)].filter(Boolean).join(' · ');
+  // 恢复动的不只是画布，点之前要说清楚会改到哪里、恢复后归谁。
+  const to = state.view?.reviewBookmark?.bookmarkName;
+  hintText.textContent = changingReview ? '' : [t('timeline.restoreScope'), state.view?.reviewSnapshot &&
+    (to ? t('timeline.restoreTo', { name: to }) : t('timeline.restoreUnnamed'))].filter(Boolean).join(' ');
   bar.classList.add('show');
   syncReviewControls();
+}
+
+/** 回看期间书签在别处改了名或被删除：横幅上说的归属跟着变，恢复出来才对得上。 */
+export function syncReviewBookmark({ id, name = null }) {
+  const reviewed = state.view?.reviewBookmark;
+  if (!state.at || reviewed?.bookmarkId !== id) return;
+  reviewed.bookmarkName = name;
+  showBar();
 }
 
 function hideBar() {
@@ -325,7 +340,7 @@ function hideBar() {
   preReview = null;
   reviewTime = 0;
   changingReview = false;
-  latestUpdated = false;
+  latestUpdated = '';
   reviewSessionChanged = false;
   bar?.classList.remove('show');
   syncReviewControls();
@@ -344,7 +359,8 @@ async function reviewAt(eventId, ts) {
   if (!state.at) {
     preReview = { roots: [...state.roots], expansions: structuredClone(state.expansions),
       up: state.up, down: state.down, group: state.group, groupMode: state.groupMode, vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-      empty: !!state.view?.empty && !state.roots.length && !state.expansions.length, cam: { ...cam } };
+      empty: !state.roots.length && !state.expansions.length, cam: { ...cam },
+      selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox };
   }
   const seq = ++reviewSeq;
   const previousId = state.at;
@@ -391,22 +407,27 @@ async function exitReview() {
       await hooks.reloadAll({ preserveAiChat: sameProject });
       return;
     }
-    const target = page || saved;
+    // 存档只有一份，可能是另一个窗口的画布；只有 AI 改过图或在别处恢复过历史才换成它。
+    const newer = isNewerPage(page);
+    const target = newer ? mergedPage(page, saved) : saved;
     state.at = 0;
-    const view = await hooks.loadView(target.roots, { ...target, nav: false });
+    // 换成别的画布时原来的画布留在撤销记录里，和没在回看时一样
+    const owner = newer ? pageOwner(page, latest.bookmark) : {};
+    const prior = 'binding' in owner ? { ...saved, binding: state.activeBookmark, canvas: state.canvas } : null;
+    const left = leavingCanvas(saved);
+    const view = await hooks.loadView(target.roots, { ...target, nav: false, prior, canvas: undefined, leaving: left, ...owner });
     if (seq !== reviewSeq) return;
     if (!view) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(page?.revision);
     if (target.cam) Object.assign(cam, target.cam);
-    if (page) {
-      restoreSelection(state, page);
-      renderLabelPanel();
-      void hooks.renderDetail(state.selected).catch(() => {});
-    }
+    restoreSelection(state, target);
+    renderLabelPanel();
+    void hooks.renderDetail(state.selected).catch(() => {});
     constrainCam();
     draw();
     hideBar();
     void savePage(true).catch(() => {});
+    if (prior) hooks.announceKept(left);
   } catch (error) {
     if (seq !== reviewSeq) return;
     state.at = eventId;
@@ -425,9 +446,10 @@ restoreBtn?.addEventListener('click', async () => {
     const r = await api.restore(state.at);
     if (seq !== reviewSeq) return;
     if (!r?.ok) throw new Error(r?.error || t('timeline.restoreFailed'));
+    const left = leavingCanvas(preReview);
     state.at = 0;
     hideBar();
-    if (r.restoredView) await hooks.restoreTimelineView(r.restoredView, r.eventId);
+    if (r.restoredView) await hooks.restoreTimelineView(r.restoredView, r.eventId, bindingFor(r.bookmark), left);
     else await hooks.reloadAll();
   } catch (error) {
     reviewAfterRestore = null;
@@ -462,7 +484,7 @@ function syncTimelineControls() {
   }
   if (checkpointBtn) {
     const readOnly = state.at > 0 || !!state.view?.comparison;
-    checkpointBtn.disabled = savingCheckpoint || readOnly || !state.roots.length;
+    checkpointBtn.disabled = savingCheckpoint || readOnly || !hasContent();
     checkpointInput.disabled = readOnly;
     if (saveHint) saveHint.textContent = readOnly ? t('timeline.readHint') :
       savedCheckpoint ? t('timeline.savedName', {name: savedCheckpoint}) : t('timeline.saveHint');
@@ -486,7 +508,7 @@ scopeBookmarkCheck?.addEventListener('change', () => {
 });
 
 async function submitCheckpoint() {
-  if (savingCheckpoint || state.at > 0 || state.view?.comparison || !state.roots.length || !checkpointBtn) return;
+  if (savingCheckpoint || state.at > 0 || state.view?.comparison || !hasContent() || !checkpointBtn) return;
   savingCheckpoint = true;
   savedCheckpoint = '';
   syncTimelineControls();

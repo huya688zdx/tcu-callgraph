@@ -12,7 +12,7 @@ import { t } from '../i18n.js';
  * 回看历史（state.at > 0）时不刷新画面——历史是重放出来的，就地刷新会把
  * 「过去」和「现在」搅在一起；只弹提示，让用户自己决定何时回到最新。
  */
-import { state, cam, els, edgeKey } from './state.js';
+import { state, cam, els, currentViewScope, edgeKey, hasContent, isUnsaved, scopeFingerprint } from './state.js';
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
@@ -20,8 +20,10 @@ import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
 import { renderLabelPanel } from './label-panel.js';
-import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
-import { bookmarkMetadata, reloadBookmarks } from './bookmarks.js';
+import { markReviewUpdated, reloadTimeline, reviewTransition, syncReviewBookmark } from './timeline.js';
+import { canvasFields, flushDrafts, hasUnsentDrafts, isOnScreen, leaveCanvas, leavingCanvas, unsentDraft } from './drafts.js';
+import { mergeScope } from './scope-diff.js';
+import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
 import { notifyGitChanged } from './git-compare.js';
@@ -68,8 +70,10 @@ async function flushReload() {
     void reloadTimeline();
     return;
   }
-  if (isInteracting() || (pendingCompose && restoring)) {
-    flushTimer = setTimeout(flushReload, 500); // 忙等拖拽结束，dirtyCount 保留
+  // 用户刚触发的改动还在取图：这时换画面会让那次请求作废，改动就没了
+  const busy = !!hooks.canvasBusy?.();
+  if (busy || isInteracting() || (pendingCompose && restoring)) {
+    flushTimer = setTimeout(flushReload, busy ? 100 : 500); // 忙等拖拽结束，dirtyCount 保留
     return;
   }
   const n = dirtyCount;
@@ -79,16 +83,19 @@ async function flushReload() {
   try {
     if (compose && compose.page.projectId === state.view?.projectId &&
         (compose.page.comparisonId ?? null) === (state.view?.comparison?.id ?? null)) {
-      const { page, reason } = compose;
+      const { reason } = compose;
+      applyingCompose = true;
+      // 在途的存档有了结果，才知道 AI 是在哪一版画布上改的
+      await pendingSave?.catch(() => {});
+      const page = mergedPage(compose.page, currentViewScope());
       const prevNodes = state.view?.nodes || [];
       const prevIds = new Set(prevNodes.map((node) => node.id));
       const prevEdges = new Set((state.view?.edges || []).map(edgeKey));
-      applyingCompose = true;
       // loadView 成功后才安装新范围，并用旧范围生成画布的返回记录。
       const view = await hooks.loadView(page.roots, {
         nav: true, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
-        vars: page.vars || [], hiddenVars: page.hiddenVars || [],
+        vars: page.vars || [], hiddenVars: page.hiddenVars || [], ...pageOwner(page, compose.bookmark), created: compose.created,
       });
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
@@ -165,7 +172,7 @@ if (es) {
     // SSE 无事件重放，重连时检查断线期间是否有新版画布。
     if (restoring || !state.view?.projectId) return;
     try {
-      const { page, project, comparisonId } = await api.savedPage();
+      const { page, bookmark, project, comparisonId } = await api.savedPage();
       const sameProject = project?.id === state.view?.projectId;
       if (project && (!sameProject || comparisonId !== (state.view?.comparison?.id ?? null))) {
         if (state.at || reviewTransition()) markReviewUpdated(true);
@@ -173,10 +180,13 @@ if (es) {
           closeModal();
           await hooks.reloadAll({ preserveAiChat: sameProject });
         }
-      } else if (page?.projectId === state.view?.projectId && page.revision > pageRevision &&
-          page.revision > (pendingCompose?.page.revision ?? 0)) {
-        pendingCompose = { page };
-        scheduleReload();
+      } else {
+        if (page?.projectId === state.view?.projectId && page.revision > pageRevision &&
+            page.revision > (pendingCompose?.page.revision ?? 0)) {
+          pendingCompose = { page, bookmark };
+          scheduleReload();
+        }
+        await recheckBinding();
       }
     } catch { /* 页面上报仍可重试 */ }
   });
@@ -211,20 +221,21 @@ if (es) {
     if (m.op.startsWith('bookmark.')) {
       // AI 工具的请求来自同一个窗口，但没有执行书签面板的本地更新。
       if (m.actor !== 'ai' && m.clientId === clientId) return;
+      syncReviewBookmark(m.bookmark ?? { id: m.bookmarkId });
       if (m.bookmark && state.activeBookmark?.id === m.bookmark.id) {
-        state.activeBookmark = bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename');
-        hooks.syncBookmarkBadge?.();
-        window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev: null, remote: true } }));
+        installBinding(bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename'), { remote: true });
       } else if (m.op === 'bookmark.delete' && state.activeBookmark?.id === m.bookmarkId) {
-        const prev = state.activeBookmark;
-        state.activeBookmark = null;
-        hooks.syncBookmarkBadge?.();
-        window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: null, prev, remote: true } }));
+        installBinding(null, { remote: true, deleted: true });
       }
       reloadBookmarks();
       void reloadTimeline();
       if (m.actor === 'ai' && (state.at || reviewTransition())) markReviewUpdated();
       return;
+    }
+    // 在别处恢复了历史：本窗口的画布已经不是最近画布，不等下一次存档被拒绝就说明
+    if (m.op === 'restore_point' && m.revision > pageRevision && m.clientId !== clientId) {
+      if (state.at || reviewTransition()) markReviewUpdated(false, 'live.reviewRestored');
+      else pageRefused(m.revision);
     }
     if (m.actor !== 'ai') return;
     if (m.op === 'view.compose' && m.page) {
@@ -272,6 +283,8 @@ if (es) {
 
 /** 视图状态的指纹：变化才上报，避免空转打接口 */
 let lastSig = '';
+/** 服务端手里本窗口的最近画布，AI 是在它上面改的 */
+let lastPage = null;
 let restoring = true;
 let restoreId = 0;
 let pendingSave;
@@ -285,6 +298,41 @@ export function acceptRestoredRevision(revision) {
   }
 }
 
+/** 本窗口的画布不再是最近画布：说明原因，把没保存的改动存成草稿，由用户决定何时换过去。 */
+let refusedAt = 0;
+function pageRefused(revision) {
+  const keep = () => { const canvas = leavingCanvas(); if (canvas.unsaved) { leaveCanvas(canvas); void sendDrafts().catch(() => {}); } };
+  if (refusedAt === revision) { keep(); return; }
+  refusedAt = revision;
+  const projectId = state.view.projectId;
+  // AI 组图时存档总比推送早到一步，等它装上画布就没有分歧了；换了工程就与它无关。
+  setTimeout(() => {
+    const settled = pageRevision >= revision || pendingCompose || applyingCompose;
+    if (settled || state.view?.projectId !== projectId || state.at || state.view?.comparison) { refusedAt = 0; return; }
+    keep();
+    toast(t('live.pageRefused'), { duration: 12000, actionLabel: t('live.loadLatest'),
+      onAction: () => { hideToast(); hooks.reloadAll({ preserveAiChat: true }).catch(() => toast(t('live.refreshFailed'))); } });
+  }, 1500);
+}
+
+/** 服务端的画布比本窗口见过的新：AI 改过图，或在别处恢复过历史。 */
+export const isNewerPage = (page) => (page?.revision ?? 0) > pageRevision;
+
+/**
+ * 装上服务端那份画布时给 loadView 的归属。就是屏幕上这一份时返回空，即只是范围变了，绑定沿用本窗口
+ * 已确认的版本；是另一份就连同它的绑定和编号一起换上，屏幕上没保存的改动会存成草稿。
+ * 脚本写的画布没有编号，只能看是不是同一个书签。
+ */
+export function pageOwner(page, bookmark) {
+  const binding = checkBinding(page.activeBookmark, bookmark, scopeFingerprint(page));
+  const same = page.canvas ? isOnScreen(page.canvas) : binding?.id === state.activeBookmark?.id;
+  return same ? {} : { binding, canvas: page.canvas };
+}
+
+/** 服务端把屏幕上这份画布改了：用户在它没看到的这段时间里又改过的，和它的增减合在一起。mine 是用户现在的范围。 */
+export const mergedPage = (page, mine) => (lastPage && isOnScreen(page.canvas)
+  ? { ...page, ...mergeScope(lastPage, mine, page) } : page);
+
 // AI 撤销已在服务端提交。以最新保存范围刷新，保留本窗口的镜头、书签和回看位置。
 export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId }, projectId) {
   void reloadTimeline();
@@ -296,10 +344,11 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     if (latest.ok === false) throw new Error(latest.error);
     if (state.view?.projectId !== projectId || latest.project?.id !== projectId || latest.comparisonId) return;
     if (state.at || reviewTransition()) { markReviewUpdated(); return; }
-    const page = latest.page;
-    if (!page) throw new Error(t('app.viewFailed'));
+    if (!latest.page) throw new Error(t('app.viewFailed'));
+    const page = mergedPage(latest.page, currentViewScope());
     acceptRestoredRevision(Math.max(eventId, page.revision));
-    view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true });
+    view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
+      ...pageOwner(page, latest.bookmark), discard: true });
   } else {
     view = await hooks.reloadKeepCam({ keepViewport: true });
   }
@@ -307,54 +356,81 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
   void loadStats().catch(() => {});
 }
 
-/** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。 */
+/** 草稿存不下时说一次：是哪一份、为什么、怎么回去；存下了也说一声。重试由定时存档带着做。 */
+let draftStuck = false;
+async function sendDrafts() {
+  const draft = unsentDraft();
+  try {
+    await flushDrafts();
+    if (draftStuck) toast(t('bookmark.draftStored'));
+    draftStuck = false;
+  } catch (error) {
+    if (!draft || error.status === 409) throw error; // 只是多余的还没删掉，或正在切工程，不用惊动用户
+    const reason = error instanceof TypeError ? t('live.offline') : /locked|busy/i.test(error.message) ? t('live.storeBusy') : error.message;
+    if (!draftStuck) toast(t('bookmark.draftWaiting', { name: draft.name || t('bookmark.unnamed'), error: reason }), { duration: 12000,
+      actionLabel: t('bookmark.draftReturn'), onAction: () => { hideToast(); hooks.reopenDraft(draft.canvas)?.catch((failure) => toast(failure.message)); } });
+    draftStuck = true;
+    throw error;
+  }
+}
+
+/** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。没送出的草稿排在前面，存下之前旧画布不能被盖掉。 */
 export function savePage(force = false) {
+  if (hasUnsentDrafts() && !pendingSave) queueSave();
   if (restoring || reviewTransition() || applyingCompose || (pendingCompose && !state.at) || !state.view?.projectId ||
       (!state.at && state.view.reviewSnapshot !== undefined) ||
-      (!state.view.empty && !state.roots.length && !state.expansions.length) ||
-      (!force && isInteracting())) return Promise.resolve();
+      (!state.view.empty && !hasContent()) ||
+      (!force && isInteracting())) return pendingSave ?? Promise.resolve();
   const page = {
     projectId: state.view.projectId,
     comparisonId: state.view.comparison?.id ?? null,
     revision: pageRevision,
     roots: state.roots,
     expansions: state.expansions,
-    empty: !!state.view.empty && !state.roots.length && !state.expansions.length,
+    empty: !state.roots.length && !state.expansions.length,
     up: state.up,
     down: state.down,
     group: state.group,
     groupMode: state.groupMode,
     vars: [...state.vars],
     hiddenVars: [...state.hiddenVars],
-    activeBookmark: state.activeBookmark,
+    activeBookmark: state.activeBookmark && { ...state.activeBookmark, remote: undefined },
     selected: state.selected,
     selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null,
     // 有选中的函数时范围就是它的文件，不必另记来源。
     ctxBox: state.selected && state.ctxBox ? { kind: state.ctxBox.kind, id: state.ctxBox.id } : state.ctxBox,
     cam: { ...cam },
     at: state.at,
+    ...canvasFields(),
+    unsaved: !state.at && isUnsaved(currentViewScope()),
   };
   const sig = JSON.stringify(page);
   if (sig !== queuedPage?.sig && (queuedPage || sig !== (reportingSig ?? lastSig))) queuedPage = { page, sig };
-  if (!pendingSave && queuedPage) {
-    pendingSave = Promise.resolve().then(async () => {
-      while (queuedPage) {
-        const next = queuedPage;
-        queuedPage = null;
-        if (next.sig === lastSig) continue;
-        reportingSig = next.sig;
-        try {
-          const result = await api.reportPage(next.page);
-          if (!result?.ok) throw new Error(result?.error || t('live.saveFailed'));
-          lastSig = next.sig;
-        } catch (error) {
-          if (!queuedPage) throw error;
-        }
-      }
-    }).finally(() => { pendingSave = null; reportingSig = null; });
-  }
+  if (!pendingSave && queuedPage) queueSave();
   return pendingSave ?? Promise.resolve();
 }
+
+function queueSave() {
+  pendingSave = Promise.resolve().then(async () => {
+    do {
+      const next = queuedPage;
+      queuedPage = null;
+      reportingSig = next?.sig;
+      try {
+        if (hasUnsentDrafts()) await sendDrafts();
+        if (!next || next.sig === lastSig) continue;
+        const result = await api.reportPage(next.page);
+        if (result?.code === 'stale') pageRefused(result.revision);
+        if (!result?.ok) throw new Error(result?.error || t('live.saveFailed'));
+        lastSig = next.sig;
+        if (!next.page.at) lastPage = next.page;
+      } catch (error) {
+        if (!queuedPage) throw error;
+      }
+    } while (queuedPage);
+  }).finally(() => { pendingSave = null; reportingSig = null; });
+}
+hooks.savePage = () => savePage(true).catch(() => {});
 setInterval(() => {
   if ((pendingCompose || dirtyCount) && !state.at && !reviewTransition() && !flushTimer && !applyingCompose) {
     dirtyCount ||= 1;
@@ -372,21 +448,20 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
   const superseded = () => id !== restoreId || !isCurrent(started);
   try {
     if (superseded()) return { status: 'superseded' };
-    let stored = null;
-    try { stored = (await api.savedPage()).page; } catch { /* 首次打开或服务暂不可用，走默认入口。 */ }
+    let stored = null, bookmark = null;
+    try { ({ page: stored, bookmark } = await api.savedPage()); } catch { /* 首次打开或服务暂不可用，走默认入口。 */ }
     if (superseded()) return { status: 'superseded' };
     pageRevision = stored?.revision ?? 0;
+    lastPage = stored;
     const saved = root ? null : stored;
     if (saved) {
       const groupMode = saved.groupMode ?? (saved.group === false ? 'flat' : 'file');
       Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: groupMode !== 'flat' });
       state.vars = new Set(saved.vars || []);
       state.hiddenVars = new Set(saved.hiddenVars || []);
-      state.activeBookmark = saved.activeBookmark || null;
       els.groupMode.checked = state.group;
       els.layoutGroupSelect.value = state.groupMode;
     }
-    hooks.syncBookmarkBadge?.();
     let empty = !!saved && (saved.empty || (!saved.roots?.length && !saved.expansions?.length));
     if (!root && !saved) {
       const project = await api.project().catch(() => null);
@@ -395,7 +470,9 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true });
+      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
+        browsed: saved?.unsaved === false && !saved.activeBookmark,
+        binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };
     if (!view || view.error || !Array.isArray(view.nodes)) {
       return { status: 'error', error: view?.error || t('app.noView') };
@@ -414,6 +491,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       void renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
       renderLabelPanel();
       draw();
+      if (saved.activeBookmark && !bookmark) notifyDeleted(saved.activeBookmark);
     }
   } catch (error) {
     if (superseded()) return { status: 'superseded' };
@@ -431,14 +509,30 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
 
 let toastEl = null;
 let toastTimer = null;
+let toastCanvasOnly = false;
 
-function toast(text, { duration = 2600, actionLabel = '', onAction = null } = {}) {
+function hideToast() {
+  if (toastEl) Object.assign(toastEl.style, { opacity: '0', pointerEvents: 'none' });
+}
+const notifyDeleted = ({ name }) => toast(t('bookmark.deletedElsewhere', { name }), { duration: 6000 });
+window.addEventListener('cg:bookmark-changed', ({ detail }) => {
+  if (toastCanvasOnly) hideToast();
+  if (detail.remote && detail.prev && !detail.bookmark) notifyDeleted(detail.prev);
+});
+document.addEventListener('cg:project-changed', () => { if (toastCanvasOnly) hideToast(); });
+// 提示里的操作针对的是最新画布，进入回看后就点不得了。
+document.addEventListener('cg:review-mode', () => { if (state.at) hideToast(); });
+
+/** canvasOnly：操作只对当时的画布有效，画布一换（或改了归属）就收起来，免得按到别的画布上。 */
+export function toast(text, { duration = 2600, actionLabel = '', onAction = null, canvasOnly = false } = {}) {
+  toastCanvasOnly = canvasOnly;
   if (!toastEl) {
     toastEl = document.createElement('div');
     toastEl.setAttribute('role', 'status');
     toastEl.style.cssText =
       'position:fixed;left:50%;bottom:56px;transform:translateX(-50%);' +
-      'display:inline-flex;align-items:center;gap:10px;max-width:min(680px,calc(100vw - 32px));' +
+      // left:50% 会让可用宽度只剩半个窗口，窄窗口里文字挤成一列，所以宽度按内容定
+      'display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:max-content;max-width:min(680px,calc(100vw - 32px));' +
       'padding:8px 14px;border-radius:9px;background:rgba(28,33,44,.94);color:#fff;' +
       'font:13px/1.4 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;' +
       'box-shadow:0 6px 20px rgba(0,0,0,.28);opacity:0;pointer-events:none;' +
@@ -464,8 +558,5 @@ function toast(text, { duration = 2600, actionLabel = '', onAction = null } = {}
   }
   toastEl.style.opacity = '1';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.style.opacity = '0';
-    toastEl.style.pointerEvents = 'none';
-  }, duration);
+  toastTimer = setTimeout(hideToast, duration);
 }

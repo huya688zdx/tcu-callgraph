@@ -7,12 +7,16 @@ import { t } from '../i18n.js';
 const mask = document.getElementById('overlayMask');
 let wired = false;
 let cancelConfirm = null;
+/** 打开弹层的按钮，按 Esc 关掉后焦点回到它上面 */
+let opener = null;
 
 export function openModal(id) {
   if (!mask) return;
   const modal = document.getElementById(id);
   if (!modal) return;
+  const from = document.activeElement;
   closeModal();
+  opener = from;
   mask.classList.add('show');
   modal.classList.add('show');
 }
@@ -46,8 +50,22 @@ export function wireModals() {
     m.addEventListener('click', (e) => e.stopPropagation());
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isModalOpen()) closeModal();
+    if (!isModalOpen() || e.defaultPrevented) return;
+    if (e.key === 'Tab') keepFocusInside(e, document.querySelector('.modal.show'));
+    if (e.key !== 'Escape') return;
+    closeModal();
+    if (opener?.isConnected && opener.getClientRects().length) opener.focus();
   });
+}
+
+/** 弹层开着时 Tab 只在它里面转，不走到遮罩底下按不到的按钮上 */
+function keepFocusInside(e, modal) {
+  const items = [...modal?.querySelectorAll('button, input, select, textarea, summary, a[href], [tabindex]') ?? []]
+    .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+  const edge = e.shiftKey ? items[0] : items.at(-1);
+  if (!items.length || (modal.contains(document.activeElement) && document.activeElement !== modal && document.activeElement !== edge)) return;
+  e.preventDefault();
+  (e.shiftKey ? items.at(-1) : items[0]).focus();
 }
 
 /** 统一的文本转义：函数名 / 路径都来自被扫描的工程，不能直接拼进 innerHTML */
