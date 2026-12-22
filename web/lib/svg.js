@@ -6,8 +6,11 @@ import { buildRoundedSvgPath, isDataEdge, svgEdgeStroke } from './edge-flow.js';
 import { t } from '../i18n.js';
 import { state, els, FONT, THEME, hexToRgba, esc, shortFile } from './state.js';
 import { labelLayout } from './edge-labels.js';
+import { sceneOf } from './scene-index.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
+import { fitText, textWidth } from './paint.js';
+import { nodeTagSvg } from './node-tag.js';
 
 /** 只接受 #RRGGBB：n.color 可经 /api/overlay 落库，导出的 SVG 会被浏览器直接打开 */
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -23,6 +26,7 @@ function softTintFill(hex) {
 
 function buildSVG() {
   const v = state.view;
+  sceneOf(v);
   const labels = labelLayout(v);
   const pad = 24;
 
@@ -37,18 +41,11 @@ function buildSVG() {
     maxX = Math.max(maxX, n.x + n.w);
     maxY = Math.max(maxY, n.y + n.h);
   }
-  // 将可能超出框宽的容器胶囊标题与文件组标题计入 SVG 视野范围，避免收缩后标题被裁切
-  for (const c of v.containers || []) {
-    const fs = 12;
-    els.ctx.save(); els.ctx.font = `600 ${fs}px ${FONT}`;
-    const tw = els.ctx.measureText(String(c.label)).width; els.ctx.restore();
-    maxX = Math.max(maxX, c.x + 6 + tw + fs);
-  }
-  for (const g of v.groups || []) {
-    els.ctx.save(); els.ctx.font = `500 12px ${FONT}`;
-    const tw = els.ctx.measureText(String(g.label)).width; els.ctx.restore();
-    maxX = Math.max(maxX, g.x + 12 + tw + 8);
-  }
+  // 与画布一样，标题不超出自己的框：放不下时省略中间，完整名称留在悬停提示里。
+  const boxTitle = (label, width, weight, attrs) => {
+    const full = String(label), text = fitText(full, 12, width, weight);
+    return `<text ${attrs} dominant-baseline="middle" font-size="12" font-weight="${weight}">${text === full ? '' : `<title>${esc(full)}</title>`}${esc(text)}</text>`;
+  };
   for (const e of v.edges) {
     for (const p of e.points || []) {
       minX = Math.min(minX, p[0]);
@@ -80,6 +77,8 @@ function buildSVG() {
   }
   out.push('</defs>');
 
+  // 层次与画布一致：框底色 → 连线 → 标题 → 函数框 → 标签，线从标题下面穿过。
+  const titles = [];
   if (v.containers) {
     // 浅的先画（外层容器垫底），与画布绘制顺序一致
     for (const c of [...v.containers].sort((a, b) => a.depth - b.depth)) {
@@ -87,11 +86,10 @@ function buildSVG() {
       out.push(
         `<rect x="${c.x.toFixed(1)}" y="${c.y.toFixed(1)}" width="${c.w.toFixed(1)}" height="${c.h.toFixed(1)}" rx="14" fill="${style?.body || hexToRgba(THEME.container.fill, 0.16 + Math.min(0.1, c.depth * 0.04))}" stroke="${style?.border || hexToRgba(THEME.container.stroke, 0.55 + Math.min(0.25, c.depth * 0.08))}" stroke-width="1.4"${style?.dashed ? ' stroke-dasharray="7 5"' : ''}/>`
       );
-      const fs = 12, bh = fs * 1.4;
-      els.ctx.save(); els.ctx.font = `600 ${fs}px ${FONT}`;
-      const tw = els.ctx.measureText(String(c.label)).width; els.ctx.restore();
-      out.push(`<rect x="${c.x + 6}" y="${c.y + 4}" width="${tw + fs}" height="${bh}" rx="${bh / 2}" fill="${style?.fill || hexToRgba(THEME.container.stroke, 0.32)}" stroke="${style?.border || hexToRgba(THEME.container.stroke, 0.55)}"/>`);
-      out.push(`<text x="${c.x + 6 + fs * 0.5}" y="${c.y + 4 + bh / 2 + 0.5}" dominant-baseline="middle" font-size="${fs}" font-weight="600" fill="${style?.ink || '#0C447C'}">${esc(c.label)}</text>`);
+      const fs = 12, bh = fs * 1.4, width = c.w - 12 - fs;
+      const tw = textWidth(fitText(String(c.label), fs, width, 600), fs, 600);
+      titles.push(`<rect x="${c.x + 6}" y="${c.y + 4}" width="${tw + fs}" height="${bh}" rx="${bh / 2}" fill="${THEME.bg}"/><rect x="${c.x + 6}" y="${c.y + 4}" width="${tw + fs}" height="${bh}" rx="${bh / 2}" fill="${style?.fill || hexToRgba(THEME.container.stroke, 0.32)}" stroke="${style?.border || hexToRgba(THEME.container.stroke, 0.55)}"/>`);
+      titles.push(boxTitle(c.label, width, 600, `x="${c.x + 6 + fs * 0.5}" y="${c.y + 4 + bh / 2 + 0.5}" fill="${style?.ink || '#0C447C'}"`));
     }
   }
 
@@ -100,12 +98,10 @@ function buildSVG() {
       out.push(
         `<rect x="${g.x.toFixed(1)}" y="${g.y.toFixed(1)}" width="${g.w.toFixed(1)}" height="${g.h.toFixed(1)}" rx="12" fill="${hexToRgba(THEME.container.fill, 0.45)}" stroke="${hexToRgba(THEME.container.stroke, 0.6)}" stroke-width="1.2"/>`
       );
-      out.push(
+      titles.push(
         `<clipPath id="group-${index}"><rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="12"/></clipPath><rect x="${g.x}" y="${g.y}" width="${g.w}" height="26" fill="${hexToRgba(THEME.container.stroke, 0.5)}" clip-path="url(#group-${index})"/>`
       );
-      out.push(
-        `<text x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" dominant-baseline="middle" font-size="12" font-weight="500" fill="#0C447C">${esc(g.label)}</text>`
-      );
+      titles.push(boxTitle(g.label, g.w - 20, 500, `x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" fill="#0C447C"`));
     }
   }
 
@@ -119,6 +115,7 @@ function buildSVG() {
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
   }
 
+  out.push(...titles);
   for (const n of v.nodes) {
     const isVar = n.kind === 'var';
     const rx = isVar ? 3 : 8;
@@ -157,6 +154,7 @@ function buildSVG() {
       els.ctx.restore();
       return width;
     }));
+    out.push(nodeTagSvg(n, esc, (text, size) => textWidth(text, size, 600)));
     out.push('</g>');
   }
 

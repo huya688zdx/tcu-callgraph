@@ -23,6 +23,8 @@ import {
 } from './labels.js';
 import { boundsMeet, routeBounds } from './routing.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from '../../web/lib/period-text.js';
+import { createNamer } from '../../web/lib/short-name.js';
+import { nodeTagSvg } from '../../web/lib/node-tag.js';
 
 export function layoutExportEdgeLabels(view) {
   const placed = [];
@@ -98,6 +100,13 @@ const shortFile = (f) => {
   return parts.slice(-2).join('/');
 };
 
+/** 标题不超出自己的框，规则与画布相同；服务端没有 canvas，宽度按字数估算。 */
+const namer = createNamer((c) => estimateTextWidth(c, 1));
+function boxTitle(label, width, attrs) {
+  const full = String(label), [[text]] = namer.plan([{ name: full, width: width / 13 }]);
+  return `<text ${attrs}>${text === full ? '' : `<title>${esc(full)}</title>`}${esc(text)}</text>`;
+}
+
 /** 与 i18n 的 node.external 对应；服务端不引入 i18n，写死中文 */
 const EXTERNAL_LABEL = '外部符号';
 
@@ -162,6 +171,8 @@ export function exportSvg(view, { title = '' } = {}) {
     );
   }
 
+  // 层次与画布一致：框底色 → 连线 → 标题 → 函数框 → 标签，线从标题下面穿过。
+  const titles = [];
   if (v.containers) {
     // 浅的先画（外层容器垫底），与画布绘制顺序一致
     for (const c of [...v.containers].sort((a, b) => a.depth - b.depth)) {
@@ -173,11 +184,9 @@ export function exportSvg(view, { title = '' } = {}) {
       );
       if (style) {
         const width = Math.min(c.w - 12, [...String(c.label)].length * 13 + 12);
-        out.push(`<rect x="${c.x + 6}" y="${c.y + 4}" width="${width}" height="19" rx="9.5" fill="${style.fill}" stroke="${stroke}"/>`);
+        titles.push(`<rect x="${c.x + 6}" y="${c.y + 4}" width="${width}" height="19" rx="9.5" fill="${style.fill}" stroke="${stroke}"/>`);
       }
-      out.push(
-        `<text x="${(c.x + 12).toFixed(1)}" y="${(c.y + 18).toFixed(1)}" font-size="13" font-weight="600" fill="${style?.ink || '#0C447C'}">${esc(c.label)}</text>`
-      );
+      titles.push(boxTitle(c.label, c.w - 24, `x="${(c.x + 12).toFixed(1)}" y="${(c.y + 18).toFixed(1)}" font-size="13" font-weight="600" fill="${style?.ink || '#0C447C'}"`));
     }
   }
 
@@ -186,9 +195,7 @@ export function exportSvg(view, { title = '' } = {}) {
       out.push(
         `<rect x="${g.x.toFixed(1)}" y="${g.y.toFixed(1)}" width="${g.w.toFixed(1)}" height="${g.h.toFixed(1)}" rx="12" fill="rgba(230,241,251,0.45)" stroke="#B5D4F4" stroke-width="1.2"/>`
       );
-      out.push(
-        `<text x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" font-size="13" font-weight="500" fill="#0C447C">${esc(g.label)}</text>`
-      );
+      titles.push(boxTitle(g.label, g.w - 20, `x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" font-size="13" font-weight="500" fill="#0C447C"`));
     }
   }
 
@@ -201,8 +208,7 @@ export function exportSvg(view, { title = '' } = {}) {
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
   }
 
-  for (const { label, rect } of labelRects) out.push(labelSvg(label, rect));
-
+  out.push(...titles);
   for (const n of v.nodes || []) {
     const period = periodSubtitle(n);
     out.push(`<g data-id="${esc(n.id)}">`);
@@ -225,8 +231,10 @@ export function exportSvg(view, { title = '' } = {}) {
     );
     const badge = !v.comparison && !period && canvasPeriodBadge(n);
     if (badge) out.push(periodBadgeSvg(n, badge, esc));
+    out.push(nodeTagSvg(n, esc, estimateTextWidth));
     out.push('</g>');
   }
+  for (const { label, rect } of labelRects) out.push(labelSvg(label, rect));
 
   out.push('</svg>');
   return out.join('\n');
