@@ -107,45 +107,30 @@ export function loadModel(target, scan = null, options = {}) {
 /** 统计画像 */
 export function stats(model) {
   // 统计口径与画布一致：同一对节点的多次调用只算一条关系边
-  const pairs = new Set(model.edges.map((e) => `${e.from}|${e.to}`));
-  const outSet = new Map();
-  const inSet = new Map();
-  for (const e of model.edges) {
-    if (!outSet.has(e.from)) outSet.set(e.from, new Set());
-    outSet.get(e.from).add(e.to);
-    if (!inSet.has(e.to)) inSet.set(e.to, new Set());
-    inSet.get(e.to).add(e.from);
-  }
-
-  let maxFanOut = 0;
-  let maxFanOutFn = '';
-  let maxFanIn = 0;
-  let maxFanInFn = '';
-
-  for (const [id, set] of outSet) {
-    if (set.size > maxFanOut) {
-      maxFanOut = set.size;
-      maxFanOutFn = id;
+  const { outAdj, inAdj } = model._index;
+  const widest = (adjacency, side) => {
+    let max = 0, id = '', pairs = 0;
+    for (const [node, edges] of adjacency) {
+      const count = edges.length === 1 ? 1 : new Set(edges.map(edge => edge[side])).size;
+      pairs += count;
+      if (count > max) { max = count; id = node; }
     }
-  }
-  for (const [id, set] of inSet) {
-    if (set.size > maxFanIn) {
-      maxFanIn = set.size;
-      maxFanInFn = id;
-    }
-  }
+    return { max, id, pairs };
+  };
+  const out = widest(outAdj, 'to'), into = widest(inAdj, 'from');
+  const kinds = { macro: 0, fnptr: 0, unknown: 0 };
+  for (const { kind } of model.edges) if (kind in kinds) kinds[kind]++;
 
   const sccs = tarjan(model);
   // 自递归（函数直接调用自己）在 tarjan 里是单点分量，同样要算作一个环。
   // cycleGroups 保持「id 数组的数组」旧结构（cli/scan.js 直接 join 打印），
   // 自环另外在 selfLoops 里给出，便于界面区分「自递归」与「环组」。
-  const outAdj = model._index?.outAdj;
   const cycleGroups = [];
   const selfLoops = [];
   for (const c of sccs) {
     if (c.length > 1) {
       cycleGroups.push(c);
-    } else if (c.length === 1 && (outAdj?.get(c[0]) || []).some((e) => e.to === c[0])) {
+    } else if (c.length === 1 && (outAdj.get(c[0]) || []).some((e) => e.to === c[0])) {
       cycleGroups.push(c);
       selfLoops.push(c[0]);
     }
@@ -157,16 +142,16 @@ export function stats(model) {
     functions: new Set(model.functions.map((f) => f.id)).size,
     variables: model.variables?.length ?? 0,
     externals: model.externals?.length ?? 0,
-    edges: pairs.size,
+    edges: out.pairs,
     calls: model.edges.length,
     macros: model.macros?.length ?? 0,
-    macroEdges: model.edges.filter((e) => e.kind === 'macro').length,
-    fnptrEdges: model.edges.filter((e) => e.kind === 'fnptr').length,
-    unknownEdges: model.edges.filter((e) => e.kind === 'unknown').length,
-    maxFanOut,
-    maxFanOutFn,
-    maxFanIn,
-    maxFanInFn,
+    macroEdges: kinds.macro,
+    fnptrEdges: kinds.fnptr,
+    unknownEdges: kinds.unknown,
+    maxFanOut: out.max,
+    maxFanOutFn: out.id,
+    maxFanIn: into.max,
+    maxFanInFn: into.id,
     cycles: cycleGroups.length,
     cycleGroups,
     selfLoops,
@@ -203,7 +188,7 @@ export function dataflowOf(model, nodeId) {
   return out;
 }
 
-/** Tarjan 强连通分量 */
+/** Tarjan 强连通分量。用显式的栈代替递归：上万层的调用链会耗尽线程栈。 */
 export function tarjan(model) {
   const { outAdj } = model._index;
   const ids = new Set();
@@ -213,41 +198,38 @@ export function tarjan(model) {
     ids.add(e.to);
   }
 
-  let idx = 0;
-  const index = new Map();
-  const low = new Map();
-  const onStack = new Set();
-  const stack = [];
-  const result = [];
-
-  const strong = (v) => {
-    index.set(v, idx);
-    low.set(v, idx);
-    idx++;
-    stack.push(v);
-    onStack.add(v);
-    for (const e of outAdj.get(v) || []) {
-      const w = e.to;
-      if (!index.has(w)) {
-        strong(w);
-        low.set(v, Math.min(low.get(v), low.get(w)));
-      } else if (onStack.has(w)) {
-        low.set(v, Math.min(low.get(v), index.get(w)));
-      }
-    }
-    if (low.get(v) === index.get(v)) {
-      const comp = [];
-      let w;
-      do {
-        w = stack.pop();
-        onStack.delete(w);
-        comp.push(w);
-      } while (w !== v);
-      result.push(comp);
-    }
+  const seen = new Map(); // id → { id, index, low, open, edges, next }
+  const stack = [], work = [], result = [];
+  const enter = (id) => {
+    const node = { id, index: seen.size, low: seen.size, open: true, edges: outAdj.get(id) || [], next: 0 };
+    seen.set(id, node);
+    stack.push(node);
+    work.push(node);
   };
-
-  for (const v of ids) if (!index.has(v)) strong(v);
+  for (const root of ids) {
+    if (seen.has(root)) continue;
+    enter(root);
+    while (work.length) {
+      const node = work.at(-1);
+      if (node.next < node.edges.length) {
+        const target = node.edges[node.next++].to, known = seen.get(target);
+        if (!known) enter(target);
+        else if (known.open) node.low = Math.min(node.low, known.index);
+        continue;
+      }
+      work.pop();
+      if (work.length) work.at(-1).low = Math.min(work.at(-1).low, node.low);
+      if (node.low !== node.index) continue;
+      const component = [];
+      let member;
+      do {
+        member = stack.pop();
+        member.open = false;
+        component.push(member.id);
+      } while (member !== node);
+      result.push(component);
+    }
+  }
   return result;
 }
 
