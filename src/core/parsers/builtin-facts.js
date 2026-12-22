@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { collectEnumValues, findFunctions, scanCalls } from '../extract.js';
 import { lex, makeToken } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
-import { detectVariants, exclusive, outlineSource, splitWorlds, variantIndex } from '../variants.js';
+import { detectWithTables, exclusive, outlineSource, readProjectDefs, reuseDivision, splitWorlds, variantIndex } from '../variants.js';
 import { dependencyStamp } from './clang-config.js';
 import { preprocessProfile } from './builtin-includes.js';
 import { addVariantParts, annotateCalls, extractFile, extractPart, lexSource, readSource } from './builtin-extract.js';
@@ -115,10 +115,11 @@ function evaluateHeader(draft, lookup) {
   return { rel, hash, includes, macros: [...scope.changes], hasEnum };
 }
 
-/** 识别车型目录要用的轮廓，只留判断时会看的几项。 */
+/** 识别车型目录要用的轮廓，只留判断时会看的几项。源文件的宏只问有没有，而且只问它调用过的名字。 */
 export function outlineSymbols(file, { text, hash, warning } = readSource(file)) {
-  const { defined, called, macros, includes } = outlineSource(warning ? '' : text);
-  return { rel: file.rel, hash, ...(file.isHeader ? { macros, includes } : { defined, called, includes }) };
+  const { defined, locals, called, always, macros, includes } = outlineSource(warning ? '' : text);
+  if (file.isHeader) return { rel: file.rel, hash, macros, includes };
+  return { rel: file.rel, hash, defined, locals, called, always, includes, macros: new Set([...macros.keys()].filter(name => called.has(name) || always.has(name))) };
 }
 
 /**
@@ -437,37 +438,36 @@ export class SourceChanged extends Error {
   constructor(rel) { super(`解析期间源码发生变化：${rel}`); }
 }
 
-const fileList = files => createHash('sha1').update(files.map(({ rel }) => rel).join('\n')).digest('base64');
+/** 除各文件的轮廓以外，划分还取决于文件清单和机种一览表的内容。 */
+const divisionBasis = (files, tables) => createHash('sha1')
+  .update(JSON.stringify([files.map(({ rel }) => rel), tables.map(({ rel, hash }) => [rel, hash])])).digest('base64');
 
 /**
  * 识别互斥的车型目录。轮廓只取用得上的文件；连同内容散列留到下次，内容没变就不再读，
- * 用过的轮廓都没变则直接沿用上次的划分。
+ * 用过的轮廓都没变则直接沿用上次的划分。tables 是 readProjectDefs 的结果，处理不了时的警告记在 failures 里。
  */
-function* divide(files, runner, previous, project) {
-  const list = fileList(files), known = new Map(), stale = [];
+function* divide(files, runner, previous, project, tables) {
+  const basis = divisionBasis(files, tables), known = new Map(), stale = [];
   const byRel = new Map(files.map(file => [file.rel, file]));
   for (const [rel, symbols] of project?.symbols ?? []) {
     if (symbols.hash && previous.get(rel)?.hash === symbols.hash) known.set(rel, symbols);
     else if (byRel.has(rel)) stale.push(byRel.get(rel));
   }
-  if (project && list === project.list) {
+  if (project && basis === project.basis) {
     if (!stale.length) return project;
     for (const symbols of yield runner.symbols(stale)) known.set(symbols.rel, symbols);
     const same = stale.every(({ rel }) => isDeepStrictEqual({ ...project.symbols.get(rel), hash: '' }, { ...known.get(rel), hash: '' }));
     if (same) return { ...project, symbols: known };
   }
   for (;;) {
-    const missing = new Map(), used = new Map();
-    const variants = detectVariants(files, (file) => {
+    const missing = new Map(), used = new Map(), failures = [];
+    const variants = detectWithTables(files, (file) => {
       const symbols = known.get(file.rel);
       if (symbols) used.set(file.rel, symbols);
       else missing.set(file.rel, file);
       return symbols ?? null;
-    });
-    if (!missing.size) {
-      // 划分没有变化时沿用原来的对象，世界的编号随它而定。
-      return { ...project, list, symbols: used, variants: isDeepStrictEqual(variants, project?.variants) ? project.variants : variants };
-    }
+    }, { tables, warnings: failures });
+    if (!missing.size) return { ...project, basis, symbols: used, failures, variants: reuseDivision(variants, project?.variants) };
     for (const symbols of yield runner.symbols([...missing.values()])) known.set(symbols.rel, symbols);
   }
 }
@@ -487,23 +487,25 @@ function* divide(files, runner, previous, project) {
  * @param {Map<string,object>} [settings.retired] 改动过或已删除的头文件上次的事实，用来比较宏和枚举
  * @param {object} [settings.project] 上次的 project：车型划分的依据和各头文件的求值记录
  * @param {object|null} [settings.variants] 调用方给定的车型划分，不给则自行识别
- * @returns {{items:Array, space:object, table:object, project:object}}
+ * @param {Array<{rel:string,abs:string}>} [settings.defs] 工程里的 Project.def，自行识别时用
+ * @returns {{items:Array, space:object, table:object, project:object, warnings:Array}}
  */
-export function* factSteps(files, runner, { previous = new Map(), retired = new Map(), project = null, variants } = {}) {
+export function* factSteps(files, runner, { previous = new Map(), retired = new Map(), project = null, variants, defs = [] } = {}) {
   const headers = files.filter(file => file.isHeader), sources = files.filter(file => !file.isHeader);
   const fileOf = new Map(files.map(file => [file.rel, file]));
   // 多线程时轮廓先交出去做，同时在本线程识别车型。
   const started = runner.outline(headers.filter(file => !previous.has(file.rel)));
   if (typeof started.catch === 'function') started.catch(() => {});
-  let next = variants === undefined ? yield* divide(files, runner, previous, project)
-    : { variants: isDeepStrictEqual(variants, project?.variants) ? project.variants : variants, headers: project?.headers };
+  const unread = [];
+  let next = variants === undefined ? yield* divide(files, runner, previous, project, readProjectDefs(defs, unread))
+    : { variants: reuseDivision(variants, project?.variants), headers: project?.headers };
   const drafts = new Map((yield started).map(draft => [draft.rel, draft]));
   const draftOf = rel => drafts.get(rel) ?? drafts.set(rel, outlineHeader(fileOf.get(rel))).get(rel);
   const need = function* (list) {
     const missing = list.filter(file => !drafts.has(file.rel));
     if (missing.length) for (const draft of yield runner.outline(missing)) drafts.set(draft.rel, draft);
   };
-  const space = variantIndex(next.variants), sameSpace = next.variants === (project?.variants ?? null);
+  const space = variantIndex(next.variants), sameSpace = space === variantIndex(project?.variants);
   const listing = headers.map(file => file.rel);
   // 车型自己的头文件里既没有宏也没有枚举时，不必分层。
   const givesValues = (rel) => {
@@ -600,7 +602,7 @@ export function* factSteps(files, runner, { previous = new Map(), retired = new 
     for (const level of [...levels.keys()].sort((a, b) => a - b)) yield* run(levels.get(level).map(group => group.members));
     yield* run(sources.map(file => [file.rel]));
   }
-  return { items: files.map(file => results.get(file.rel)), space, table, project: next };
+  return { items: files.map(file => results.get(file.rel)), space, table, project: next, warnings: [...unread, ...(next.failures ?? [])] };
 }
 
 /** 分层求宏要知道的头文件概况，从轮廓得出。 */
@@ -620,10 +622,11 @@ function tableOf(space, headers) {
   return table;
 }
 
-/** 提取所需的环境，打包后可以交给别的线程。 */
-export const packEnvironment = ({ headers, variants, table, outlines }) => (table instanceof VariantMacros
-  ? { headers, variants, layers: table.snapshot(encodeMacros) }
-  : { headers, variants, macros: headers.map(rel => encodeMacros(outlines.get(rel))) });
+/** 提取所需的环境，打包后可以交给别的线程。提取只看划分，机种表的各行不必跟着传。 */
+export const packEnvironment = ({ headers, variants, table, outlines }) => ({
+  headers, variants: variants && { dimensions: variants.dimensions },
+  ...(table instanceof VariantMacros ? { layers: table.snapshot(encodeMacros) } : { macros: headers.map(rel => encodeMacros(outlines.get(rel))) }),
+});
 
 export function openEnvironment({ headers, variants, layers, macros }) {
   const space = variantIndex(variants);
@@ -667,11 +670,11 @@ export function localRunner(options, onDone = () => {}) {
   };
 }
 
-const collected = ({ items, space, table, project }) => ({ facts: items.map(item => item.facts), space, table, variants: project.variants });
+const collected = ({ items, space, table, project, warnings }) => ({ facts: items.map(item => item.facts), space, table, warnings, variants: project.variants });
 
-/** 单线程逐个提取，facts 与 files 同序。 */
-export function collectFacts(files, options, variants) {
-  const steps = factSteps(files, localRunner(options), { variants });
+/** 单线程逐个提取，facts 与 files 同序。variants 与 defs 见 factSteps。 */
+export function collectFacts(files, options, { variants, defs } = {}) {
+  const steps = factSteps(files, localRunner(options), { variants, defs });
   let step = steps.next();
   while (!step.done) step = steps.next(step.value);
   return collected(step.value);

@@ -13,9 +13,12 @@ export function comparisonFiles(projectPath, beforePath, afterPath) {
       inside(projectPath, beforePath) || inside(projectPath, afterPath)) {
     throw new Error('before/after 不能互相包含，也不能包含总代码目录');
   }
-  const filesOf = (root) => new Map([...listScheduleFiles(root),
-    ...listSourceFiles(root).map(abs => [path.relative(root, abs).split(path.sep).join('/'), abs])]);
-  const baseFiles = new Map([...filesOf(projectPath)].filter(([, abs]) => !inside(abs, beforePath) && !inside(abs, afterPath)));
+  const relative = (root, abs) => path.relative(root, abs).split(path.sep).join('/');
+  const filesOf = (root, defs) => new Map([...listScheduleFiles(root), ...listSourceFiles(root, defs).map(abs => [relative(root, abs), abs])]);
+  const outside = abs => !inside(abs, beforePath) && !inside(abs, afterPath), found = [];
+  const baseFiles = new Map([...filesOf(projectPath, found)].filter(([, abs]) => outside(abs)));
+  // 两侧都按总代码目录里的机种一览表划分车型，对照目录里的副本不算。
+  const defs = found.filter(outside).map(abs => ({ abs, rel: relative(projectPath, abs) }));
   const suffixes = new Map();
   for (const rel of baseFiles.keys()) {
     const parts = rel.split('/');
@@ -46,5 +49,5 @@ export function comparisonFiles(projectPath, beforePath, afterPath) {
     }
     return mapped;
   };
-  return { baseFiles, beforeFiles: match(beforePath, 'before'), afterFiles: match(afterPath, 'after'), mappings };
+  return { baseFiles, defs, beforeFiles: match(beforePath, 'before'), afterFiles: match(afterPath, 'after'), mappings };
 }

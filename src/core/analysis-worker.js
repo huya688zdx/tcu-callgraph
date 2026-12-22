@@ -15,8 +15,8 @@ let taskModel;
 const jobs = {
   async scan(root) {
     const { scanSources } = await import('./source-files.js');
-    const warnings = [];
-    return { files: scanSources(root, warnings), warnings };
+    const warnings = [], defs = [];
+    return { files: scanSources(root, warnings, defs), warnings, defs };
   },
   async compare(args) {
     const { compareProjects } = await import('./compare.js');

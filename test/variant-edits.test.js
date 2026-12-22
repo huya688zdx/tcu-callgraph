@@ -210,3 +210,48 @@ test('改一个车型只重新提取受影响的文件', async (t) => {
   await extracted({ 'vehicle/Z155/veh.h': header(2, 'Lib_B') }, '头文件、用到它的车型文件和公共文件，不含另外两个车型', 3);
   await extracted({ 'vehicle/Z155/veh.h': header(7, 'Lib_B') }, '头文件和按编号分支的公共文件', 2);
 });
+
+test('机种表只改说明或没有目录的行时不重新提取；车型增减才重做受影响的文件', async (t) => {
+  const table = (...rows) => `[general data]\n#soft\n\n${rows.join('\n')}\n`, z144 = 'Z144  F21_144  144  AB', z155 = 'Z155  F21_155  155  AC', x222 = 'X222  F21_222  222  AD';
+  const files = {
+    'common/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\n',
+    'common/switch.c': '#include "veh.h"\nint Switch(int x)\n{\n#if VEH_ID == 1\n    return Lib_A(x);\n#else\n    return Lib_B(x);\n#endif\n}\n',
+    'common/plain.c': 'int Plain(int x) { return Lib_A(x); }\n',
+    'common/run.c': '#ifdef X222\nint Run(int x) { return X222_Main(x); }\n#endif\n',
+    'vehicle/X222/x222_main.c': 'static int g_x222;\nint X222_Main(int x) { g_x222 = x; return Lib_B(x); }\n',
+    'cfg/Project.def': table(z144, z155),
+  };
+  for (const [i, v] of ['Z144', 'Z155'].entries()) {
+    files[`vehicle/${v}/veh.h`] = `#define VEH_ID ${i + 1}\n`;
+    files[`vehicle/${v}/ctrl.c`] = '#include "veh.h"\nint Veh_Main(int x) { return Switch(x); }\n';
+  }
+  const { model, next } = await steps(t, files), valuesOf = ({ model: { variants } }) => variants.dimensions.map(d => d.values);
+  assert.deepEqual(valuesOf({ model }), [['Z144', 'Z155']]);
+  const extracted = async (changes, message, expected) => { const result = await next(changes); assert.equal(result.extracted, expected, message); return result; };
+  const relabelled = await extracted({ 'cfg/Project.def': table(z155, z144.replace('AB', 'NEW'), 'Y901  F21_901  901  AD') }, '次序、说明和没有目录的行', 0);
+  assert.deepEqual(relabelled.model.variants.table.rows.map(row => [row.name, row.cells[3], row.directory]), [['Z155', 'AC', 'vehicle/Z155'], ['Z144', 'NEW', 'vehicle/Z144'], ['Y901', 'AD', null]]);
+  assert.deepEqual(valuesOf(relabelled), [['Z144', 'Z155']]);
+  const third = await extracted({ 'cfg/Project.def': table(z144, z155, x222) }, '只有按车型分支的公共文件记着世界的编号', 1);
+  assert.deepEqual(valuesOf(third), [['X222', 'Z144', 'Z155']]);
+  const seen = value => projectModel(third.model, variantIndex(third.model.variants).select({ vehicle: value }), rebuildIndex).edges.filter(e => e.from === 'common/run.c::Run').map(e => e.callee);
+  assert.deepEqual([seen('X222'), seen('Z144')], [['X222_Main'], []]);
+  await extracted({ 'cfg/Project.def': table(z144, z155, x222), 'doc/Project.def': table('Y901', 'Y902') }, '另有一份对不上的副本', 0);
+  assert.deepEqual(valuesOf(await extracted({ 'cfg/Project.def': null, 'doc/Project.def': null }, '删掉以后恢复原样', 1)), [['Z144', 'Z155']]);
+});
+
+test('机种表处理不了时的提示不会因为沿用上次的划分而消失', async (t) => {
+  const space = workspace(t), def = '[general data]\nX222 F21_222\nX333 F21_333\n';
+  const files = { 'v/X222/a.c': 'int A2(void) { return 1; }\n', 'v/X333/b.c': 'int B3(void) { return 1; }\n', 'app/m.c': 'int main(void) { return 0; }\n', 'Project.def': def };
+  const warned = async (changes) => {
+    space.sync(new Map(Object.entries(Object.assign(files, changes))));
+    const { model } = await space.load();
+    return [model.variants?.dimensions.length ?? 0, model.warnings.map(({ file, error }) => [file, /boom/.test(error)])];
+  };
+  t.mock.method(String.prototype, 'normalize', () => { throw new Error('boom'); });
+  const failed = [0, [['Project.def', true]]];
+  assert.deepEqual(await warned({}), failed);
+  assert.deepEqual(await warned({}), failed, '什么都没改');
+  assert.deepEqual(await warned({ 'app/m.c': 'int main(void) { return 1; }\n' }), failed, '只改了源文件');
+  t.mock.restoreAll();
+  assert.deepEqual(await warned({ 'Project.def': def + '\n' }), [1, []]);
+});

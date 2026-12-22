@@ -12,8 +12,8 @@ import { scanSources } from './source-files.js';
 
 const request = once(parentPort, 'message');
 const { root, cacheFile } = workerData;
-const warnings = [];
-const scan = { files: scanSources(root, warnings), warnings };
+const warnings = [], defs = [];
+const scan = { files: scanSources(root, warnings, defs), warnings, defs };
 parentPort.postMessage({ scan });
 
 async function prepare() {

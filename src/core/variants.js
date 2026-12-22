@@ -4,12 +4,17 @@
  * 判据是链接规则：同级目录重复同样的相对文件，又定义同名外部函数，它们就不可能进同一个程序。
  * 每个这样的目录是一个取值，一组取值构成一个维度；不同父目录下的同名取值（shift/z144、clutch/z144）
  * 属于同一维度。各维度各选一个值就是一个「世界」，即一次真实构建。
+ * 工程带有机种一览表 Project.def 时，表里的名字补充这条规则看不到的车型目录，见 listed-vehicles.js。
  *
  * 标签、调用边和路径统一用世界集合（位掩码）表示：能不能同时存在只看交集是否为空，
  * 多个维度、缺文件的车型、公共代码的默认实现都不需要特判。
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { directoriesOf, listedVehicles } from './listed-vehicles.js';
+import { parseProjectDef, plainName } from './project-def.js';
 import { decodeSource } from './source-files.js';
 
 export const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
@@ -40,10 +45,10 @@ const OUTLINE = /\/\/(?:\\\r?\n|[^\n])*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\
 const NOT_CALLEE = new Set(['if', 'for', 'while', 'switch', 'return', 'sizeof', 'do', 'else', 'case', 'defined',
   '__attribute__', '__attribute', '__declspec', 'asm', '__asm', '__asm__']);
 
-/** 只取识别变体要用的事实：外部函数定义、调用过的名字、宏与 include。比完整词法分析快一个量级。 */
+/** 只取识别变体要用的事实：函数定义（locals 是静态的）、调用过的名字（always 是不在条件编译里的，连同函数指针表里列出的）、宏与 include。比完整词法分析快一个量级。 */
 export function outlineSource(text) {
-  const defined = new Set(), called = new Set(), macros = new Map(), includes = new Set();
-  let depth = 0, parens = 0, candidate = '', previous = '', isStatic = false, assigned = false;
+  const defined = new Set(), locals = new Set(), called = new Set(), always = new Set(), macros = new Map(), includes = new Set();
+  let conditions = 0, depth = 0, parens = 0, candidate = '', previous = '', isStatic = false, assigned = false;
   const reset = () => { candidate = ''; isStatic = false; assigned = false; parens = 0; };
   OUTLINE.lastIndex = 0;
   for (let m = OUTLINE.exec(text); m; m = OUTLINE.exec(text)) {
@@ -54,13 +59,15 @@ export function outlineSource(text) {
       const directive = /^#\s*(define|include)\s+(?:([A-Za-z_]\w*)([\s\S]*)|[<"]([^>"]+)[>"])/.exec(token);
       if (directive?.[1] === 'define' && directive[2]) macros.set(directive[2], directive[3].replace(/\s+/g, ' ').trim());
       else if (directive?.[1] === 'include' && directive[4]) includes.add(directive[4]);
+      else if (/^#\s*if/.test(token)) conditions++;
+      else if (/^#\s*endif/.test(token) && conditions) conditions--;
       continue;
     }
     if (token === '{') {
       if (depth === 0) {
         // extern "C" 块里的函数仍在文件作用域。
         if (previous === 'extern') { reset(); previous = ''; continue; }
-        if (candidate && !assigned && !isStatic) defined.add(candidate);
+        if (candidate && !assigned) (isStatic ? locals : defined).add(candidate);
       }
       depth++;
     } else if (token === '}') {
@@ -71,7 +78,10 @@ export function outlineSource(text) {
       if (depth === 0) {
         if (parens === 0 && previous && !NOT_CALLEE.has(previous)) candidate = previous;
         parens++;
-      } else if (previous && !NOT_CALLEE.has(previous)) called.add(previous);
+      } else if (previous && !NOT_CALLEE.has(previous)) {
+        called.add(previous);
+        if (!conditions) always.add(previous);
+      }
     } else if (token === ')') {
       if (depth === 0 && parens > 0) parens--;
     } else if (token === ';') {
@@ -80,25 +90,62 @@ export function outlineSource(text) {
       if (depth === 0 && parens === 0) assigned = true;
     } else {
       if (depth === 0 && parens === 0 && token === 'static') isStatic = true;
+      // 文件作用域的初始化列表：任务表、分派表里的函数必然一起链接。
+      if (depth > 0 && assigned && !conditions) always.add(token);
       previous = token;
       continue;
     }
     previous = '';
   }
-  return { defined, called, macros, includes };
+  return { defined, locals, called, always, macros, includes };
 }
 
 const MAX_OUTLINE_BYTES = 8 * 1024 * 1024;
 
-/** 读磁盘识别；读不出的文件留给解析阶段报告。 */
-export function detectProjectVariants(files, options) {
-  return detectVariants(files, ({ abs }) => {
+/**
+ * 读入工程里的 Project.def，读不出的记一条警告。整个工程应当只有一份；有副本时对上的目录同样多就取层级浅的，所以浅的在前。
+ * hash 供增量解析判断内容变没变；没变就用不着 sections，几十万行的表不必每次拆开。
+ * @param {Array<{rel:string,abs:string}>} defs
+ */
+export function readProjectDefs(defs, warnings = []) {
+  const depth = ({ rel }) => rel.split('/').length;
+  return [...defs].sort((a, b) => depth(a) - depth(b) || byText(a.rel, b.rel)).flatMap(({ rel, abs }) => {
+    try {
+      const bytes = fs.readFileSync(abs);
+      let sections;
+      return [{ rel, hash: createHash('sha1').update(bytes).digest('base64'), get sections() { return sections ??= parseProjectDef(decodeSource(bytes)); } }];
+    } catch (error) {
+      warnings.push({ file: rel, error: `读取失败：${error.message}` });
+      return [];
+    }
+  });
+}
+
+/** 识别。机种表只是补充，处理不了时记一条警告，照没有它的样子划分。tables 是 readProjectDefs 的结果。 */
+export function detectWithTables(files, outline, { tables = [], warnings = [], ...options } = {}) {
+  if (tables.length) {
+    try { return detectVariants(files, outline, { ...options, defs: tables }); }
+    catch (error) { warnings.push({ file: tables[0].rel, error: `机种表未能使用：${error.message}` }); }
+  }
+  return detectVariants(files, outline, options);
+}
+
+/**
+ * 读磁盘识别；读不出的源文件留给解析阶段报告。
+ * @param {{headerOnly?:boolean, defs?:Array<{rel:string,abs:string}>, warnings?:Array}} options defs 是工程里的 Project.def
+ */
+export function detectProjectVariants(files, { defs = [], warnings = [], ...options } = {}) {
+  return detectWithTables(files, ({ abs }) => {
     try {
       const bytes = fs.readFileSync(abs);
       return bytes.length > MAX_OUTLINE_BYTES ? null : outlineSource(decodeSource(bytes));
     } catch { return null; }
-  }, options);
+  }, { ...options, tables: readProjectDefs(defs, warnings), warnings });
 }
+
+/** 与上次划分一样时沿用上次的 dimensions，世界的编号和逐文件事实随它而定；机种表只有文字变了不算。 */
+export const reuseDivision = (variants, before) =>
+  (variants && before && isDeepStrictEqual(variants.dimensions, before.dimensions) ? { ...variants, dimensions: before.dimensions } : variants);
 
 // ---------------- 识别 ----------------
 
@@ -163,9 +210,11 @@ function valueNames(names) {
 /**
  * @param {Array<{rel:string,isHeader:boolean}>} files
  * @param {(file) => ReturnType<typeof outlineSource>|null} outline 只对可能的变体文件调用
- * @returns {{dimensions:Array<{id:string,name:string,values:string[],entries:Array<[string,number]>}>}|null}
+ * @param {{headerOnly?:boolean, defs?:Array<{rel:string,sections:Array}>}} options defs 是解析过的 Project.def
+ * @returns {{dimensions:Array<{id:string,name:string,values:string[],entries:Array<[string,number]>}>, table?:object}|null}
+ * table 只在工程带有机种表时出现；表里只有一个车型有目录时没有维度，但仍给出这张表。
  */
-export function detectVariants(files, outline, { headerOnly = true } = {}) {
+export function detectVariants(files, outline, { headerOnly = true, defs = [] } = {}) {
   const memo = new Map();
   const facts = (file) => {
     if (!memo.has(file.rel)) memo.set(file.rel, outline(file));
@@ -293,30 +342,38 @@ export function detectVariants(files, outline, { headerOnly = true } = {}) {
       if (!separate) accept(parent, values);
     }
   }
-  return sites.length ? dimensionsOf(sites, usable) : null;
+  const cores = new Map(sites.flatMap(({ parent, values }) => valueNames(values).map((name, i) => [parent + values[i], plainName(name)])));
+  const listed = defs.length ? listedVehicles(defs, sites, { detected: cores, usable, sourcesOnly: !headerOnly, facts, definitionsOf, crossReferences }) : null;
+  if (!sites.length) return listed && { dimensions: [], table: listed.table };
+  return { ...dimensionsOf(sites, usable, listed), ...(listed && { table: listed.table }) };
 }
 
-function dimensionsOf(sites, files) {
-  for (const site of sites) site.names = valueNames(site.values);
+function dimensionsOf(sites, files, listed = null) {
+  for (const site of sites) {
+    site.names = valueNames(site.values).map((name, i) => listed?.names.get(site.parent + site.values[i]) ?? name);
+    // 表里列出的车型不论在哪里都属于同一维度，名字不必重复出现。
+    site.listed = site.values.some(value => listed?.names.has(site.parent + value) || listed?.shared.has(site.parent + value));
+    // 同一行其他列对上的目录（rom/F21_555）不用来给车型和维度取名。
+    site.follows = site.values.some(value => listed?.followers.has(site.parent + value));
+  }
   // 同名取值属于同一维度；套在某个取值目录里的同名目录是另一层选择，不合并。
   const nested = (a, b) => a.values.some(value => (b.parent).startsWith(a.parent + value + '/'));
   const groups = [];
   for (const site of sites) {
-    const joined = groups.filter(group => group.some(other => other.names.some(name => site.names.includes(name)) &&
+    const joined = groups.filter(group => group.some(other => ((other.listed && site.listed) || other.names.some(name => site.names.includes(name))) &&
       !nested(other, site) && !nested(site, other)) && !group.some(other => nested(other, site) || nested(site, other)));
     const merged = [...joined.flat(), site];
     for (const group of joined) groups.splice(groups.indexOf(group), 1);
     groups.push(merged);
   }
 
-  const directories = new Set();
-  for (const { rel } of files) for (let end = rel.indexOf('/'); end !== -1; end = rel.indexOf('/', end + 1)) directories.add(rel.slice(0, end));
-  const ordered = [...directories].sort(byText);
+  const ordered = directoriesOf(files);
   const usedIds = new Set(), usedLabels = new Set();
   const dimensions = groups.map((group) => {
-    const labels = new Map(); // 归一化名 → 显示名，优先没有前后缀的原目录名
-    for (const plain of [true, false]) for (const { names, values } of group) names.forEach((name, i) => {
-      if ((values[i].toLowerCase() === name) === plain && !labels.has(name)) labels.set(name, values[i]);
+    const labels = new Map(); // 归一化名 → 显示名，优先没有前后缀的原目录名；源码自己认出的在先，加上机种表后取值不改名
+    const bySource = (site, i) => !listed || listed.detected.has(site.parent + site.values[i]);
+    for (const known of [true, false]) for (const follows of [false, true]) for (const plain of [true, false]) for (const site of group) if (site.follows === follows) site.names.forEach((name, i) => {
+      if (bySource(site, i) === known && (site.values[i].toLowerCase() === name) === plain && !labels.has(name)) labels.set(name, site.values[i]);
     });
     const names = [...labels.keys()].sort((a, b) => byText(labels.get(a), labels.get(b)) || byText(a, b));
     const index = new Map(names.map((name, i) => [name, i]));
@@ -332,15 +389,23 @@ function dimensionsOf(sites, files) {
       if (parts.length !== 1) continue;
       push(elsewhere, dir.slice(0, slash + 1) + own.replace(parts[0], '*'), [dir, parts[0]]);
     }
+    // 整个工程放在以某个车型命名的目录里：它装着各个车型，自己不是其中之一。
+    const found = [...entries], holdsSeveral = dir => new Set(found.filter(([inner]) => inner.startsWith(dir + '/')).map(([, i]) => i)).size > 1;
     const seen = Map.groupBy(group.flatMap(site => site.names), name => name);
     const lone = Map.groupBy([...elsewhere.values()].filter(list => list.length === 1).flat(), ([, name]) => name);
+    // 只写在机种表里的纯数字名字在别处多半另有含义（lib/fir/333），不算独特；源码自己认出的照没有表时处理。
+    const confirmed = new Set(group.flatMap(({ parent, values, names: own }) => own.filter((_, i) => bySource({ parent, values }, i))));
+    const distinctive = name => (/\D/.test(name) || confirmed.has(name)) &&
+      (/\d/.test(name) || lone.get(name).length <= (seen.get(name)?.length || 0));
     for (const list of elsewhere.values()) for (const [dir, name] of list) {
-      if (list.length > 1 || /\d/.test(name) || lone.get(name).length <= (seen.get(name)?.length || 0)) entries.set(dir, index.get(name));
+      if (list.length > 1 || (distinctive(name) && !holdsSeveral(dir))) entries.set(dir, index.get(name));
     }
     for (const dir of [...entries.keys()]) {
       for (let end = dir.indexOf('/'); end !== -1; end = dir.indexOf('/', end + 1)) if (entries.has(dir.slice(0, end))) { entries.delete(dir); break; }
     }
-    const parents = new Set(group.map(({ parent }) => parent.slice(0, -1).split('/').at(-1)));
+    // 维度 id 是存档里的键，源码自己给得出名字时不因机种表补充的目录而改变。
+    const own = group.filter(({ follows }) => !follows), known = own.filter(site => site.values.some((_, i) => bySource(site, i)));
+    const parents = new Set((known.length ? known : own).map(({ parent }) => parent.slice(0, -1).split('/').at(-1)));
     const name = parents.size === 1 ? [...parents][0] : '';
     return { name, values: names.map(n => labels.get(n)), entries: [...entries].sort(([a], [b]) => byText(a, b)) };
   });
@@ -386,8 +451,8 @@ const indexes = new WeakMap();
 /** 把识别结果变成按文件、按标签查询世界集合的索引。没有变体时所有集合恒为 1n，调用方无须分支。 */
 export function variantIndex(variants) {
   if (!variants?.dimensions?.length) return NONE;
-  if (indexes.has(variants)) return indexes.get(variants);
   const { dimensions } = variants;
+  if (indexes.has(dimensions)) return indexes.get(dimensions);
   const count = dimensions.reduce((n, { values }) => n * values.length, 1);
   const all = (1n << BigInt(count)) - 1n;
   const labels = new Map(), entries = new Map();
@@ -462,7 +527,7 @@ export function variantIndex(variants) {
     select: active => dimensions.reduce((mask, { id, values }) =>
       values.includes(active?.[id]) ? mask & labels.get(active[id]).mask : mask, all),
   };
-  indexes.set(variants, index);
+  indexes.set(dimensions, index);
   return index;
 }
 
@@ -620,8 +685,32 @@ export function projectModel(model, worlds, rebuildIndex) {
 
 const tail = (file, n) => file.split('/').slice(-n).join('/');
 
-/** 界面和 AI 列出车型时用的概况。 */
-export function describeVariants(model, active = {}) {
+const LABEL_COLUMNS = 3;
+/** 机种表里的一行写成一句话：名字在前，再取前几列。 */
+const rowLabel = ({ name, cells }, column, span) => [name, ...cells.toSpliced(column, span).slice(0, LABEL_COLUMNS)].join(' · ');
+
+/** 把机种表并进车型清单：次序照文件，多行写同一车型时合成一项；一个车型有几个互斥目录时，每一项都带上它的行。 */
+function withTable(dimension, { file, section, column, span = 1, rows }) {
+  const at = new Map(dimension.values.flatMap(item => item.directories.map(dir => [dir, item])));
+  // 几个互斥目录共用一行时，说明里要有目录名才分得开。
+  const describe = group => ({ label: (group[0].directories ? `${group[0].item.value} · ` : '') + rowLabel(group[0], column, span), rows: group.map(({ cells }) => cells.join('  ')) });
+  const own = Map.groupBy(rows.flatMap(row => [...new Set((row.directories ?? [row.directory]).map(dir => at.get(dir)))].filter(Boolean).map(item => ({ ...row, item }))), row => row.item);
+  if (!own.size) return dimension;
+  return { ...dimension, source: { file, section, rows: rows.length },
+    values: [...[...own].map(([item, group]) => ({ ...item, ...describe(group) })), ...dimension.values.filter(item => !own.has(item))],
+    absent: [...Map.groupBy(rows.filter(row => !row.directory), row => plainName(row.name)).values()].map(group => ({ name: group[0].name, ...describe(group) })) };
+}
+
+/**
+ * 界面和 AI 列出车型时用的概况。工程带有机种表时附上文件里的说明；表里没有写当前是哪个车型，因此不代为选择。
+ * defs 是工程里 Project.def 的路径；有这份文件却没有用上时放在 unmatched，否则看起来与没有文件完全一样。
+ */
+export function describeVariants(model, active = {}, defs = []) {
+  const info = listVariants(model, active);
+  return defs.length && !info.dimensions.some(({ source }) => source) ? { ...info, unmatched: defs[0] } : info;
+}
+
+function listVariants(model, active) {
   const space = variantsOf(model);
   if (space.none) return { dimensions: [], common: null };
   const count = (nodes, field) => {
@@ -635,12 +724,14 @@ export function describeVariants(model, active = {}) {
     return { of: label => totals.get(label) || 0, common };
   };
   const functions = count(model.functions, 'file'), files = count(model.files, 'rel');
+  const dimensions = space.dimensions.map(({ id, name, values, entries }) => ({
+    id, name, active: values.includes(active?.[id]) ? active[id] : null,
+    values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value),
+      directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
+  }));
+  const { table } = model.variants;
   return {
-    dimensions: space.dimensions.map(({ id, name, values, entries }) => ({
-      id, name, active: values.includes(active?.[id]) ? active[id] : null,
-      values: values.map((value, i) => ({ value, functions: functions.of(value), files: files.of(value),
-        directories: entries.filter(([, at]) => at === i).map(([dir]) => dir) })),
-    })),
+    dimensions: table ? dimensions.map(dimension => withTable(dimension, table)) : dimensions,
     common: { functions: functions.common, files: files.common },
   };
 }

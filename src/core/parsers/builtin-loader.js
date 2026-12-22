@@ -125,11 +125,12 @@ function adaptiveRunner(options, pending, onDone, threads) {
  * @param {import('./facts-cache.js').FactsCache|null} [settings.cache]
  * @param {object} [settings.prefetched] 提前调用 restoreFacts 的结果，选项不符时忽略
  * @param {object|null} [settings.variants] 给定的车型划分，不给则自行识别
+ * @param {Array<{rel:string,abs:string}>} [settings.defs] 工程里的 Project.def，自行识别时用
  * @param {number} [settings.threads] 提取线程数；默认按待提取的字节数和处理器核数决定
  * @param {(progress:{phase:string,done:number,total:number}) => void} [settings.onProgress]
- * @returns {Promise<{facts:Array, variants:object|null, space:object, table:object, extracted:number, threads:number, save:() => void}>}
+ * @returns {Promise<{facts:Array, variants:object|null, space:object, table:object, warnings:Array, extracted:number, threads:number, save:() => void}>}
  */
-export async function loadFacts(root, files, options, { cache = null, prefetched = null, variants, threads, onProgress = () => {} } = {}) {
+export async function loadFacts(root, files, options, { cache = null, prefetched = null, variants, defs, threads, onProgress = () => {} } = {}) {
   const stamp = stampOf(), scope = scopeOf(root, options);
   for (let attempt = 1; ; attempt++) {
     const { chunks, previous, retired, project } = attempt === 1 && prefetched?.scope === scope ? prefetched : await restoreFacts(root, files, options, cache);
@@ -146,7 +147,7 @@ export async function loadFacts(root, files, options, { cache = null, prefetched
     const runner = adaptiveRunner(options, pending, advance, threads);
     let gathered;
     try {
-      gathered = await gatherFacts(files, runner, { previous, retired, project, variants });
+      gathered = await gatherFacts(files, runner, { previous, retired, project, variants, defs });
     } catch (error) {
       if (error instanceof SourceChanged && attempt < 4) continue;
       // 线程起不来或内存不足时，在本线程慢慢做完。
@@ -157,7 +158,7 @@ export async function loadFacts(root, files, options, { cache = null, prefetched
     } finally {
       runner.close();
     }
-    const { items, space, table } = gathered;
+    const { items, space, table, warnings } = gathered;
     const fresh = items.filter(item => !item.entry && !item.facts.warning);
     // 链接会改写事实，须在交出之前打包。
     if (cache) for (const group of chunked(fresh.filter(item => !item.chunk), item => item.facts.bytes)) {
@@ -166,7 +167,7 @@ export async function loadFacts(root, files, options, { cache = null, prefetched
     }
     const facts = items.map(item => item.facts);
     const saved = items.map(({ rel, hash, entry, chunk, index, facts: { warning } }) => ({ rel, hash, entry, chunk, index, facts: { warning } }));
-    return { facts, variants: gathered.project.variants, space, table, extracted: fresh.length, threads: runner.threads,
+    return { facts, variants: gathered.project.variants, space, table, warnings, extracted: fresh.length, threads: runner.threads,
       save: () => cache && persist({ files, items: saved, project: gathered.project, before: project, cache, scope, stamp, chunks }) };
   }
 }

@@ -7,7 +7,7 @@ import { plainMacro } from '../preproc.js';
 import { headerSymbols } from '../header-symbols.js';
 import { hasNestedCall } from '../detect-tasks.js';
 
-import { HDR_EXT, compareSourcePaths, listSourceFiles } from '../source-files.js';
+import { HDR_EXT, compareSourcePaths, listProjectDefs, listSourceFiles } from '../source-files.js';
 import { detectProjectVariants, isHostSimFile, isTestFile, linkVariables, nodeWorlds, splitWorlds, variableId, variantIndex } from '../variants.js';
 import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
@@ -73,16 +73,19 @@ export function parsePlan(root, sourceFiles = null, scan = null, parserOptions =
   const options = { dispatchPolicy, pruneInactive };
   // 构建配置选定的文件会一起编译，不再划分变体；undefined 表示从工程本身识别。
   const variants = activeSet ? null : parserOptions?.variants;
-  return { rawFiles, files: [...headers, ...sources], options, parserOptions, sourceFiles, variants };
+  // 只有自行识别时才用得到机种一览表。
+  const defs = variants === undefined ? scan?.defs ?? listProjectDefs(root) : [];
+  return { rawFiles, files: [...headers, ...sources], options, parserOptions, sourceFiles, variants, defs };
 }
 
 /** 同步收集全部事实。普通扫描的事实也可以来自别处（多线程、缓存），直接交给 linkFacts。 */
 function collectAll(root, plan) {
-  const { files, rawFiles, options, parserOptions, sourceFiles, variants } = plan;
-  if (!options.pruneInactive) return collectFacts(files, options, variants);
+  const { files, rawFiles, options, parserOptions, sourceFiles, variants, defs } = plan;
+  if (!options.pruneInactive) return collectFacts(files, options, { variants, defs });
   // 只给了宏时仍区分同名定义，但不另猜宏的取值。
-  return { ...collectProfileFacts(root, files, rawFiles, { ...parserOptions, allowLocalIncludes: !sourceFiles }, options),
-    variants: variants === undefined ? detectProjectVariants(files, { headerOnly: false }) : variants };
+  const warnings = [], division = variants === undefined ? detectProjectVariants(files, { headerOnly: false, defs, warnings }) : variants;
+  const collected = collectProfileFacts(root, files, rawFiles, { ...parserOptions, allowLocalIncludes: !sourceFiles }, options);
+  return { ...collected, variants: division, warnings: [...warnings, ...collected.warnings] };
 }
 
 /**
@@ -1067,9 +1070,9 @@ export const builtinParser = {
     const hasProfile = Boolean(options?.buildProfileId);
     const hasActive = Array.isArray(options?.activeFiles);
     const hasDefines = Array.isArray(options?.defines) && options.defines.length > 0;
-    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:32';
+    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:34';
     return JSON.stringify([
-      'builtin:32',
+      'builtin:34',
       policy,
       options?.buildProfileId || null,
       hasActive ? options.activeFiles : null,
@@ -1091,7 +1094,7 @@ export const builtinParser = {
     const plan = parsePlan(root, sourceFiles, scan, parserOptions);
     if (plan.options.pruneInactive) return { model: linkFacts(root, plan, collectAll(root, plan), { scan, startedAt }), extracted: plan.files.length, threads: 1, save() {} };
     const { extracted, threads: used, save, ...collected } = await loadFacts(root, plan.files, plan.options,
-      { cache, prefetched, variants: plan.variants, threads, onProgress });
+      { cache, prefetched, variants: plan.variants, defs: plan.defs, threads, onProgress });
     onProgress({ phase: 'link' });
     return { model: linkFacts(root, plan, collected, { scan, startedAt }), extracted, threads: used, save };
   },

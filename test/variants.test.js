@@ -474,3 +474,11 @@ test('Clang 引擎与内置引擎得到同样的车型划分、调用和变量�
     }
   }
 });
+
+test('整个工程放在以某个车型命名的目录里：外层不是车型，里面的各车型都有函数', () => {
+  for (const top of ['Z144', 'z144_soft']) {
+    const files = new Map([[`${top}/vehicle/Z144/a.c`, 'int Cal(void) { return 1; }'], [`${top}/vehicle/Z155/a.c`, 'int Cal(void) { return 2; }'], [`${top}/app/m.c`, 'int main(void) { return Cal(); }']]);
+    const { dimensions } = detect(files);
+    assert.deepEqual(dimensions.map(({ values, entries }) => [values, entries]), [[['Z144', 'Z155'], [[`${top}/vehicle/Z144`, 0], [`${top}/vehicle/Z155`, 1]]]], top);
+  }
+});

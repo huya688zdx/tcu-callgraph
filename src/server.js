@@ -138,6 +138,7 @@ const store = openStore();
 const canvasMemory = createCanvasMemory(store);
 const viewLayouts = new WeakMap(); // 视图 → 产生它的排版，供页面实际显示之后保存
 const modelCacheKeys = new WeakMap();
+const modelProjectDefs = new WeakMap(); // 打开工程时见到的 Project.def，界面据此说明没有用上的情况
 const analysisPending = new WeakMap();
 const configuredParser = () => store.getSetting('parser.active', 'builtin');
 const scanRootFor = target => fs.statSync(target, { throwIfNoEntry: false })?.isFile() ? path.dirname(target) : target;
@@ -170,7 +171,7 @@ const parserOptionsFor = (id, scanRoot = scanRootFor(root)) => {
 const activeVariantsKey = projectId => 'variants.active.' + projectId;
 const activeVariants = () => store.getSetting(activeVariantsKey(PROJECT.id), {}) || {};
 const activeWorlds = (model = MODEL) => variantsOf(model).select(variantsOf(model).none ? {} : activeVariants());
-const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants()) });
+const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants(), modelProjectDefs.get(MODEL)) });
 /** 给 AI 取证用的图。明确点名的函数属于别的车型时仍用完整的图，不当成不存在。 */
 const activeModel = (model, ids = []) => {
   const projected = projectModel(model, activeWorlds(model), rebuildIndex);
@@ -416,7 +417,7 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions, onProgress 
   const scan = thread && await thread.scan();
   const resolvedOptions = isDot ? (parserOptions || {}) : resolveBuildProfileOptions(scanRoot, parser.id, parserOptions, scan?.files || []);
   const parserKey = parser.cacheKey?.(scanRoot, resolvedOptions, status) ?? parser.id + ':2';
-  const key = scan && !scan.warnings.length ? cacheKey(scan.files, focus, parserKey) : '';
+  const key = scan && !scan.warnings.length ? cacheKey([...scan.files, ...scan.defs], focus, parserKey) : '';
   const scanMs = performance.now() - t0;
 
   const readAt = performance.now();
@@ -443,6 +444,9 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions, onProgress 
 
   // 首屏只需要调用关系；变量清单/数据流由 ensureAnalysis 按需构建。
   modelCacheKeys.set(model, key);
+  // 选定的构建配置已经定好编译哪些文件，不划分车型，机种表自然没有用上，不必说明。
+  const divides = !resolvedOptions.activeFiles && !resolvedOptions.strictCompileCommands;
+  modelProjectDefs.set(model, divides && scan ? scan.defs.map(({ rel }) => rel) : []);
   const loadMs = Math.round(performance.now() - t0);
   model.elapsedMs = loadMs;
   if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms${

@@ -7,6 +7,9 @@ pop.setAttribute('role', 'listbox');
 document.body.append(pop);
 let active = null;
 let highlighted = -1;
+let typed = '', typedAt = 0;
+/** 浮层里与 select.options 一一对应的条目；分组标题不算。 */
+const items = () => [...pop.querySelectorAll('[role=option]')];
 
 function sync(sel) {
   const control = controls.get(sel);
@@ -16,6 +19,9 @@ function sync(sel) {
   const ariaLabel = sel.getAttribute('aria-label');
   if (ariaLabel) control.button.setAttribute('aria-label', ariaLabel);
   else control.button.removeAttribute('aria-label');
+  // 原 select 不显示，提示要放到按钮上才看得到。
+  if (sel.title) control.button.title = sel.title;
+  else control.button.removeAttribute('title');
   if (active === sel && sel.disabled) close();
 }
 
@@ -32,7 +38,8 @@ function position() {
   if (!active || !active.isConnected) { close(); return; }
   const rect = controls.get(active).button.getBoundingClientRect();
   pop.style.minWidth = `${rect.width}px`;
-  positionPopover(pop, rect, 266);
+  // 几十个车型的清单要尽量多显示几项，高度只受窗口限制。
+  positionPopover(pop, rect, Infinity);
 }
 
 // 同一套视口边界也用于工具栏的导出和帮助菜单；工具栏换行后锚点可能靠左。
@@ -50,8 +57,22 @@ export function positionPopover(panel, rect, maxHeight, alignEnd = false) {
 
 function highlight(index) {
   highlighted = index;
-  [...pop.children].forEach((item, i) => item.classList.toggle('focus', i === index));
-  pop.children[index]?.scrollIntoView({ block: 'nearest' });
+  items().forEach((item, i) => item.classList.toggle('focus', i === index));
+  items()[index]?.scrollIntoView({ block: 'nearest' });
+}
+
+const enabledIndexes = sel => [...sel.options].flatMap((opt, i) => (opt.disabled || opt.parentElement.disabled ? [] : [i]));
+
+/** 连续键入的字符合成一个前缀，跳到以它开头的条目，没有时找含有它的；重复按同一个字母则依次往下。 */
+function typeAhead(sel, { key, timeStamp }) {
+  typed = timeStamp - typedAt < 1000 ? typed + key.toLowerCase() : key.toLowerCase();
+  typedAt = timeStamp;
+  const text = [...typed].every(c => c === typed[0]) ? typed[0] : typed;
+  const at = highlighted + (text.length === 1), indexes = enabledIndexes(sel);
+  const order = [...indexes.filter(i => i >= at), ...indexes.filter(i => i < at)];
+  const find = matches => order.find(i => matches(sel.options[i].textContent.trim().toLowerCase()));
+  const hit = find(label => label.startsWith(typed)) ?? find(label => label.startsWith(text)) ?? find(label => label.includes(typed));
+  if (hit !== undefined) highlight(hit);
 }
 
 function choose(index) {
@@ -76,10 +97,18 @@ function open(sel) {
   const { wrap, button } = controls.get(sel);
   pop.replaceChildren();
   for (const opt of sel.options) {
+    const group = opt.parentElement;
+    if (group.matches('optgroup') && group.firstElementChild === opt) {
+      const heading = document.createElement('div');
+      heading.className = 'fsel-group';
+      heading.textContent = group.label;
+      pop.append(heading);
+    }
     const item = document.createElement('button');
     item.type = 'button';
     item.setAttribute('role', 'option');
     item.textContent = opt.textContent;
+    if (opt.title) item.title = opt.title;
     item.disabled = opt.disabled || opt.parentElement.disabled;
     item.classList.toggle('on', opt.selected);
     item.setAttribute('aria-selected', String(opt.selected));
@@ -115,13 +144,14 @@ function upgrade(sel) {
   button.addEventListener('keydown', (event) => {
     if (event.key === 'Tab') { close(); return; }
     if (event.key === 'Escape') { if (active === sel) { event.preventDefault(); event.stopPropagation(); close(); } return; }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(event.key)) return;
+    const printable = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing;
+    if (!printable && !['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (active !== sel) { open(sel); return; }
+    if (active !== sel) { open(sel); if (!printable) return; }
+    if (printable) { if (active === sel) typeAhead(sel, event); return; }
     if (event.key === 'Enter' || event.key === ' ') { choose(highlighted); return; }
-    const options = [...sel.options];
-    const enabled = options.map((opt, i) => !opt.disabled && !opt.parentElement.disabled ? i : -1).filter((i) => i >= 0);
+    const enabled = enabledIndexes(sel);
     if (!enabled.length) return;
     const current = enabled.indexOf(highlighted);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1
@@ -133,7 +163,7 @@ function upgrade(sel) {
 
 pop.addEventListener('click', (event) => {
   const item = event.target.closest('button');
-  if (item && active) choose([...pop.children].indexOf(item));
+  if (item && active) choose(items().indexOf(item));
 });
 // 窗口捕获阶段早于弹窗的 document 捕获处理：第一次 Escape 只收起选项。
 window.addEventListener('keydown', (event) => {
@@ -163,4 +193,4 @@ new MutationObserver((records) => {
     if (sel) sync(sel);
   }
   if (active && !active.isConnected) close();
-}).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['disabled', 'selected', 'label', 'aria-label'] });
+}).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['disabled', 'selected', 'label', 'aria-label', 'title'] });

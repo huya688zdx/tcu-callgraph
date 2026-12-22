@@ -6,7 +6,7 @@ import { buildIndex, openModel, rebuildIndex } from './index.js';
 import { FactsCache } from './parsers/facts-cache.js';
 import { comparisonFiles } from './compare-files.js';
 import { resolveBuildProfileOptions, selectedBuildProfile } from './build-profile-options.js';
-import { HDR_EXT } from './source-files.js';
+import { HDR_EXT, listProjectDefs } from './source-files.js';
 import { isScheduleFile, readScheduleFiles } from './tcu-schedule.js';
 import { buildDataflowIndex, dataflowFor } from './dataflow.js';
 import { getParser } from './parsers/registry.js';
@@ -170,7 +170,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
   const snapshots = options.snapshots;
   const profile = options.buildProfile === undefined
     ? selectedBuildProfile(projectPath, options.parserOptions) : options.buildProfile;
-  const { baseFiles, beforeFiles, afterFiles, mappings } = snapshots || comparisonFiles(projectPath, beforePath, afterPath);
+  const { baseFiles, beforeFiles, afterFiles, mappings, defs = listProjectDefs(projectPath) } = snapshots || comparisonFiles(projectPath, beforePath, afterPath);
   const scope = new Set([...beforeFiles.keys(), ...afterFiles.keys()]);
   if (!snapshots && !scope.size) throw new Error('对照目录中没有可解析的 C 文件或调度配置');
   if (!snapshots && !baseFiles.size) throw new Error('请先打开包含完整 C 源码的总代码目录');
@@ -187,7 +187,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
   const parserId = options.parserId || 'builtin';
   const variants = profile || parserId === 'dot' ? undefined
     : detectProjectVariants([...new Map([...withOverrides(beforeFiles), ...withOverrides(afterFiles)])].filter(([rel]) => !isScheduleFile(rel))
-      .map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) })));
+      .map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) })), { defs });
   const sameSources = snapshots ? snapshots.sameSources === true : [...scope].every(isScheduleFile);
   let factsCache = null;
   try { if (options.factsCache) factsCache = new FactsCache(options.factsCache); }
