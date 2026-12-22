@@ -56,6 +56,26 @@ test('只有一个窗口时，刷新或重启后接着改不会留下多余的�
   assert.equal(await u.canvas(), '换挡 r2 | shift_top / diag_clear+diag_read+adc_poll / file');
 });
 
+test('别的窗口恢复历史后，本窗口会得到提示，没保存的改动存成草稿', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const a = await ws.window(), b = await ws.window();
+  await b.open('油压');
+  await a.review((await ws.events()).find((e) => e.ctx?.bookmarkName === '换挡').id);
+  await a.click('#reviewRestore');
+  assert.equal(await a.canvas(), '换挡 r1 | shift_top /  / file');
+  await b.add('adc_poll');
+  await b.br.waitFor("document.body.innerText.includes('载入最新画布')");
+  await b.settle();
+  assert.equal(await b.canvas(), `油压 r1 * | ${theirs}`, '画布不会自己跳走');
+  assert.equal((await ws.drafts()).油压, theirs);
+  assert.equal(await ws.page(), '换挡 | shift_top /  / file');
+  await b.click("([...document.querySelectorAll('[role=status] button')].find((el) => el.textContent === '载入最新画布'))");
+  assert.equal(await b.canvas(), '换挡 r1 | shift_top /  / file');
+  await b.open('油压');
+  assert.equal(await b.canvas(), `油压 r1 * | ${theirs}`);
+});
+
 test('页面没开着时 AI 替换画布，没保存的改动也转成草稿', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;

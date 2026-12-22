@@ -6280,7 +6280,7 @@ export const server = http.createServer(async (req, res) => {
             const revision = previous?.revision ?? 0;
             const reviewing = Number(p.at) > 0;
             if (!reviewing && (!COMPARISON || COMPARISON.composedPage) && p.revision !== undefined && p.revision !== revision) {
-              return json(res, { ok: false, error: '已有新版画布，旧视图未保存' }, 409);
+              return json(res, { ok: false, code: 'stale', revision, error: '已有新版画布，旧视图未保存' }, 409);
             }
             const str = (v) => (typeof v === 'string' ? v : null);
             const activeBookmark = isPlainObject(p.activeBookmark) && Number(p.activeBookmark.id) > 0

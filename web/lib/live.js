@@ -281,6 +281,23 @@ export function acceptRestoredRevision(revision) {
   }
 }
 
+/** 本窗口的画布不再是最近画布：说明原因，把没保存的改动存成草稿，由用户决定何时换过去。 */
+let refusedAt = 0;
+function pageRefused(revision) {
+  const keep = () => { const canvas = leavingCanvas(); if (canvas.unsaved) void api.saveDraft(canvas).catch((error) => console.warn(error)); };
+  if (refusedAt === revision) { keep(); return; }
+  refusedAt = revision;
+  const projectId = state.view.projectId;
+  // AI 组图时存档总比推送早到一步，等它装上画布就没有分歧了；换了工程就与它无关。
+  setTimeout(() => {
+    const settled = pageRevision >= revision || pendingCompose || applyingCompose;
+    if (settled || state.view?.projectId !== projectId || state.at || state.view?.comparison) { refusedAt = 0; return; }
+    keep();
+    toast(t('live.pageRefused'), { duration: 12000, actionLabel: t('live.loadLatest'),
+      onAction: () => { hideToast(); hooks.reloadAll({ preserveAiChat: true }).catch(() => toast(t('live.refreshFailed'))); } });
+  }, 1500);
+}
+
 /** 服务端的画布比本窗口见过的新：AI 改过图，或在别处恢复过历史。 */
 export const isNewerPage = (page) => (page?.revision ?? 0) > pageRevision;
 
@@ -358,6 +375,7 @@ export function savePage(force = false) {
         reportingSig = next.sig;
         try {
           const result = await api.reportPage(next.page);
+          if (result?.code === 'stale') pageRefused(result.revision);
           if (!result?.ok) throw new Error(result?.error || t('live.saveFailed'));
           lastSig = next.sig;
         } catch (error) {

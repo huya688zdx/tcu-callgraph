@@ -1113,6 +1113,8 @@ const messages = [
   ["live.projectRefreshFailed", "工程切换后刷新失败，请手动刷新页面", "切り替えたプロジェクトを表示できませんでした。ページを更新してください", "Could not refresh after switching projects. Refresh the page"],
   ["live.projectSwitched", "已切换工程：{project}", "プロジェクトを切り替えました：{project}", "Switched to project: {project}"],
   ["live.refreshFailed", "AI 的改动刷新失败，请手动刷新页面", "AI の変更を反映できませんでした。ページを更新してください", "Could not load AI changes. Refresh the page"],
+  ["live.loadLatest", "载入最新画布", "最新を読み込む", "Load latest canvas"],
+  ["live.pageRefused", "另一个窗口恢复过历史，或 AI 改过画布。本窗口的画布不再作为最近画布保存，没保存的改动已存成草稿", "別のウィンドウで履歴が復元されたか、AI がキャンバスを変更しました。このウィンドウのキャンバスは最新として保存されず、未保存の変更は下書きに残しました", "Another window restored history, or AI changed the canvas. This window is no longer saved as the latest canvas; any unsaved changes are kept as a draft"],
   ["live.reviewLatestUpdated", "AI 已更新最新画布，点「回到最新」查看", "AI が最新のキャンバスを更新しました。「最新に戻る」で確認できます", "AI updated the canvas. Return to the latest view to see the changes"],
   ["live.saveFailed", "保存当前视图失败", "現在のビューを保存できませんでした", "Could not save the current view"],
   ["live.updated", "AI 更新了视图", "AI がビューを更新しました", "AI updated the view"],
