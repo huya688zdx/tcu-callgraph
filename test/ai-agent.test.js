@@ -2972,6 +2972,57 @@ test('成功撤销 AI 组图后，较早发出的组图请求不能再覆盖页�
   assert.equal(await br.evaluate('window.__cg.view.nodes.some(n=>n.id === ' + JSON.stringify(extra) + ')'), false);
 });
 
+test('撤销 AI 组图后画面还没取回时，存档不会把撤销盖掉', async t => {
+  try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
+  const srv = await launchServer(); t.after(srv.close);
+  const root = 'main.c::main', extra = 'gear.c::Gear_Apply';
+  const { post } = await mockAiTurn(t, srv.baseUrl, last => last.role !== 'user' ? [] : last.content.includes('只看') ?
+    [['present_logic', { root: extra, direction: 'down', depth: 0, mode: 'replace' }]] :
+    [['add_to_canvas', { functions: [extra], includeTasks: false }]]);
+  const saved = async () => (await (await fetch(srv.baseUrl + '/api/page?saved=1')).json()).page;
+  await post('/api/page', { roots: [root], up: 0, down: 0 });
+  const br = await launchCdp({ url: srv.baseUrl }); t.after(() => br.close());
+  await br.waitFor('window.__cg?.root === ' + JSON.stringify(root));
+  await br.evaluate(`(async () => {
+    const { api } = await import('/lib/api.js');
+    const view = api.view;
+    api.view = async opts => {
+      const result = await view(opts);
+      if (window.holdView) await new Promise(resolve => { window.releaseView = resolve; });
+      return result;
+    };
+    document.getElementById('aiBtn').click();
+  })()`);
+  await br.waitFor("document.getElementById('aiModel').value === 'mock'");
+  const shown = 'window.__cg.view.nodes.some(n => n.id === ' + JSON.stringify(extra) + ')';
+  for (const prompt of ['请把 Gear_Apply 加入当前画布', '请只看 Gear_Apply']) {
+    await t.test(prompt, async () => {
+      await br.evaluate(`(() => {
+        window.holdView = false;
+        const box = document.getElementById('aiPromptInput');
+        document.getElementById('aiNewChat').click();
+        document.getElementById('aiAccessMode').click();
+        box.value = ${JSON.stringify(prompt)};
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('aiSendChat').click();
+      })()`);
+      await br.waitFor(`${shown} && Boolean(document.querySelector('.ai-undo-btn'))`);
+      await br.evaluate("window.holdView = true; window.releaseView = null; document.querySelector('.ai-undo-btn').click()");
+      await br.waitFor('Boolean(window.releaseView)');
+      // 画面还是撤销前的样子，这时正好轮到存档
+      await br.evaluate("import('/lib/live.js').then(({ savePage }) => savePage(true)).catch(() => {})");
+      assert.deepEqual((await saved()).roots, [root], '服务端仍是撤销后的画布');
+      assert.deepEqual((await saved()).expansions ?? [], []);
+      await br.evaluate('window.holdView = false; window.releaseView()');
+      await br.waitFor(`!${shown}`);
+      await br.evaluate("import('/lib/live.js').then(({ savePage }) => savePage(true))");
+      assert.deepEqual((await saved()).roots, [root]);
+      assert.deepEqual((await saved()).expansions ?? [], []);
+      assert.equal(await br.evaluate(shown), false);
+    });
+  }
+});
+
 test('AI 比较调用路径和导览在单个版本内取证', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-ai-version-path-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
