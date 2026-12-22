@@ -7628,7 +7628,7 @@ export const server = http.createServer(async (req, res) => {
       if (COMPARISON && at > 0) return bad(res, '比较视图不支持回看普通工程历史');
       const reviewSnapshot = at > 0 && useSnapshot ? store.viewAt(PROJECT.id, at) : undefined;
       const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view
-        : { ...view, reviewSnapshot, reviewBookmark: store.bookmarkAt(PROJECT.id, at)?.name ?? null };
+        : { ...view, reviewSnapshot, reviewBookmark: bookmarkCtx(store.bookmarkAt(PROJECT.id, at)) };
       const viewOverlay = at > 0 ? store.overlayAt(PROJECT.id, at) : overlay;
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;

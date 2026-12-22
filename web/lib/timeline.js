@@ -318,11 +318,19 @@ function showBar() {
   barText.textContent = [t(key, { time, n: state.view?.nodes.length || 0 }),
     latestUpdated && t(latestUpdated)].filter(Boolean).join(' · ');
   // 恢复动的不只是画布，点之前要说清楚会改到哪里、恢复后归谁。
-  const to = state.view?.reviewBookmark;
+  const to = state.view?.reviewBookmark?.bookmarkName;
   hintText.textContent = changingReview ? '' : [t('timeline.restoreScope'), state.view?.reviewSnapshot &&
     (to ? t('timeline.restoreTo', { name: to }) : t('timeline.restoreUnnamed'))].filter(Boolean).join(' ');
   bar.classList.add('show');
   syncReviewControls();
+}
+
+/** 回看期间书签在别处改了名或被删除：横幅上说的归属跟着变，恢复出来才对得上。 */
+export function syncReviewBookmark({ id, name = null }) {
+  const reviewed = state.view?.reviewBookmark;
+  if (!state.at || reviewed?.bookmarkId !== id) return;
+  reviewed.bookmarkName = name;
+  showBar();
 }
 
 function hideBar() {

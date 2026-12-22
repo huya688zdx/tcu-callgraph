@@ -19,7 +19,7 @@ import { loadStats, renderVars, renderDetail } from './panels.js';
 import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
-import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
+import { markReviewUpdated, reloadTimeline, reviewTransition, syncReviewBookmark } from './timeline.js';
 import { canvasFields, flushDrafts, hasUnsentDrafts, isOnScreen, leaveCanvas, leavingCanvas, unsentDraft } from './drafts.js';
 import { mergeScope } from './scope-diff.js';
 import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
@@ -218,6 +218,7 @@ if (es) {
     if (m.op.startsWith('bookmark.')) {
       // AI 工具的请求来自同一个窗口，但没有执行书签面板的本地更新。
       if (m.actor !== 'ai' && m.clientId === clientId) return;
+      syncReviewBookmark(m.bookmark ?? { id: m.bookmarkId });
       if (m.bookmark && state.activeBookmark?.id === m.bookmark.id) {
         installBinding(bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename'), { remote: true });
       } else if (m.op === 'bookmark.delete' && state.activeBookmark?.id === m.bookmarkId) {

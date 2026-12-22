@@ -65,6 +65,12 @@ test('回看时显示历史快照而不是未保存的书签，写操作看得�
   assert.ok(controls.length > 8);
   assert.deepEqual(controls.filter((c) => !c.ok), []);
   await u.closePanel();
+  // 横幅说的归属跟着书签的现状走
+  const barSays = (text) => u.br.waitFor(`document.getElementById('reviewBar').innerText.includes(${JSON.stringify(text)})`);
+  await ws.post('/api/bookmarks/rename', { id: ws.油压.id, name: '油压-新名' });
+  await barSays('画布将归书签「油压-新名」');
+  await ws.post('/api/bookmarks/delete', { id: ws.油压.id });
+  await barSays('画布将是未命名画布');
   await u.click('#reviewExit');
   assert.equal(await u.toolbar(), '🔖 换挡 · 已保存');
   assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
