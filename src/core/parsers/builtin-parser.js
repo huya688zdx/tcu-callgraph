@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { applyTaskEvidence } from '../task-periods.js';
 import { applyStaticSchedule } from '../tcu-schedule.js';
+import { bindMethodCalls } from '../cpp-methods.js';
 import { fillTable } from '../extract.js';
 import { plainMacro } from '../preproc.js';
 import { headerSymbols } from '../header-symbols.js';
@@ -168,11 +169,26 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     typedefsByFile.get(file)?.get(name)?.some(({ declaration, scope }) =>
       compareLocation(location, declaration) > 0 && (!scope.end || compareLocation(location, scope.end) < 0)) ||
     typedefHeadersByName.get(name)?.some(header => header !== file && includesHeader(file, header));
+  let declaredNames;
+  /** 工程里任何地方声明或定义过的函数、对象名。 */
+  const declared = (name) => {
+    if (!declaredNames) {
+      declaredNames = new Set(functions.map(fn => fn.name));
+      for (const declarations of dispatchDeclarations.values()) for (const known of declarations.keys()) declaredNames.add(known);
+      for (const list of filePrototypes.values()) for (let i = 0; i < list.length; i += 3) declaredNames.add(list[i]);
+    }
+    return declaredNames.has(name);
+  };
   const skipTypeDependentCall = (file, call, params = []) => {
-    if (call.parenthesized && !params.includes(call.callee) && isTypedefAt(file, call.callee, call)) return true;
+    // 同一处宏调用的两种读法：工程里声明过同名函数或对象时不展开，否则取宏展开。
+    if (call.unlessDeclared ? declared(call.unlessDeclared) : call.ifDeclared && !declared(call.ifDeclared)) return true;
+    // (T)(x)：工程里既没有这个函数也没有这个对象时只能是类型转换。
+    if (call.parenthesized && !params.includes(call.callee) &&
+        (isTypedefAt(file, call.callee, call) || !declared(call.callee))) return true;
     return call.requiresTypes?.some(type => params.includes(type.v) || !isTypedefAt(file, type.v, type));
   };
   for (const record of functionRecords) settleCalls(record, call => skipTypeDependentCall(record.fn.file, call, record.fn.params));
+  bindMethodCalls(functionRecords);
 
   const byId = new Map();
   const byName = new Map();
@@ -349,15 +365,25 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const realTableLocations = new Set(fnptrTablesList.map(t => `${t.file}:${t.line}:${t.name}`));
   if (dispatchPolicy === 'expand') {
     // 间接调用的候选次序由全局表的登记次序决定：按名字首次出现的先后处理，同名的按文件先后。
+    // 同名的几份定义按哪份会编译排过先后，两个函数头也可能共用一个函数体，所以不能假定函数按行号排列、互不重叠。
+    const spans = new Map();
     const enclosingFunction = (file, line) => {
-      const list = byFileFunctions.get(file) || [];
-      let low = 0, high = list.length;
+      if (!spans.has(file)) {
+        const list = (byFileFunctions.get(file) || []).map((fn, order) => ({ fn, order, reach: 0 })).sort((a, b) => a.fn.line - b.fn.line);
+        list.forEach((span, i) => { span.reach = Math.max(span.fn.endLine, list[i - 1]?.reach ?? 0); });
+        spans.set(file, list);
+      }
+      const list = spans.get(file);
+      let low = 0, high = list.length, found;
       while (low < high) {
         const middle = (low + high) >> 1;
-        if (list[middle].line <= line) low = middle + 1;
+        if (list[middle].fn.line <= line) low = middle + 1;
         else high = middle;
       }
-      return low && line <= list[low - 1].endLine ? list[low - 1] : undefined;
+      while (low-- > 0 && list[low].reach >= line) {
+        if (list[low].fn.endLine >= line && !(found?.order < list[low].order)) found = list[low];
+      }
+      return found?.fn;
     };
     const bindingsByName = new Map();
     for (const byName of dispatchDeclarations.values()) for (const [name, bindings] of byName) {
@@ -989,9 +1015,9 @@ export const builtinParser = {
     const hasProfile = Boolean(options?.buildProfileId);
     const hasActive = Array.isArray(options?.activeFiles);
     const hasDefines = Array.isArray(options?.defines) && options.defines.length > 0;
-    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:30';
+    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:31';
     return JSON.stringify([
-      'builtin:30',
+      'builtin:31',
       policy,
       options?.buildProfileId || null,
       hasActive ? options.activeFiles : null,

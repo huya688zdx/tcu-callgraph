@@ -903,3 +903,39 @@ void local(void) { static const Ops block _attribute((unused)) = {ALIAS_MACRO}; 
     ['RealFn', 'RealFn', 'Later', 'Later']);
   assert.deepEqual(model.edges.filter(edge => edge.from === 'app.c::local' && edge.kind !== 'var').map(edge => edge.callee), ['Later']);
 });
+
+test('同名函数按会编译的那份排先后、两个函数头共用函数体时，局部函数指针仍归到所在的函数', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-enclosing-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'a.c'), `typedef void (*Fn)(void);
+void Target(void) { }
+#ifdef NOT_DEFINED
+void Init(void) { }
+#endif
+void Run(void)
+{
+    Fn fp;
+    fp = Target;
+    fp();
+}
+#ifndef NOT_DEFINED
+void Init(void) { }
+#endif
+#ifdef USE_LONG
+void Head(long x)
+#else
+void Alias(int x)
+#endif
+{
+    Fn shared;
+    shared = Target;
+    shared();
+}
+`);
+  const model = loadModel(root);
+  assert.deepEqual(model.functions.map(fn => [fn.name, fn.line]), [['Target', 2], ['Init', 13], ['Run', 6], ['Head', 16], ['Alias', 18]]);
+  const pointer = name => model.edges.filter(e => e.from === `a.c::${name}` && e.kind === 'fnptr').map(e => e.callee);
+  assert.deepEqual(pointer('Run'), ['Target']);
+  assert.deepEqual(pointer('Head'), ['Target']);
+  assert.deepEqual(model.indirectCalls.filter(call => call.table).map(call => [call.callerName, call.table.name]), [['Run', 'fp'], ['Head', 'shared']]);
+});

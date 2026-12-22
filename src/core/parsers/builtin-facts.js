@@ -50,14 +50,36 @@ export class HeaderMacros {
   }
 }
 
-/** 头文件的轮廓：宏定义、include 和是否可能含枚举。 */
+/**
+ * 头文件的轮廓：只有预处理指令，其余代码每一段压成一个占位 token（包含保护的判断要知道那里有没有代码）。
+ * 条件编译选哪条分支可能取决于排在前面的头文件，宏定义由 evaluateHeader 按次序求出。
+ */
 export function outlineHeader(file) {
   const { text, hash, warning } = readSource(file);
-  if (warning) return { rel: file.rel, includes: [], macros: [], hasEnum: false };
-  const scope = fileMacroScope(new Map());
-  // 直接复用词法分析器：续行、注释的口径必须与正式提取一致，否则两边看到的是不同的定义。
-  const { includes } = preprocess(lex(text, file.rel).filter(token => token.t === 'preproc'), scope, file.rel);
-  return { rel: file.rel, hash, includes, macros: [...scope.changes], hasEnum: /\benum\b/.test(text) };
+  if (warning) return { rel: file.rel, skeleton: [], hasEnum: false };
+  const skeleton = [];
+  let code = false, hasEnum = false;
+  for (const { t, v, line } of lex(text, file.rel)) {
+    if (t === 'preproc') skeleton.push(v, line);
+    else {
+      if (!code) skeleton.push(null, line);
+      if (v === 'enum') hasEnum = true;
+    }
+    code = t !== 'preproc';
+  }
+  return { rel: file.rel, hash, skeleton, hasEnum };
+}
+
+/** 在给定的外部宏环境下执行轮廓，得出这个头文件自己的宏改动和 include。 */
+function evaluateHeader({ rel, hash, skeleton, hasEnum }, lookup) {
+  const tokens = [];
+  for (let i = 0; i < skeleton.length; i += 2) {
+    const v = skeleton[i], line = skeleton[i + 1];
+    tokens.push(v === null ? { t: 'punct', v: ';', line, col: 1, s: 0, e: 0 } : { t: 'preproc', v, line, col: 1, s: 0, e: 0 });
+  }
+  const scope = fileMacroScope({ get: lookup }, new Map(), { trackPositions: true });
+  const { includes } = preprocess(tokens, scope, rel);
+  return { rel, hash, includes, macros: [...scope.changes], hasEnum };
 }
 
 /**
@@ -175,7 +197,7 @@ const enumSources = (includes, resolve, exportsOf) => includes.flatMap((entry) =
   return exportsOf(rel)?.size ? [entry.line, rel] : [];
 });
 
-const macroText = def => (def ? JSON.stringify([def.params, def.variadicName ?? null, def.raw]) : '');
+const macroText = def => (def ? JSON.stringify([def.params, def.variadicName ?? null, def.text, def.tentative ?? null]) : '');
 
 /** 比较新旧头文件，得出取值变过的宏和导出值变过的枚举来源。 */
 class HeaderChanges {
@@ -227,7 +249,7 @@ export class SourceChanged extends Error {
  *
  * @param {Array} files 先头文件后源文件
  * @param {object} runner
- * @param {(files) => Array|Promise} runner.outline 返回头文件轮廓
+ * @param {(files) => Array|Promise} runner.outline 返回 outlineHeader 的结果
  * @param {(macros:HeaderMacros, resolve, orderOf, outlines) => void} runner.prepare 宏表已齐
  * @param {(groups, exportsOf, exported) => Array|Promise} runner.extract 返回 extractGroup 各项的平铺列表
  * @param {(groups, sources) => Promise} [runner.extractAll] 从头解析时一次交出全部头文件组和源文件，由它安排先后
@@ -237,16 +259,24 @@ export class SourceChanged extends Error {
 export function* factSteps(files, runner, previous = new Map(), retired = new Map()) {
   const headers = files.filter(file => file.isHeader), sources = files.filter(file => !file.isHeader);
   const fileOf = new Map(files.map(file => [file.rel, file]));
-  const outlines = new Map((yield runner.outline(headers.filter(file => !previous.has(file.rel)))).map(outline => [outline.rel, outline]));
+  const drafts = new Map((yield runner.outline(headers.filter(file => !previous.has(file.rel)))).map(outline => [outline.rel, outline]));
   const macros = new HeaderMacros(), changes = new HeaderChanges();
   const orderOf = new Map(headers.map((file, order) => [file.rel, order]));
+  const outlines = new Map(), fresh = new Map();
+  for (const [rel, facts] of retired) if (!orderOf.has(rel)) changes.compare(rel, facts.macros, null);
+  // 按次序逐个求宏。内容没变的头文件，前面的宏变了也可能走到别的条件分支，同样要重新执行一遍指令。
   for (const [rel, order] of orderOf) {
-    const outline = outlines.get(rel) ?? previous.get(rel).facts;
+    const known = previous.get(rel), lookup = name => macros.lookup(name, order);
+    let outline = known?.facts;
+    if (!known || !changes.sameMacros(known.uses, lookup)) {
+      if (!drafts.has(rel)) for (const draft of yield runner.outline([fileOf.get(rel)])) drafts.set(rel, draft);
+      outline = evaluateHeader(drafts.get(rel), lookup);
+      fresh.set(rel, outline);
+      if (previous.size || retired.size) changes.compare(rel, (known?.facts ?? retired.get(rel))?.macros, outline.macros);
+    }
     macros.add(order, outline.macros);
-    if (outlines.has(rel) && (previous.size || retired.size)) changes.compare(rel, retired.get(rel)?.macros, outline.macros);
     outlines.set(rel, outline);
   }
-  for (const [rel, facts] of retired) if (!orderOf.has(rel)) changes.compare(rel, facts.macros, null);
   // 头文件一份没增、一份没改时，内容未变的文件必然有效，免去逐个核对。
   const settled = !retired.size && headers.every(file => previous.has(file.rel));
   const resolve = headerResolver(new Set(orderOf.keys()));
@@ -257,7 +287,7 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
   for (const [rel, facts] of retired) if (facts.enums?.size && !orderOf.has(rel)) changes.enums.add(rel);
   const take = (items) => {
     for (const item of items) {
-      if (outlines.has(item.rel) && outlines.get(item.rel).hash !== item.hash && !previous.has(item.rel)) throw new SourceChanged(item.rel);
+      if (fresh.has(item.rel) && fresh.get(item.rel).hash !== item.hash) throw new SourceChanged(item.rel);
       results.set(item.rel, item);
       const { enums, isHeader } = item.facts;
       if (!isHeader) continue;
@@ -277,8 +307,8 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
   };
   const run = function* (groups) {
     const stale = groups.filter(group => !group.every(rel => reusable(rel, group)));
-    const fresh = new Set(stale);
-    for (const group of groups) if (!fresh.has(group)) take(group.map(rel => previous.get(rel)));
+    const redo = new Set(stale);
+    for (const group of groups) if (!redo.has(group)) take(group.map(rel => previous.get(rel)));
     if (stale.length) take(yield runner.extract(stale.map(group => group.map(rel => fileOf.get(rel))), exportsOf, exported));
   };
   const groups = headerGroups([...outlines.values()], resolve);
@@ -367,7 +397,7 @@ export function collectProfileFacts(root, files, availableFiles, parserOptions, 
         const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd);
         for (const token of body) variant.functionLines.add(token.line);
         const calls = [];
-        scanCalls(body, { macros, enumValues }, calls);
+        scanCalls(body, { macros, enumValues, params: fn.params }, calls);
         annotateCalls({ fn, calls }, body, macros, { settled: true });
         if (!variant.callsByName.has(fn.name)) variant.callsByName.set(fn.name, calls.filter(call => call.callee));
       }

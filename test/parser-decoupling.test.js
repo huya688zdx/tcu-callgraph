@@ -466,7 +466,9 @@ syncBuiltinESMExports();
     const report = (await srv.post('/api/parsers/diff', { other: 'builtin' })).body;
     assert.equal(report.ok, true);
     assert.equal(report.a, 'clang-ast');
-    assert.ok(report.onlyInA.functions.some((f) => f.id === fn('Runnable')));
+    // FUNC(void, RTE_CODE) 两个解析器都能识别；未启用分支里的函数只有内置解析保留。
+    assert.deepEqual(report.onlyInA.functions, []);
+    assert.deepEqual(report.onlyInB.functions.map((f) => f.id), [fn('Inactive')]);
     assert.equal(compiled().length, 1);
     fs.appendFileSync(database, ' ');
     assert.equal((await srv.post('/api/parsers', { parserId: 'clang-ast' })).status, 200);

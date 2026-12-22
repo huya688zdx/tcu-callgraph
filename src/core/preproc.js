@@ -6,10 +6,17 @@
  */
 
 import { lex, collectArgs } from './lexer.js';
+import { createBalancer } from './branches.js';
 
 const DIRECTIVE = /^#\s*([A-Za-z_]+)\s*([\s\S]*)$/;
+const MACRO_NAME = /^[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*/;
+const CPP_FILE = /\.(?:cc|cpp|cxx|hh|hpp|hxx)$/i;
 
-/** 文件只保存自己修改的宏，null 表示屏蔽继承来的定义。 */
+/**
+ * 文件只保存自己修改的宏，null 表示屏蔽继承来的定义。定义上可带两种标记：
+ * uncertain  条件无法判定：展开调用时照常使用，参与 #if 求值时视为未知
+ * tentative  来自看起来不会编译的分支，又没有别的定义：只用于展开调用
+ */
 export function fileMacroScope(base, changes = new Map(), { trackPositions = false } = {}) {
   const history = trackPositions ? new Map() : null;
   const update = (name, value, line) => {
@@ -18,6 +25,8 @@ export function fileMacroScope(base, changes = new Map(), { trackPositions = fal
     if (!history.has(name)) history.set(name, []);
     history.get(name).push({ value, line });
   };
+  const unknown = value => value === undefined || !!value?.uncertain;
+  const inherited = name => base.isUnknown ? base.isUnknown(name) : !!base.get(name)?.uncertain;
   return {
     changes,
     get(name, line) {
@@ -30,13 +39,13 @@ export function fileMacroScope(base, changes = new Map(), { trackPositions = fal
     isUnknown(name, line) {
       if (history && line !== undefined) {
         const entry = history.get(name)?.findLast(change => change.line < line);
-        return entry ? entry.value === undefined : !!base.isUnknown?.(name);
+        return entry ? unknown(entry.value) : inherited(name);
       }
-      return changes.has(name) ? changes.get(name) === undefined : !!base.isUnknown?.(name);
+      return changes.has(name) ? unknown(changes.get(name)) : inherited(name);
     },
     set(name, def, line = def.line) { update(name, def, line); },
     delete(name, line) { update(name, null, line); },
-    forget(name, line) { update(name, undefined, line); },
+    forget(name, line, guess) { update(name, guess?.with({ uncertain: true }), line); },
   };
 }
 
@@ -84,11 +93,11 @@ function parseDefineParams(text) {
 
 /**
  * 一条宏定义。寄存器头文件动辄上万条，绝大多数从不展开，宏体在第一次用到时才做词法分析，
- * 所以保存和传输只需要 raw。
+ * 所以保存和传输只需要 text。续行在 text 里保留为 SOFT_BREAK，raw 是折成空格后供显示的文本。
  */
 export class Macro {
   #body;
-  constructor({ name, params, variadic, variadicName, file, line, cond, raw }) {
+  constructor({ name, params, variadic, variadicName, file, line, cond, text, tentative, uncertain }) {
     this.name = name;
     this.params = params;
     if (variadic) {
@@ -98,25 +107,30 @@ export class Macro {
     this.file = file;
     this.line = line;
     this.cond = cond;
-    this.raw = raw;
+    this.text = text;
+    if (tentative !== undefined) this.tentative = tentative;
+    if (uncertain) this.uncertain = true;
   }
-  get body() { return this.#body ??= lex(this.raw, this.file); }
+  /** 宏体惰性求值，不能用展开运算符复制。 */
+  with(changes) { return new Macro({ ...this, ...changes }); }
+  get raw() { return this.text.replace(/\s*\v\s*/g, ' '); }
+  get body() { return this.#body ??= lex(this.text, this.file, Infinity, false); }
 }
 
 /** 写进模型的宏只留文本。 */
-export const plainMacro = ({ name, params, variadic, variadicName, file, line, cond, raw }) =>
-  ({ name, params, ...(variadic ? { variadic: true, variadicName } : {}), file, line, cond, raw });
+export const plainMacro = ({ name, params, variadic, variadicName, file, line, cond, raw, tentative }) =>
+  ({ name, params, ...(variadic ? { variadic: true, variadicName } : {}), file, line, cond, raw, ...(tentative && { tentative }) });
 
 /** 模型里只存宏的文本，需要展开时用它取回可用的宏表。 */
-export const macroTable = macros => new Map((macros || []).map(macro => [macro.name, macro.body ? macro : new Macro(macro)]));
+export const macroTable = macros => new Map((macros || []).map(macro => [macro.name, macro.body ? macro : new Macro({ ...macro, text: macro.raw })]));
 
 export function parseMacroDefinition(text, file, line, cond) {
-  const name = /^([A-Za-z_]\w*)/.exec(text)?.[1];
+  const name = MACRO_NAME.exec(text)?.[0];
   if (!name) return null;
   const after = text.slice(name.length);
   const { params = null, variadic, variadicName, rest } = after.startsWith('(')
     ? parseDefineParams(after) : { rest: after };
-  return new Macro({ name, params, variadic, variadicName, file, line, cond, raw: rest.trim() });
+  return new Macro({ name, params, variadic, variadicName, file, line, cond, text: rest.trim() });
 }
 
 /** 仅用于构建配置裁剪模式的轻量 C 预处理器常量表达式求值（支持 defined、!、&&、||、==、!=、<、<=、>、>=、位/算术运算）。 */
@@ -131,14 +145,16 @@ function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
       const name = tokens[i + (grouped ? 2 : 1)];
       if (name?.t !== 'id' || (grouped && tokens[i + 3]?.v !== ')')) return undefined;
       const def = macros.get(name.v, line);
-      if (def === undefined && (keepUnknown || macros.isUnknown?.(name.v, line))) return undefined;
+      if (macros.isUnknown?.(name.v, line) || (keepUnknown && def === undefined)) return undefined;
       input.push({ ...token, t: 'num', v: def ? '1' : '0' });
       i += grouped ? 3 : 1;
     } else {
       input.push(token);
     }
   }
-  const expanded = expandSeq(input, macros);
+  // 未知的宏留在结果里，由下面的检查判定整个表达式不可求值。
+  const settled = macros.isUnknown ? { get: (name, at) => macros.isUnknown(name, at) ? undefined : macros.get(name, at) } : macros;
+  const expanded = expandSeq(input, settled);
   if (expanded.some((token, i) => token.t === 'id' &&
       (macros.isUnknown?.(token.v, line) || (keepUnknown && macros.get(token.v, line) === undefined)) &&
       !(/^(?:u8|[LuU])$/.test(token.v) && expanded[i + 1]?.v.startsWith("'")))) return undefined;
@@ -220,6 +236,78 @@ function evalPreprocExpr(exprText, macros, line, keepUnknown = false) {
   } catch { return undefined; }
 }
 
+/** 不含标识符的条件（#if 0、#if (1)）和 0 && X、1 || X 可以直接判定，其余返回 undefined。 */
+function literalCondition(expr) {
+  if (expr === '0' || expr === '1') return expr === '1';
+  if (/^(?:0|\(\s*0\s*\))\s*&&[^|?]*$/.test(expr)) return false;
+  if (/^(?:1|\(\s*1\s*\))\s*\|\|[^?]*$/.test(expr)) return true;
+  const plain = expr.replace(/\bfalse\b/g, '0').replace(/\btrue\b/g, '1');
+  if (/[A-Za-z_$\u0080-\uffff]/.test(plain.replace(/\b\d\w*/g, ''))) return undefined;
+  const value = evalPreprocExpr(plain, new Map());
+  return value === undefined ? undefined : value !== 0;
+}
+
+/** 条件归一化为「key 取 value」，让 #ifdef A 与 #if !defined(A)、X >= 2 与 X < 2 互为反面。 */
+function conditionKey(expr) {
+  let key = expr.replace(/\s+/g, '');
+  let value = true;
+  for (;;) {
+    const inner = key.startsWith('!') ? key.slice(1) : key;
+    let depth = 0, end = 0;
+    if (inner[0] === '(') do {
+      if (inner[end] === '(') depth++;
+      if (inner[end++] === ')') depth--;
+    } while (depth && end < inner.length);
+    const whole = end === inner.length || /^(?:defined)?[\w$]+$|^defined\([\w$]+\)$/.test(inner);
+    if (key !== inner && whole) { key = inner; value = !value; }
+    else if (key === inner && end && end === inner.length) key = inner.slice(1, -1);
+    else break;
+  }
+  const defined = /^defined\(?([\w$]+)\)?$/.exec(key);
+  if (defined) return { key: 'defined ' + defined[1], value };
+  const compare = /^([^=<>!&|?]+)(==|!=|<=|>=|<|>)([^=<>!&|?]+)$/.exec(key);
+  if (!compare) return { key, value };
+  let [, left, op, right] = compare;
+  if (['!=', '>=', '<='].includes(op)) {
+    op = { '!=': '==', '>=': '<', '<=': '>' }[op];
+    value = !value;
+  }
+  if (op === '==' && /^[01]$/.test(right)) return { key: left, value: right === '1' ? value : !value };
+  return { key: left + op + right, value };
+}
+
+// 没有构建配置时，按「只有工程里的宏生效、用类 GCC 编译器」去猜哪条分支会编译。
+const COMPILER_MACROS = new Map([['__GNUC__', '12'], ['__STDC__', '1'], ['__STDC_VERSION__', '201710L'], ['__cplusplus', '201703L'],
+  ['LITTLE_ENDIAN', '1234'], ['BIG_ENDIAN', '4321'], ['BYTE_ORDER', '1234'],
+  ['__ORDER_LITTLE_ENDIAN__', '1234'], ['__ORDER_BIG_ENDIAN__', '4321'], ['__BYTE_ORDER__', '1234']]
+  .map(([name, value]) => [name, parseMacroDefinition(`${name} ${value}`, '<compiler>', 0)]));
+
+const braceUse = new WeakMap();
+/** 宏体（含嵌套宏）里的花括号：是否出现、净增量和过程中的最低深度。 */
+function macroBraces(def, macros, line, seen = new Set()) {
+  const known = braceUse.get(def);
+  if (known) return known;
+  const use = { any: false, delta: 0, min: 0 };
+  if (!seen.has(def) && seen.size < 12) {
+    seen.add(def);
+    for (const { t, v } of def.body) {
+      if (v === '{') { use.any = true; use.delta++; }
+      else if (v === '}') { use.any = true; use.min = Math.min(use.min, --use.delta); }
+      else if (t === 'id' && !def.params?.includes(v)) {
+        const nested = macros.get(v, line);
+        if (!nested?.body?.length) continue;
+        const inner = macroBraces(nested, macros, line, seen);
+        use.any ||= inner.any;
+        use.min = Math.min(use.min, use.delta + inner.min);
+        use.delta += inner.delta;
+      }
+    }
+    seen.delete(def);
+  }
+  if (!seen.size) braceUse.set(def, use);
+  return use;
+}
+
 /**
  * 处理单个文件的 token 流
  * @param {Array} tokens
@@ -230,42 +318,119 @@ export function preprocess(tokens, macros, file, {
   expand = false, pruneInactive = false, onInclude, onPragmaOnce, hasUnresolvedIncludes, onUnresolvedInclude,
 } = {}) {
   const out = [];
+  const balancer = createBalancer(out, expand ? {} : {
+    macroAt: token => macros.get(token.v, token.line), expand: header => expandSeq(header, macros),
+  });
   let pending = [];
   // 遇到指令前展开，保证 #define / #undef 只作用于后面的代码。
   const flush = () => {
-    for (const tk of expandSeq(pending, macros)) out.push(tk);
+    for (const tk of expandSeq(pending, macros)) balancer.push(tk);
     pending = [];
   };
   const includes = [];
   const frames = []; // {expr, inactive, definitelyTaken}
 
-  // 识别 include guard：#ifndef X 紧跟 #define X，不参与 condition 计算
+  // 识别 include guard：#ifndef X 紧跟 #define X，且一直包到文件末尾，不参与 condition 计算。
+  // #ifndef OPT / #define OPT 1 / #endif 只是默认值，后面还有内容。
   let guardName = null;
-  const preprocs = [];
-  for (const tk of tokens) {
-    if (tk.t === 'preproc') preprocs.push(tk);
-    if (preprocs.length === 2) break;
-  }
-  if (preprocs.length >= 2) {
-    const m1 = /^#\s*ifndef\s+([A-Za-z_]\w*)/.exec(preprocs[0].v);
-    const m2 = /^#\s*define\s+([A-Za-z_]\w*)/.exec(preprocs[1].v);
-    if (m1 && m2 && m1[1] === m2[1]) guardName = m1[1];
+  let guard = null;
+  for (let k = 0, depth = 0, second = null, closed = false; k < tokens.length; k++) {
+    const tk = tokens[k];
+    if (closed) { guardName = null; break; }
+    if (tk.t !== 'preproc') { if (!guard) break; continue; }
+    const [, dir, name] = /^#\s*(\w+)\s*([\w$]*)/.exec(tk.v) || [];
+    if (!guard) {
+      if (dir !== 'ifndef') break;
+      guard = tk;
+      guardName = name;
+    } else if (!second) {
+      second = tk;
+      if (dir !== 'define' || name !== guardName) { guardName = null; break; }
+    }
+    if (/^if/.test(dir)) depth++;
+    else if (dir === 'endif') closed = --depth === 0;
   }
   const currentCond = () => {
     const parts = frames.map((f) => f.expr).filter(Boolean);
     return parts.length ? parts.join(' && ') : undefined;
   };
+  /**
+   * 每组条件选一条主分支：括号配平以它为准，分支里互相矛盾的宏定义也以它为准。
+   * 猜不出来（__has_include、残缺表达式）时，相同条件前后取同一个值。
+   */
+  const world = new Map();
+  const guessed = {
+    get: (name, line) => (def => def && !def.tentative ? def : null)(macros.get(name, line)) || (name === '__cplusplus' && !CPP_FILE.test(file) ? null : COMPILER_MACROS.get(name)),
+  };
+  const isPrimary = (frame, condition, line) => {
+    if (frame.inactive || frame.chosen) return false;
+    let taken = frame.definitelyTaken || condition === null;
+    if (!taken) {
+      const simple = /^(!?)\s*defined\s*\(?\s*([\w$]+)\s*\)?$/.exec(condition);
+      const value = simple ? Number(Boolean(guessed.get(simple[2], line)) === !simple[1]) : evalPreprocExpr(condition, guessed, line);
+      if (value === undefined) {
+        const { key, value: wanted } = conditionKey(condition);
+        if (!world.has(key)) world.set(key, wanted);
+        taken = world.get(key) === wanted;
+      } else taken = value !== 0;
+    }
+    frame.chosen = taken;
+    return taken;
+  };
+  const enterBranch = (frame, condition, line, first = false) => {
+    frame.primary = isPrimary(frame, condition, line);
+    if (first) balancer.openGroup(frame.primary);
+    else balancer.nextBranch(frame.primary);
+  };
+  const define = (name, def, line) => {
+    const primary = frames.every(f => f.primary);
+    const prior = macros.get(name, line);
+    // 非主分支只补充没有别的定义的宏，不能盖掉主分支的结果。
+    const chosen = primary ? def : prior || def?.with({ tentative: true });
+    if (isUncertain()) (macros.forget || macros.delete).call(macros, name, line, chosen);
+    else if (chosen === prior) return;
+    else if (chosen) macros.set(name, chosen);
+    else macros.delete(name, line);
+  };
   const isInactive = () => frames.some((f) => f.inactive);
   const isUncertain = () => frames.some((f) => f.uncertain);
-  const forget = (name, line) => (macros.forget || macros.delete).call(macros, name, line);
   let cond;
+  let inactive = false;
+  let assembly = false;
+  let spliced = false;
+  const conditioned = token => cond ? { ...token, cond } : token;
+  /**
+   * 花括号藏在宏里的写法要先展开，否则数不清括号，也看不到宏生成的函数：
+   * BEGIN / END、TASK_ENTRY(x) ... TASK_EXIT，以及文件作用域的 DEFINE_ISR(x, y)。
+   */
+  const spliceBraceMacro = k => {
+    const prev = out.at(-1)?.v;
+    if (!spliced && prev !== undefined && !(prev.length === 1 && ';{}):'.includes(prev))) return 0;
+    const def = macros.get(tokens[k].v, tokens[k].line);
+    if (!def?.body?.length) return 0;
+    const { any, delta, min } = macroBraces(def, macros, tokens[k].line);
+    if (!any || (!delta && !min && balancer.inFunction())) return 0;
+    let next = k + 1;
+    if (def.params) {
+      if (tokens[next]?.v !== '(') return 0;
+      next = collectArgs(tokens, next)[1];
+    }
+    const use = tokens.slice(k, next);
+    if (use.some(t => t.t === 'preproc')) return 0;
+    for (const token of expandSeq(use.map(conditioned), macros)) balancer.push(token);
+    return next;
+  };
 
   for (let k = 0; k < tokens.length; k++) {
     const tk = tokens[k];
 
     if (tk.t !== 'preproc') {
-      if (pruneInactive && isInactive()) continue;
-      (expand ? pending : out).push(cond ? { ...tk, cond } : tk);
+      if (inactive || assembly) continue;
+      if (expand) { pending.push(conditioned(tk)); continue; }
+      const next = tk.t === 'id' ? spliceBraceMacro(k) : 0;
+      spliced = next > 0;
+      if (spliced) k = next - 1;
+      else balancer.push(conditioned(tk));
       continue;
     }
 
@@ -273,58 +438,65 @@ export function preprocess(tokens, macros, file, {
 
     const m = DIRECTIVE.exec(tk.v);
     if (!m) continue;
-    const dir = m[1].toLowerCase();
-    const rest = m[2].trim();
+    let dir = m[1].toLowerCase();
+    let rest = m[2].trim();
+    // 汇编区间的文本不是 C：#asm / #endasm 与 #pragma asm / #pragma endasm
+    const asm = /^(?:pragma\s+)?(end_?)?asm\b/i.exec(dir + ' ' + rest);
+    if (asm && (dir !== 'pragma' || /^(?:end_?)?asm\s*$/i.test(rest))) {
+      assembly = !asm[1] && tokens.some((t, i) => i > k && t.t === 'preproc' && /^#\s*(?:pragma\s+)?end_?asm\b/i.test(t.v));
+      continue;
+    }
+    if (dir === 'elifdef' || dir === 'elifndef') {
+      rest = (dir === 'elifndef' ? '!' : '') + `defined(${MACRO_NAME.exec(rest)?.[0] ?? '?'})`;
+      dir = 'elif';
+    }
 
-    if ((dir === 'define' || dir === 'undef') && isInactive()) continue;
+    if ((dir === 'define' || dir === 'undef') && inactive) continue;
 
     if (dir === 'define') {
       const def = parseMacroDefinition(rest, file, tk.line, currentCond());
-      if (def) {
-        if (isUncertain()) forget(def.name, tk.line);
-        else macros.set(def.name, def);
-      }
+      if (def) define(def.name, def, tk.line);
       continue;
     }
 
     if (dir === 'undef') {
-      const nm = /^([A-Za-z_]\w*)/.exec(rest);
-      if (nm) {
-        if (isUncertain()) forget(nm[1], tk.line);
-        else macros.delete(nm[1], tk.line);
-      }
+      const nm = MACRO_NAME.exec(rest);
+      if (nm) define(nm[0], null, tk.line);
       continue;
     }
 
     if (dir === 'include' || (onInclude && dir === 'include_next')) {
-      if (isInactive()) continue;
+      if (inactive) continue;
       const operand = onInclude && !/^[<"]/.test(rest)
         ? expandSeq(lex(rest, file).map(t => ({ ...t, line: tk.line })), macros).map(t => t.v).join('')
         : rest;
       const im = /^[<"]([^>"]+)[>"]/.exec(operand);
       if (im) {
         const entry = { file, target: im[1], line: tk.line };
-        if (onInclude) entry.resolved = onInclude(entry, operand.startsWith('"'), dir === 'include_next', isUncertain()) ?? null;
+        if (onInclude) entry.resolved = onInclude(entry, operand.startsWith('"'), dir === 'include_next',
+          isUncertain() && (frames.every(f => f.primary) ? 'primary' : 'other')) ?? null;
         includes.push(entry);
       } else onUnresolvedInclude?.();
       continue;
     }
 
-    if (dir === 'pragma' && rest === 'once' && !isInactive() && !isUncertain()) {
+    if (dir === 'pragma' && rest === 'once' && !inactive && !isUncertain()) {
       onPragmaOnce?.();
       continue;
     }
 
     if (dir === 'ifdef' || dir === 'ifndef') {
-      const nm = /^([A-Za-z_]\w*)/.exec(rest);
-      const n = nm ? nm[1] : '?';
-      const parentInactive = isInactive();
-      if (guardName && tk === preprocs[0] && frames.length === 0) {
+      const nm = MACRO_NAME.exec(rest);
+      const n = nm ? nm[0] : '?';
+      const parentInactive = inactive;
+      let condition = (dir === 'ifdef' ? '' : '!') + `defined(${n})`;
+      if (guardName && tk === guard) {
         const taken = !parentInactive && (!pruneInactive || !macros.get(n));
         frames.push({ expr: null, inactive: !taken, definitelyTaken: taken });
+        condition = null;
       } else if (pruneInactive) {
         const definition = nm ? macros.get(n, tk.line) : null;
-        const uncertain = definition === undefined && (hasUnresolvedIncludes?.() || macros.isUnknown?.(n, tk.line));
+        const uncertain = macros.isUnknown?.(n, tk.line) || (definition === undefined && !!hasUnresolvedIncludes?.());
         const defined = Boolean(definition);
         const taken = dir === 'ifdef' ? defined : !defined;
         frames.push({
@@ -336,11 +508,13 @@ export function preprocess(tokens, macros, file, {
       } else {
         frames.push({ expr: dir === 'ifdef' ? n : `!${n}` });
       }
+      enterBranch(frames.at(-1), condition, tk.line, true);
       cond = currentCond();
+      inactive = isInactive();
       continue;
     }
     if (dir === 'if') {
-      const parentInactive = isInactive();
+      const parentInactive = inactive;
       if (pruneInactive) {
         const decision = parentInactive ? 0 : evalPreprocExpr(rest, macros, tk.line, hasUnresolvedIncludes?.());
         frames.push({
@@ -350,9 +524,12 @@ export function preprocess(tokens, macros, file, {
           uncertain: decision === undefined,
         });
       } else {
-        frames.push({ expr: rest.replace(/\s+/g, ' '), inactive: rest === '0', definitelyTaken: rest === '1' });
+        const truth = literalCondition(rest);
+        frames.push({ expr: rest.replace(/\s+/g, ' '), inactive: truth === false, definitelyTaken: truth === true });
       }
+      enterBranch(frames.at(-1), rest, tk.line, true);
       cond = currentCond();
+      inactive = isInactive();
       continue;
     }
     if (dir === 'elif') {
@@ -370,10 +547,13 @@ export function preprocess(tokens, macros, file, {
             frame.uncertain ||= decision === undefined;
           }
         } else {
-          frame.inactive = frame.definitelyTaken || rest === '0';
-          frame.definitelyTaken ||= rest === '1';
+          const truth = literalCondition(rest);
+          frame.inactive = frame.definitelyTaken || truth === false;
+          frame.definitelyTaken ||= truth === true;
         }
+        enterBranch(frame, rest, tk.line);
         cond = currentCond();
+        inactive = isInactive();
       }
       continue;
     }
@@ -382,33 +562,72 @@ export function preprocess(tokens, macros, file, {
         const frame = frames[frames.length - 1];
         const parentInactive = frames.slice(0, -1).some((f) => f.inactive);
         const cur = frame.expr || '';
-        frame.expr = cur.startsWith('!') ? cur.slice(1) : `!(${cur})`;
+        // 只有 !X 整体取反才能去掉叹号：!A && B 的反面不是 A && B。
+        frame.expr = /^![\w$]+$/.test(cur) ? cur.slice(1) : `!(${cur})`;
         frame.inactive = parentInactive || !!frame.definitelyTaken;
+        enterBranch(frame, null, tk.line);
         cond = currentCond();
+        inactive = isInactive();
       }
       continue;
     }
     if (dir === 'endif') {
-      frames.pop();
+      if (frames.pop()) balancer.closeGroup();
       cond = currentCond();
+      inactive = isInactive();
       continue;
     }
   }
 
   if (expand) flush();
-  return { tokens: out, includes };
+  return { tokens: balancer.finish(), includes };
 }
 
 function stringifyTokens(tokens) {
   return tokens.map((t) => t.v).join(' ');
 }
 
-function substitute(m, args, siteTok) {
+const NO_ORIGINS = [];
+const slots = new WeakMap();
+/** 宏体每个 token 对应的形参下标（-1 为原文）；含 #、## 或可变参数的宏返回 null，走完整替换。 */
+function parameterSlots(m) {
+  let plan = slots.get(m);
+  if (plan === undefined) {
+    plan = m.variadic || m.body.some(t => t.v === '#' || t.v === '##') ? null
+      : m.body.map(t => t.t === 'id' ? m.params.indexOf(t.v) : -1);
+    slots.set(m, plan);
+  }
+  return plan;
+}
+
+/** args 是原始实参，只用于 # 和 ##；其余位置代入 fullArgs() 给出的已展开实参。 */
+function substitute(m, args, siteTok, fullArgs = () => args) {
   const out = [];
   const body = m.body;
   const macroOrigins = [...(siteTok.macroOrigins || []), m.name];
-  const vaTokens = () => {
-    const rest = args.slice(m.params ? m.params.length : 0);
+  const { line, col, cond } = siteTok;
+  const plan = parameterSlots(m);
+  if (plan) {
+    for (let i = 0; i < body.length; i++) {
+      const tk = body[i];
+      if (plan[i] < 0) {
+        out.push({ t: tk.t, v: tk.v, s: tk.s, e: tk.e, line, col, cond, macroOrigins });
+        continue;
+      }
+      const arg = fullArgs()[plan[i]] || [];
+      for (let j = 0; j < arg.length; j++) {
+        const t = arg[j];
+        const isCallee = j === arg.length - 1 && t.t === 'id' && body[i + 1]?.v === '(' &&
+          (j === 0 || arg[j - 1].v === '.' || arg[j - 1].v === '->');
+        const origins = t.macroOrigins || NO_ORIGINS;
+        out.push({ t: t.t, v: t.v, s: t.s, e: t.e, line, col, cond: cond ?? t.cond,
+          macroOrigins: isCallee ? [...macroOrigins, ...origins] : origins });
+      }
+    }
+    return out;
+  }
+  const vaTokens = (from = args) => {
+    const rest = from.slice(m.params ? m.params.length : 0);
     const joined = [];
     for (let r = 0; r < rest.length; r++) {
       if (r > 0) joined.push({ t: 'op', v: ',', line: siteTok.line, col: siteTok.col, cond: siteTok.cond });
@@ -468,7 +687,7 @@ function substitute(m, args, siteTok) {
     }
 
     if (isVa(tk.v)) {
-      for (const t of vaTokens()) {
+      for (const t of vaTokens(body[i + 1]?.v === '##' ? args : fullArgs())) {
         out.push({
           ...t,
           line: siteTok.line,
@@ -482,7 +701,7 @@ function substitute(m, args, siteTok) {
 
     const pidx = m.params ? m.params.indexOf(tk.v) : -1;
     if (pidx >= 0) {
-      const a = args[pidx] || [];
+      const a = (body[i + 1]?.v === '##' ? args : fullArgs())[pidx] || [];
       for (let j = 0; j < a.length; j++) {
         const t = a[j];
         const isCallee = body[i + 1]?.v === '(' && j === a.length - 1 && t.t === 'id' &&
@@ -497,17 +716,24 @@ function substitute(m, args, siteTok) {
   return out;
 }
 
+// 宏可以层层自我复制，十几行就能展开出上亿个 token。超出预算后剩余部分保留原样。
+const MAX_EXPANDED = 400000;
+let expandedTokens = 0;
+
 /**
  * 递归展开 token 序列中的所有宏调用
  * onExpand 接收实际展开的定义和本次调用的首尾 token，供调用方映射源码。
  */
 export function expandSeq(tokens, macros, depth = 0, seen = new Set(), onExpand) {
-  if (depth > 12) return tokens.slice();
+  if (depth === 0) expandedTokens = 0;
+  if (depth > 12 || expandedTokens > MAX_EXPANDED) return tokens.slice();
   const out = [];
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i];
     const m = tk.t === 'id' ? macros.get(tk.v, tk.line) : undefined;
-    if (!m || seen.has(tk.v) || (m.params !== null && tokens[i + 1]?.v !== '(')) {
+    // 不太可能编译的宏若会带出调用，要等知道工程里有没有同名函数或对象再决定，见 scanCalls。
+    if (!m || seen.has(tk.v) || tk.macroOrigins?.includes(tk.v) || (m.params !== null && tokens[i + 1]?.v !== '(') ||
+        (m.tentative && (tokens[i + 1]?.v === '(' || m.body.some(t => t.v === '(')))) {
       out.push(tk);
       continue;
     }
@@ -521,16 +747,20 @@ export function expandSeq(tokens, macros, depth = 0, seen = new Set(), onExpand)
     } else {
       const [args, next] = collectArgs(tokens, i + 1);
       onExpand?.(m, tk, tokens[next - 1]);
-      body = substitute(m, args, tk);
+      // 实参先各自完整展开再代入：ALIGN(ALIGN(x)) 的内层不受外层正在展开的限制。
+      let full;
+      body = substitute(m, args, tk, () => full ??= args.map(arg => arg.some(t => t.t === 'id')
+        ? expandSeq(arg, macros, depth + 1, seen, onExpand) : arg));
       i = next - 1;
     }
+    expandedTokens += body.length + 1;
     const nextSeen = new Set(seen).add(tk.v);
     let expanded = expandSeq(body, macros, depth + 1, nextSeen, onExpand);
     // 替换结果末尾的函数式宏可以使用原序列中紧跟的实参，例如 MAKE -> MATRIX。
     while (tokens[i + 1]?.v === '(') {
       const tail = expanded.at(-1);
       const fn = tail?.t === 'id' && macros.get(tail.v, tail.line);
-      if (!fn?.params || nextSeen.has(tail.v) || tail.macroOrigins?.includes(tail.v)) break;
+      if (!fn?.params || fn.tentative || nextSeen.has(tail.v) || tail.macroOrigins?.includes(tail.v)) break;
       const [args, next] = collectArgs(tokens, i + 1);
       onExpand?.(fn, tail, tokens[next - 1]);
       out.push(...expanded.slice(0, -1));

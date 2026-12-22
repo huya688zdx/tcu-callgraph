@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { collectTaskEvidence } from '../task-periods.js';
 import { staticSchedule } from '../tcu-schedule.js';
-import { callSites, groupCalls } from '../call-sequence.js';
+import { assignCallGroups } from '../call-sequence.js';
 import { taskDeclarations } from '../task-declarations.js';
 import { lex } from '../lexer.js';
 import { collectDispatchDeclarations, collectEnumValues, findDispatchWrites, findFunctions, findFnPtrTables, findTypedefs, scanCalls, statementEnd } from '../extract.js';
@@ -218,9 +218,9 @@ function variableMentions(bodyTokens) {
 // ---------------- 函数体 ----------------
 
 const INDIRECT = new Set(['unknown', 'fnptr_indexed', 'fnptr_ptr']);
-const typeDependent = call => call.parenthesized || call.requiresTypes;
+const typeDependent = call => call.parenthesized || call.requiresTypes || call.ifDeclared || call.unlessDeclared;
 
-/** 标出调用的宏定义来源、语句分组和周期证据。类型未定的调用只记下重新分组所需的位置，等链接时定案。 */
+/** 标出调用的宏定义来源、求值次序分组和周期证据。类型未定的调用等链接时定案。 */
 export function annotateCalls(record, body, macros, { settled = false } = {}) {
   const { fn, calls } = record;
   for (const call of calls) {
@@ -229,22 +229,21 @@ export function annotateCalls(record, body, macros, { settled = false } = {}) {
       return def ? `header::${def.file}::${name}` : null;
     }).filter(Boolean);
   }
-  const sites = callSites(body, calls);
   record.taskEvidence = collectTaskEvidence(fn, body, macros, calls);
   // 嵌套判断只看括号和它前面的名字，不必留下整个函数体。
   const nesting = calls.length > 1 ? callNestingTokens(body).map(({ v }) => ({ v })) : [];
   record.nesting = null;
-  if (!settled && calls.some(typeDependent)) record.unsettled = { sites, nesting };
-  else groupRecord(record, sites, nesting);
+  if (!settled && calls.some(typeDependent)) record.unsettled = { nesting };
+  else groupRecord(record, nesting);
 }
 
-function groupRecord(record, sites, nesting) {
+function groupRecord(record, nesting) {
   const { fn, calls } = record;
   // 成员调用要等函数指针表齐全后匹配。
   const deferred = calls.length > 1 && calls.some(call => INDIRECT.has(call.kind));
   if (!deferred && calls.length > 1 && hasNestedCall(nesting, calls)) fn.hasNestedCalls = true;
   record.nesting = deferred ? nesting : null;
-  groupCalls(calls, sites);
+  assignCallGroups(calls);
 }
 
 /** 类型别名收齐后去掉其实是类型转换的调用。 */
@@ -263,7 +262,7 @@ export function settleCalls(record, isCast) {
           !evidence.callDividers.length && !evidence.criticalAccess?.length) record.taskEvidence = null;
     }
   }
-  groupRecord(record, unsettled.sites.filter((_, i) => kept[i]), unsettled.nesting);
+  groupRecord(record, unsettled.nesting);
 }
 
 /**
@@ -322,7 +321,7 @@ export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, in
     const localTables = findFnPtrTables(body, rel, { ...tableOptions, functionId: fn.id });
     for (const table of localTables.values()) facts.tables.push(table);
     const calls = [];
-    scanCalls(body, { macros, enumValues }, calls);
+    scanCalls(body, { macros, enumValues, params: fn.params }, calls);
     const writes = findDispatchWrites(body, macros, aliasUses, enumValues);
     if (localTables.size || writes.length || calls.length || fn.params.length) dispatchScopes.add(tokens[fn.bodyStart]);
     const record = { fn, calls, writes, mentions: variableMentions(body) };

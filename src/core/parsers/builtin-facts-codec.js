@@ -136,15 +136,15 @@ class Initializer {
   }
 }
 
-// 每条宏占 7 格：名字、文本、行号、条件、形参、变参名、来源文件（0 表示本文件）。#undef 的文本是 null。
+// 每条宏占 8 格：名字、文本、行号、条件、形参、变参名、来源文件（0 表示本文件）、是否待定。#undef 的文本是 null。
 const encodeMacro = (rel, [name, def]) => {
-  if (!def) return [name, null, 0, 0, 0, 0, 0];
-  const { params, variadic, variadicName, file, line, cond, raw } = def;
-  return [name, raw, line, cond, params, variadic ? variadicName : null, file === rel ? 0 : file];
+  if (!def) return [name, null, 0, 0, 0, 0, 0, 0];
+  const { params, variadic, variadicName, file, line, cond, text, tentative } = def;
+  return [name, text, line, cond, params, variadic ? variadicName : null, file === rel ? 0 : file, tentative];
 };
 const decodeMacro = (rel, v, i) => (v[i + 1] === null ? [v[i], null] : [v[i], new Macro({
-  name: v[i], raw: v[i + 1], line: v[i + 2], cond: v[i + 3], params: v[i + 4],
-  variadic: v[i + 5] !== null, variadicName: v[i + 5], file: v[i + 6] === 0 ? rel : v[i + 6],
+  name: v[i], text: v[i + 1], line: v[i + 2], cond: v[i + 3], params: v[i + 4],
+  variadic: v[i + 5] !== null, variadicName: v[i + 5], file: v[i + 6] === 0 ? rel : v[i + 6], tentative: v[i + 7],
 })]);
 
 const encodeIncludes = (rel, includes) =>
@@ -152,9 +152,7 @@ const encodeIncludes = (rel, includes) =>
 const decodeIncludes = (rel, value) => unflat(value, 2, (v, i) => ({ file: rel, target: v[i], line: v[i + 1] }));
 
 export const encodeMacros = ({ rel, macros }) => ({ rel, macros: macros.flatMap(entry => encodeMacro(rel, entry)) });
-export const decodeMacros = ({ rel, macros }) => unflat(macros, 7, (v, i) => decodeMacro(rel, v, i));
-export const encodeOutline = outline => ({ ...outline, ...encodeMacros(outline), includes: encodeIncludes(outline.rel, outline.includes) });
-export const decodeOutline = outline => ({ ...outline, macros: decodeMacros(outline), includes: decodeIncludes(outline.rel, outline.includes) });
+export const decodeMacros = ({ rel, macros }) => unflat(macros, 8, (v, i) => decodeMacro(rel, v, i));
 
 export function encodeFacts(facts) {
   if (facts.warning) return facts;

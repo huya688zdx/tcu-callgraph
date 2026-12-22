@@ -3,7 +3,7 @@ import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { gunzipSync } from 'node:zlib';
 import { pack, unpack } from '../pack.js';
-import { CHUNK_BYTES, chunked, decodeFacts, decodeOutline, encodeMacros } from './builtin-facts-codec.js';
+import { CHUNK_BYTES, chunked, decodeFacts, encodeMacros } from './builtin-facts-codec.js';
 
 const MAX_THREADS = 8;
 /** 每个线程都要重新加载和预热解析代码，约合两三兆源码的提取时间。源码不多时单线程更快。 */
@@ -58,7 +58,7 @@ export function extractPool(size, options, onDone = () => {}) {
   // 先随下一个任务捎给每个线程，不为此多等一个来回。
   const tellAll = (kind, bytes) => { for (const slot of workers) slot.setup.push({ kind, bytes }); };
   const sizeOf = files => files.reduce((sum, file) => sum + file.bytes, 0);
-  const announced = new Set(), outlined = new Set();
+  const announced = new Set();
   const announce = (exports) => {
     const news = exports.filter(([rel, values]) => values?.size && !announced.has(rel));
     for (const [rel] of news) announced.add(rel);
@@ -74,17 +74,10 @@ export function extractPool(size, options, onDone = () => {}) {
   return {
     async outline(files) {
       const jobs = chunked(files, file => file.bytes).map(group => run('outline', group));
-      const packed = await Promise.all(jobs);
-      // 宏表可能有十几万条，原样转发打包好的轮廓，不必重新编码。
-      for (const bytes of packed) tellAll('outlines', shared(bytes));
-      const outlines = packed.flatMap(bytes => unpack(bytes).map(decodeOutline));
-      for (const { rel } of outlines) outlined.add(rel);
-      return outlines;
+      return (await Promise.all(jobs)).flatMap(bytes => unpack(bytes));
     },
     prepare(_, __, orderOf, outlines) {
-      const known = [...orderOf.keys()].filter(rel => !outlined.has(rel));
-      if (known.length) tellAll('outlines', shared(pack(known.map(rel => encodeMacros(outlines.get(rel))))));
-      tellAll('order', shared(pack([...orderOf.keys()])));
+      tellAll('macros', shared(pack([...orderOf.keys()].map(rel => encodeMacros(outlines.get(rel))), { tree: true })));
     },
     async extract(groups, exportsOf, exported) {
       announce([...exported]);

@@ -1,21 +1,19 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { pack, unpack } from '../pack.js';
 import { HeaderMacros, extractGroup, headerResolver, outlineHeader } from './builtin-facts.js';
-import { decodeMacros, encodeOutline, packChunk } from './builtin-facts-codec.js';
+import { decodeMacros, packChunk } from './builtin-facts-codec.js';
 
 const { options } = workerData;
-const exported = new Map(), outlines = new Map();
+const exported = new Map();
 let context;
 
 const setup = {
-  outlines(list) { for (const outline of list) outlines.set(outline.rel, outline); },
-  order(headers) {
+  macros(headers) {
     const macros = new HeaderMacros(), orderOf = new Map();
-    for (const [order, rel] of headers.entries()) {
-      orderOf.set(rel, order);
-      macros.add(order, decodeMacros(outlines.get(rel)));
+    for (const [order, header] of headers.entries()) {
+      orderOf.set(header.rel, order);
+      macros.add(order, decodeMacros(header));
     }
-    outlines.clear();
     context = { options, resolve: headerResolver(new Set(orderOf.keys())), exportsOf: rel => exported.get(rel),
       macroAt: (rel, name) => macros.lookup(name, orderOf.get(rel)) };
   },
@@ -23,7 +21,7 @@ const setup = {
 };
 
 const jobs = {
-  outline: files => ({ data: pack(files.map(file => encodeOutline(outlineHeader(file)))) }),
+  outline: files => ({ data: pack(files.map(outlineHeader), { tree: true }) }),
   extract(groups) {
     const items = groups.flatMap(group => extractGroup(group, context));
     // 有警告的文件没有事实，排在后面以免打乱序号。

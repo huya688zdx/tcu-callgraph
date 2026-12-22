@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { collectFunctions, declaratorName, getParser } from './cparse.js';
 import { findFunctions } from './extract.js';
-import { collectArgs, lex } from './lexer.js';
+import { collectArgs, lex, SOFT_BREAK } from './lexer.js';
 import { preprocessProfile, profilePredefinedMacros } from './parsers/builtin-includes.js';
 import { expandSeq, fileMacroScope, preprocess } from './preproc.js';
 import { decodeSource, HDR_EXT } from './source-files.js';
@@ -17,7 +17,7 @@ const field = (node, name) => node?.childForFieldName(name);
 const compact = text => text.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|\s+/g,
   (_, literal) => literal ?? ' ').trim();
 const point = ({ x, y }) => [x, y];
-const directive = token => /^#\s*(\w+)\s*([\s\S]*)/.exec(token.v);
+const directive = token => /^#\s*(\w+)\s*([\s\S]*)/.exec(token.v.replaceAll(SOFT_BREAK, ' '));
 const isDecision = kind => kind === 'decision' || kind === 'preproc_decision';
 const isTerminal = kind => kind === 'start' || kind === 'end';
 const headerIndexes = new WeakMap();
@@ -168,12 +168,14 @@ function locateBody(parser, source, tokens, fn, scope) {
   const range = tokens.filter(t => t.line >= fn.line && t.line <= fn.endLine);
   if (!range.length) return null;
   const offset = range[0].s;
+  // C++ 成员函数登记为 Class::name，源码里的函数头只写最后一段。
+  const name = fn.name.split('::').at(-1).replace(/^~/, '').replace(/^operator\b.*/s, 'operator');
   const excerpt = source.slice(offset, range.at(-1).e);
   const task = taskDeclarations(excerpt, lex(excerpt));
   const tree = parser.parse(task.source);
   try {
     const definition = tree.rootNode.namedChildren.find(n => n.type === 'function_definition' &&
-      declaratorName(field(n, 'declarator')) === fn.name);
+      declaratorName(field(n, 'declarator')) === name);
     const body = field(definition, 'body');
     if (body && !task.names.size && body.lastChild?.type === '}' && !body.lastChild.isMissing) {
       const open = offset + body.startIndex;
@@ -192,9 +194,9 @@ function locateBody(parser, source, tokens, fn, scope) {
     const header = range.slice(0, i);
     const signature = source.slice(offset, range[i].s);
     const expanded = expandSeq(header, scope);
-    const hasName = expanded.some((t, j) => t.v === fn.name && expanded[j + 1]?.v === '(') ||
-      taskDeclarations(signature + '{', lex(signature + '{')).names.has(fn.name) ||
-      header.some((t, j) => t.v === fn.name && header[j + 1]?.v === '(');
+    const named = list => list.some((t, j) => t.v === name && (list[j + 1]?.v === '(' || name === 'operator'));
+    const hasName = named(expanded) || taskDeclarations(signature + '{', lex(signature + '{')).names.has(name) || named(header) ||
+      findFunctions([...header, range[i], { ...range[i], v: '}' }], fn.file).some(f => f.name === name);
     if (!hasName) continue;
     const [_, next] = collectArgs(range, i);
     const balanced = range[next - 1];
@@ -1034,7 +1036,7 @@ function addCallInputs(hash, index, fn) {
 export function flowchartCacheHash(model, fn, { version = 'after', expandMacros = false, fnChange = 'existing',
   otherModel = null, otherFn = null, otherSourceText, sourceRoot, otherSourceRoot } = {}) {
   const h = createHash('sha1');
-  h.update(`fc-v6\0${version}\0${expandMacros ? 1 : 0}\0${fnChange}\0`);
+  h.update(`fc-v7\0${version}\0${expandMacros ? 1 : 0}\0${fnChange}\0`);
   // 目录对照的两侧可映射到同一份工程文件，在本次调用内共用文件状态。
   const fileStats = otherModel ? new Map() : undefined;
   function fileInputs(graphModel, graphFn, graphRoot) {

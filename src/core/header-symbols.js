@@ -12,7 +12,7 @@ export function headerSymbols(parsed, resolveCallee, callableNames, headerMacros
       const id = `header::${p.rel}::${m.name}`;
       const calls = invocations.get(id) || [];
       // 数值和表达式宏不会展开成单个函数名，寄存器头文件里绝大多数是这种。
-      if (m.params === null && !calls.length && !/^[A-Za-z_]/.test(m.raw)) continue;
+      if (m.params === null && !calls.length && !/^[A-Za-z_$\u0080-\uffff]/.test(m.raw)) continue;
       let callable = m;
       let expanded = expandSeq(m.body, context);
       if (m.params === null && expanded.length === 1 && expanded[0].t === 'id') {
