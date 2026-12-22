@@ -31,9 +31,9 @@ const covers = (part, file, line) => part.file === file && (line || part.startLi
  * thread：消息的滚动容器，panel：整个助手。
  * messages()：正在看的对话的全部消息。
  * markSymbol(id, 点的位置)、markPath(overlay, 点的位置)：标在画布上，再点一次取消。
- * report(取文字, 是否出错)：给读者的一句话。onGrow()：正文自己变高了。onPeek()：读者展开或收起了源码。onCanvasChange()：画布上的内容换了。
+ * report(取文字, 是否出错)：给读者的一句话。onGrow()：正文自己变高了。onPeek()：读者展开或收起了源码。onCanvasChange()：画布上的内容换了。onWidth()：正文宽度变了。
  */
-export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, onGrow, onPeek, onCanvasChange }) {
+export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, onGrow, onPeek, onCanvasChange, onWidth }) {
   const proses = new WeakMap(); // 正文元素 → createProse
   const owners = new WeakMap(); // 正文元素 → 这条回答的消息，读过的源码记在上面
 
@@ -92,7 +92,8 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
   let width = 0;
   /** 面板打开、宽度变化或换了一批消息之后，名字按现在的宽度重取写法。 */
   function layout() {
-    const sample = thread.querySelector('.ai-msg.assistant:not(.error) > .ai-msg-text') || thread.querySelector('.ai-msg-text');
+    // 正文还是空的时候看执行记录，两者一样宽。
+    const sample = thread.querySelector('.ai-msg.assistant:not(.error) > :is(.ai-msg-text:not(:empty), .ai-log)') || thread.querySelector('.ai-msg-text');
     const now = sample?.clientWidth;
     if (!now) return;
     if (!width) measureNames(sample);
@@ -100,6 +101,7 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
     width = now;
     fitNames(thread, now);
     peek.fit();
+    onWidth?.();
   }
   new ResizeObserver(() => { layout(); onGrow(); }).observe(thread);
 

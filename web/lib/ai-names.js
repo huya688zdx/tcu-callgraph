@@ -129,9 +129,8 @@ export function settleNames(root) {
   }
 }
 
-/** 正文宽度变了：只改名字的文本节点，其余原样。 */
-export function fitNames(root, width = room) {
-  room = width;
+/** 忘掉按实际宽度量过的结果，回到按一行宽度取的写法。旁边的内容变了、要重新量时先调用。 */
+export function loosenNames(root) {
   for (const el of root.querySelectorAll('.nm[data-n]')) {
     const fit = fits.get(el);
     if (!fit) continue;
@@ -139,6 +138,12 @@ export function fitNames(root, width = room) {
     fit.tight = 0;
     write(el, fit);
   }
+}
+
+/** 正文宽度变了：只改名字的文本节点，其余原样。 */
+export function fitNames(root, width = room) {
+  room = width;
+  loosenNames(root);
   settleNames(root);
 }
 

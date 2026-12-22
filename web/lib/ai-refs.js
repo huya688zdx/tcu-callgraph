@@ -52,9 +52,15 @@ export function symbolEl(found, { cell = false, plain = false, tag: tagged = tru
   return button;
 }
 
-/** 源码位置：尖括号、蓝字、点状下划线，永远写出文件名。line 为 0 时是整个文件。 */
-export function sourceEl(found, { line = 0, end = 0, cell = false } = {}) {
-  const item = found.one, name = baseOf((item || found.list[0]).file) + (line ? `:${line}${end ? '–' + end : ''}` : '');
+/** 同名的几个定义写一个名字、几个标记，点开先选；只有一个就直接是它。items 的名字相同。 */
+export function namesEl(items, options = {}) {
+  const tags = [...new Set(items.map(item => item.tag).filter(Boolean))].sort(), one = items.length === 1 ? items[0] : null;
+  return [tags.length ? h('span.tags', null, tags.map(tagEl)) : null, symbolEl({ one, list: items, count: items.length }, { plain: true, tag: false, ...options })];
+}
+
+/** 源码位置：尖括号、蓝字、点状下划线，永远写出文件名，或换成 text。line 为 0 时是整个文件。 */
+export function sourceEl(found, { line = 0, end = 0, cell = false, text = '' } = {}) {
+  const item = found.one, name = text || baseOf((item || found.list[0]).file) + (line ? `:${line}${end ? '–' + end : ''}` : '');
   const mark = icon('src', true), tag = item ? tagEl(item.tag) : h('span.tag.x', null, `×${found.count}`), file = h('span.f', null, name);
   const button = h('button.src' + (cell ? '.cell' : ''), {
     type: 'button', 'data-file': item ? item.file : null, 'data-files': item ? null : name,

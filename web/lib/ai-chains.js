@@ -41,7 +41,7 @@ const same = (paths, at) => (paths.every(path => path.ids.at(at) === paths[0].id
 /** 从起点一路写到终点最多写这么多条；再多由图和「查看全部」说明。 */
 const MAX_PATHS = 200;
 
-function callDrawing(edges, given) {
+function callDrawing(edges, given, whole) {
   const out = new Map(), into = new Set(edges.map(edge => edge.to));
   for (const edge of edges) { if (!out.has(edge.from)) out.set(edge.from, []); out.get(edge.from).push(edge); }
   for (const list of out.values()) list.sort((a, b) => (a.lines[0] || Infinity) - (b.lines[0] || Infinity));
@@ -60,9 +60,9 @@ function callDrawing(edges, given) {
   for (const id of roots) walk(id, 0, null, null, []);
   for (const id of nodes) if (!drawn.has(id)) walk(id, 0, null, null, []); // 只剩循环，没有起点
 
-  // 送来的如果是一段一段的，就从起点接到终点。
+  // 送来的如果是一段一段的，就从起点接到终点。whole 表示每条都已经是完整的。
   let paths = given, cut = false;
-  if (!given.length || given.some(path => (roots.length && !roots.includes(path.ids[0])) || out.has(path.ids.at(-1)))) {
+  if (!given.length || (!whole && given.some(path => (roots.length && !roots.includes(path.ids[0])) || out.has(path.ids.at(-1))))) {
     paths = [];
     const go = (ids, possible) => {
       if (paths.length >= MAX_PATHS) { cut = true; return; }
@@ -77,8 +77,8 @@ function callDrawing(edges, given) {
   return { kind: 'call', nodes: rows.filter(row => !row.again).map(row => row.id), rows, paths, cut, edgeKeys: edges.flatMap(edge => edge.keys), sink: same(paths, -1), source: same(paths, 0) };
 }
 
-function drawingsOfVersion(chains, extraKeys) {
-  const calls = new Map(), access = new Map(), flows = new Map(), whole = new Map();
+function drawingsOfVersion(chains, extraKeys, whole) {
+  const calls = new Map(), access = new Map(), flows = new Map(), given = new Map();
   const call = (from, to, key, possible) => {
     const pair = pairOf(from, to);
     if (!calls.has(pair)) calls.set(pair, { from, to, lines: [], keys: [], possible: null });
@@ -105,7 +105,7 @@ function drawingsOfVersion(chains, extraKeys) {
       flows.get(ends).push({ ids, edgeKeys: keys, possible: false, vars });
       continue;
     }
-    if (!vars.size && ids.length > 1 && !whole.has(ids.join())) whole.set(ids.join(), { ids, possible: chain.possible === true });
+    if (!vars.size && ids.length > 1 && !given.has(ids.join())) given.set(ids.join(), { ids, possible: chain.possible === true });
     ids.slice(1).forEach((to, i) => {
       const from = ids[i];
       if (isVar(to) || isVar(from)) {
@@ -131,7 +131,7 @@ function drawingsOfVersion(chains, extraKeys) {
 
   const drawings = connected([...calls.values()]).map((edges) => {
     const inside = new Set(edges.flatMap(edge => [edge.from, edge.to]));
-    return callDrawing(edges, [...whole.values()].filter(path => inside.has(path.ids[0])));
+    return callDrawing(edges, [...given.values()].filter(path => inside.has(path.ids[0])), whole);
   });
   for (const paths of flows.values()) {
     drawings.push({ kind: 'flow', paths, cut: false, nodes: [...new Set(paths.flatMap(path => path.ids))], edgeKeys: [...new Set(paths.flatMap(path => path.edgeKeys))], source: paths[0].ids[0], sink: paths[0].ids.at(-1) });
@@ -150,8 +150,9 @@ const shapeOf = chains => [...new Set(chains.flatMap(({ steps }) => steps.slice(
  * call：rows 逐层的行、paths 每条路径、sink / source 共同的终点和起点；data：variable、writers、readers；
  * flow：经过几个变量的 paths。比较视图里前后不同时各成一张并带 version；相同时只画一张，same 为真。
  * 只有单个函数的链路没有图。steps 是编号 → 名字、文件和行，工程里已经没有的函数靠它写名字。
+ * whole：每条链路都是从头到尾完整的，不再拼接，一条都不少。
  */
-export function drawingsOf({ chains = [], presentation } = {}) {
+export function drawingsOf({ chains = [], presentation, whole = false } = {}) {
   const usable = chains.map(chain => ({ ...chain, steps: (chain?.steps || []).filter(step => step?.id) })).filter(chain => chain.steps.length > 1);
   const steps = new Map(chains.flatMap(chain => chain?.steps || []).map(step => [step.id, step]));
   const byVersion = { '': [], before: [], after: [] };
@@ -162,7 +163,7 @@ export function drawingsOf({ chains = [], presentation } = {}) {
   for (const [version, list] of Object.entries(byVersion)) {
     if (unchanged && version === 'before') continue;
     const both = unchanged && version === 'after', old = both ? byVersion.before.flatMap(chain => chainEdgeKeys(chain, chain.steps.map(step => step.id))) : [];
-    for (const drawing of drawingsOfVersion(list, list.length ? tour : [])) {
+    for (const drawing of drawingsOfVersion(list, list.length ? tour : [], whole)) {
       const inside = new Set(drawing.nodes), keys = old.filter(key => !drawing.edgeKeys.includes(key) && endsOf(key).every(id => inside.has(id)));
       drawings.push({ ...drawing, edgeKeys: [...drawing.edgeKeys, ...keys], ...(both ? { same: true } : version && { version }) });
     }

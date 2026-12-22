@@ -79,3 +79,9 @@ test('路径太多时只写到上限并说明，图里的边一条不少', () =>
   const [drawing] = draw(chains);
   assert.deepEqual([drawing.cut, drawing.paths.length, drawing.edgeKeys.length], [true, 200, 32]);
 });
+
+test('每条都已完整的清单不再拼接：任务里再调用任务，也各算一条', () => {
+  const chains = [call([T, U, A], [1, 2]), call([U, A], [2])];
+  assert.deepEqual(draw(chains).map(d => d.paths.map(path => path.ids)), [[[T, U, A]]]);
+  assert.deepEqual(draw(chains, { whole: true }).map(d => d.paths.map(path => path.ids)), [[[T, U, A], [U, A]]]);
+});

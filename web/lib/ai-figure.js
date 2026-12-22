@@ -7,7 +7,7 @@
  */
 import { t } from '../i18n.js';
 import { drawingsOf, isVar } from './ai-chains.js';
-import { DEFAULTS } from './ai-defaults.js';
+import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
 import { nameEl, settleNames, shortName } from './ai-names.js';
@@ -184,23 +184,23 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
 
     function body() {
       if (figure.kind === 'tour') return null;
-      if ((tour || mode === 'tree') && figure.rows && figure.rows.length <= DEFAULTS.tree) return h('div.figb', null, treeRows(figure));
+      if (figure.rows && (tour || mode === 'tree')) return h('div.figb', null, treeRows(figure));
       if (figure.kind === 'data') {
         const all = mode === 'all' && { writers: figure.writers.map(id => [id]), readers: figure.readers.map(id => [id]) };
-        const { writers, readers } = all || keyAccess(figure), n = figure.writers.length + figure.readers.length, cut = !all && n >= DEFAULTS.access.from;
-        return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? writers.slice(0, DEFAULTS.access.writers) : writers).map(ids => accessRow(figure, 'writers', ids)),
-          (cut ? readers.slice(0, DEFAULTS.access.readers) : readers).map(ids => accessRow(figure, 'readers', ids)));
+        const { writers, readers } = all || keyAccess(figure), n = figure.writers.length + figure.readers.length, cut = !all && n >= DEF.access.from;
+        return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? writers.slice(0, DEF.access.w) : writers).map(ids => accessRow(figure, 'writers', ids)),
+          (cut ? readers.slice(0, DEF.access.r) : readers).map(ids => accessRow(figure, 'readers', ids)));
       }
-      const groups = mode === 'all' ? figure.paths.map(path => [path]) : keyPaths(figure), cut = mode !== 'all' && groups.length >= DEFAULTS.paths.from;
-      return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? groups.slice(0, DEFAULTS.paths.keep) : groups).map(group => pathRow(figure, group, figure.paths.length === 1)));
+      const groups = mode === 'all' ? figure.paths.map(path => [path]) : keyPaths(figure), cut = mode !== 'all' && groups.length >= DEF.paths.from;
+      return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? groups.slice(0, DEF.paths.keep) : groups).map(group => pathRow(figure, group, figure.paths.length === 1)));
     }
     /** 还有多少没列出来。工程里通向这个函数的任务比回答带来的多时，向工程要全部。 */
     function rest() {
-      if (figure.kind === 'data') { const n = figure.writers.length + figure.readers.length; return n >= DEFAULTS.access.from ? t('ai.fig.viewAccess', { n }) : ''; }
+      if (figure.kind === 'data') { const n = figure.writers.length + figure.readers.length; return n >= DEF.access.from ? t('ai.fig.viewAccess', { n }) : ''; }
       if (figure.kind === 'tour') return '';
       if (figure.tasks) return t('ai.fig.viewTasks', { n: figure.tasks });
       const groups = keyPaths(figure);
-      return groups.length >= DEFAULTS.paths.from || groups.length < figure.paths.length ? t('ai.fig.viewPaths', { n: figure.paths.length }) : '';
+      return groups.length >= DEF.paths.from || groups.length < figure.paths.length ? t('ai.fig.viewPaths', { n: figure.paths.length }) : '';
     }
     async function viewAll(button) {
       if (figure.tasks) {
@@ -209,10 +209,10 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
         const paths = await tracePaths(figure.sink).catch(() => null);
         if (paths?.length) {
           const chains = paths.map(({ ids, edgeKeys, possible }) => ({ kind: 'call', edgeKeys, possible, steps: ids.map(id => ({ id })) }));
-          const [full] = drawingsOf({ chains }).drawings;
+          const [full] = drawingsOf({ chains, whole: true }).drawings;
           Object.assign(figure, { rows: full.rows, paths: full.paths, nodes: full.nodes, edgeKeys: full.edgeKeys, cut: full.cut, tasks: 0, current: true });
           figure.key = el.dataset.fig = overlayKey(full.nodes, full.edgeKeys);
-        }
+        } else figure.failed = true;
       }
       set('all');
     }
@@ -222,10 +222,10 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       const all = figure.nodes.length, more = mode === 'all' ? '' : rest();
       if (more) act('l', more, event => void viewAll(event.currentTarget), { class: 'all' });
       else if (mode === 'all') act('l', t('ai.fig.less'), () => set('list'));
-      if (figure.rows && figure.rows.length <= DEFAULTS.tree && !tour) act('s', t(mode === 'tree' ? 'ai.fig.sitesOff' : 'ai.fig.sites'), () => set(mode === 'tree' ? 'list' : 'tree'), { 'aria-pressed': String(mode === 'tree') });
+      if (figure.rows && figure.nodes.length <= DEF.tree && !tour) act('s', t(mode === 'tree' ? 'ai.fig.sitesOff' : 'ai.fig.sites'), () => set(mode === 'tree' ? 'list' : 'tree'), { 'aria-pressed': String(mode === 'tree') });
       if (on) act('h', live ? t('ai.mark.unmark') : on === all ? t('ai.mark.mark') : t('ai.fig.markSome', { n: on }), () => link.toggle({ ...overlayOf(figure), origin: originOf(el) }),
         { class: 'can', 'data-overlay-key': figure.key, 'aria-pressed': String(live), title: on < all ? t('ai.mark.absentHere', { n: all - on }) : null });
-      else if (all && all <= DEFAULTS.addable) act('a', t('ai.fig.add'), () => void link.addAndMark({ ...overlayOf(figure), origin: originOf(el) }), { title: t('ai.fig.addHint') });
+      else if (all && all <= DEF.addable) act('a', t('ai.fig.add'), () => void link.addAndMark({ ...overlayOf(figure), origin: originOf(el) }), { title: t('ai.fig.addHint') });
       if (live) {
         const playing = state.aiOverlay.action === 'play_flow';
         act('p', t(playing ? 'ai.fig.stop' : figure.kind === 'call' ? 'ai.fig.play' : 'ai.fig.playData'),
@@ -262,20 +262,21 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       if (focus) (next?.querySelector(`[data-fb="${focus}"]`) || next?.querySelector('button'))?.focus({ preventScroll: true });
     }
     function paint() {
-      const focus = el.contains(document.activeElement) && (document.activeElement.dataset.fb || (document.activeElement.matches('.ai-chain-title') ? 'title' : 'row'));
+      const focus = el.contains(document.activeElement) && (document.activeElement.dataset.fb || 'row');
       mode = now();
       tour = Boolean(figure.tour) && state.aiOverlay?.kind === 'tour' && isMarked(tourKey(figure.tour));
       const count = countOf(figure) || (mode === 'closed' && figure.paths ? endsOf(figure) : ''), title = h('span.ti', null, figure.version ? h('span.tag', null, t('ai.fig.' + figure.version)) : null, h('b', null, titleOf(figure)), count ? h('span.mut', null, count) : null);
       const fixed = figure.kind === 'tour';
-      put(el, fixed ? h('div.ai-chain-title', null, title) : h('button.ai-chain-title', { type: 'button', 'aria-expanded': String(mode !== 'closed'), onclick: () => set(mode === 'closed' ? 'list' : 'closed') }, title, icon('chevron', true)));
+      put(el, fixed ? h('div.ai-chain-title', null, title) : h('button.ai-chain-title', { type: 'button', 'data-fb': 't', 'aria-expanded': String(mode !== 'closed'), onclick: () => set(mode === 'closed' ? 'list' : 'closed') }, title, icon('chevron', true)));
       if (mode !== 'closed') {
-        el.append(...[figure.same ? h('p.mut', null, t('ai.fig.same')) : figure.current ? h('p.mut', null, t('ai.fig.current')) : null, body()].filter(Boolean));
+        el.append(...[figure.same ? h('p.mut', null, t('ai.fig.same')) : figure.current ? h('p.mut', null, t('ai.fig.current')) : null,
+          figure.failed ? h('p.mut', null, t('ai.fig.failed', { n: figure.paths.length })) : null, body()].filter(Boolean));
       }
       sync();
       if (focus) (el.querySelector(`[data-fb="${focus}"]`) || el.querySelector('.ai-chain-title')).focus({ preventScroll: true });
       if (el.isConnected) settleNames(el);
     }
-    cards.set(el, { figure, paint, sync });
+    cards.set(el, { figure, paint, sync, open: () => { if (mode === 'closed') set('list'); } });
     paint();
     return el;
   }
@@ -285,7 +286,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
   /** 默认列出内容的那一张：问的对象所在的，其次是在画布上最多的。 */
   function choose(figures, scope) {
     const about = new Set(scope.map(bare)), value = figure => (figure.kind === 'call' ? 4 : 0) + (figure.nodes.some(id => about.has(bare(id))) ? 8 : 0) + figure.nodes.filter(onCanvas).length / (figure.nodes.length || 1);
-    return [...figures].sort((a, b) => value(b) - value(a)).slice(0, DEFAULTS.drawings);
+    return [...figures].sort((a, b) => value(b) - value(a)).slice(0, DEF.figs);
   }
   /** 追踪这个函数时工程里一共有多少个任务会到它；比图里的多时返回总数。 */
   function moreTasks(drawing, tools = []) {
@@ -322,6 +323,17 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
 
   return {
     render,
+    /** box 里和这一步查的是同一处的那张图。 */
+    find(box, step) {
+      const ids = step.ids || [], op = step.op || step.name;
+      return [...box.querySelectorAll('.figs .ai-chain-card')].find((el) => {
+        const { kind, nodes, tour } = cards.get(el).figure;
+        if (op === 'present_logic') return Boolean(tour);
+        return (op === 'inspect_dataflow' ? kind !== 'call' : kind === 'call') && nodes.some(id => ids.includes(id));
+      });
+    },
+    /** 收着就展开。 */
+    open: el => cards.get(el).open(),
     /** 画布内容变了：哪些在画布上要重算。 */
     syncCanvas: () => each(card => card.sync()),
     /** 这条回答的图里全部编号，打开对话前一起问清名字。 */

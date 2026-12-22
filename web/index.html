@@ -1041,14 +1041,10 @@
     .ai-canvas-label { display: inline; }
     #aiDrawer.show .ai-drawer-close { min-width: fit-content; width: auto; padding-inline: 8px; font-size: 12px; }
   }
-  #aiDrawer .ai-scroll::-webkit-scrollbar,
-  #aiDrawer .ai-think pre::-webkit-scrollbar { width: 6px; height: 6px; }
-  #aiDrawer .ai-scroll::-webkit-scrollbar-track,
-  #aiDrawer .ai-think pre::-webkit-scrollbar-track { background: transparent; }
-  #aiDrawer .ai-scroll::-webkit-scrollbar-thumb,
-  #aiDrawer .ai-think pre::-webkit-scrollbar-thumb { background: rgba(44, 44, 42, 0.16); border-radius: 999px; }
-  #aiDrawer .ai-scroll::-webkit-scrollbar-thumb:hover,
-  #aiDrawer .ai-think pre::-webkit-scrollbar-thumb:hover { background: rgba(44, 44, 42, 0.3); }
+  #aiDrawer .ai-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  #aiDrawer .ai-scroll::-webkit-scrollbar-track { background: transparent; }
+  #aiDrawer .ai-scroll::-webkit-scrollbar-thumb { background: rgba(44, 44, 42, 0.16); border-radius: 999px; }
+  #aiDrawer .ai-scroll::-webkit-scrollbar-thumb:hover { background: rgba(44, 44, 42, 0.3); }
 
   .ai-drawer-head {
     display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 10px 6px 12px;
@@ -1169,7 +1165,7 @@
   .ai-chat-status.err { color: #B42318; }
   .ai-msg-text { max-width: 100%; }
   .ai-msg.error:not(.partial) > .ai-msg-text { color: inherit; }
-  .ai-msg-text:empty, .ai-steps:empty { display: none; }
+  .ai-msg-text:empty { display: none; }
   .ai-source-list { margin: 5px 0; }
   .ai-source-list summary { cursor: pointer; color: #235483; overflow-wrap: anywhere; font: 12px/1.6 monospace; }
   .ai-source-list pre { margin: 3px 0; padding: 6px; overflow: auto; max-height: 11rem; background: #f4f6f8; }
@@ -1177,65 +1173,6 @@
   .ai-source-list [aria-current] { background: #d9ebfa; outline: 1px solid #6797c0; }
   .ai-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; }
   .ai-recovery span { flex: 1 0 100%; color: #514e49; }
-
-  .ai-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 10px; max-width: 100%; }
-  .ai-step {
-    min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
-    padding: 6px 9px; border-radius: 8px; background: #FAFAF7; border: 1px solid #ECEAE2;
-    color: #4A4945; font-size: 11.5px;
-  }
-  .ai-step.err { border-color: #F4C7C7; background: #FFF8F8; }
-  .ai-step.blocked { border-color: #E7C87E; background: #FFFBF0; }
-  .ai-step-head {
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #363532;
-  }
-  .ai-step-head::before {
-    content: ""; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
-    background: #D97706; animation: aiStepPulse 1.2s ease-in-out infinite;
-  }
-  .ai-step.ok .ai-step-head::before { background: #1F8A4C; animation: none; }
-  .ai-step.err .ai-step-head::before { background: #C83232; animation: none; }
-  .ai-step.blocked .ai-step-head::before { background: #D97706; animation: none; }
-  @keyframes aiStepPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: .4; transform: scale(.82); }
-  }
-  .ai-step-result {
-    margin: 3px 0 0 13px; color: #75726B; font-size: 11px; line-height: 1.45;
-    white-space: normal; overflow-wrap: anywhere; word-break: break-word;
-    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
-  }
-  .ai-step.err .ai-step-result { color: #991B1B; }
-  .ai-step.blocked .ai-step-result { color: #8A5306; }
-
-  .ai-think {
-    margin: 0 0 9px; padding: 6px 10px; border-radius: 8px;
-    background: #FAF9F5; border: 1px solid #ECE9DF; font-size: 12px; color: #6B6860;
-  }
-  .ai-think summary {
-    display: flex; align-items: center; gap: 6px; padding: 1px 0;
-    cursor: pointer; list-style: none; user-select: none; font-size: 11.5px; color: #75726A;
-  }
-  .ai-think summary::-webkit-details-marker { display: none; }
-  .ai-think summary::before {
-    content: ""; flex: none; width: 5px; height: 5px; margin: 0 2px; border: solid #9A968B; border-width: 1.5px 1.5px 0 0;
-    transform: rotate(45deg); transition: transform .15s ease;
-  }
-  .ai-think[open] summary::before { transform: rotate(135deg); }
-  .ai-think summary:hover { color: #2C2C2A; }
-  .ai-think pre {
-    margin: 6px 0 2px; padding-top: 6px; border-top: 1px dashed #E5E2D7;
-    white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto;
-    font: inherit; font-size: 11.5px; line-height: 1.55; color: #66635B;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    @supports (interpolate-size: allow-keywords) {
-      .ai-think::details-content { block-size: 0; overflow: clip; interpolate-size: allow-keywords; transition: block-size 140ms ease, content-visibility 140ms allow-discrete; }
-      .ai-think[open]::details-content { block-size: auto; }
-    }
-  }
 
   .ai-question {
     border: 1px solid #D4E2F0; background: linear-gradient(180deg, #FBFDFF 0%, #F5F9FD 100%);
@@ -1778,60 +1715,10 @@
   #aiDrawer .ai-slash-item small { color: #78766E; font-size: 11px; overflow-wrap: anywhere; }
   #aiDrawer .ai-slash-item.active, #aiDrawer .ai-slash-item:hover { background: #EEF5FC; }
 
-  .ai-think {
-    margin: 2px 0 8px; border: 1px solid #ECEAE2; border-radius: 8px; background: #FAF9F6;
-  }
-  .ai-think summary {
-    padding: 5px 9px; font-size: 11.5px; color: #6E6C65; cursor: pointer; user-select: none; list-style: none;
-  }
-  .ai-think[data-streaming="true"] summary {
-    background: linear-gradient(90deg, #6E6C65 0%, #185FA5 50%, #6E6C65 100%);
-    background-size: 200% auto;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    animation: aiThinkShimmer 1.6s linear infinite;
-  }
-  @keyframes aiThinkShimmer { to { background-position: -200% center; } }
-  .ai-think pre {
-    margin: 0; padding: 6px 9px 8px; border-top: 1px solid #EEECE4;
-    font-family: var(--font-mono); font-size: 11px; line-height: 1.45; color: #55534D;
-    white-space: pre-wrap; max-height: 180px; overflow: auto;
-  }
-
-  .ai-investigate {
-    margin: 2px 0 8px; border: 1px solid #E5E3DB; border-radius: 8px; background: #FAF9F6;
-  }
-  .ai-investigate summary {
-    padding: 5px 9px; font-family: var(--font-mono); font-size: 11.5px; color: #52514B; cursor: pointer;
-  }
-  .ai-steps { display: grid; gap: 4px; margin: 2px 0 6px; }
-  .ai-investigate .ai-steps { padding: 4px 8px 8px; border-top: 1px solid #ECEAE2; margin: 0; }
-  .ai-step {
-    padding: 4px 8px; border-radius: 6px; background: #FFFFFF; border: 1px solid #ECEAE2;
-    font-family: var(--font-mono); font-size: 11.5px; color: #4A4944;
-  }
-  .ai-step.ok { border-left: 3px solid #2F7A47; }
-  .ai-step.blocked { border-left: 3px solid #D97706; background: #FFFDF7; }
-  .ai-step.err { border-left: 3px solid #C83232; background: #FEF8F8; }
-  .ai-step-note { padding: 4px 8px; border-left: 2px solid #D9D6CB; color: #5F5E5A; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   .ai-earlier { display: flex; justify-content: center; }
   #aiDrawer .ai-earlier button { height: 26px; padding: 0 12px; border-radius: 999px; font-size: 11.5px; color: #55534D; }
   .ai-omitted { margin: 0; text-align: center; color: #6E6C65; font-size: 11px; }
   .ai-msg-atts:empty { display: none; }
-  .ai-step-result { margin-top: 2px; color: #6E6C65; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
-
-  .ai-subagent-list { display: grid; gap: 6px; margin: 6px 0 8px; }
-  .ai-subagent-card {
-    padding: 7px 9px; border-radius: 8px; border: 1px solid #D7E5F4; background: #F5F9FE; font-size: 11.5px;
-  }
-  .ai-subagent-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: #0C447C; }
-  .ai-subagent-head::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #C46A05; animation: aiStepPulse 1.2s ease-in-out infinite; }
-  .ai-subagent-card.ok .ai-subagent-head::before { background: #2F7A47; animation: none; }
-  .ai-subagent-card.err .ai-subagent-head::before { background: #C02B2B; animation: none; }
-  .ai-subagent-meta { font-family: var(--font-mono); font-size: 10.5px; color: #547A9E; margin-top: 2px; }
-  .ai-subagent-body { margin-top: 4px; color: #2C2C2A; line-height: 1.5; }
-
   #aiDrawer .ai-undo-btn { display: inline-flex; align-items: center; gap: 4px; }
   .ai-undo-btn .ai-icon { width: 13px; height: 13px; }
 

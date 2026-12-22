@@ -70,7 +70,7 @@
 
 /* ---------- 指代：函数=方块加括号，变量=菱形，源码=尖括号加点状下划线，路径=箭头连着，网页=实线下划线加外跳箭头 ---------- */
 .ax {
-  .sym { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 5px; margin-bottom: 1px; border-radius: 4px; background: var(--node-bg); font: 13px/22px var(--mono); white-space: nowrap; vertical-align: bottom; }
+  .sym { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: 22px; padding: 0 5px; margin-bottom: 1px; border-radius: 4px; background: var(--node-bg); font: 13px/22px var(--mono); white-space: nowrap; vertical-align: bottom; }
   .sym:hover { background: var(--node-bg); box-shadow: 0 0 0 1px var(--node-line); }
   .mk { display: inline-block; flex: none; width: 8px; height: 8px; border: 1px solid var(--node-line); background: var(--paper); }
   .mk.on { background: var(--node); }
@@ -194,6 +194,83 @@
   .cl.on, .cl.on > i { background: var(--spot); }
   .cl.on > i { color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--spot-line); }
 }
+/* ---------- 执行记录：始终一行，点开后每一步都在；对象写不下时移到第二行，结果始终在右端成一列 ---------- */
+.ax.ai-log {
+  margin: 0 0 8px; font-size: 12px;
+
+  .logh { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 24px; border-radius: 3px; color: var(--ink3); }
+  .logh:hover { color: var(--ink); }
+  .logh > .ai-icon { flex: none; }
+  .logh[aria-expanded=true] > .ai-icon { rotate: 180deg; }
+  .lt { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+  .lt > * { flex: none; }
+  .lt > .o { display: flex; flex: 0 1 auto; gap: 6px; min-width: 0; overflow: hidden; }
+  .o :is(.sym, .src, .nm) { color: inherit; }
+  .logh .spin { color: var(--act); }
+
+  .ai-steps, .sub { margin: 0; padding: 0; list-style: none; }
+  .ai-steps { margin: 2px 0 4px; }
+  .row { display: flex; align-items: center; column-gap: 8px; min-height: 26px; padding: 3px 0; }
+  .ic { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ink3); }
+  .vb { flex: none; max-width: 60%; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ob { display: flex; flex: 1 1 0; flex-wrap: wrap; gap: 0 8px; min-width: 0; max-height: 40px; overflow: hidden; line-height: 20px; }
+  .rs { display: flex; flex: none; max-width: 60%; color: var(--ink3); }
+  .one { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+  .kwd { font-family: var(--mono); }
+  .said { white-space: normal; color: var(--ink2); }
+  .tags { display: inline-flex; flex: none; gap: 6px; }
+  .tog { width: 24px; height: 24px; margin: -2px 0; }
+  .tog .ai-icon { width: 12px; height: 12px; rotate: -90deg; color: var(--ink3); }
+  .tog[aria-expanded=true] { background: none; }
+  .tog[aria-expanded=true] .ai-icon { rotate: 0deg; }
+  .row.two { flex-wrap: wrap; }
+  .row.two .ob { flex: 1 0 100%; order: 5; margin-top: -3px; padding-left: 24px; box-sizing: border-box; }
+  .row.two .rs { margin-left: auto; }
+  .row .src { height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
+  .ob .src { color: var(--ink2); }
+  .ob .src .ai-icon { display: none; }
+  .rs .src { font-family: var(--ui); }
+  .rs .src .ai-icon { display: none; }
+  .rs .src .f { text-decoration: none; }
+  .rs .src:hover .f { text-decoration: underline; }
+
+  .lost > .row > :is(.ic, .rs), .ai-subagent-card.fail > .row > .ic { color: var(--bad); }
+  :is(.block, .edit) > .row > .ic { color: var(--edit); }
+  .run > .row > :is(.ic, .rs) { color: var(--act); }
+
+  .why { padding: 0 0 4px 24px; line-height: 19px; color: var(--ink2); overflow-wrap: anywhere; }
+  .why p { margin: 0; }
+  .note { padding: 4px 0 4px 24px; font-size: 13px; line-height: 19px; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sub { margin: 0 0 2px 7px; padding-left: 9px; border-left: 1px solid var(--line2); }
+  .think { margin: 0 0 6px 24px; font-size: 13px; line-height: 19px; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .think.live { height: 57px; overflow: hidden; }
+  .vb1 { display: inline-flex; align-items: center; height: 20px; margin: 0 3px; padding: 0 6px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); font: 600 12px/18px var(--mono); vertical-align: 1px; }
+  .vb1:hover { border-color: var(--ink3); background: var(--ground); }
+  .det { padding: 2px 0 8px 24px; line-height: 19px; color: var(--ink2); }
+  .det dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 0; }
+  .det dt { color: var(--ink3); }
+  .det dd { margin: 0; overflow-wrap: anywhere; }
+  .det .src { height: 19px; margin: 0; font-size: 12px; line-height: 19px; }
+  .logf { margin: 4px 0 0 24px; color: var(--ink3); line-height: 18px; }
+}
+@container ax (max-width: 379px) {
+  .ax.ai-log .missed { display: none; }
+}
+
+/* ---------- 结论下面的一格：没有查成、没有读全的 ---------- */
+.ax.ai-caveat, .ax.ai-msg-text > .ai-caveat {
+  margin: 0 0 14px; padding: 1px 0 1px 12px; border-left: 2px solid var(--ink3); font-size: 13px; line-height: 20px; color: var(--ink2);
+
+  p { display: flex; gap: 6px; margin: 0 0 4px; }
+  p:last-child { margin: 0; }
+  p > .ai-icon { flex: none; margin-top: 4px; }
+  p > span { min-width: 0; overflow-wrap: anywhere; }
+  b { font-weight: 600; color: var(--ink); }
+  .fail :is(.ai-icon, b) { color: var(--bad); }
+  &:has(.fail) { border-left-color: var(--bad); }
+  .block .ai-icon { color: var(--edit); }
+}
+
 /* ---------- 回答下面的调用路径和读写关系：没有外框，标题一行，下面几条关键的 ---------- */
 .ax.figs {
   margin-top: 18px;

@@ -35,7 +35,7 @@ async function figurePage(t, { files = threeVehicles(), page, threads, width = 1
   const settled = async () => { for (let last = '', now; (now = await ev("[...document.querySelectorAll('.figs')].map(el => el.innerHTML).join()")) !== last; last = now) await new Promise(resolve => setTimeout(resolve, 150)); };
   const card = (n = 0) => `document.querySelectorAll('.ai-msg.assistant:last-child .ai-chain-card')[${n}]`;
   /** 标题、每一行的字、按钮。 */
-  const read = (n = 0) => ev(`(el => ({ title: el.querySelector('.ti').textContent, rows: [...el.querySelectorAll('.kr, .fr, .lk')].map(row => [...row.querySelectorAll('.role, .tag, .nm, .tx, .site .f, .mut, .maybe, .inf, .pd')].map(part => part.textContent).filter(Boolean).join(' ')), acts: [...el.querySelectorAll('[data-fb]')].map(b => b.textContent) }))(${card(n)})`);
+  const read = (n = 0) => ev(`(el => ({ title: el.querySelector('.ti').textContent, rows: [...el.querySelectorAll('.kr, .fr, .lk')].map(row => [...row.querySelectorAll('.role, .tag, .nm, .tx, .site .f, .mut, .maybe, .inf, .pd')].map(part => part.textContent).filter(Boolean).join(' ')), acts: [...el.querySelectorAll('.ai-chain-actions [data-fb]')].map(b => b.textContent) }))(${card(n)})`);
   const press = async (act, n = 0) => { await ev(`${card(n)}.querySelector('[data-fb=${act}]').click()`); await settled(); };
   return { ...bench, browser, ev, ask, card, read, press, open, settled, size, marked: () => ev('__cg.aiOverlay?.nodeIds ?? null') };
 }
@@ -87,6 +87,23 @@ test('读写：先写入后读取，写明在哪一行、什么周期；不在�
   await press('a');
   await browser.waitFor("document.querySelector('#aiOverlayFloat .done')", { timeoutMs: 30000 });
   assert.deepEqual([(await marked()).length, await ev("document.querySelector('#aiOverlayFloat .done').textContent"), await ev("__cg.view.nodes.some(n => n.id === 'var::g_Slip')"), (await read()).acts], [5, '已加入 5 个', true, ['取消标出', '沿数据方向播放']]);
+});
+
+test('工程里的任务比回答带来的多时写明总数，点「查看全部」取回每一条', async t => {
+  const files = { 'lib.c': 'int Lib_X(int a)\n{\n    return a;\n}\nvoid Mid_C(void)\n{\n    Lib_X(1);\n}\nvoid Mid_B(void)\n{\n    Mid_C();\n}\nvoid Mid_A(void)\n{\n    Mid_B();\n}\n' };
+  for (let i = 0; i < 9; i++) files[`os/t${i}.c`] = `void Mid_A(void);\n/* 周期 ${i + 1}0ms */\nvoid Task_T${i}(void)\n{\n    Mid_A();\n}\n`;
+  const page = await figurePage(t, { files, page: { roots: ['os/t0.c::Task_T0'], up: 0, down: 1 } });
+  if (!page) return;
+  await page.ask([['trace_upstream', { functions: ['lib.c::Lib_X'] }]], 'lib.c::Lib_X');
+  const first = await page.read();
+  assert.deepEqual([first.title, first.rows.length, first.rows[0], first.acts[0]], ['谁调用了它4 条路径', 3, 'Task_T0() 2 层 Mid_C()', '查看全部 9 个任务的路径']);
+  await page.press('l');
+  await page.browser.waitFor("document.querySelectorAll('.figs .kr').length === 9");
+  const all = await page.read();
+  assert.deepEqual([all.title, all.rows.toSorted()], ['谁调用了它9 条路径', Array.from({ length: 9 }, (_, i) => `Task_T${i}() 2 层 Mid_C()`)]);
+  // 收起的层点开写全，不离开这一行。
+  await page.ev("document.querySelectorAll('.figs .kr')[1].querySelector('.mid').click()");
+  assert.match((await page.read()).rows[1], /^Task_T\d\(\) Mid_A\(\) Mid_B\(\) Mid_C\(\) Lib_X\(\)$/);
 });
 
 test('旧对话：没有行号的写明没有记录，已经删掉的函数按当时的名字显示；任何文字都不当成标记；窄窗不溢出', async t => {

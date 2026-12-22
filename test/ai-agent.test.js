@@ -2229,6 +2229,8 @@ test('e2e：双击已选两点连线不误切其他共线、输入框动态建�
   assert.equal(uiResult.lightboxOpen, true, '点击缩略图应弹出大图预览');
 });
 
+/** 最近一条回答里没有执行的步骤。执行记录平时只有一行，先点开。 */
+const BLOCKED_STEPS = "(box => { box.querySelector('.logh[aria-expanded=false]')?.click(); return box.querySelectorAll('.ai-step.blocked').length; })(Array.from(document.querySelectorAll('.ai-msg.assistant')).at(-1))";
 async function mockAiTurn(t, baseUrl, nextCalls) {
   const llm = http.createServer(async (req, res) => {
     if (req.method === 'GET') {
@@ -4039,7 +4041,7 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
   assert.equal(request.accessMode, 'edit');
   assert.notEqual(request.readOnly, true);
   assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false');
-  assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 0);
+  assert.equal(await br.evaluate(BLOCKED_STEPS), 0);
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true, '整理实际执行并产生可撤销变更');
 });
 
@@ -4109,7 +4111,7 @@ test('选区和追问的数据流呈示操作保留编辑授权，只读解释�
       const explaining = await send(click(0));
       assert.equal(explaining.accessMode, 'read');
       assert.equal(explaining.readOnly, true);
-      assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 1);
+      assert.equal(await br.evaluate(BLOCKED_STEPS), 1);
       assert.deepEqual((await page()).roots, ['logic.c::other']);
       assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), String(mode === 'edit'));
     });
@@ -4139,7 +4141,7 @@ test('浏览器修改模式连续发送保持生效，切回只读后阻止画�
     await br.evaluate(`document.getElementById('aiPromptInput').value = '请把 Gear_Apply 加入画布并保存书签';
       document.getElementById('aiSendChat').click()`);
     await br.waitFor(`document.querySelectorAll('.ai-msg.assistant').length === ${n} && document.getElementById('aiStopChat').hidden`);
-    return br.evaluate("Array.from(document.querySelectorAll('.ai-msg.assistant')).at(-1).querySelectorAll('.ai-step.blocked').length");
+    return br.evaluate(BLOCKED_STEPS);
   };
   const onCanvas = `window.__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)})`;
   assert.equal(await mode(), 'false');

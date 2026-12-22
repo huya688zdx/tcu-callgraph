@@ -35,7 +35,7 @@ const answer = {
   tools: steps,
   evidence: [{ file: 'a.c', startLine: 1, endLine: 2, source: 'int a;\nint b;' }],
   chains: [{ id: 'up:1', title: 'T → A', kind: 'call', edgeKeys: [`${id('T')}->${id('A')}:4`], possible: true, traceVersion: 'before',
-    steps: [{ id: id('T'), name: 'T', file: 'vehicle/x223/app/shift.c', line: 1 }, { id: id('A'), name: 'A', file: 'vehicle/x223/app/shift.c', line: 4, edgeKind: 'call' }] }],
+    steps: [{ id: id('T'), name: 'T', file: 'vehicle/x223/app/shift.c', line: 1 }, { id: id('A'), name: 'A', file: 'vehicle/x223/app/shift.c', line: 4, edgeKind: 'possible', at: 5 }] }],
   subagents: [{ id: 'sub_1', title: 'x222', ok: true, summary: '查完', steps: 2, callId: 'c1', goal: '核实', ids: [id('A')] },
     { id: 'sub_2', title: 'x251', ok: false, summary: '失败', steps: 1, callId: 'c1', goal: '核实', errorCode: 'transport', status: 500, error: 'CUDA out of memory', fixedBy: 'c2' }],
   changeset: { id: 'turn-1', ops: ['add_to_canvas'] },

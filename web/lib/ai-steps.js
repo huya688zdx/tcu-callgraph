@@ -1,0 +1,173 @@
+/**
+ * 助手的一步工具调用怎样写给人看：做什么、对谁做、结果怎样、为什么没成。只算文字，不碰页面。
+ *
+ * 全部由服务端给出的字段拼出（见 docs/AI助手.md「步骤的结局」），从不解析摘要。旧对话只有工具名、
+ * 对象和一句摘要：能确定的才写，摘要原样留在详情里，不从里面猜数量。
+ */
+import { t } from '../i18n.js';
+import { shortName } from './ai-names.js';
+
+const OPS = new Set(['read_function', 'read_source', 'search_source', 'find_symbols', 'inspect_canvas', 'trace_upstream', 'trace_downstream', 'inspect_dataflow',
+  'inspect_indirect_calls', 'get_git_changes', 'inspect_build_config', 'diagnose_canvas', 'run_subagent', 'add_to_canvas', 'remove_from_canvas', 'apply_labels',
+  'add_call_edge', 'remove_call_edge', 'arrange_canvas', 'inspect_layout', 'present_logic', 'canvas_visual', 'clear_visual', 'manage_bookmarks']);
+/** 每种结局一个图形、一个词，不看颜色也分得出来。 */
+export const OUTCOME_ICONS = { ok: 'check', edit: 'edit', dup: 'dup', none: 'none', part: 'part', some: 'some', fail: 'fail', block: 'block', stop: 'stop', fallback: 'redo' };
+
+const WHOLE_ID = /(?:[\w./+-]+\.(?:cpp|hpp|cxx|hxx|cc|hh|inc|asm|c|h|s)::~?[\w:~$]+|var::[\w./:+-]+)/gi;
+const FILE = /^[^\s:]+\.[a-z]\w{0,3}$/i;
+/** 旧记录的对象里混着动作，写成检索词会误导。 */
+const ACTIONS = new Set(['add', 'remove', 'list', 'save', 'apply', 'checkpoint', 'tidy', 'move', 'inspect', 'highlight', 'play_flow', 'clear', 'up', 'down', 'both', 'read', 'replace']);
+/** 旧记录的对象最多存这么长，顶到头的最后一个编号是截断的。 */
+const OLD_TARGET = 100;
+
+function oldStep(tool) {
+  const target = typeof tool.target === 'string' ? tool.target : '', found = [...target.matchAll(WHOLE_ID)];
+  const ids = found.filter(match => target.length < OLD_TARGET || match.index + match[0].length < target.length).map(match => match[0]);
+  const rest = found.length ? [] : target.split(' · ').map(part => part.trim()).filter(part => part && !ACTIONS.has(part));
+  const file = rest.find(part => FILE.test(part));
+  return { ...tool, kind: 'tool', old: true, ids, file, why: String(tool.summary || '').replace(/^(?:失败|失敗|Failed)\s*[：:]\s*/i, ''), query: rest.find(part => part !== file),
+    outcome: tool.blocked ? 'block' : tool.ok === false ? 'fail' : tool.access === 'edit' ? 'edit' : 'ok' };
+}
+/** 保存的或刚收到的一步 → 显示用的一步。kind：tool | note 过程中说的话 | fallback 换了方式。 */
+export function stepOf(tool) {
+  if (!tool.name && typeof tool.note === 'string') return { kind: 'note', text: tool.note };
+  if (!tool.name && typeof tool.fallback === 'string') return { kind: 'fallback', text: tool.fallback, outcome: 'fallback' };
+  return tool.outcome ? { ...tool, kind: 'tool' } : oldStep(tool);
+}
+export const isEdit = step => step.access === 'edit';
+
+export function verbOf(step) {
+  let op = step.op || step.name;
+  if (op === 'add_call_edge' && step.action === 'remove') op = 'remove_call_edge';
+  if (op === 'canvas_visual' && step.action === 'clear') op = 'clear_visual';
+  return OPS.has(op) ? t('ai.op.' + op) : step.name;
+}
+export const outcomeWord = outcome => t('ai.out.' + outcome);
+
+const shortId = id => id.replace(/^var::/, '').split('::').pop();
+
+/** 结果一栏：文字，以及点了去哪里。to：src 读到的源码，fig 下面的图，change 画布改动。 */
+export function resultOf(step, subs = []) {
+  const { outcome, count: n, shown, total, range } = step, op = step.op || step.name;
+  if (outcome === 'run') return { text: subs.length ? t('ai.res.tracks', { n: subs.filter(sub => !sub.running).length, total: subs.length }) : t('ai.res.running') };
+  if (outcome === 'dup' && step.branches?.length) return { text: t('ai.res.vehicle') };
+  if (step.errorCode === 'offCanvas') return { text: t('ai.res.offCanvas') };
+  if (outcome === 'part' && total && !range) return { text: t('ai.res.first', { n: shown, total }) };
+  if (outcome === 'part' && step.pending) return { text: t('ai.res.pending') };
+  if (op === 'run_subagent' && subs.length) return { text: t('ai.res.tracksDone', { n: subs.filter(sub => sub.ok !== false).length, total: subs.length }) };
+  if (step.old) return { text: ['ok'].includes(outcome) ? '' : outcomeWord(outcome) };
+  if (['dup', 'none', 'fail', 'block', 'stop'].includes(outcome)) return { text: outcomeWord(outcome) };
+  if (range && step.file) {
+    const lines = t('ai.res.lines', { a: range[0], b: range[1] });
+    return { text: outcome === 'part' && total ? `${lines} / ${total}` : lines, to: 'src' };
+  }
+  switch (op) {
+    case 'trace_upstream':
+      if (step.reach?.length === 1 && n) return { text: t('ai.res.reach', { task: shortId(step.reach[0]), n }), to: 'fig' };
+      return step.reach?.length ? { text: t('ai.res.tasks', { n: total || step.reach.length }), to: 'fig' } : { text: n ? t('ai.res.callers', { n }) : '', to: 'fig' };
+    case 'trace_downstream': return { text: t('ai.fig.paths', { n }), to: 'fig' };
+    case 'inspect_dataflow': return { text: step.writes === undefined ? t('ai.res.flow', { n }) : t('ai.fig.rw', { w: step.writes, r: step.reads }), to: 'fig' };
+    case 'get_git_changes': return { text: n ? t('ai.res.git', { n, files: step.files || 0 }) : t('ai.res.noChange') };
+    case 'inspect_indirect_calls': return { text: t('ai.res.indirect', { n: n || 0, tables: step.tables || 0 }) };
+    case 'diagnose_canvas': return { text: n ? t('ai.res.issues', { n }) : t('ai.res.noIssues') };
+    case 'present_logic': return { text: t('ai.fig.steps', { n }), to: 'fig' };
+    case 'search_source': return { text: t('ai.res.places', { n }) };
+    case 'find_symbols': return { text: t('ai.res.found', { n }) };
+    case 'read_function': return { text: t('ai.res.functions', { n }) };
+    case 'inspect_canvas': case 'inspect_layout': return { text: t('ai.res.nodes', { n: n || 0 }) };
+  }
+  if (isEdit(step)) {
+    const { effect } = step;
+    if (!effect) return { text: t(op === 'add_to_canvas' ? 'ai.res.already' : 'ai.res.same') };
+    const text = [['added', 'ai.res.added'], ['removed', 'ai.res.removed'], ['labels', 'ai.res.labels'], ['edges', 'ai.res.edges'], ['edgesRemoved', 'ai.res.edgesRemoved'], ['moved', 'ai.res.moved'], ['marks', 'ai.res.marks'], ['bookmarks', 'ai.res.bookmarks']]
+      .filter(([key]) => effect[key]).slice(0, 2).map(([key, message]) => t(message, { n: effect[key] })).join(t('ai.prose.comma'));
+    return { text, to: 'change' };
+  }
+  return { text: n === undefined ? '' : t('ai.res.items', { n }) };
+}
+
+/** 模型和网络的报错说成人话，原文留在详情里。 */
+export function plainError(error = '', status = 0) {
+  const code = status || Number(/\b(4\d\d|5\d\d)\b/.exec(error)?.[1]) || 0, said = (key) => t(key) + (code ? t('ai.err.code', { code }) : '');
+  if (/out of memory|oom\b|显存|メモリ/i.test(error)) return said('ai.err.memory');
+  if (code === 503 || /overloaded|loading model/i.test(error)) return said('ai.err.busy');
+  if (code === 429) return said('ai.err.rate');
+  if (/ECONNREFUSED|ENOTFOUND|fetch failed|socket hang up|ECONNRESET/i.test(error)) return t('ai.err.reach');
+  return String(error).replace(/\s+/g, ' ').trim();
+}
+
+/** 没找到、重名、失败时的说明。每条 { text, candidates, tail }；candidates 是可以点的完整编号。 */
+export function reasonsOf(step, subs = []) {
+  const out = [], fixed = step.fixedBy !== undefined ? t('ai.why.fixed') : '';
+  const about = ({ query, errorCode, candidates = [], count }) => {
+    if (errorCode === 'ambiguous') return { text: t('ai.why.dup', { name: query || '', n: count || candidates.length }), candidates, tail: fixed };
+    if (errorCode === 'notFound') return candidates.length ? { text: t('ai.why.near', { name: query || '' }), candidates, tail: fixed } : { text: t('ai.why.none', { name: query || '' }), tail: fixed };
+    return { text: t('ai.why.other', { name: query || '' }), candidates, tail: fixed };
+  };
+  if (step.kind === 'tool' && !step.old) {
+    if (step.branches?.length) out.push({ text: t('ai.why.vehicle', { names: step.branches.map(branch => branch.split('/').pop()).join(t('ai.prose.comma')) }) });
+    else if (step.parts?.length) out.push(...step.parts.map(about));
+    else if (step.outcome === 'dup' || (step.outcome === 'none' && step.errorCode === 'notFound') || (step.outcome === 'none' && step.candidates?.length)) {
+      out.push(about({ query: step.query, errorCode: step.outcome === 'dup' ? 'ambiguous' : 'notFound', candidates: step.candidates, count: step.count }));
+    } else if (['fail', 'block', 'none'].includes(step.outcome) && step.error) out.push({ text: plainError(step.error), tail: fixed });
+    if (step.remark) out.push({ text: step.remark });
+    if (step.reviewing) out.push({ text: t('ai.why.reviewing') });
+  } else if (step.old && ['fail', 'block'].includes(step.outcome) && step.why) out.push({ text: step.why });
+  for (const sub of subs) {
+    if (sub.ok === false && !sub.running) out.push({ text: t('ai.why.track', { title: sub.title, error: plainError(sub.error || sub.summary, sub.status) }), tail: sub.fixedBy !== undefined ? t('ai.why.trackFixed') : '' });
+  }
+  return out;
+}
+
+const meets = (a = [], b = []) => a.some(id => b.includes(id));
+/**
+ * 一轮结束时给没成的步骤找后面补上它的那一步，写进 fixedBy。重名和没找到：后面读到了其中一个候选。
+ * 失败和不完整：后面用同一种做法对同一个对象成功了。子调查失败：后面直接查了它的对象。
+ */
+export function settleSteps(tools, subagents = []) {
+  const keyOf = (tool, i) => tool.callId || i, good = tool => ['ok', 'edit', 'part', 'some'].includes(tool.outcome);
+  const later = (from, test) => { for (let j = from + 1; j < tools.length; j++) if (tools[j].name && good(tools[j]) && test(tools[j])) return keyOf(tools[j], j); };
+  tools.forEach((tool, i) => {
+    if (!tool.name || tool.fixedBy !== undefined || !['dup', 'none', 'some', 'fail', 'part'].includes(tool.outcome) || tool.name === 'run_subagent') return;
+    const wanted = [...tool.candidates || [], ...(tool.parts || []).flatMap(part => part.candidates || [])];
+    const again = other => other.outcome !== 'part' && (other.op || other.name) === (tool.op || tool.name) &&
+      (meets(other.ids, tool.ids) || (tool.file && other.file === tool.file) || (tool.query && other.query === tool.query));
+    const rest = other => tool.outcome === 'part' && tool.file && other.file === tool.file && other.range?.[1] > (tool.range?.[1] ?? Infinity);
+    const by = later(i, other => (wanted.length && meets(other.ids, wanted)) || again(other) || rest(other));
+    if (by !== undefined) tool.fixedBy = by;
+  });
+  tools.forEach((tool, i) => {
+    if (tool.name !== 'run_subagent') return;
+    const tracks = subagents.filter(sub => !sub.callId || sub.callId === tool.callId), failed = tracks.filter(sub => sub.ok === false);
+    for (const sub of failed) {
+      const by = sub.ids?.length ? later(i, other => meets(other.ids, sub.ids)) : undefined;
+      if (by !== undefined) sub.fixedBy = by;
+    }
+    if (failed.length && failed.every(sub => sub.fixedBy !== undefined)) tool.fixedBy = failed.at(-1).fixedBy;
+  });
+}
+
+/** 结论下面写对象时名字最多这么长，全名在执行记录里。 */
+const SUBJECT = 34;
+/**
+ * 影响结论的问题：没有成功、没有读全、后面也没有补上的。写在结论下面，不用读者去过程里找。
+ * 每条 { kind: fail | doubt | block, title, text, candidates }，失败的在前。旧对话不知道后面补上没有，用中性的样子。
+ */
+export function doubtsOf(steps, subagents = []) {
+  const out = [];
+  for (const step of steps) {
+    if (step.kind !== 'tool' || step.fixedBy !== undefined) continue;
+    const verb = verbOf(step), subject = shortName(step.query || (step.ids?.length === 1 ? shortId(step.ids[0]) : '') || step.file || '', SUBJECT);
+    const why = () => reasonsOf(step).map(reason => reason.text).filter(Boolean).join(' ');
+    if (step.outcome === 'fail' && step.name !== 'run_subagent') out.push({ kind: step.old ? 'old' : 'fail', title: t('ai.doubt.failed', { verb, subject }).trim(), text: why() });
+    else if (step.outcome === 'block') out.push({ kind: 'block', title: t('ai.doubt.blocked', { verb, subject }).trim(), text: why() });
+    else if (step.outcome === 'dup' && isEdit(step)) out.push({ kind: 'block', title: t('ai.doubt.blocked', { verb, subject }).trim(), text: why() });
+    else if (step.outcome === 'part') out.push({ kind: 'doubt', title: t('ai.doubt.part'), text: [verb, subject, resultOf(step).text].filter(Boolean).join(' ') });
+    else if (step.outcome === 'some' && step.name !== 'run_subagent') out.push({ kind: 'doubt', title: t('ai.doubt.some', { verb }), text: why() });
+  }
+  for (const sub of subagents) {
+    if (sub.ok === false && sub.fixedBy === undefined) out.push({ kind: 'fail', title: t('ai.doubt.track', { title: sub.title }), text: plainError(sub.error || sub.summary, sub.status) });
+  }
+  const order = { fail: 0, old: 1, block: 2, doubt: 3 };
+  return out.sort((a, b) => order[a.kind] - order[b.kind]);
+}

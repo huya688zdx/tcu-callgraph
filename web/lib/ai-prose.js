@@ -227,6 +227,7 @@ export function createProse(root, ctx) {
   let views = []; // 每块 { block, el, at, waiting, keys }，at 是它在全文里开始的位置
   let writing = false, live = false; // live：这段文字是看着写出来的，不能画了又变
   let timer = 0, generation = 0;
+  let extra = null; // 宿主放在结论后面的一格
   root.replaceChildren();
 
   /** 页面上最后一块从这里开始；前面的都不会再变。 */
@@ -266,8 +267,17 @@ export function createProse(root, ctx) {
   /** 新块接在最后一块和它下面展开的源码之后；再往后可能有宿主加的提示。 */
   function append(el) {
     let after = views.length ? views.at(-1).el.nextSibling : root.firstChild;
-    while (views.length && after?.classList?.contains('ex')) after = after.nextSibling;
+    while (views.length && after && (after === extra || after.classList?.contains('ex'))) after = after.nextSibling;
     root.insertBefore(el, after);
+  }
+  /** 第一段是结论，extra 紧跟在它后面。正在写的时候和下一段一起出现，写好的文字不会被它推开。 */
+  function placeExtra() {
+    if (!extra) return;
+    const first = views.findIndex(view => view.block.type !== 'heading');
+    if (first < 0 || (writing && views.length < first + 2)) return;
+    let at = views[first].el;
+    while (at.nextSibling?.classList?.contains('ex')) at = at.nextSibling;
+    if (at.nextSibling !== extra) at.after(extra);
   }
 
   function paint(budget = Infinity) {
@@ -291,6 +301,7 @@ export function createProse(root, ctx) {
         else if (el !== view.el) view.el.replaceWith(el);
         views[keep + done] = { block, el, at: from + block.at, waiting: hold };
       }
+      placeExtra();
       settleNames(root);
     };
     const rest = (deadline) => {
@@ -325,6 +336,12 @@ export function createProse(root, ctx) {
         else { view.el.replaceWith(next); view.el = next; }
       });
       settleNames(root);
+    },
+    /** 紧跟在结论后面的一格，换掉原来的；为空时去掉。 */
+    aside(el) {
+      extra?.remove();
+      extra = el;
+      placeExtra();
     },
     /** 不再更新：取消还没画完的部分和等待。 */
     stop() {

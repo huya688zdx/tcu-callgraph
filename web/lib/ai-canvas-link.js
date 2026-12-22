@@ -133,7 +133,7 @@ export function createCanvasLink({ single, about, known, showCanvas, backToText,
     return [item.tag && item.tag !== (before && about(before).tag) ? h('span.tag', null, item.tag) : null, h('b', { title: id }, nameEl(item.name, { call, max: 30 }))];
   };
   function what(overlay) {
-    const { kind, nodeIds, label } = overlay, flow = overlay.action === 'play_flow';
+    const { kind, nodeIds } = overlay, label = overlay.label || overlay.title, flow = overlay.action === 'play_flow';
     const line = (mark, word, ...who) => [icon(mark), h('span.kd', null, word), h('span.who', null, who)];
     if (kind === 'tour') return line('play', t('ai.mark.tour'), h('b', null, label));
     if (kind === 'one' || (!label && nodeIds.length === 1)) return line('target', t(about(nodeIds[0]).kind === 'var' ? 'manual.kindVar' : 'manual.kindFn'), end(nodeIds[0]));

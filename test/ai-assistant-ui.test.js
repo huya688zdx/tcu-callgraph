@@ -276,7 +276,9 @@ test('流式回答：已显示的内容和选区保持不变，过渡短句进�
   const { browser, send, idle, get } = page;
   await send('说明一下');
   await browser.waitFor("document.querySelector('.ai-msg.assistant .ai-msg-text')?.textContent.includes('第二段')");
-  assert.equal(await browser.evaluate("document.querySelector('.ai-step-note').textContent"), '我先查一下。');
+  // 执行记录平时只有一行，步骤点开才画出来。
+  await browser.evaluate("document.querySelector('.logh').click()");
+  assert.equal(await browser.evaluate("document.querySelector('.ai-steps .note').textContent"), '我先查一下。');
   assert.ok((await browser.evaluate("document.querySelector('.ai-msg-text').textContent")).startsWith('结论先说'));
   const chosen = await browser.evaluate(`(() => {
     window.kept = [...document.querySelectorAll('.ai-msg-text p')].find(p => p.textContent === '第一段固定内容。');
@@ -373,11 +375,14 @@ test('只读模式拦下的修改可一键授权重做，断线时已收到的�
   await send('请把 ' + target + ' 加入画布');
   await idle(1);
   const nodes = await browser.evaluate('__cg.view.nodes.length');
-  assert.equal(await browser.evaluate("document.querySelectorAll('.ai-step.blocked').length"), 1);
+  // 没有执行的修改直接写在回答下面，不用点开过程；点开后那一步标着没有执行。
+  assert.match(await browser.evaluate("document.querySelector('.ai-caveat .block b').textContent"), /加入画布.*没有执行/);
+  const blocked = "(box => { box.querySelector('.logh[aria-expanded=false]')?.click(); return box.querySelectorAll('.ai-step.blocked').length; })(document.querySelector('.ai-msg.assistant:last-child'))";
+  assert.equal(await browser.evaluate(blocked), 1);
   await browser.evaluate("document.querySelector('[data-ai-redo]').click()");
   await idle(2);
   assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'true');
-  assert.equal(await browser.evaluate("document.querySelectorAll('.ai-msg.assistant:last-child .ai-step.blocked').length"), 0);
+  assert.equal(await browser.evaluate(blocked), 0);
   assert.equal(await browser.evaluate("document.querySelectorAll('[data-ai-redo]').length"), 0);
   await browser.waitFor(`__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)}) && __cg.view.nodes.length > ${nodes}`);
 

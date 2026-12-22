@@ -9,13 +9,16 @@ import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { createAnswers, questionScope } from './ai-answers.js';
 import { createCanvasLink } from './ai-canvas-link.js';
-import { DEFAULTS } from './ai-defaults.js';
+import { DEF } from './ai-defaults.js';
 import { clearAiOverlay, setAiOverlay } from './ai-overlay.js';
 import { api, clientId } from './api.js';
 import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
 import { createFigures } from './ai-figure.js';
 import { hydrateIcons, icon, setIconText } from './ai-icons.js';
+import { h } from './ai-dom.js';
+import { createLogs } from './ai-log.js';
+import { settleSteps } from './ai-steps.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
@@ -731,6 +734,7 @@ const answers = createAnswers({
   // 正在看展开的源码时，新到的文字不把它推走。
   onPeek: () => { stickToBottom = isNearBottom(messagesEl); },
   onCanvasChange: () => figures.syncCanvas(),
+  onWidth: () => logs.fit(),
 });
 
 /* ---------- 和画布之间的来回 ---------- */
@@ -752,7 +756,7 @@ const figures = createFigures({
   async tracePaths(id) {
     const paths = [];
     for (let offset = 0; offset !== null;) {
-      const result = await api.traceToTasks(id, { offset, limit: DEFAULTS.page });
+      const result = await api.traceToTasks(id, { offset, limit: DEF.page });
       if (!result?.ok) throw new Error(result?.error);
       for (const { path, edges } of result.upstreamChains) {
         if (path.length > 1) paths.push({ ids: path, edgeKeys: edges.map(edge => edge.edgeKey), possible: edges.some(edge => edge.inferred || (edge.kind === 'fnptr' && edge.resolution !== 'exact')) });
@@ -762,6 +766,40 @@ const figures = createFigures({
     return paths;
   },
 });
+
+/** 读屏播报：最多每秒一条，只播最新的，从不播正在写的文字。 */
+const liveEl = h('span.sr', { id: 'aiLive', role: 'status', 'aria-live': 'polite' });
+drawer.append(h('div.ax', null, liveEl));
+let sayTimer = 0, saidAt = 0;
+function say(text) {
+  clearTimeout(sayTimer);
+  sayTimer = setTimeout(() => { saidAt = Date.now(); liveEl.textContent = text; }, Math.max(0, 1000 - (Date.now() - saidAt)));
+}
+
+/** 执行记录：始终一行，点开后每一步都在。结果一栏能带读者去看下面的图和画布改动。 */
+const madeBy = (box, step, to) => (to === 'fig' ? figures.find(box, step) : box.querySelector('.ai-msg-toolbar:has(.ai-undo-btn)'));
+const logs = createLogs({
+  thread: messagesEl, about: answers.about, onNames: answers.onNames, say, onResize: followChatScroll,
+  keyOf: box => `${activeChatId} ${box.dataset.turn}`,
+  markSymbol: (id, el) => link.markOne(id, originOf(el)),
+  hasMade: (box, step, to) => Boolean(madeBy(box, step, to)),
+  showMade(box, step, to) {
+    const el = madeBy(box, step, to);
+    if (to === 'fig') figures.open(el);
+    reveal(el, el.querySelector('button'));
+  },
+});
+
+/** 滚到看得见的地方，焦点过去，闪一下。 */
+function reveal(el, focus = el) {
+  const view = messagesEl.getBoundingClientRect(), at = el.getBoundingClientRect();
+  if (at.top < view.top + 8 || at.bottom > view.bottom - 8) messagesEl.scrollTop += at.top - view.top - Math.min(view.height / 3, 60);
+  focus?.focus({ preventScroll: true });
+  const flash = el.closest('p, li, tr, .ai-chain-card') || el;
+  flash.classList.remove('flash');
+  void flash.offsetWidth;
+  flash.classList.add('flash');
+}
 
 /** 回到点出这次高亮的那句话，焦点也回去。对话重画过时按标的是哪一处重新找。 */
 function backToText({ origin, key, nodeIds }) {
@@ -781,53 +819,7 @@ function backToText({ origin, key, nodeIds }) {
   let el = origin.el?.isConnected ? origin.el : box?.querySelector(`${names}[data-overlay-key="${CSS.escape(key || '')}"]`) || box;
   // 收起来的内容里看不见，落到外面第一层看得见的。
   while (el && !el.getClientRects().length) el = el.parentElement;
-  if (!el || !messagesEl.contains(el)) return;
-  const view = messagesEl.getBoundingClientRect(), at = el.getBoundingClientRect();
-  if (at.top < view.top + 8 || at.bottom > view.bottom - 8) messagesEl.scrollTop += at.top - view.top - view.height / 3;
-  el.focus({ preventScroll: true });
-  const flash = el.closest('p, li, tr, .ai-chain-card') || el;
-  flash.classList.remove('flash');
-  void flash.offsetWidth;
-  flash.classList.add('flash');
-}
-
-function followThinkingScroll(details, pre) {
-  if (details.open && details.dataset.streaming === 'true' && pre.dataset.stickToBottom !== 'false') {
-    pre.scrollTop = pre.scrollHeight;
-  }
-}
-
-function showThinking(box, before, thinking, seconds, streaming = false) {
-  if (!thinking) return;
-  let details = box.querySelector('.ai-think');
-  if (!details) {
-    details = document.createElement('details');
-    details.className = 'ai-think';
-    details.open = streaming;
-    details.innerHTML = '<summary></summary><pre></pre>';
-    box.insertBefore(details, box.querySelector('.ai-investigate') || box.querySelector('.ai-steps') || before);
-    const pre = details.querySelector('pre');
-    details.querySelector('summary').addEventListener('click', () => {
-      details.dataset.userToggled = '1';
-    });
-    pre.addEventListener('scroll', () => {
-      if (pre.clientHeight) pre.dataset.stickToBottom = String(isNearBottom(pre));
-    }, { passive: true });
-    details.addEventListener('toggle', () => followThinkingScroll(details, pre));
-  }
-  details.dataset.streaming = String(streaming);
-  if (!streaming && !details.dataset.userToggled) details.open = false;
-  const timer = Number.isFinite(seconds) ? ` · ${seconds.toFixed(1)}s` : '';
-  details.querySelector('summary').textContent = streaming
-    ? t('ai.thinking', { timer: timer || '…' })
-    : t('ai.thought', { timer });
-  const pre = details.querySelector('pre');
-  // 思考内容只在末尾增长，接着写即可，不必每帧重排全文。
-  const shown = pre.firstChild;
-  if (shown?.nodeType === 3 && thinking.startsWith(shown.data)) {
-    if (thinking.length > shown.length) shown.appendData(thinking.slice(shown.length));
-  } else pre.textContent = thinking;
-  followThinkingScroll(details, pre);
+  if (el && messagesEl.contains(el)) reveal(el);
 }
 
 function renderQuestion(text, message, thread) {
@@ -1873,20 +1865,6 @@ function showEmptyChat() {
   markChatStarted(false);
 }
 
-function ensureInvestigateContainer(box, before, collapsed = false) {
-  let inv = box.querySelector('.ai-investigate');
-  if (!inv) {
-    inv = document.createElement('details');
-    inv.className = 'ai-investigate';
-    inv.open = !collapsed;
-    inv.innerHTML = '<summary></summary><div class="ai-steps"></div>';
-    inv.querySelector('summary').textContent = t('ai.investigation');
-    if (before) box.insertBefore(inv, before);
-    else box.appendChild(inv);
-  }
-  return { inv, summary: inv.querySelector('summary'), steps: inv.querySelector('.ai-steps') };
-}
-
 function renderEvidence(box, evidence) {
   if (!evidence?.length) return;
   let list = box.querySelector('.ai-source-list');
@@ -1914,49 +1892,11 @@ function renderEvidence(box, evidence) {
   }
 }
 
-function updateInvestigateSummary(inv, tools = [], running = false) {
-  const summary = inv?.querySelector('summary');
-  if (!summary) return;
-  const counts = { read: 0, edit: 0, blocked: 0, failed: 0, other: 0 };
-  for (const tool of tools) {
-    if (tool.blocked && tool.access === 'edit') counts.blocked++;
-    else counts[tool.ok === false ? 'failed' : tool.access || 'other']++;
-  }
-  const parts = Object.entries(counts).filter(([, n]) => n).map(([key, n]) => t('ai.tools.' + key, { n }));
-  if (running) parts.push(t('ai.tools.active'));
-  summary.textContent = parts.join(' · ') || t('ai.investigation');
-}
-
-function renderSubagentCards(box, subagents, before = null) {
-  if (!Array.isArray(subagents) || !subagents.length) return;
-  let listEl = box.querySelector('.ai-subagent-list');
-  if (!listEl) {
-    listEl = document.createElement('div');
-    listEl.className = 'ai-subagent-list';
-    if (before) box.insertBefore(listEl, before);
-    else box.appendChild(listEl);
-  }
-  listEl.replaceChildren();
-  for (const sa of subagents) {
-    const card = document.createElement('div');
-    card.className = 'ai-subagent-card' + (sa.running ? '' : sa.ok !== false ? ' ok' : ' err');
-    const head = document.createElement('div');
-    head.className = 'ai-subagent-head';
-    head.textContent = t('ai.subtask', { title: sa.title || sa.id });
-    const meta = document.createElement('div');
-    meta.className = 'ai-subagent-meta';
-    meta.textContent = sa.running
-      ? (sa.lastTool ? [t('ai.runningTool', { name: sa.lastTool }), sa.lastSummary].filter(Boolean).join(' · ') : t('ai.investigating'))
-      : t('ai.subtaskDone', { n: sa.steps || 0 });
-    card.append(head, meta);
-    if (sa.summary) {
-      const body = document.createElement('div');
-      body.className = 'ai-subagent-body';
-      body.textContent = sa.summary;
-      card.appendChild(body);
-    }
-    listEl.appendChild(card);
-  }
+/** 没有查成、没有读全的写在结论下面；一个字都没答出来时写在执行记录下面。 */
+function placeDoubts(box, prose, message, log) {
+  const el = logs.doubtsEl(message, () => { log?.toggle(true); log?.el.scrollIntoView({ block: 'nearest' }); });
+  if (prose && message.text) prose.aside(el);
+  else if (el && log) log.el.after(el);
 }
 
 /** 调用路径、读写关系和导览的入口，画在回答下面；重画时换掉旧的。 */
@@ -2153,20 +2093,10 @@ function buildMessage(m, th) {
   box.className = m.error ? 'ai-msg assistant error' : 'ai-msg assistant';
   if (m.partial) box.classList.add('partial');
   box.dataset.turn = turnOf(th.messages, m);
-  if (Array.isArray(m.tools) && m.tools.length) {
-    const { inv, steps } = ensureInvestigateContainer(box, null, true);
-    for (const tl of m.tools) {
-      finishStep(addStep(steps, tl.name), tl);
-    }
-    updateInvestigateSummary(inv, m.tools, false);
-  }
-  if (Array.isArray(m.subagents) && m.subagents.length) {
-    const { inv } = ensureInvestigateContainer(box, null, true);
-    renderSubagentCards(inv, m.subagents);
-  }
   const txt = document.createElement('div');
   txt.className = 'ai-msg-text ax';
-  answers.write(txt, th.messages[th.messages.indexOf(m) - 1], m).set(m.text);
+  const prose = answers.write(txt, th.messages[th.messages.indexOf(m) - 1], m);
+  prose.set(m.text);
   if (m.textOmitted) {
     const note = document.createElement('p');
     note.className = 'ai-omitted';
@@ -2175,11 +2105,13 @@ function buildMessage(m, th) {
   }
   box.prepend(txt);
   renderEvidence(box, m.evidence);
-  showThinking(box, txt, m.thinking, m.thinkingSeconds);
   renderFigures(box, m, th.messages[th.messages.indexOf(m) - 1]);
   if (m.healthReport) renderHealthCard(box, m.healthReport);
   if (m.changeset) renderChangesetUndo(box, m.changeset);
   if (m.recovery) renderRecovery(box, m, th);
+  const log = logs.show(box, m);
+  if (log) box.prepend(log.el);
+  placeDoubts(box, prose, m, log);
   if (Array.isArray(m.questionOptions)) renderQuestion(txt, m, th);
   else renderFollowups(box, m, th);
   return box;
@@ -2293,7 +2225,7 @@ async function loadProjectChats({ force = false } = {}) {
     if (gen !== chatGeneration || mutation !== chatMutation || !res?.ok) return;
     // 先问清要打开的对话里提到的名字，其余对话的随后问，切换时就不用等。
     const answered = threads => threads.flatMap(thread => thread.messages.filter(m => m.role === 'assistant'));
-    const prepare = (threads, options) => answers.prepare(answered(threads).map(m => m.text || ''), { ids: answered(threads).flatMap(figures.idsIn), ...options });
+    const prepare = (threads, options) => answers.prepare(answered(threads).map(m => m.text || ''), { ids: answered(threads).flatMap(m => [...figures.idsIn(m), ...logs.idsIn(m)]), ...options });
     const saved = Array.isArray(res.threads) ? res.threads : [];
     await prepare(saved.filter(thread => thread.id === res.activeId));
     if (gen !== chatGeneration || mutation !== chatMutation) return;
@@ -2613,44 +2545,11 @@ function createAssistantBox(turn) {
   const box = document.createElement('div');
   box.className = 'ai-msg assistant';
   box.dataset.turn = turn;
-  box.innerHTML = '<div class="ai-msg-text ax"></div><details class="ai-investigate" hidden><summary></summary><div class="ai-steps"></div></details>';
-  box.querySelector('summary').textContent = t('ai.investigation');
-  box.querySelector('.ai-msg-text').textContent = t('ai.connecting');
+  const text = h('div.ai-msg-text.ax');
+  box.append(text);
   messagesEl.appendChild(box);
-  answers.layout();
   followChatScroll();
-  return {
-    box,
-    investigate: box.querySelector('.ai-investigate'),
-    steps: box.querySelector('.ai-steps'),
-    text: box.querySelector('.ai-msg-text'),
-  };
-}
-
-function addStep(stepsEl, label) {
-  const row = document.createElement('div');
-  row.className = 'ai-step';
-  const head = document.createElement('div');
-  head.className = 'ai-step-head';
-  head.textContent = head.title = label;
-  row.appendChild(head);
-  stepsEl.appendChild(row);
-  return row;
-}
-
-function finishStep(row, tool) {
-  const cls = tool.ok !== false ? 'ok' : (tool.blocked ? 'blocked' : 'err');
-  row.classList.add(cls);
-  const head = row.querySelector('.ai-step-head');
-  const label = tool.blocked ? t('ai.toolBlocked', { name: tool.name }) : tool.name;
-  head.textContent = head.title = [label, tool.target].filter(Boolean).join(' · ');
-  if (tool.summary) {
-    const result = document.createElement('div');
-    result.className = 'ai-step-result';
-    result.textContent = tool.summary;
-    result.title = tool.summary;
-    row.appendChild(result);
-  }
+  return { box, text };
 }
 
 async function ensureChatProject() {
@@ -2894,26 +2793,30 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   setChatStatus();
   renderTelemetry(thread);
 
-  const pendingSteps = [];
   let terminalReceived = false;
   let thinking = '';
   let thinkingDelta = '';
   let thinkingSince = null;
   let thinkingSeconds = 0;
+  let doubted = ''; // 结论下面那一格现在写的是什么
   let stepText = ''; // 当前步骤的正文，之前步骤的长说明在 narration 中
   let narration = [];
   const streamedText = () => (narration.length ? [...narration, stepText].filter(Boolean).join('\n\n') : stepText);
   let prose = null; // 正文；收到第一段文字前这里显示的是连接状态
   let metrics;
-  const collectedTools = [];
+  const collectedTools = []; // 步骤、过程中说的话和换了方式，按先后；执行中的步骤 outcome 为 run
   let evidence = [];
   const collectedSubagents = [];
+  const run = { tools: collectedTools, subagents: collectedSubagents, thinking: '', thinkingLive: false, running: true, writing: false, status: '', startedAt: Date.now(), mode: accessMode };
+  const log = logs.create(ui.box, run);
+  ui.box.prepend(log.el);
+  answers.layout();
   const collectedChains = [];
   let collectedPresentation = null;
   let collectedHealthReport = null;
   let collectedChangeset = null;
   let dirtyText = false;
-  let dirtyThinking = false;
+  let dirtyLog = false;
   let dirtyMetrics = false;
   let dirtyScroll = false;
   let paintTimer = 0, paintFrame = 0;
@@ -2925,6 +2828,19 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     prose ??= answers.write(ui.text, userEntry);
     prose.set(text, { streaming });
   };
+  /** 结论下面写明没有查成的。工具都结束以后才开始写回答，这时已经知道，和第二段一起出现。 */
+  const showDoubts = (message) => {
+    const seen = JSON.stringify([message.tools, message.subagents]);
+    if (seen === doubted) return;
+    doubted = seen;
+    placeDoubts(ui.box, prose, message, log);
+  };
+  const settled = () => {
+    const message = { text: streamedText(), tools: collectedTools.map(tool => ({ ...tool })), subagents: collectedSubagents.map(sub => ({ ...sub })) };
+    settleSteps(message.tools, message.subagents);
+    return message;
+  };
+  const touchLog = () => { dirtyLog = true; scheduleStreamPaint(); };
   const cancelPaint = () => {
     clearTimeout(paintTimer);
     cancelAnimationFrame(paintFrame);
@@ -2937,14 +2853,16 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       paintTimer = setTimeout(() => flushStreamPaint(false), 120);
       return;
     }
-    if (dirtyThinking) {
-      dirtyThinking = false;
-      const seconds = thinkingSince !== null ? thinkingSeconds + (performance.now() - thinkingSince) / 1000 : thinkingSeconds;
-      showThinking(ui.box, ui.text, joinThinking(thinkingDelta), seconds, thinkingSince !== null);
+    if (dirtyLog) {
+      dirtyLog = false;
+      run.thinking = joinThinking(thinkingDelta);
+      run.thinkingLive = thinkingSince !== null;
+      log.update();
     }
     if (dirtyText) {
       dirtyText = false;
       showText(streamedText(), true);
+      if (stepText) showDoubts(settled());
     }
     if (dirtyMetrics) {
       dirtyMetrics = false;
@@ -2970,12 +2888,16 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   const flushThisStream = () => flushStreamPaint(true);
   activeStreamFlush = flushThisStream;
   const stopThinking = () => {
-    dirtyThinking = false;
-    if (thinkingSince !== null) {
-      thinkingSeconds += (performance.now() - thinkingSince) / 1000;
-      thinkingSince = null;
-    }
-    showThinking(ui.box, ui.text, joinThinking(thinkingDelta), thinkingSeconds);
+    if (thinkingSince !== null) thinkingSeconds += (performance.now() - thinkingSince) / 1000;
+    thinkingSince = null;
+    dirtyLog = true;
+  };
+  /** 执行结束：找出后面补上了的步骤，记录停在最后的样子。 */
+  const finishLog = () => {
+    settleSteps(collectedTools, collectedSubagents);
+    dirtyLog = false;
+    Object.assign(run, { thinking: joinThinking(thinkingDelta), metrics });
+    log.finish();
   };
   const commitAssistantMsg = ({ tools = collectedTools, ...entry }) => {
     if (!isCurrent()) return;
@@ -2989,6 +2911,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       thinkingSeconds,
       tools,
       metrics,
+      mode: accessMode,
+      ...(collectedSubagents.length ? { subagents: collectedSubagents.map(({ running, now, ...sub }) => sub) } : {}),
       ...(accessMode === 'read' ? { readTurn: true } : {}),
       ...(evidence.length ? { evidence } : {}),
       ...entry,
@@ -3018,17 +2942,15 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     }
   };
   let recoveryLookup;
+  let failure = null; // 出错的种类和状态码，供界面说明原因
   const finishInterrupted = (message, stopped = false) => {
     if (!isCurrent()) return;
     stopThinking();
-    for (const { row, name, target } of pendingSteps) {
-      const step = { name, target, ok: false, summary: t('ai.interrupted') };
-      collectedTools.push(step);
-      finishStep(row, step);
-    }
-    updateInvestigateSummary(ui.investigate, collectedTools);
+    for (const step of collectedTools) if (step.outcome === 'run') Object.assign(step, { outcome: 'stop', ok: false, summary: t('ai.interrupted') });
+    for (const sub of collectedSubagents) if (sub.running) Object.assign(sub, { running: false, ok: false, summary: t('ai.interrupted') });
     const received = streamedText();
-    const partial = Boolean(collectedTools.length || received);
+    const partial = Boolean(collectedTools.some(tool => tool.name) || received);
+    finishLog();
     const recovering = readTurnStatus(turnId, threadId);
     const interruptedText = [received, message].filter(Boolean).join('\n\n');
     cancelPaint();
@@ -3044,6 +2966,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       const entry = commitAssistantMsg({
         text: interruptedText,
         error: !stopped,
+        ...(stopped ? { stopped: true } : failure || {}),
         ...(!stopped && received ? { partial: true } : {}),
         ...(changeset ? { changeset } : {}),
         // 停下或中断以前已经查到的路径照样留着。
@@ -3059,6 +2982,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       if (!isVisible()) return;
       renderFigures(ui.box, entry, userEntry);
       if (changeset) renderChangesetUndo(ui.box, changeset);
+      log.update();
+      showDoubts(entry);
       renderRecovery(ui.box, entry, thread);
       if (!messagesEl.contains(ui.box)) renderThreadMessages();
       if (!steering && partial) setChatStatus(message, !stopped);
@@ -3074,19 +2999,13 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
     if (ev.type === 'status') {
-      if (!streamedText()) {
-        prose?.stop();
-        prose = null;
-        ui.text.textContent = ev.text;
-        dirtyScroll = true;
-        scheduleStreamPaint();
-      }
+      run.status = ev.text || '';
+      touchLog();
     } else if (ev.type === 'thinking_delta') {
       thinkingSince ??= performance.now();
       thinkingDelta += ev.delta || '';
-      dirtyThinking = true;
       dirtyScroll = true;
-      scheduleStreamPaint();
+      touchLog();
     } else if (ev.type === 'thinking') {
       thinking = joinThinking(ev.text || thinkingDelta);
       thinkingDelta = '';
@@ -3096,6 +3015,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     } else if (ev.type === 'text_delta') {
       if (thinkingSince !== null) stopThinking();
       stepText += ev.delta || '';
+      if (!run.writing && stepText.trim()) { run.writing = true; dirtyLog = true; }
       dirtyText = true;
       dirtyScroll = true;
       scheduleStreamPaint();
@@ -3106,58 +3026,39 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       dirtyText = true;
       scheduleStreamPaint();
     } else if (ev.type === 'fallback') {
-      ui.investigate.hidden = false;
-      finishStep(addStep(ui.steps, ev.text), { name: ev.text });
+      collectedTools.push({ fallback: ev.text });
+      touchLog();
     } else if (ev.type === 'tool_start') {
       if (thinkingSince !== null) stopThinking();
-      if (ui.investigate) ui.investigate.hidden = false;
       if (stepText.trim()) {
         // 「我再查一下」这类过渡短句移到步骤里，正文只留下回答。
-        const note = document.createElement('div');
-        note.className = 'ai-step-note';
-        note.textContent = stepText.trim();
-        ui.steps.appendChild(note);
+        collectedTools.push({ note: stepText.trim() });
         stepText = '';
         dirtyText = true;
-        scheduleStreamPaint();
       }
-      const target = typeof ev.target === 'string' ? ev.target : '';
-      pendingSteps.push({ callId: ev.callId, name: ev.name, target,
-        row: addStep(ui.steps, [ev.name, target].filter(Boolean).join(' · ')) });
-      updateInvestigateSummary(ui.investigate, collectedTools, true);
+      const { type, arguments: _args, ...step } = ev;
+      collectedTools.push({ ...step, target: typeof ev.target === 'string' ? ev.target : '', outcome: 'run' });
+      Object.assign(run, { writing: false, status: '' });
+      touchLog();
     } else if (ev.type === 'tool_end') {
-      const tool = { name: ev.name, target: ev.target, access: ev.access, ok: ev.ok !== false, ...(ev.blocked ? { blocked: true } : {}), summary: ev.summary || '', digest: ev.digest || '' };
-      collectedTools.push(tool);
-      const index = ev.callId
-        ? pendingSteps.findIndex((step) => step.callId === ev.callId)
-        : pendingSteps.findIndex((step) => step.name === tool.name);
-      const row = index >= 0 ? pendingSteps.splice(index, 1)[0].row : addStep(ui.steps, tool.name);
-      finishStep(row, tool);
-      updateInvestigateSummary(ui.investigate, collectedTools, pendingSteps.length > 0);
-      if (ev.evidence?.length) {
-        evidence = sourceEvidence([...evidence, ...ev.evidence]);
+      const { type, arguments: _args, evidence: read, ...step } = ev;
+      const tool = { ...step, ok: ev.ok !== false, summary: ev.summary || '' };
+      const index = collectedTools.findIndex(item => item.outcome === 'run' && (ev.callId ? item.callId === ev.callId : item.name === tool.name));
+      if (index >= 0) collectedTools[index] = tool; else collectedTools.push(tool);
+      touchLog();
+      if (read?.length) {
+        evidence = sourceEvidence([...evidence, ...read]);
         renderEvidence(ui.box, evidence);
       }
-    } else if (ev.type === 'subagent_start') {
-      collectedSubagents.push({ id: ev.id, title: ev.title, running: true, steps: 0, summary: '' });
-      renderSubagentCards(ui.investigate, collectedSubagents);
-    } else if (ev.type === 'subagent_progress') {
-      const sa = collectedSubagents.find((s) => s.id === ev.id);
-      if (sa) {
-        sa.steps = (sa.steps || 0) + 1;
-        sa.lastTool = ev.tool;
-        sa.lastSummary = ev.summary;
-        renderSubagentCards(ui.investigate, collectedSubagents);
-      }
-    } else if (ev.type === 'subagent_end') {
-      const sa = collectedSubagents.find((s) => s.id === ev.id);
-      if (sa) {
-        sa.running = false;
-        sa.ok = ev.ok !== false;
-        sa.summary = ev.summary || '';
-        sa.steps = ev.steps ?? sa.steps;
-        renderSubagentCards(ui.investigate, collectedSubagents);
-      }
+    } else if (ev.type?.startsWith('subagent_')) {
+      const { type, index, seedSymbols, chains, stepId, tool, ...facts } = ev;
+      let sub = collectedSubagents.find(item => item.id === ev.id);
+      if (type === 'subagent_start') collectedSubagents.push(sub = { ...facts, running: true, steps: 0, summary: '' });
+      if (!sub) return;
+      if (type === 'subagent_tool') sub.now = { name: ev.name, op: ev.op, action: ev.action };
+      else if (type === 'subagent_progress') Object.assign(sub, { steps: ev.steps ?? sub.steps + 1, now: null });
+      else if (type === 'subagent_end') Object.assign(sub, facts, { running: false, now: null, ok: ev.ok !== false, summary: ev.summary || '', steps: ev.steps ?? sub.steps });
+      touchLog();
     } else if (ev.type === 'chains' && Array.isArray(ev.chains)) {
       for (const ch of ev.chains) {
         if (ch && !collectedChains.some((x) => x.id === ch.id)) collectedChains.push(ch);
@@ -3192,22 +3093,18 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       }
       metrics = ev.metrics || metrics;
       stopThinking();
-      if (ui.investigate) {
-        updateInvestigateSummary(ui.investigate, collectedTools.length ? collectedTools : ev.toolLog, false);
-        ui.investigate.hidden = !(collectedTools.length || ev.toolLog?.length);
-      }
       const entry = {};
-      if (Array.isArray(ev.toolLog) && ev.toolLog.length) {
-        entry.tools = ev.toolLog.map(({ name, ok, blocked, target, access, summary, digest }) => ({ name, target, access, ok, ...(blocked ? { blocked: true } : {}), summary, digest }));
-      }
+      // 步骤以随执行收到的为准，过程中说的话也在里面；只收到最后一条时用它带的清单。
+      if (!collectedTools.some(tool => tool.name) && Array.isArray(ev.toolLog)) collectedTools.push(...ev.toolLog.map(({ arguments: _args, ...tool }) => tool));
+      if (!collectedSubagents.length && Array.isArray(ev.subagents)) collectedSubagents.push(...ev.subagents.map(({ index, ...sub }) => ({ ...sub, ok: sub.ok !== false })));
+      if (ev.readComplete) entry.readComplete = true;
+      if (ev.endReason) entry.endReason = ev.endReason;
       const finalChains = Array.isArray(ev.chains) && ev.chains.length ? ev.chains : collectedChains;
       if (finalChains.length) entry.chains = finalChains;
       const finalPres = ev.presentation || collectedPresentation;
       if (finalPres) entry.presentation = finalPres;
       const finalHealth = ev.healthReport || collectedHealthReport;
       if (finalHealth) entry.healthReport = finalHealth;
-      const finalSubagents = Array.isArray(ev.subagents) && ev.subagents.length ? ev.subagents : collectedSubagents;
-      if (finalSubagents.length) entry.subagents = finalSubagents.map(({ id, title, ok, summary, steps }) => ({ id, title, ok: ok !== false, summary, steps }));
       const finalChangeset = ev.changeset || collectedChangeset;
       if (finalChangeset?.id) entry.changeset = finalChangeset;
 
@@ -3226,9 +3123,13 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       cancelPaint();
       showText(entry.text);
       if (finalChangeset?.id) renderChangesetUndo(ui.box, finalChangeset);
+      settleSteps(collectedTools, collectedSubagents);
       const saved = commitAssistantMsg(entry);
+      if (saved) renderFigures(ui.box, saved, userEntry);
+      finishLog();
+      if (saved) showDoubts(saved);
+      say(t('ai.log.finished'));
       if (saved && isVisible()) {
-        renderFigures(ui.box, saved, userEntry);
         if (!messagesEl.contains(ui.box)) renderThreadMessages();
         else if (Array.isArray(saved.questionOptions)) renderQuestion(ui.text, saved, thread);
         else renderFollowups(ui.box, saved, thread);
@@ -3239,6 +3140,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       collectedChangeset = ev.changeset || collectedChangeset;
       terminalReceived = true;
       flushStreamPaint(true);
+      if (ev.errorCode || ev.status) failure = { ...(ev.errorCode && { errorCode: ev.errorCode }), ...(ev.status && { errorStatus: ev.status }) };
       finishInterrupted(ev.error || t('ai.failed'));
       if (isVisible()) followChatScroll();
     }
