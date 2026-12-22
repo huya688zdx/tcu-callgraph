@@ -1,4 +1,4 @@
-/** HTML 离线导出验收：同画布像素、完整侧栏、连续拖动及撤销。运行：node scripts/e2e-html.mjs */
+/** 完整 HTML 离线导出验收（看图用的轻量导出见 test/html-export.test.js）：同画布像素、完整侧栏、连续拖动及撤销。运行：node scripts/e2e-html.mjs */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,8 +52,8 @@ async function exportsFrom(page, offline = false) {
   assert.ok(svgColors.includes(`rgba(${rgb(theme.container.stroke).join(',')},0.5)`), 'SVG 文件标题跟随主题');
   const colors = await page.evaluate(`(()=>{
     const svg=new DOMParser().parseFromString(__files[1].content,'image/svg+xml');
-    const edge=svg.querySelector('path[data-from^="var::"],path[data-to^="var::"]');
-    const marker=edge.getAttribute('marker-end').slice(5,-1);
+    const edge=svg.querySelector(':is([data-from^="var::"],[data-to^="var::"]):is([marker-start],[marker-end])');
+    const marker=(edge.getAttribute('marker-end')||edge.getAttribute('marker-start')).slice(5,-1);
     return {line:edge.getAttribute('stroke'),arrow:svg.getElementById(marker).querySelector('path').getAttribute('fill'),
       added:svg.querySelector('#mk-red path').getAttribute('fill')};
   })()`);
@@ -63,6 +63,8 @@ async function exportsFrom(page, offline = false) {
     ? file.content.replace(/\b(fill|stroke)="#[0-9a-f]{6}"/gi, (value) => value.toLowerCase()) : file.content }));
 }
 try {
+  // 新工程打开时画布是空的，先放上入口函数。
+  await fetch(server.baseUrl + '/api/page', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roots: ['main.c::main'], up: 0, down: 1, groupMode: 'file' }) });
   gui = await launchCdp({ url: server.baseUrl, width: 1560, height: 1000 });
   await gui.waitFor('window.__cg?.view?.nodes?.length>0');
   await gui.evaluate(`(async()=>{
@@ -96,7 +98,7 @@ try {
   const panel = await gui.evaluate(`['detail','vars','edges'].map(id=>document.getElementById(id).textContent)`);
   const guiExports = await exportsFrom(gui);
   assert.equal(await gui.evaluate(geometry), baseline, '导出 SVG 不修改手动布局和分组框');
-  const html = await gui.evaluate(`(async()=>{const {buildStandaloneHtml}=await import('/lib/html.js');return await buildStandaloneHtml()})()`);
+  const html = await gui.evaluate(`(async()=>{const {buildStandaloneHtml}=await import('/lib/html.js');return await buildStandaloneHtml({complete:true})})()`);
   const file = path.join(temp, 'callgraph.html'); fs.writeFileSync(file, html);
   const expected = [];
   const moves = [['node',10,30], ['node',-5,20], ['group',-28,0]];
@@ -126,6 +128,8 @@ try {
   assert.deepEqual(await offline.evaluate(`['detail','vars','edges'].map(id=>document.getElementById(id).textContent)`), panel,
     '右侧详情、未入图常量、类型及读写计数和调用关系一致');
   assert.equal(await offline.evaluate(`!![...document.querySelectorAll('.var-row')].find(r=>r.dataset.id==='var::g_ops_cvt')`), true);
+  // 本机路径不进导出文件，离线保存时用工程名代替。
+  for (const file of guiExports) file.projectPath = 'tcu';
   assert.deepEqual(await exportsFrom(offline, true), guiExports, 'GUI 与离线 HTML 使用相同命名、PNG 底色和 SVG 样式');
   await offline.screenshot('out/html-export/initial.png');
   let i = 0;
