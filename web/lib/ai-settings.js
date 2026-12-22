@@ -384,7 +384,7 @@ function persistChats(projectId = chatProjectId, changed = [chatThreads.find(thr
   boundSavedCodeAttachments(threads, activeChatId);
   boundSavedEvidence(threads, activeChatId);
   unsavedThreads.clear();
-  const payload = { projectId, activeId: activeChatId, partial: true, order: kept.map(thread => thread.id), threads };
+  const payload = { language: getLang(), projectId, activeId: activeChatId, partial: true, order: kept.map(thread => thread.id), threads };
   void api.saveAiChats(payload).then((result) => {
     if (projectId !== chatProjectId || !result?.missing?.length) return;
     persistChats(projectId, chatThreads.filter(thread => result.missing.includes(thread.id)));

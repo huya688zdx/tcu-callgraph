@@ -2924,7 +2924,7 @@ export const server = http.createServer(async (req, res) => {
         let p;
         try { p = await readJson(req, res, 16 * 1024 * 1024); } catch { return; }
         if (p?.projectId != null && Number(p.projectId) !== PROJECT.id) {
-          return json(res, { ok: false, error: '工程已切换，请刷新对话列表' }, 409);
+          return json(res, { ok: false, error: localizeToolError('工程已切换，请刷新对话列表', p.language) }, 409);
         }
         const { chats, missing } = mergeChats(p.partial === true ? store.getSetting(chatKey, null) : null, p);
         store.setSetting(chatKey, chats);
@@ -2941,7 +2941,7 @@ export const server = http.createServer(async (req, res) => {
       let p;
       try { p = await readJson(req, res, 4 * 1024 * 1024); } catch { return; }
       if (p?.projectId != null && Number(p.projectId) !== PROJECT.id) {
-        return json(res, { ok: false, error: '工程已切换，请刷新对话列表' }, 409);
+        return json(res, { ok: false, error: localizeToolError('工程已切换，请刷新对话列表', p.language) }, 409);
       }
       try {
         const saved = normalizeAiConfig({}, store.getSetting('ai.llm.config', DEFAULT_AI_CONFIG));
@@ -2997,7 +2997,7 @@ export const server = http.createServer(async (req, res) => {
       const turn = p.turnId && aiTurns.begin(p.turnId, scope, accessMode, p.retryOf);
       if (p.turnId && !turn) return json(res, { ok: false, error: tr('turn.invalid') }, 409);
       const turnId = p.turnId ?? randomUUID();
-      if (activeAiTurns.has(turnId) || aiChangesets.has(turnId)) return json(res, { ok: false, error: '本轮 AI 请求已存在' }, 409);
+      if (activeAiTurns.has(turnId) || aiChangesets.has(turnId)) return json(res, { ok: false, error: localizeToolError('本轮 AI 请求已存在', p.language) }, 409);
       const finished = Promise.withResolvers();
       activeAiTurns.set(turnId, { projectId: PROJECT.id, finished: finished.promise });
 
