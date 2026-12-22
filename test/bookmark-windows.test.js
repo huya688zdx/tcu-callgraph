@@ -147,3 +147,31 @@ test('回看期间别的窗口恢复了同一个书签的历史，回到最新�
   await a.undo();
   assert.equal(await a.canvas(), `换挡 r1 * | ${mine}`, '撤销也能回到回看前的画布');
 });
+
+test('另一个窗口改了书签没保存就关掉，本窗口打开时直接看到那份改动', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const a = await ws.window();
+  await a.open('油压');
+  const b = await ws.window();
+  await b.open('换挡');
+  await b.add('diag_clear');
+  await b.close();
+  await a.panel();
+  assert.match(await a.evaluate("[...document.querySelectorAll('.bm')].find((r) => r.textContent.includes('换挡')).textContent"), /有未保存草稿/);
+  await a.open('换挡');
+  assert.equal(await a.canvas(), `换挡 r1 * | ${mine}`);
+  assert.match(await a.toast(), /这是「换挡」上次没保存的改动/);
+  assert.deepEqual(await ws.drafts(), {}, '已经在画布上，不另留一份');
+  await a.add('adc_poll');
+  await a.open('油压');
+  assert.deepEqual(await ws.drafts(), { 换挡: 'shift_top / diag_clear+adc_poll / file' });
+
+  // 不打开它，只是在本窗口接着改：那份画布仍转成草稿。
+  const c = await ws.window();
+  await c.alone('shift_mid');
+  await c.add('diag_read');
+  await c.close();
+  await a.add('adc_poll');
+  assert.equal((await ws.drafts())[''], 'shift_mid / diag_read / file');
+});

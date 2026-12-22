@@ -1934,11 +1934,29 @@ function parkDisplaced(previous, next) {
   return continued && sameViewScope(previous, next) ? null : parkPage(previous);
 }
 
+/** 窗口已经关掉、没保存的画布还停在「最近画布」里，没有进草稿表 */
+function closedPage(projectId) {
+  const page = store.getSetting('ui.last-view.' + projectId);
+  return page?.unsaved && page.canvas && !windowOpen(page.owner) ? page : null;
+}
+
+/** 关掉的窗口留下的画布也当作草稿列出来，否则别的窗口打开同一个书签时看到「已保存」，接着就把它顶掉了。 */
+function listDrafts() {
+  const rows = store.listDrafts(PROJECT.id), page = closedPage(PROJECT.id);
+  const draft = page && pageDraft(page);
+  if (!draft || !worthKeeping(PROJECT.id, draft.bookmarkId, draft.scope)) return rows;
+  return [draft, ...rows.filter((d) => d.canvas !== draft.canvas)];
+}
+
 /**
  * 内容已经存进书签、摆回画布或用户不要了：删掉这份画布早先留下的样子，和同一个书签名下一模一样的那份。
  * 别的画布留下的草稿不动。exact：存档可能被别的窗口更新过，内容对得上才删。
  */
 function dropDraft(projectId, { canvas, bookmarkId = 0, scope, exact = false }) {
+  const page = exact && closedPage(projectId);
+  if (page?.canvas === canvas && sameViewScope(page, scope)) {
+    store.setSetting('ui.last-view.' + projectId, { ...page, unsaved: false }); // 已经有人接手，不用再转成草稿
+  }
   const gone = store.listDrafts(projectId).filter((d) => {
     const same = !!scope && d.bookmarkId === bookmarkId && sameViewScope(d.scope, scope);
     return same || (!exact && d.canvas === canvas);
@@ -7050,7 +7068,7 @@ export const server = http.createServer(async (req, res) => {
 
     // 书签：把「入口集合 + 深度 + 模式」存成名字，一键跳回
     if (u.pathname === '/api/bookmarks') {
-      if (req.method === 'GET') return json(res, { list: store.listBookmarks(PROJECT.id), drafts: store.listDrafts(PROJECT.id) });
+      if (req.method === 'GET') return json(res, { list: store.listBookmarks(PROJECT.id), drafts: listDrafts() });
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         readJson(req, res)
