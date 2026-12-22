@@ -128,7 +128,8 @@ export function macroContexts(space, headers, load) {
       if (silent && groups.length) groups[0] |= silent;
       return groups.length ? groups : [part];
     });
-    return parts;
+    // 按取值次序排列，与头文件的扫描先后无关。
+    return parts.sort((a, b) => ((a & -a) < (b & -b) ? -1 : 1));
   };
 
   let views = null;

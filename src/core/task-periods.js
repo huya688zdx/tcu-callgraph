@@ -569,6 +569,13 @@ export function periodLabels(contexts) {
   return values.map(us => us % 1000000 === 0 ? `${us / 1000000}s` : us >= 1000 ? `${us / 1000}ms` : `${us}µs`);
 }
 
+/** 只留下所选车型里成立的周期。 */
+export function periodsWithin(model, list, worlds) {
+  const space = variantsOf(model);
+  if (space.none || worlds === undefined || worlds === space.all) return list;
+  return list.filter(c => space.maskOf(c.variants) & nodeWorlds(space, model._index.byId.get(c.task)) & worlds);
+}
+
 export function nodeTaskPeriods(model, node, contexts = taskPeriods(model)) {
   if (node.kind !== 'var') return contexts.get(node.id) || [];
   const peers = new Set([...(model._df?.readers.get(node.id) || []), ...(model._df?.writers.get(node.id) || [])]);
@@ -613,7 +620,7 @@ function crossPeriod(model, node, contexts) {
 }
 
 // 比较图分别取两个完整版本的调用链，避免在合并后的边上串出跨版本任务。
-export function withTaskPeriods(nodes, model, comparison) {
+export function withTaskPeriods(nodes, model, comparison, worlds) {
   const after = comparison?.afterModel || model;
   const current = taskPeriods(after);
   const previous = comparison && taskPeriods(comparison.beforeModel);
@@ -626,7 +633,7 @@ export function withTaskPeriods(nodes, model, comparison) {
   if (comparison) for (const task of projectTasks(comparison.beforeModel)) entries.add(task.id);
   return nodes.map(n => {
     if (n.headerSymbol || (n.kind === 'var' && !comparison && !after._df)) return n;
-    const periods = nodeTaskPeriods(after, n, current);
+    const periods = periodsWithin(after, nodeTaskPeriods(after, n, current), worlds);
     const isIsr = periods.some(c => c.kind === 'isr');
     const cross = n.kind === 'var' && crossPeriod(after, n, current);
     return { ...n, taskEntry: entries.has(n.id), taskPeriods: periods,
@@ -634,7 +641,7 @@ export function withTaskPeriods(nodes, model, comparison) {
         isIsr, multiRate: together(periods, (a, b) => a.us && b.us && a.us !== b.us) ||
           (isIsr && together(periods, (a, b) => (a.kind === 'isr') !== (b.kind === 'isr') && (a.kind === 'isr' ? b : a).us > 0)),
       }),
-      ...(previous ? { previousTaskPeriods: nodeTaskPeriods(comparison.beforeModel, n, previous) } : {}),
+      ...(previous ? { previousTaskPeriods: periodsWithin(comparison.beforeModel, nodeTaskPeriods(comparison.beforeModel, n, previous), worlds) } : {}),
     };
   });
 }

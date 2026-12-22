@@ -20,7 +20,7 @@ import { exportXlsx } from './core/export-xlsx.js';
 import { exportHtml, publicNode } from './core/export.js';
 import { exportSvg } from './core/export-svg.js';
 import { callSequence, callNumbers } from './core/call-sequence.js';
-import { needsCounterAnalysis, projectTasks, taskPeriods, withTaskPeriods } from './core/task-periods.js';
+import { needsCounterAnalysis, periodsWithin, projectTasks, taskPeriods, withTaskPeriods } from './core/task-periods.js';
 import { traceToTasks } from './core/task-trace.js';
 import { readChangeQuery, changesPage } from './core/mcp-changes.js';
 import { analysisJob, analysisModel } from './core/analysis-jobs.js';
@@ -1301,7 +1301,7 @@ async function readMcpChanges(q, req, { bypassMcpAccess = false, forceGit = fals
       snapshot.comparison = analyzed;
     } finally { delete snapshot.pending; }
   }
-  const result = changesPage(snapshot.comparison, query);
+  const result = changesPage(snapshot.comparison, query, activeWorlds);
   if (requestId !== undefined) readSnapshots.set(MODEL, snapshot);
   return { ok: true, source: !forceGit && COMPARISON ? 'active-comparison' : 'git', snapshotId: snapshot.id,
     comparisonId: !forceGit ? (COMPARISON?.id ?? null) : null, ...result };
@@ -1329,7 +1329,7 @@ function possibleCall(edge) {
 }
 
 function taskCallEvidence(model, id, limit) {
-  const { upstreamTasks, upstreamChains } = traceToTasks(model, id, { limit });
+  const { upstreamTasks, upstreamChains } = traceToTasks(model, id, { limit, worlds: activeWorlds(model) });
   return new Map(upstreamTasks.map((task, i) => [task.id, {
     name: task.name, possible: upstreamChains[i].edges.some(possibleCall),
   }]));
@@ -1425,8 +1425,8 @@ async function readMcpSource(q) {
     ok: true, id: fn?.id ?? null, name: fn?.name ?? null, file, startLine, endLine,
     requestedEndLine, truncated: endLine < requestedEndLine, sourceEncoding: decoder.encoding,
     source: lines.slice(startLine - 1, endLine).join('\n'),
-    taskPeriods: fn ? taskPeriods(model).get(id) || [] : [],
-    traceVersion, ...(fn ? traceToTasks(model, id) : {}),
+    taskPeriods: fn ? periodsWithin(model, taskPeriods(model).get(id) || [], activeWorlds(model)) : [],
+    traceVersion, ...(fn ? traceToTasks(model, id, { worlds: activeWorlds(model) }) : {}),
     calls: fn ? (model._index.outAdj.get(id) || []).filter((edge) => edge.kind !== 'var')
       .map((edge) => ({ ...edge, edgeKey: edgeKeyOf(edge) })) : [],
     varAccess: fn?.varAccess || [],
@@ -1562,7 +1562,7 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
     // 两侧独立寻路。比较图中存在的边可能分属不同版本。
     for (const [version, side] of sides) {
       if (!side._index.byId.has(id)) continue;
-      const trace = traceToTasks(side, id, { limit: 81 });
+      const trace = traceToTasks(side, id, { limit: 81, worlds: activeWorlds(side) });
       if (trace.traceTruncated) throw new Error('入口过多，请按版本分页选链，分批传 functionIds 和 changedFunctionIds: []');
       if (!trace.totalTasks) untracedVersions.push({ id, version });
       for (const chain of trace.upstreamChains) {
@@ -2318,7 +2318,8 @@ function variantChoices(model, root, { up, down }) {
 function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edges, worlds) {
   const sourceModel = comparison ? (comparison.afterModel._index.byId.has(root)
     ? comparison.afterModel : comparison.beforeModel) : model;
-  const periods = taskPeriods(sourceModel);
+  const contexts = taskPeriods(sourceModel);
+  const periods = { has: id => contexts.has(id), get: id => periodsWithin(sourceModel, contexts.get(id) || [], worlds) };
   const { byId, inAdj, outAdj } = sourceModel._index;
   const nodeInfo = (id) => {
     const fn = byId.get(id);
@@ -2634,7 +2635,7 @@ async function buildView(
     ...(COMPARISON ? { comparison: comparisonInfo() } : {}),
     ...recommendations(clean, viewEdges),
   };
-  clean = withTaskPeriods(clean, model, COMPARISON).map((n) => ({ ...publicNode(n), ...distinguish(model, n) }));
+  clean = withTaskPeriods(clean, model, COMPARISON, worlds).map((n) => ({ ...publicNode(n), ...distinguish(model, n) }));
   const visibleNodes = new Set(clean.map((n) => n.id));
   const getCallOrder = callOrderForEdges(model, COMPARISON, visibleNodes);
   for (const e of viewEdges) {
@@ -3395,7 +3396,7 @@ export const server = http.createServer(async (req, res) => {
           }
           const fnTasks = new Set();
           try {
-            const trace = traceToTasks(model, id, { limit: 30 });
+            const trace = traceToTasks(model, id, { limit: 30, worlds: activeWorlds(model) });
             for (const chain of trace.upstreamChains || []) {
               if (chain.taskId) fnTasks.add(chain.taskId);
               for (const nodeId of chain.path || []) claim(`fn:${nodeId}`, id);
@@ -7654,7 +7655,7 @@ export const server = http.createServer(async (req, res) => {
       let context;
       try { context = traceContext(id, q.get('version')); } catch (err) { return bad(res, err.message); }
       if (!context.model._index.byId.has(id)) return json(res, { ok: false, error: '此版本找不到该节点' }, 404);
-      return json(res, { ok: true, id, traceVersion: context.traceVersion, ...traceToTasks(context.model, id, { offset, limit }) });
+      return json(res, { ok: true, id, traceVersion: context.traceVersion, ...traceToTasks(context.model, id, { offset, limit, worlds: activeWorlds(context.model) }) });
     }
 
     if (u.pathname === '/api/node') {
@@ -7717,7 +7718,7 @@ export const server = http.createServer(async (req, res) => {
       return (comparison ? comparisonDataflow(comparison, fnId, dir) : dataflowFor(model, fnId, dir))
         .then((r) => {
           if (!currentSession(req)) return sessionConflict(res);
-          if (!comparison && r.fn) r.fn.taskPeriods = taskPeriods(model).get(r.fn.id) || [];
+          if (!comparison && r.fn) r.fn.taskPeriods = periodsWithin(model, taskPeriods(model).get(r.fn.id) || [], activeWorlds(model));
           return json(res, { ...r, projectId: PROJECT.id, comparisonId: comparison?.id ?? null, sessionRevision });
         })
         .catch((err) => {
@@ -7774,13 +7775,13 @@ export const server = http.createServer(async (req, res) => {
         await ensureAnalysis(model);
         if (revision !== sessionRevision || MODEL !== model) return sessionConflict(res);
       }
-      const g = subgraph(MODEL, rootId, { up, down, maxNodes: 600 });
+      const g = subgraph(MODEL, rootId, { up, down, maxNodes: 600, worlds: activeWorlds() });
       if (COMPARISON) {
         g.nodes = g.nodes.map((n) => comparisonStatus(n, COMPARISON.statusOverrides.nodes, n.id));
         g.edges = g.edges.map((e) => comparisonStatus(e, COMPARISON.statusOverrides.edges, e.comparisonKey || edgeKeyOf(e)));
       }
       g.nodes = g.nodes.map((n) => withMacroName(n, overlay, macroNameDefault()));
-      g.nodes = withTaskPeriods(g.nodes, MODEL, COMPARISON);
+      g.nodes = withTaskPeriods(g.nodes, MODEL, COMPARISON, activeWorlds()).map(n => ({ ...n, ...distinguish(MODEL, n) }));
       const getCallOrder = callOrderForEdges(MODEL, COMPARISON);
       g.edges = g.edges.map(e => ({ ...e, callNumbers: getCallOrder(e) }));
       const byId = new Map(g.nodes.map((n) => [n.id, n]));

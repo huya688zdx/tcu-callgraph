@@ -640,28 +640,43 @@ export function describeVariants(model, active = {}) {
   };
 }
 
+const labels = new WeakMap(); // 索引 → 「类别 + 名字」→ 文件 → 标签；同名静态函数可能成百上千，一次算完
+
+function labelNames(space, files) {
+  const result = new Map(), byTag = Map.groupBy(files, file => space.tag(file));
+  for (const [tag, group] of byTag) {
+    let open = group;
+    for (let n = 2; open.length; n++) {
+      const counts = Map.groupBy(open, file => tail(file, n));
+      const settled = file => counts.get(tail(file, n)).length === 1 || n >= file.split('/').length;
+      for (const file of open.filter(settled)) {
+        const parts = tail(file, n).split('/');
+        result.set(file, {
+          ...(byTag.size > 1 ? { variant: tag } : {}),
+          // 车型标签已经区分开的不必再靠路径区分。
+          ...(n > 2 ? { place: n > 4 ? [parts[0], '…', ...parts.slice(-2)].join('/') : parts.join('/') } : {}),
+        });
+      }
+      open = open.filter(file => !settled(file));
+    }
+  }
+  return result;
+}
+
 /**
  * 同名节点之间靠什么区分：variant 是车型标签（空串为公共代码），place 是同一车型内还需要的最短路径。
  * 名字唯一时两者都不给，界面照旧显示文件末两级。
  */
 export function distinguish(model, node) {
   if (!node?.file || node.external) return {};
-  const space = variantsOf(model);
-  const peers = (node.kind === 'var' ? model._index.varsByName : model._index.byName)?.get(node.name);
-  if (!peers || peers.length < 2) return {};
-  const tag = space.tag(node.file);
-  const others = peers.filter(peer => peer.id !== node.id && peer.file);
-  const result = {};
-  if (others.some(peer => space.tag(peer.file) !== tag)) result.variant = tag;
-  // 车型标签已经区分开的不必再靠路径区分。
-  const files = new Set(others.filter(peer => space.tag(peer.file) === tag).map(peer => peer.file));
-  files.delete(node.file);
-  let n = 2;
-  const depth = node.file.split('/').length;
-  while (n < depth && [...files].some(file => tail(file, n) === tail(node.file, n))) n++;
-  if (n > 2) {
-    const parts = tail(node.file, n).split('/');
-    result.place = n > 4 ? [parts[0], '…', ...parts.slice(-2)].join('/') : parts.join('/');
+  const index = model._index;
+  if (!labels.has(index)) labels.set(index, new Map());
+  const cache = labels.get(index), kind = node.headerSymbol ? 'header' : node.kind === 'var' ? 'var' : 'fn', key = `${kind}\0${node.name}`;
+  if (kind === 'header' && !cache.has('headers')) cache.set('headers', Map.groupBy(model.headerSymbols || [], symbol => symbol.name));
+  if (!cache.has(key)) {
+    const peers = (kind === 'header' ? cache.get('headers') : kind === 'var' ? index.varsByName : index.byName)?.get(node.name) || [];
+    const files = [...new Set(peers.map(peer => peer.file).filter(Boolean))];
+    cache.set(key, files.length > 1 ? labelNames(variantsOf(model), files) : null);
   }
-  return result;
+  return cache.get(key)?.get(node.file) || {};
 }

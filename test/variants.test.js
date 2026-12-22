@@ -8,7 +8,7 @@ import { dataflowFor, listGlobals, sharedVariables } from '../src/core/dataflow.
 import { pairDataflow } from '../src/core/pair-dataflow.js';
 import { compareProjects } from '../src/core/compare.js';
 import { buildFlowchart } from '../src/core/flowchart.js';
-import { detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
+import { detectVariants, distinguish, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
 import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
 const detect = files => detectVariants([...files.keys()].map(rel => ({ rel, isHeader: rel.endsWith('.h') })), ({ rel }) => outlineSource(files.get(rel)));
@@ -183,6 +183,8 @@ test('展开、路径和任务追踪不会从一个车型串到另一个车型',
   const [step] = withTaskPeriods([{ id: 'lib/lib.c::Lib_Step', name: 'Lib_Step', file: 'lib/lib.c' }], model);
   assert.deepEqual(step.taskPeriods.map(p => [p.us / 1000, p.variants]), [[5, ['Z155']], [10, ['Z144']]]);
   assert.equal(step.multiRate, false, '两个周期分属两个车型，不是多周期函数');
+  const [active] = withTaskPeriods([{ id: 'lib/lib.c::Lib_Step', name: 'Lib_Step', file: 'lib/lib.c' }], model, null, only('Z144'));
+  assert.deepEqual(active.taskPeriods.map(p => p.us / 1000), [10], '选定车型后只剩它的周期');
 });
 
 test('同一处调用在各车型的候选共用序号，扇出、调用数和环按一次构建计', async (t) => {
@@ -201,6 +203,25 @@ test('同一处调用在各车型的候选共用序号，扇出、调用数和�
   assert.equal(calls.length - (s.calls - model.edges.filter(e => e.kind === 'var').length), 3, 'Veh_Main、Cal_Fill、Loop_B 三处调用各有两个实现');
   assert.deepEqual(s.cycleGroups, []);
   for (const e of calls.filter(e => e.variants)) assert.match(e.siteId, /^.+::\w+@\d+:\d+$/);
+});
+
+test('标签只在同名时出现；同一车型内还重名才补路径，宏节点同样标出车型', async (t) => {
+  const model = await buildIndex(writeProject(project({
+    'vehicle/Z144/a/x/m.c': 'static void step(void) {}\nint Only(void) { step(); return 0; }\nint Same(void) { return 1; }', 'vehicle/Z155/a/x/m.c': 'static void step(void) {}\nint Same(void) { return 2; }',
+    'vehicle/Z144/b/x/m.c': 'static void step(void) {}\nint Other(void) { step(); return 0; }', 'app/x/m.c': 'static void step(void) {}\nint App(void) { step(); return CALL(); }',
+    'app/y/x/m.c': 'static void helper(void) {}\nint Y(void) { helper(); return 0; }', 'lib/y/x/m.c': 'static void helper(void) {}\nint L(void) { helper(); return 0; }',
+    'vehicle/Z144/cfg.h': '#define CALL() Only()', 'vehicle/Z155/cfg.h': '#define CALL() Same()',
+  }), t));
+  const label = id => distinguish(model, model._index.byId.get(id));
+  assert.deepEqual(label('vehicle/Z144/a/x/m.c::Only'), {});
+  assert.deepEqual(label('vehicle/Z155/a/x/m.c::Same'), { variant: 'Z155' });
+  assert.deepEqual(label('vehicle/Z144/a/x/m.c::step'), { variant: 'Z144', place: 'a/x/m.c' });
+  assert.deepEqual(label('vehicle/Z155/a/x/m.c::step'), { variant: 'Z155' });
+  assert.deepEqual(label('app/x/m.c::step'), { variant: '' }, '公共代码里的那一份');
+  assert.deepEqual(label('app/y/x/m.c::helper'), { place: 'app/y/x/m.c' }, '没有车型的重名靠路径区分');
+  assert.deepEqual(label('header::vehicle/Z144/cfg.h::CALL'), { variant: 'Z144' });
+  assert.deepEqual(model.edges.filter(e => e.from === 'app/x/m.c::App' && e.via === 'CALL').map(e => [e.to, e.variants, e.macroDefinitions]),
+    [['vehicle/Z144/a/x/m.c::Only', ['Z144'], ['header::vehicle/Z144/cfg.h::CALL']], ['vehicle/Z155/a/x/m.c::Same', ['Z155'], ['header::vehicle/Z155/cfg.h::CALL']]]);
 });
 
 test('搜索把同名实现排在一起，车型再多也不挤掉别的名字', async (t) => {
