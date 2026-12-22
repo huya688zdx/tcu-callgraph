@@ -111,6 +111,22 @@ test('随机组合读写调用：写入从不与其他调用重叠，顺序、�
   }
 });
 
+test('暂定结果不当作定论：后台算完后用相同参数再次查询会重新执行', async () => {
+  let runs = 0, step = 0;
+  const outputs = [];
+  await runAiAgent({
+    config, prompt: '查改动',
+    executeTool: async () => (++runs === 1 ? { ok: true, preliminary: '仍在计算', changedFunctions: [] } : { ok: true, snapshotId: 's1' }),
+    fetchImpl: async (_url, { body }) => {
+      const last = JSON.parse(body).messages.at(-1);
+      if (last.role === 'tool') outputs.push(JSON.parse(last.content));
+      return step++ < 3 ? toolCalls([['get_git_changes', {}]]) : answer();
+    },
+  });
+  assert.equal(runs, 2);
+  assert.deepEqual([outputs[1].snapshotId, outputs[2].repeated], ['s1', true]);
+});
+
 test('重复查询沿用前次结果；画布或源码变化、写入、抛错之后重新执行', async () => {
   let runs = 0, state = 1, step = 0, fail = true;
   const outputs = [];

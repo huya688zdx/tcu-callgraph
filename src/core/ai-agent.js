@@ -633,8 +633,11 @@ function formatUiContextSelections(ui, tr) {
     if (!item) return '';
     if (kind === 'node') {
       const id = typeof item === 'string' ? item : item.id || item.name;
-      const source = location(item.file ?? item.path, item.line ?? item.startLine);
-      return `${item.nodeKind === 'var' ? tr('variable') : tr('node')} ${[id, source].filter(Boolean).join(tr('listSep'))}`;
+      const file = item.file ?? item.path;
+      // 完整 ID 已含文件路径，只补行号；同名定义写明是哪一个，避免换成别的车型。
+      const source = location(file && String(id).startsWith(file + '::') ? '' : file, item.line ?? item.startLine);
+      const twin = item.sameName > 1 ? tr('twin', { tag: item.variant, n: item.sameName - 1 }) : '';
+      return `${item.nodeKind === 'var' ? tr('variable') : tr('node')} ${[id, source, twin].filter(Boolean).join(tr('listSep'))}`;
     }
     if (kind === 'edge') {
       const { from, to, id, edgeKey, file, line, labels, label } = item;
@@ -1645,6 +1648,9 @@ function canRunTogether({ name, arguments: args }) {
 const sortedJson = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item);
 
+const isProvisional = output => Boolean(output?.preliminary || output?.variablesPending || output?.varAccessPending ||
+  output?.items?.some?.(isProvisional));
+
 /** 查询可能正在等变量分析，取消时立即返回，不等它结束。 */
 function abandonOnAbort(promise, signal) {
   if (!signal) return promise;
@@ -2217,8 +2223,8 @@ async function runTurn({
         const source = job.known || job;
         const output = await (canRunTogether(job.call) ? abandonOnAbort(source.output, signal) : source.output);
         signal?.throwIfAborted();
-        // 抛错多为瞬时故障，再次请求时重新执行。
-        if (output?.thrown && source.key) reads.delete(source.key);
+        // 抛错多为瞬时故障，暂定结果等后台算完会变，再次请求时都重新执行。
+        if (source.key && (output?.thrown || isProvisional(output))) reads.delete(source.key);
         const part = commitResult(job.call, output, job.known ? source.part : null);
         if (!job.known || source.part?.dropped) source.part = part;
       }
