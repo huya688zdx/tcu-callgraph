@@ -8,6 +8,7 @@
 import { lex, collectArgs } from './lexer.js';
 
 const DIRECTIVE = /^#\s*([A-Za-z_]+)\s*([\s\S]*)$/;
+const MACRO_NAME = /^[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*/;
 
 /** 文件只保存自己修改的宏，null 表示屏蔽继承来的定义。 */
 export function fileMacroScope(base, changes = new Map(), { trackPositions = false } = {}) {
@@ -83,14 +84,14 @@ function parseDefineParams(text) {
 }
 
 export function parseMacroDefinition(text, file, line, cond) {
-  const name = /^([A-Za-z_]\w*)/.exec(text)?.[1];
+  const name = MACRO_NAME.exec(text)?.[0];
   if (!name) return null;
   const after = text.slice(name.length);
   const { params = null, variadic, variadicName, rest } = after.startsWith('(')
     ? parseDefineParams(after) : { rest: after };
   return {
     name, params, ...(variadic ? { variadic: true, variadicName } : {}),
-    body: lex(rest, file), file, line, cond, raw: rest.trim(),
+    body: lex(rest, file), file, line, cond, raw: rest.trim().replace(/\s*\v\s*/g, ' '),
   };
 }
 

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { collectFunctions, declaratorName, getParser } from './cparse.js';
 import { findFunctions } from './extract.js';
-import { collectArgs, lex } from './lexer.js';
+import { collectArgs, lex, SOFT_BREAK } from './lexer.js';
 import { preprocessProfile, profilePredefinedMacros } from './parsers/builtin-includes.js';
 import { expandSeq, fileMacroScope, preprocess } from './preproc.js';
 import { decodeSource, HDR_EXT } from './source-files.js';
@@ -16,7 +16,7 @@ const field = (node, name) => node?.childForFieldName(name);
 const compact = text => text.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|\s+/g,
   (_, literal) => literal ?? ' ').trim();
 const point = ({ x, y }) => [x, y];
-const directive = token => /^#\s*(\w+)\s*([\s\S]*)/.exec(token.v);
+const directive = token => /^#\s*(\w+)\s*([\s\S]*)/.exec(token.v.replaceAll(SOFT_BREAK, ' '));
 const isDecision = kind => kind === 'decision' || kind === 'preproc_decision';
 const isTerminal = kind => kind === 'start' || kind === 'end';
 const headerIndexes = new WeakMap();
