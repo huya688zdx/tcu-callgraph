@@ -5,7 +5,7 @@
  * 3) 扫描函数体，把宏展开后的调用算进图里
  */
 
-import { ANNOTATIONS, annotationStartAt, declaresParams, functionHeader, macroLike, matchOpenBack } from './function-header.js';
+import { ANNOTATIONS, annotationStartAt, declaresParams, functionHeader, macroLike, matchOpenBack, qualifierBefore } from './function-header.js';
 import { collectArgs, lex } from './lexer.js';
 import { expandSeq } from './preproc.js';
 import { HDR_EXT } from './source-files.js';
@@ -1311,7 +1311,7 @@ function skipPointerDeclarator(tokens, start, closeOf) {
 function opaquePointers(tokens, closeOf) {
   const names = new Set();
   for (let i = 0; i < tokens.length; i++) {
-    if (i && ![';', '{', '}'].includes(tokens[i - 1].v)) continue;
+    if (tokens[i].t !== 'id' || (i && ![';', '{', '}'].includes(tokens[i - 1].v))) continue;
     const end = skipPointerDeclarator(tokens, i, closeOf);
     if (end > i) {
       const open = tokens.findIndex((t, k) => k >= i && t.v === '(');
@@ -1349,6 +1349,19 @@ function matchParens(tokens) {
     else if (tokens[i].v === ')' && stack.length) closeOf[stack.pop()] = i;
   }
   return closeOf;
+}
+
+/** 模板调用 max<int>(a, b)：返回实参左括号的下标。C 里的 a < b > (c) 没有实际意义，不会误伤比较表达式。 */
+function templateArguments(tokens, open) {
+  if (/_cast$/.test(tokens[open - 1].v)) return -1;
+  let depth = 0;
+  for (let i = open; i < tokens.length && i < open + 40; i++) {
+    const { t, v } = tokens[i];
+    if (v === '<') depth++;
+    else if (v === '>' || v === '>>') { depth -= v.length; if (depth <= 0) return i + 1; }
+    else if (t !== 'id' && t !== 'num' && v !== '::' && v !== ',' && v !== '*' && v !== '&') return -1;
+  }
+  return -1;
 }
 
 // 操作数只取类型或在编译期求值，里面的调用不会执行。
@@ -1401,7 +1414,7 @@ function scanSizeofBounds(tokens, ctx, out, macroChain) {
  * @param {Array} tokens
  * @param {object} ctx { macros, enumValues, params }，params 是所在函数的形参名
  * @param {Array} out 输出
- * @param {Array<string>} macroChain 宏展开链
+ * @param {Array<string>} macroChain 正在展开的宏，防止同名宏无限递归；调用自身的来源记在 token 上
  */
 export function scanCalls(tokens, ctx, out, macroChain = []) {
   const chainedArgs = new Map();
@@ -1410,7 +1423,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
   if (!ctx.pointers) ctx = { ...ctx, pointers: new Set([...(ctx.params || []), ...opaquePointers(tokens, closeOf)]) };
   const recordPointer = (name, token) => out.push({
     callee: null, receiver: name, member: null, path: [], indexExprs: [], kind: 'fnptr_ptr',
-    line: token.line, col: token.col, cond: token.cond, via: name, macroChain: (token.macroOrigins || macroChain).slice(),
+    line: token.line, col: token.col, cond: token.cond, via: name, macroChain: (token.macroOrigins || []).slice(),
   });
   /** 宏来自不太可能编译的分支：同时记下展开和不展开两种读法，由链接阶段按有无同名声明取舍。 */
   const scanUndecided = (name, start, end, expanded) => {
@@ -1418,9 +1431,9 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
     scanCalls(expanded, ctx, out, [...macroChain, name]);
     for (let k = from; k < out.length; k++) out[k].unlessDeclared ??= name;
     if (end === start + 1) return;
-    const plain = out.length, tk = tokens[start];
-    out.push({ callee: name, kind: macroChain.length ? 'macro' : 'direct', line: tk.line, col: tk.col, cond: tk.cond,
-      via: macroChain.length ? macroChain.join(' > ') : undefined, macroChain: macroChain.slice() });
+    const plain = out.length, tk = tokens[start], origins = tk.macroOrigins || [];
+    out.push({ callee: name, kind: origins.length ? 'macro' : 'direct', line: tk.line, col: tk.col, cond: tk.cond,
+      via: origins.length ? origins.join(' > ') : undefined, macroChain: origins.slice() });
     scanCalls(tokens.slice(start + 2, end - 1), ctx, out, macroChain);
     for (let k = plain; k < out.length; k++) out[k].ifDeclared ??= name;
   };
@@ -1434,7 +1447,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
       kind: target ? 'fnptr' : indexExprs.length ? 'fnptr_indexed' : member ? 'unknown' : 'fnptr_ptr',
       ...requirements, line: token.line, col: token.col, cond: token.cond,
       via: path.length ? via : `(*${receiver})`,
-      macroChain: (token.macroOrigins || macroChain).slice(),
+      macroChain: (token.macroOrigins || []).slice(),
     });
   };
   for (let i = 0; i < tokens.length; i++) {
@@ -1498,7 +1511,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
             i = close - 1;
             continue;
           }
-          const origins = calleeTok.macroOrigins || macroChain;
+          const origins = calleeTok.macroOrigins || [];
           out.push({
             callee: calleeTok.v,
             parenthesized: true,
@@ -1548,12 +1561,12 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
         const call = tokens[i + 1]?.v === '(' ? collectArgs(tokens, i + 1) : null;
         const next = call?.[0] ? call[1] : i + 1;
         if (m.tentative) {
-          const body = m.body.map(t => ({ ...t, line: tk.line, col: tk.col, cond: tk.cond, macroOrigins: [...macroChain, tk.v] }));
+          const body = m.body.map(t => ({ ...t, line: tk.line, col: tk.col, cond: tk.cond, macroOrigins: [...(tk.macroOrigins || []), tk.v] }));
           scanUndecided(tk.v, i, next, [...body, ...tokens.slice(i + 1, next)]);
           i = next - 1;
           continue;
         }
-        const expanded = expandSeq(tokens.slice(i, next).map((t) => ({ ...t, macroOrigins: t.macroOrigins || [] })), ctx.macros);
+        const expanded = expandSeq(tokens.slice(i, next), ctx.macros);
         scanCalls(expanded, ctx, out, [...macroChain, tk.v]);
         i = next - 1;
         continue;
@@ -1562,12 +1575,12 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
         const [args, next] = collectArgs(tokens, i + 1);
         if (args && m.tentative) {
           const settled = { get: (name, line) => name === tk.v ? { ...m, tentative: false } : ctx.macros.get(name, line) };
-          scanUndecided(tk.v, i, next, expandSeq(tokens.slice(i, next).map((t) => ({ ...t, macroOrigins: t.macroOrigins || [] })), settled));
+          scanUndecided(tk.v, i, next, expandSeq(tokens.slice(i, next), settled));
           i = next - 1;
           continue;
         }
         if (args) {
-          let expanded = expandSeq(tokens.slice(i, next).map((t) => ({ ...t, macroOrigins: t.macroOrigins || [] })), ctx.macros);
+          let expanded = expandSeq(tokens.slice(i, next), ctx.macros);
           let endIdx = next;
           // 函数式宏返回函数名后外层紧跟 ()（如 ID(A)() 或 CAT(P, X)()）：拼入后续调用括号一起扫描。
           if (expanded.length && expanded[expanded.length - 1].t === 'id' && tokens[next]?.v === '(') {
@@ -1585,14 +1598,16 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
     }
 
     // 普通调用
-    if (tokens[i + 1] && tokens[i + 1].v === '(') {
+    const open = tokens[i + 1]?.v === '<' ? templateArguments(tokens, i + 1) : i + 1;
+    if (tokens[open]?.v === '(') {
       const prev = tokens[i - 1];
       if (prev && (prev.v === '.' || prev.v === '->')) continue;
       if (isStandardTypeName(tk.v) || isLocalDeclaration(tokens, i, ctx.macros)) continue;
       if (ctx.pointers.has(tk.v)) { recordPointer(tk.v, tk); continue; }
-      const origins = tk.macroOrigins || macroChain;
+      const origins = tk.macroOrigins || [];
+      const { scope } = prev?.v === '::' ? qualifierBefore(tokens, i) : { scope: '' };
       out.push({
-        callee: tk.v,
+        callee: scope ? scope + '::' + tk.v : tk.v,
         kind: origins.length ? 'macro' : 'direct',
         line: tk.line, col: tk.col,
         cond: tk.cond,

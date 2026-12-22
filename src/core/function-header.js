@@ -69,7 +69,7 @@ function templateStart(tokens, idx) {
 }
 
 /** 名字左侧的 A::B<T>:: 限定，返回 { from, scope }。 */
-function qualifierBefore(tokens, idx) {
+export function qualifierBefore(tokens, idx) {
   const parts = [];
   let from = idx;
   while (tokens[from - 1]?.v === '::') {

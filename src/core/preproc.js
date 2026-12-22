@@ -336,7 +336,8 @@ export function preprocess(tokens, macros, file, {
     if (frame.inactive || frame.chosen) return false;
     let taken = frame.definitelyTaken || condition === null;
     if (!taken) {
-      const value = evalPreprocExpr(condition, guessed, line);
+      const simple = /^(!?)\s*defined\s*\(?\s*([\w$]+)\s*\)?$/.exec(condition);
+      const value = simple ? Number(Boolean(guessed.get(simple[2], line)) === !simple[1]) : evalPreprocExpr(condition, guessed, line);
       if (value === undefined) {
         const { key, value: wanted } = conditionKey(condition);
         if (!world.has(key)) world.set(key, wanted);
@@ -556,11 +557,45 @@ function stringifyTokens(tokens) {
   return tokens.map((t) => t.v).join(' ');
 }
 
+const NO_ORIGINS = [];
+const slots = new WeakMap();
+/** 宏体每个 token 对应的形参下标（-1 为原文）；含 #、## 或可变参数的宏返回 null，走完整替换。 */
+function parameterSlots(m) {
+  let plan = slots.get(m);
+  if (plan === undefined) {
+    plan = m.variadic || m.body.some(t => t.v === '#' || t.v === '##') ? null
+      : m.body.map(t => t.t === 'id' ? m.params.indexOf(t.v) : -1);
+    slots.set(m, plan);
+  }
+  return plan;
+}
+
 /** args 是原始实参，只用于 # 和 ##；其余位置代入 fullArgs() 给出的已展开实参。 */
 function substitute(m, args, siteTok, fullArgs = () => args) {
   const out = [];
   const body = m.body;
   const macroOrigins = [...(siteTok.macroOrigins || []), m.name];
+  const { line, col, cond } = siteTok;
+  const plan = parameterSlots(m);
+  if (plan) {
+    for (let i = 0; i < body.length; i++) {
+      const tk = body[i];
+      if (plan[i] < 0) {
+        out.push({ t: tk.t, v: tk.v, s: tk.s, e: tk.e, line, col, cond, macroOrigins });
+        continue;
+      }
+      const arg = fullArgs()[plan[i]] || [];
+      for (let j = 0; j < arg.length; j++) {
+        const t = arg[j];
+        const isCallee = j === arg.length - 1 && t.t === 'id' && body[i + 1]?.v === '(' &&
+          (j === 0 || arg[j - 1].v === '.' || arg[j - 1].v === '->');
+        const origins = t.macroOrigins || NO_ORIGINS;
+        out.push({ t: t.t, v: t.v, s: t.s, e: t.e, line, col, cond: cond ?? t.cond,
+          macroOrigins: isCallee ? [...macroOrigins, ...origins] : origins });
+      }
+    }
+    return out;
+  }
   const vaTokens = (from = args) => {
     const rest = from.slice(m.params ? m.params.length : 0);
     const joined = [];

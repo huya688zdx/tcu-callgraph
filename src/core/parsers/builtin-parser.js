@@ -6,6 +6,7 @@ import { preprocessProfile } from './builtin-includes.js';
 import { collectTaskEvidence, applyTaskEvidence } from '../task-periods.js';
 import { applyStaticSchedule, staticSchedule } from '../tcu-schedule.js';
 import { assignCallGroups } from '../call-sequence.js';
+import { bindMethodCalls } from '../cpp-methods.js';
 import { taskDeclarations } from '../task-declarations.js';
 import { lex } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
@@ -522,6 +523,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     recordFunctionCalls(record, body, fileMacros);
   }
   deferredTypedefCalls.length = 0;
+  bindMethodCalls(functionRecords);
 
   const byId = new Map();
   const byName = new Map();
@@ -1265,9 +1267,9 @@ export const builtinParser = {
     const hasProfile = Boolean(options?.buildProfileId);
     const hasActive = Array.isArray(options?.activeFiles);
     const hasDefines = Array.isArray(options?.defines) && options.defines.length > 0;
-    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:30';
+    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:31';
     return JSON.stringify([
-      'builtin:30',
+      'builtin:31',
       policy,
       options?.buildProfileId || null,
       hasActive ? options.activeFiles : null,
