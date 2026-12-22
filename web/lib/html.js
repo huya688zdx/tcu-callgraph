@@ -34,8 +34,9 @@ const legend = () => {
 
 // ---------------- 看图用 ----------------
 
+// 窄屏上下排；又窄又矮时上下排放不下，横向够宽就仍左右排，再小就整页滚动：右侧在任何窗口大小下都够得着。
 const LIGHT_CSS = `
-#view { display:grid; height:100vh; grid-template:auto minmax(0,1fr) / minmax(0,1fr) min(340px,34vw); grid-template-areas:"top top" "main side"; }
+#view { display:grid; height:100vh; overflow:auto; grid-template:auto minmax(8rem,1fr) / minmax(0,1fr) min(340px,34vw); grid-template-areas:"top top" "main side"; }
 #view header { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; }
 #view header :is(b,span) { min-width:0; overflow-wrap:anywhere; }
 #view header .hint { flex:1 1 300px; white-space:normal; }
@@ -56,7 +57,8 @@ const LIGHT_CSS = `
 #side i.added { color:#B4232F; background:#FDECEE; } #side i.modified { color:#7A5B00; background:#FFF6C9; } #side i.deleted { background:#DADAD6; }
 #side blockquote { margin:6px 0; padding:4px 8px; border-left:3px solid #EF9F27; font-size:12px; background:#FFFAF0; }
 #cv { touch-action:none; }
-@media (max-width:720px) { #view { grid-template:auto minmax(18rem,56vh) minmax(12rem,1fr) / minmax(0,1fr); grid-template-areas:"top" "main" "side"; } #side { border:0; } #view header .hint { order:1; flex-basis:100%; } }`;
+@media (max-height:34rem) { #view header { padding:4px 12px; } #view header .hint { display:none; } }
+@media (max-width:720px) and (min-height:34.01rem), (max-width:30rem) { #view { grid-template:auto minmax(10rem,56fr) minmax(8rem,44fr) / minmax(0,1fr); grid-template-areas:"top" "main" "side"; } #side { border:0; } #view header .hint { order:1; flex-basis:100%; } }`;
 
 /** 应用样式里对这份页面起作用的那些规则。图例、画布背景、按钮因此始终和应用一致。 */
 function matchingCss(body) {

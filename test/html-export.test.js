@@ -188,6 +188,21 @@ test('跨文件的数据流：在离线页里从写入端点到变量，再点�
   assert.equal(await p.offline.evaluate('__cg.state.selected'), null);
 });
 
+test('任何窗口大小都够得着右侧，画布也留得下', async (t) => {
+  const p = await pages(t, 'samples/tcu');
+  if (!p) return;
+  await p.run(`await hooks.loadView(['main.c::main'],{up:0,down:2});`);
+  await p.open();
+  for (const [width, height] of [[1500, 900], [700, 357], [667, 317], [683, 384], [640, 557], [390, 844], [360, 480], [341, 192], [568, 320], [1000, 300]]) {
+    await p.offline.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await p.offline.evaluate(`document.getElementById('view').scrollTop=0`);
+    const [x, y] = await p.offline.evaluate(`(()=>{const r=document.querySelector('header').getBoundingClientRect();return [r.x+30,r.y+Math.min(r.height,innerHeight)/2]})()`);
+    for (let i = 0; i < 3; i++) await p.offline.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 400 });
+    await p.offline.waitFor(`(()=>{const r=document.getElementById('side').getBoundingClientRect();return r.bottom<=innerHeight+1&&r.right<=innerWidth+1&&r.height>=110&&r.width>=110})()`, { timeoutMs: 4000 }).catch(() => assert.fail(`${width}x${height}`));
+    assert.ok(await p.offline.evaluate('cv.clientHeight>=120&&cv.clientWidth>=200'), `${width}x${height}`);
+  }
+});
+
 test('比较画布：变更颜色、影响角色和原因带得走，比较目录的位置不带', async (t) => {
   const p = await pages(t, 'samples/diff/project');
   if (!p) return;

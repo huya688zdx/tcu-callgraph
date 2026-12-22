@@ -289,7 +289,7 @@ select(saved.selected == null ? null : { node: view.nodes[saved.selected].id, gr
 cam.x += (els.cv.clientWidth - width) / 2;
 cam.y += (els.cv.clientHeight - height) / 2;
 constrainCam();
-if (els.cv.clientWidth < width * 0.6) fit(); // 手机等小得多的屏幕上，原来的位置只剩一角，改为先看全图
+if (els.cv.clientWidth < width * 0.6 || els.cv.clientHeight < height * 0.6) fit(); // 手机等小得多的窗口里，原来的位置只剩一角，改为先看全图
 resize();
 $('fallback').remove();
 window.__cg = { view, state, cam, select, draw };
