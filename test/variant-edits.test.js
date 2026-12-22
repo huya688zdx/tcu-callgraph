@@ -64,9 +64,11 @@ function checkTruth(built, model, label, strict) {
     assert.ok(value, `${label} 识别出 ${name}`);
     const projected = projectModel(model, space.select({ [id]: value }), rebuildIndex), expected = built.truth(name, { strict });
     assert.equal(difference(`${label} ${name}`, new Set([...callsOf(projected)].filter(e => !built.auxiliary(e))), expected), '');
-    const own = model.variables.find(v => v.name === 'g_VehMode' && v.file === built.variableFile(name));
-    const writing = new Set(model.edges.filter(e => e.kind === 'var' && e.to === own.id).map(e => e.from));
-    assert.equal(difference(`${label} ${name} 变量`, writing, built.writers(name)), '');
+    for (const { variable, file, writers } of built.globals(name)) {
+      const own = projected.variables.find(v => v.name === variable && v.file === file);
+      const writing = new Set(projected.edges.filter(e => e.kind === 'var' && e.to === own.id).map(e => e.from));
+      assert.equal(difference(`${label} ${name} ${variable}`, writing, writers), '');
+    }
     const symbol = `header::${built.headerFile(name)}::VEH_LOOKUP`;
     const expanding = new Set(projected.headerEdges.filter(e => e.to === symbol && !e.from.startsWith('header::')).map(e => `${e.from}:${e.line}`));
     assert.equal(difference(`${label} ${name} 的 VEH_LOOKUP`, expanding, built.lookups(name)), '');
@@ -102,4 +104,94 @@ test('任意编辑序列之后，增量模型与从头解析逐字段相同，�
 
 test('多线程提取与单线程结果相同', async (t) => {
   for (const seed of [101, 102, 103]) await editAndCompare(t, seed, { steps: 4, threads: 3 });
+});
+
+/** 从头写一个工程，逐步改动；每一步增量结果都要与从头解析相同，返回增量得到的模型。 */
+async function steps(t, files) {
+  const space = workspace(t);
+  let current = {};
+  const next = async (changes) => {
+    current = Object.fromEntries(Object.entries({ ...current, ...changes }).filter(([, text]) => text !== null));
+    space.sync(new Map(Object.entries(current)));
+    const { model, extracted } = await space.load(), rebuilt = rebuildIndex(model);
+    assertSame(rebuilt, loadModel(space.root));
+    return { model: rebuilt, extracted };
+  };
+  return { ...await next(files), next };
+}
+
+test('车型目录改名后，写法相同的宏跟着指向新的头文件', async (t) => {
+  const header = '#define VEH_STEP(x) Lib_A(x)\n#define VEH_GEARS 6\n', source = '#include "veh.h"\nint Veh_Main(int x) { return x; }\n';
+  const files = { 'common/lib.c': 'int Lib_A(int x) { return x; }\n', 'common/app.c': '#include "veh.h"\nint App(int x) { return VEH_STEP(x); }\n' };
+  for (const v of ['Z144', 'Z155', 'Z166']) Object.assign(files, { [`vehicle/${v}/veh.h`]: header, [`vehicle/${v}/ctrl.c`]: source });
+  const { next } = await steps(t, files);
+  const { model } = await next({ 'vehicle/Z155/veh.h': null, 'vehicle/Z155/ctrl.c': null, 'vehicle/Z177/veh.h': header, 'vehicle/Z177/ctrl.c': source });
+  assert.deepEqual(model.headerEdges.filter(e => e.from === 'common/app.c::App').map(e => e.to).sort(),
+    ['Z144', 'Z166', 'Z177'].map(v => `header::vehicle/${v}/veh.h::VEH_STEP`));
+});
+
+test('只改文件内容也会让几个目录变成或不再是互斥的车型', async (t) => {
+  const module = (tag, call) => `#include "cfg.h"\nint ${tag}_Init(int x) { return x; }\nint ${tag}_Run(int x) { return ${call}(x); }\n`;
+  const files = {
+    'lib/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\n',
+    'app/main.c': '#include "cfg.h"\nint App(int x) { return STEP(x) + Unit_Run(x); }\n',
+    'units/north/cfg.h': '#define STEP Lib_A\n', 'units/south/cfg.h': '#define STEP Lib_B\n',
+    'units/north/ctrl.c': module('North', 'STEP'), 'units/south/ctrl.c': module('South', 'STEP'),
+  };
+  const { model, next } = await steps(t, files);
+  assert.equal(model.variants, undefined, '函数名各不相同，是两个模块');
+  const same = await next({ 'units/north/ctrl.c': module('Unit', 'STEP'), 'units/south/ctrl.c': module('Unit', 'STEP') });
+  assert.deepEqual(same.model.variants?.dimensions.map(d => d.values), [['north', 'south']]);
+  assert.deepEqual(same.model.edges.filter(e => e.from === 'app/main.c::App' && e.callee.startsWith('Lib_')).map(e => [e.callee, ...e.variants]).sort(),
+    [['Lib_A', 'north'], ['Lib_B', 'south']], '没有改过的公共文件也要按车型重新展开');
+  assert.equal((await next({ 'units/south/ctrl.c': files['units/south/ctrl.c'] })).model.variants, undefined);
+});
+
+test('别的车型改了宏，自己的取值没变，结果也可能要变', async (t) => {
+  const header = (id, mode, gears) => `#define VEH_ID ${id}\n#define VEH_MODE ${mode}\n#define VEH_GEARS ${gears}\n`;
+  const own = '#include "veh.h"\nint Veh_Main(int x)\n{\n#if VEH_ID == 1\n    Lib_A(x);\n#endif\n#if VEH_MODE == 2\n    Lib_B(x);\n#endif\n    return x;\n}\n';
+  const { model, next } = await steps(t, {
+    'common/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\nint Lib_Gears(void) { return 6; }\n',
+    'common/app.c': '#include "veh.h"\nint App(int x) { return Veh_Main(x + VEH_GEARS); }\n',
+    'vehicle/Z144/veh.h': header(1, 1, '6'), 'vehicle/Z144/ctrl.c': own, 'vehicle/Z155/veh.h': header(2, 1, 'Lib_Gears()'), 'vehicle/Z155/ctrl.c': own,
+  });
+  const calls = (built, from) => built.edges.filter(e => e.from === from && e.callee.startsWith('Lib_')).map(e => [e.callee, ...e.variants || []]);
+  assert.deepEqual(calls(model, 'vehicle/Z144/ctrl.c::Veh_Main'), [['Lib_A'], ['Lib_B']], 'VEH_MODE 在各车型都一样，条件与车型无关，两边都保留');
+  assert.deepEqual(calls(model, 'common/app.c::App'), [['Lib_Gears', 'Z155']]);
+  const differs = await next({ 'vehicle/Z155/veh.h': header(2, 2, 'Lib_Gears()') });
+  assert.deepEqual(calls(differs.model, 'vehicle/Z144/ctrl.c::Veh_Main'), [['Lib_A']], 'VEH_MODE 开始因车型而异，按 Z144 的取值裁决');
+  const literal = await next({ 'vehicle/Z155/veh.h': header(2, 2, '7') });
+  assert.deepEqual(calls(literal.model, 'common/app.c::App'), [], '取值仍各不相同，但都只是数');
+});
+
+test('车型的叫法随新目录改变时，没有改过的公共文件不留下旧标签', async (t) => {
+  const files = { 'common/app.c': '#include "veh.h"\n#if VEH_ID == 1\nint Only(int x) { return x; }\n#endif\nint App(int x) { return Veh_Main(x); }\n' };
+  for (const [i, v] of ['a1', 'b2'].entries()) {
+    files[`config/cfg_${v}/veh.h`] = `#define VEH_ID ${i + 1}\n`;
+    files[`ctrl/cal_${v}/ctrl.c`] = '#include "veh.h"\nint Veh_Main(int x) { return x; }\n';
+  }
+  const { model, next } = await steps(t, files), only = built => built.functions.find(fn => fn.name === 'Only').variants;
+  assert.match(only(model)[0], /^c(fg|al)_a1$/);
+  const plain = await next({ 'zone/a1/zone.c': 'int Zone(int x) { return x; }\n', 'zone/b2/zone.c': 'int Zone(int x) { return x; }\n' });
+  assert.deepEqual(only(plain.model), ['a1']);
+});
+
+test('改一个车型只重新提取受影响的文件', async (t) => {
+  const files = {
+    'common/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\n',
+    'common/uses.c': '#include "veh.h"\nint Uses(int x) { return VEH_LOOKUP(x); }\n',
+    'common/switch.c': '#include "veh.h"\nint Switch(int x)\n{\n#if VEH_ID == 1\n    return Lib_A(x);\n#else\n    return Lib_B(x);\n#endif\n}\n',
+    'common/plain.c': '#include "veh.h"\nint Plain(int x) { return Veh_Main(x); }\n',
+  };
+  const header = (id, lib, extra = '') => `#define VEH_ID ${id}\n#define VEH_LOOKUP(x) ${lib}(x)\n${extra}`;
+  for (const [i, v] of ['Z144', 'Z155', 'Z166'].entries()) {
+    files[`vehicle/${v}/veh.h`] = header(i + 1, 'Lib_A');
+    files[`vehicle/${v}/ctrl.c`] = '#include "veh.h"\nint Veh_Main(int x) { return VEH_LOOKUP(x); }\n';
+  }
+  const { next } = await steps(t, files);
+  const extracted = async (changes, message, expected) => assert.equal((await next(changes)).extracted, expected, message);
+  await extracted({ 'vehicle/Z155/ctrl.c': files['vehicle/Z155/ctrl.c'] + 'int Veh_More(int x) { return x; }\n' }, '车型的源文件只影响自己', 1);
+  await extracted({ 'vehicle/Z155/veh.h': header(2, 'Lib_A', '#define VEH_UNUSED 1\n') }, '没有人用到的宏', 1);
+  await extracted({ 'vehicle/Z155/veh.h': header(2, 'Lib_B') }, '头文件、用到它的车型文件和公共文件，不含另外两个车型', 3);
+  await extracted({ 'vehicle/Z155/veh.h': header(7, 'Lib_B') }, '头文件和按编号分支的公共文件', 2);
 });

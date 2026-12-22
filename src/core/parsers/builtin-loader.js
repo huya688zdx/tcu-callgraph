@@ -10,7 +10,7 @@ import path from 'node:path';
 import { codeStamp } from '../code-stamp.js';
 import { sourceHash } from './builtin-extract.js';
 import { SourceChanged, gatherFacts, localRunner } from './builtin-facts.js';
-import { chunked, decodeFacts, decodeProject, encodeProject, packChunk, packPart } from './builtin-facts-codec.js';
+import { chunked, decodeFacts, decodeLayers, encodeLayers, packChunk, packPart } from './builtin-facts-codec.js';
 import { extractPool, poolSize } from './extract-pool.js';
 
 /** 内容与缓存时相同。快照文件没有可比的时间戳，直接比内容。 */
@@ -31,7 +31,7 @@ export async function restoreFacts(root, files, options, cache) {
   const scope = scopeOf(root, options), previous = new Map(), retired = new Map();
   const { entries, chunks } = cache?.files(scope, stampOf()) ?? { entries: new Map(), chunks: new Map() };
   if (!entries.size) return { scope, chunks: new Map(), previous, retired, project: null };
-  const contents = await cache.readAll(scope, ['project', ...new Set([...entries.values()].map(entry => 'c' + entry.chunk))]);
+  const contents = await cache.readAll(scope, ['project', 'layers', ...new Set([...entries.values()].map(entry => 'c' + entry.chunk))]);
   // 用过的外部条件只在头文件有变化时才需要核对。
   const load = ({ chunk, index }, prefix = 'c') => {
     if (!contents.has(prefix + chunk)) contents.set(prefix + chunk, cache.read(scope, prefix + chunk));
@@ -48,11 +48,11 @@ export async function restoreFacts(root, files, options, cache) {
   for (const entry of entries.values()) {
     if (entry.isHeader && !present.has(entry.rel)) retired.set(entry.rel, decodeFacts(load(entry)));
   }
-  return { scope, chunks, previous, retired, project: decodeProject(contents.get('project')) };
+  return { scope, chunks, previous, retired, project: { ...contents.get('project'), headers: decodeLayers(contents.get('layers')) } };
 }
 
 /** 只写新块和清单。旧块多数内容已失效时，把剩下的并入新块。 */
-function persist({ files, items, project, cache, scope, stamp, chunks }) {
+function persist({ files, items, project, before, cache, scope, stamp, chunks }) {
   const parts = new Map(), sizes = new Map(), rows = [];
   let next = Math.max(-1, ...chunks.keys()) + 1;
   const add = ({ facts, uses }, size) => {
@@ -84,8 +84,11 @@ function persist({ files, items, project, cache, scope, stamp, chunks }) {
     rows.push([file.rel, file.bytes, file.mtimeMs, file.ctimeMs, item.hash, file.isHeader, spot.chunk, spot.index]);
   });
   parts.set('files', packPart({ rows, sizes }));
-  if (project) parts.set('project', packPart(encodeProject(project)));
-  cache.save(scope, stamp, parts, new Set(['project', ...[...sizes.keys()].flatMap(chunk => ['c' + chunk, 'u' + chunk])]));
+  // 改源文件不影响宏的求值记录，寄存器头文件多的工程里它有几兆，不必跟着重写。
+  const { headers, ...division } = project;
+  if (project !== before) parts.set('project', packPart(division));
+  if (!before || headers !== before.headers) parts.set('layers', packPart(encodeLayers(headers)));
+  cache.save(scope, stamp, parts, new Set(['project', 'layers', ...[...sizes.keys()].flatMap(chunk => ['c' + chunk, 'u' + chunk])]));
 }
 
 /** 线程数按待提取的源码量决定。头文件改动可能牵连大半个工程，到提取那一步再看一次，值得时才开线程。 */
@@ -163,8 +166,7 @@ export async function loadFacts(root, files, options, { cache = null, prefetched
     }
     const facts = items.map(item => item.facts);
     const saved = items.map(({ rel, hash, entry, chunk, index, facts: { warning } }) => ({ rel, hash, entry, chunk, index, facts: { warning } }));
-    const changed = gathered.project === project ? null : gathered.project;
     return { facts, variants: gathered.project.variants, space, table, extracted: fresh.length, threads: runner.threads,
-      save: () => cache && persist({ files, items: saved, project: changed, cache, scope, stamp, chunks }) };
+      save: () => cache && persist({ files, items: saved, project: gathered.project, before: project, cache, scope, stamp, chunks }) };
   }
 }

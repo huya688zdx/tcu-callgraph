@@ -31,9 +31,9 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     direct: r.chance(0.5), fast: r.chance(0.5), limiter: r.chance(0.5) ? r.pick(LIBS) : null, extra: r.chance(0.4) ? r.pick(LIBS) : null, hook: r.pick(['Veh_Main', 'Veh_Mode']),
     functions: new Map(FUNCTIONS.filter(name => REQUIRED.has(name) || r.chance(0.8)).map(name => [name, vehicleBody()])), pad: {},
   });
-  const VEHICLE_KINDS = ['local', 'shared', 'shared', 'lookup', 'step', 'own', 'table', 'common', 'call', 'limiter', 'mode', 'number', 'derived', 'slots'];
+  const VEHICLE_KINDS = ['local', 'shared', 'shared', 'lookup', 'step', 'own', 'table', 'common', 'call', 'limiter', 'mode', 'appMode', 'number', 'derived', 'slots'];
   const COMMON_KINDS = ['shared', 'shared', 'shared', 'peer', 'lookup', 'wrapped', 'switch', 'choose', 'fast', 'extra', 'limiter', 'ops', 'table', 'hook',
-    'selected', 'commonTable', 'call', 'feature', 'paste', 'mode', 'number', 'enumTable', 'derived', 'slots'];
+    'selected', 'commonTable', 'call', 'feature', 'paste', 'mode', 'appMode', 'number', 'enumTable', 'derived', 'slots'];
   const newStatement = kinds => ({ kind: r.pick(kinds), a: r.int(1000), b: r.int(1000) });
   function vehicleBody() { return Array.from({ length: 1 + r.int(4) }, () => newStatement(VEHICLE_KINDS)); }
   const commonBody = () => Array.from({ length: 2 + r.int(4) }, () => newStatement(COMMON_KINDS));
@@ -41,7 +41,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
   const state = {
     vehicles: new Map(names.map(name => [name, newVehicle()])),
     modules: new Map(Array.from({ length: 3 + r.int(3) }, (_, i) => [`mod${i}`, [commonBody(), commonBody()]])),
-    selectId: 1 + r.int(3), limiter: r.pick(LIBS), call: r.pick(LIBS), wrapper: 'VEH_LOOKUP', slot: r.int(2), feature: r.int(2), runFirst: r.chance(0.5),
+    selectId: 1 + r.int(3), limiter: r.pick(LIBS), call: r.pick(LIBS), wrapper: 'VEH_LOOKUP', slot: r.int(2), feature: r.int(2), runFirst: r.chance(0.5), ownAppMode: r.chance(0.5),
     table: [r.pick(FUNCTIONS.slice(0, 2)), 'Common_Idle'], pad: {},
   };
   let modules = state.modules.size;
@@ -66,6 +66,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     公共头文件的条件() { state.selectId = 1 + r.int(4); },
     公共头文件的枚举() { state.slot ^= 1; },
     公共开关() { state.feature ^= 1; },
+    全局变量改由车型定义() { state.ownAppMode = !state.ownAppMode; },
     公共类型() { state.runFirst = !state.runFirst; },
     公共分派表() { state.table = [r.pick(FUNCTIONS.slice(0, 2)), 'Common_Idle']; },
     公共函数体() { mutate(r.pick(r.pick([...state.modules.values()])), COMMON_KINDS); },
@@ -166,7 +167,11 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
         case 'commonTable': return line('    g_CommonTable[COMMON_SLOT](x);', () => [state.table[state.slot]], () => 'common/app/table.c');
         case 'feature': file.add('#if COMMON_FEATURE'); line('    Lib_Filter(x, 6);', () => ['Lib_Filter']); file.add('#else'); line('    Lib_Mul(x, 7);', () => ['Lib_Mul']); return file.add('#endif');
         case 'paste': return line('    VEH_CAT(Lib_, VEH_OP)(x, 1);', each(v => v.op));
-        case 'mode': return accesses.push({ from, vehicle: file.vehicle, line: file.add('    g_VehMode = x;') });
+        case 'mode': case 'appMode': {
+          const variable = kind === 'mode' ? 'g_VehMode' : 'g_AppMode';
+          file.add(`    ${variable} = x;`);
+          return accesses.push({ from, vehicle: file.vehicle, variable });
+        }
         case 'number': return file.add(`    x += VEH_GEARS * ${a % 9};`);
       }
     };
@@ -179,7 +184,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
     open('common/lib/lib.h', null, state.pad.header).add('#ifndef LIB_H', '#define LIB_H', ...LIBS.map(name => `int ${name}(int x, int y);`),
       ...['Common_Idle', ...FUNCTIONS, ...modules.flatMap(module => [`${module}_f0`, `${module}_f1`])].map(name => `int ${name}(int x);`),
       `typedef struct { ${(state.runFirst ? members.reverse() : members).join(' ')} } VehOps;`, 'typedef int (*VehFn)(int);',
-      'extern const VehOps g_VehOps;', 'extern const VehFn g_VehTable[2];', 'extern const VehFn g_CommonSlots[2];', 'extern int (*g_Hook)(int);', 'extern int g_VehMode;', '#endif');
+      'extern const VehOps g_VehOps;', 'extern const VehFn g_VehTable[2];', 'extern const VehFn g_CommonSlots[2];', 'extern int (*g_Hook)(int);', 'extern int g_VehMode;', 'extern int g_AppMode;', '#endif');
     // 条件和包装都取决于排在后面的车型头文件；VEH_LIMITER 是可以被车型顶替的缺省值。
     open('common/app/select.h', null, state.pad.header).add('#ifndef SELECT_H', '#define SELECT_H', '#include "veh_cfg.h"', `#define COMMON_FEATURE ${state.feature}`,
       `#define DO_LOOKUP(x) ${state.wrapper}(x)`, '#define VEH_STEP_OF(x) VEH_STEP((x), 2)', `#define COMMON_CALL(x) ${state.call}((x), COMMON_SLOT)`,
@@ -189,7 +194,8 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
       `enum { COMMON_SLOT = ${state.slot} };`, 'enum { MACRO_SLOT = VEH_SLOT, OTHER_SLOT = 1 - VEH_ENUM_SLOT };', '#endif');
     open('common/app/slots.c').add('#include "select.h"', 'const VehFn g_CommonSlots[2] = { [VEH_ENUM_SLOT] = Veh_Main, [OTHER_SLOT] = Common_Idle };');
     const table = open('common/app/table.c');
-    table.add('#include "lib.h"', 'int (*g_Hook)(int);', `const VehFn g_CommonTable[2] = { ${state.table.join(', ')} };`);
+    table.add('#include "lib.h"', 'int (*g_Hook)(int);', `const VehFn g_CommonTable[2] = { ${state.table.join(', ')} };`,
+      ...(state.ownAppMode ? [] : ['int g_AppMode = 0;']));
 
     for (const name of vehicles) {
       const v = of(name), paths = pathsOf(name);
@@ -202,6 +208,7 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
         const file = open(srcOf(name, module), name, v.pad.source);
         file.add(...(v.direct ? ['#include "veh_cfg.h"'] : []), '#include "select.h"', 'static int s_state;');
         if (module === 'ctrl') file.add(`int g_VehMode = ${v.id};`);
+        else if (state.ownAppMode) file.add(`int g_AppMode = ${v.id};`);
         file.define('local_step', null, { isStatic: true });
         if (module === 'ctrl') file.define('Veh_Only');
         for (const fn of list) if (v.functions.has(fn)) file.define(fn, from => { for (const item of v.functions.get(fn)) statement(file, from, item, mine); });
@@ -240,9 +247,9 @@ export function editableProject(seed, { vehicles = 3, layout = Object.keys(LAYOU
         }
         return edges;
       },
-      /** 这次构建里写 g_VehMode 的函数，以及它所写的那个变量定义在哪。 */
-      writers: name => new Set(accesses.filter(({ vehicle }) => lives(vehicle, name)).map(({ from }) => from)),
-      variableFile: name => srcOf(name),
+      /** 两个全局变量在这次构建里各定义在哪、由哪些函数写。 */
+      globals: name => [['g_VehMode', srcOf(name)], ['g_AppMode', state.ownAppMode ? srcOf(name, 'cal') : 'common/app/table.c']].map(([variable, file]) =>
+        ({ variable, file, writers: new Set(accesses.filter(access => access.variable === variable && lives(access.vehicle, name)).map(({ from }) => from)) })),
       /** 这次构建里展开 VEH_LOOKUP 的位置，以及定义它的头文件。 */
       lookups: name => new Set(lookups.map(i => calls[i]).filter(({ vehicle }) => lives(vehicle, name)).map(({ from, line }) => `${from}:${line}`)),
       headerFile: name => pathsOf(name).inc,

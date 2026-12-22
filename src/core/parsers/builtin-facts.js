@@ -425,7 +425,9 @@ class LayerChanges {
     const worlds = now.space.mask(rel), split = now.splitOf(worlds, { conditions, indices, code: listed(asked) });
     if (!isDeepStrictEqual(split, parts)) return false;
     const views = [[before.space.mask(rel), worlds], ...(split || []).map(part => [part, part])];
-    return changed.every(name => views.every(([then, here]) => before.answer(name, then, rel) === now.answer(name, here, rel)));
+    const gates = new Set([...before.reachable(conditions), ...now.reachable(conditions)]);
+    return changed.every(name => views.every(([then, here]) =>
+      before.answer(name, then, rel, gates.has(name)) === now.answer(name, here, rel, gates.has(name))));
   }
 }
 

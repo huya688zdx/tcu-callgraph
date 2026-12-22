@@ -268,11 +268,14 @@ export class VariantMacros {
     return view;
   }
 
-  /** 问到这个名字时看见的一切。答案不变，用过它的结果就不变。 */
-  answer(name, worlds, rel) {
+  /**
+   * 问到这个名字时看见的一切。答案不变，用过它的结果就不变。
+   * 是否随变体变化只影响条件的裁决（见 decide），没有用在条件里的名字不必计较，gate 传 false。
+   */
+  answer(name, worlds, rel, gate = true) {
     if (!this.#entries.has(name)) return '?';
     const view = this.base(worlds, rel), def = view.get(name);
-    return `${this.isSplit(name) ? '*' : ''}${def ? view.sources(name).map(({ file }) => file).join('\n') + content(def) : view.isUnknown(name) ? '?' : ''}`;
+    return `${gate && this.isSplit(name) ? '*' : ''}${def ? view.sources(name).map(({ file }) => file).join('\n') + content(def) : view.isUnknown(name) ? '?' : ''}`;
   }
 
   /**
