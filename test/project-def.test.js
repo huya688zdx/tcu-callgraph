@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildIndex, decodeSource, listSourceFiles, rebuildIndex, scanSources } from '../src/core/index.js';
 import { compareProjects } from '../src/core/compare.js';
@@ -430,4 +430,25 @@ test('统计脚本只输出数字：没有任何文件、目录、函数或车�
   assert.deepEqual(JSON.parse(missing.stdout), { error: 1 });
   assert.ok(!(missing.stdout + missing.stderr).toLowerCase().includes('zq'));
   assert.deepEqual(JSON.parse(run('').stdout), { error: 1 });
+});
+
+test('统计脚本随时可以中断：立即结束，删掉临时数据库，退出码为 1', async (t) => {
+  const script = fileURLToPath(new URL('../scripts/project-stats.mjs', import.meta.url));
+  const body = Array.from({ length: 60 }, (_, k) => `int F_@_${k}(int x) { if (x) { return F_@_${(k + 1) % 60}(x - 1); } return x + ${k}; }`).join('\n');
+  const dir = writeProject(new Map(Array.from({ length: 400 }, (_, i) => [`m${i}/f.c`, body.replaceAll('@', i)])), t);
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-stats-test-'));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const child = spawn(process.execPath, [script, dir], { env: { ...process.env, TMPDIR: temporary, TEMP: temporary, TMP: temporary } });
+  let out = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  const closed = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal })));
+  // 临时数据库出现以后正在解析，这时线程不会让出。
+  while (!fs.readdirSync(temporary, { recursive: true }).some(name => name.endsWith('stats.db'))) await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  child.kill('SIGINT');
+  // Windows 的 kill 直接结束进程，不经过信号处理。
+  if (process.platform === 'win32') { await closed; return; }
+  assert.deepEqual(await closed, { code: 1, signal: null });
+  assert.deepEqual(Object.keys(JSON.parse(out)), ['error']);
+  assert.deepEqual(fs.readdirSync(temporary), []);
 });
