@@ -34,9 +34,16 @@ class Fingerprint {
       default: this.mix(8);
     }
   }
-  /** 一组字段值；大多数字段缺省，只混入一个占位。 */
+  /** 一组字段值；大多数字段缺省，连续的缺省只记个数。 */
   list(values) {
-    for (let i = 0; i < values.length; i++) { const v = values[i]; if (v === undefined) this.mix(8); else this.value(v); }
+    let gap = 16;
+    for (let i = 0; i < values.length; i++) {
+      const v = values[i];
+      if (v === undefined) { gap++; continue; }
+      this.mix(gap); gap = 16;
+      if (typeof v === 'string') { this.mix(1); this.text(v); } else this.value(v);
+    }
+    this.mix(gap);
   }
   digest() { return `${(this.a >>> 0).toString(36)}-${(this.b >>> 0).toString(36)}`; }
 }
