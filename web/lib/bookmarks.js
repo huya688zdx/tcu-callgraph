@@ -537,6 +537,7 @@ modal?.addEventListener('cg:modal-closed', () => {
 });
 document.addEventListener('callgraph:langchange', reloadBookmarks);
 window.addEventListener('cg:bookmark-changed', reloadBookmarks);
+document.addEventListener('cg:project-changed', () => feedback('')); // 撤销只对原来的工程有效
 
 export function reloadBookmarks() {
   if (!modal?.classList.contains('show')) return;

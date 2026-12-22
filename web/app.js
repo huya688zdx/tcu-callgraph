@@ -408,8 +408,7 @@ function updateActiveBookmark() {
       queue.failed = true;
       if (result?.conflict) installBinding(reviseBookmark(state.activeBookmark, { name: result.bookmark.name, remote: result.bookmark }));
       else if (result?.status === 404) installBinding(null);
-    }
-    else if (result.bookmark.revision >= state.activeBookmark.revision) {
+    } else if (result.bookmark.revision >= state.activeBookmark.revision) {
       state.activeBookmark = reviseBookmark(state.activeBookmark, { revision: result.bookmark.revision, baseFingerprint: fingerprint });
       syncBookmarkBadge();
       await savePage(true).catch(() => {});
@@ -486,7 +485,7 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
   pendingVarChoices.clear();
   // 面板里的列表可能是早先拉的；范围、版本和草稿要取自同一时刻。
   const { list, drafts, error } = await api.bookmarks();
-  if (epoch !== bookmarkEpoch) return;
+  if (epoch !== bookmarkEpoch || state.at || canvasAction) return;
   const bookmark = list?.find((b) => b.id === id);
   if (!bookmark) throw new Error(error || t('bookmark.missing'));
   const draft = discard ? null : drafts.find((d) => d.bookmarkId === id);

@@ -261,14 +261,16 @@ const bindingFor = (b) => (b?.id
   ? { id: b.id, name: b.name, revision: b.revision || 1, baseFingerprint: scopeFingerprint(b) }
   : null);
 
-/** 回看时画布是历史，不是对书签的改动。 */
-const isBookmarkDirty = () => !state.at && !!state.activeBookmark?.baseFingerprint && isUnsaved(currentViewScope());
-
-/** 这份画布离开后会丢东西：和书签保存的范围不同，或是还没起名的画布。 */
-const isUnsaved = (scope) => {
+const differsFromBookmark = (scope) => {
   const saved = state.activeBookmark?.baseFingerprint;
-  return state.activeBookmark ? !!saved && scopeFingerprint(scope) !== saved : hasContent(scope);
+  return !!saved && scopeFingerprint(scope) !== saved;
 };
+
+/** 回看时画布是历史，不是对书签的改动。 */
+const isBookmarkDirty = () => !state.at && differsFromBookmark(currentViewScope());
+
+/** 离开后会丢东西的画布：和书签保存的范围不同，或还没起名。移空的画布没有东西可留。 */
+const isUnsaved = (scope) => hasContent(scope) && (!state.activeBookmark || differsFromBookmark(scope));
 
 export {
   els,

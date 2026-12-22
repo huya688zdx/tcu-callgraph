@@ -476,8 +476,9 @@ test('store：删除书签后草稿仍在，删除工程时一起清掉', (t) =>
   store.saveDraft(b.id, { scope });
   store.saveDraft(a.id, { scope: { roots: ['a.c::h'] } });
   assert.deepEqual(store.getDraft(a.id, 0).scope.roots, ['a.c::h'], '每个书签只留最近一份');
+  store.renameBookmark(a.id, bookmark.id, '换挡-新名');
   store.deleteBookmark(a.id, bookmark.id);
-  assert.equal(store.getDraft(a.id, bookmark.id).name, '换挡');
+  assert.equal(store.getDraft(a.id, bookmark.id).name, '换挡-新名', '按删除时的名字认');
   assert.equal(store.deleteDraft(a.id, bookmark.id), true);
   store.db.prepare('DELETE FROM project WHERE id = ?').run(a.id);
   assert.deepEqual([store.listDrafts(a.id).length, store.listDrafts(b.id).length], [0, 1]);

@@ -79,6 +79,18 @@ test('未命名画布和被替换的画布也存成草稿，撤销带回后不�
   assert.deepEqual(await ws.drafts(), {});
 });
 
+test('把书签的画布移空后离开，不留下空草稿', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.remove('shift_top');
+  assert.equal(await u.canvas(), '换挡 r1 * |  /  / file');
+  await u.open('油压');
+  await u.open('换挡');
+  assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
+});
+
 test('恢复历史点时，正在改的书签留下草稿', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;

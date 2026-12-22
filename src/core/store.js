@@ -741,6 +741,7 @@ export function openStore({ dbPath, userData } = {}) {
       `INSERT OR REPLACE INTO view_draft (project_id, bookmark_id, scope, name, base_scope, base_revision, cam, owner, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
     ),
+    draftName: db.prepare('UPDATE view_draft SET name = ? WHERE project_id = ? AND bookmark_id = ?'),
     draftDelete: db.prepare('DELETE FROM view_draft WHERE project_id = ? AND bookmark_id = ?'),
   };
 
@@ -1187,6 +1188,9 @@ export function openStore({ dbPath, userData } = {}) {
     },
 
     deleteBookmark(projectId, id) {
+      // 草稿要留下来，今后只能靠名字认出它，书签可能改过名。
+      const gone = q.bmById.get(projectId, Number(id));
+      if (gone) q.draftName.run(gone.name, projectId, gone.id);
       const r = q.bmDelete.run(projectId, Number(id));
       return r.changes > 0;
     },
