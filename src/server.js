@@ -2926,10 +2926,10 @@ export const server = http.createServer(async (req, res) => {
         if (p?.projectId != null && Number(p.projectId) !== PROJECT.id) {
           return json(res, { ok: false, error: localizeToolError('工程已切换，请刷新对话列表', p.language) }, 409);
         }
-        const { chats, missing } = mergeChats(p.partial === true ? store.getSetting(chatKey, null) : null, p);
+        const { chats, ...changes } = mergeChats(store.getSetting(chatKey, null), p);
         store.setSetting(chatKey, chats);
-        // 逐轮保存时不回传全部对话，页面只需要知道哪些还要补传。
-        if (p.partial === true) return json(res, { ok: true, projectId: PROJECT.id, missing });
+        // 逐轮保存时不回传全部对话，页面只需要知道哪些要补传、哪些和别的窗口合并过、哪些被移除。
+        if (p.partial === true) return json(res, { ok: true, projectId: PROJECT.id, ...changes });
         return json(res, { ok: true, projectId: PROJECT.id, projectName: PROJECT.name, ...chats });
       }
       const saved = sanitizeChats(store.getSetting(chatKey, { activeId: '', threads: [] }));

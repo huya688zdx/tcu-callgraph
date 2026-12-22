@@ -159,6 +159,8 @@ const messages = [
   ["ai.guide.undo", "AI 执行画布/标签/连线修改后，消息下方会提供**撤销本轮改图**按钮一键回退到执行前状态。", "AI がキャンバス、ラベル、エッジを変更すると、メッセージ下の **今回の変更を元に戻す** で変更前の状態に戻せます。", "After the assistant edits the canvas, labels or edges, use **Undo this turn’s edits** below its message to restore the previous state."],
   ["ai.guide.bookmark", "切换书签时支持提示新建或绑定当前对话，也可输入 `/bookmark 名称` 快速存为书签。", "ブックマークを切り替えると、専用チャットの作成や現在のチャットとの紐付けができます。`/bookmark 名前` で現在のビューを保存できます。", "When switching bookmarks, start a dedicated chat or link the current one. Use `/bookmark name` to save the current view."],
   ["ai.emptyDesc", "可提问查找函数、分析 Git 改动或补全标签。点击候选旁的 `+` 将选区加入对话。", "関数の検索、Git の変更の分析、ラベルの補完ができます。候補の `+` で選択内容をチャットに追加します。", "Ask about functions, analyze Git changes or fill in labels. Click `+` next to a candidate to attach the selection."],
+  ["ai.thread.merged", "另一个窗口也改过这个对话，已合并两边的消息。", "別のウィンドウでもこのチャットが更新されたため、両方のメッセージを統合しました。", "Another window also changed this chat. The messages from both were merged."],
+  ["ai.thread.dropped", "对话数量超过上限，已移除最早的：{names}", "チャット数が上限を超えたため、最も古いものを削除しました：{names}", "Too many chats. The oldest were removed: {names}"],
   ["ai.thread.saveError", "对话保存失败：{error}", "チャットを保存できませんでした：{error}", "Could not save the chat: {error}"],
   ["ai.projectName", "工程：{name}", "プロジェクト：{name}", "Project: {name}"],
   ["ai.currentProject", "当前工程：{name}（不同工程对话完全隔离）", "現在のプロジェクト：{name}（チャットはプロジェクト別に保存）", "Current project: {name}. Chats are stored per project."],

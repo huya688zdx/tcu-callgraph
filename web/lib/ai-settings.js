@@ -365,6 +365,8 @@ function activeThread() {
 
 // 上次保存失败或尚未保存的对话，下次一并上传。
 const unsavedThreads = new Set();
+// 用户在本窗口删除的对话。服务端只按这份名单删除，不在列表里的可能是另一个窗口新建的。
+const deletedThreads = new Set();
 const SAVED_MESSAGES = 200;
 
 function savedThread(thread) {
@@ -374,24 +376,48 @@ function savedThread(thread) {
     messages: messages.slice(dropped).map(({ attachedImages, ...rest }) => rest) };
 }
 
-/** 只上传改动过的对话。order 列出全部对话，服务端据此保留其余、去掉已删除的。 */
+/** 两个窗口都改过同一个对话时，换上服务端合并后的内容。发送之后又有新消息的留到下次保存再合并。 */
+function adoptMergedThreads(merged, sentCounts) {
+  let adopted = false;
+  for (const saved of merged || []) {
+    const thread = chatThreads.find(item => item.id === saved.id);
+    if (!thread || thread.messages.length !== sentCounts.get(saved.id) || (activeAbort && thread.id === activeChatId)) continue;
+    Object.assign(thread, { messages: saved.messages, rev: saved.rev, updatedAt: saved.updatedAt });
+    adopted = true;
+    if (thread.id === activeChatId) renderThreadMessages();
+  }
+  if (!adopted) return;
+  renderChatBar();
+  setChatStatus(() => t('ai.thread.merged'));
+}
+
+/** 只上传改动过的对话。order 列出全部对话的顺序，deleted 列出本窗口删除的。 */
 function persistChats(projectId = chatProjectId, changed = [chatThreads.find(thread => thread.id === activeChatId)]) {
   if (projectId == null) return;
   const mutation = ++chatMutation;
   for (const thread of changed) if (thread) unsavedThreads.add(thread.id);
-  const kept = chatThreads.slice(0, 30);
-  const pending = kept.filter(thread => unsavedThreads.has(thread.id));
-  const threads = pending.map(savedThread);
+  const pending = chatThreads.filter(thread => unsavedThreads.has(thread.id));
+  const threads = pending.map(savedThread), deleted = [...deletedThreads];
+  const sentCounts = new Map(pending.map(thread => [thread.id, thread.messages.length]));
   boundSavedCodeAttachments(threads, activeChatId);
   boundSavedEvidence(threads, activeChatId);
   unsavedThreads.clear();
-  const payload = { language: getLang(), projectId, activeId: activeChatId, partial: true, order: kept.map(thread => thread.id), threads };
+  deletedThreads.clear();
+  const payload = { language: getLang(), projectId, activeId: activeChatId, partial: true, order: chatThreads.map(thread => thread.id), deleted, threads };
   void api.saveAiChats(payload).then((result) => {
-    if (projectId !== chatProjectId || !result?.missing?.length) return;
-    persistChats(projectId, chatThreads.filter(thread => result.missing.includes(thread.id)));
+    if (projectId !== chatProjectId) return;
+    adoptMergedThreads(result?.merged, sentCounts);
+    if (result?.dropped?.length) {
+      const names = new Set(result.dropped.map(thread => thread.id));
+      chatThreads = chatThreads.filter(thread => !names.has(thread.id));
+      renderChatBar();
+      setChatStatus(() => t('ai.thread.dropped', { names: result.dropped.map(thread => thread.title).join(' / ') }), true);
+    }
+    if (result?.missing?.length) persistChats(projectId, chatThreads.filter(thread => result.missing.includes(thread.id)));
   }).catch((error) => {
     if (projectId !== chatProjectId) return;
     for (const thread of pending) unsavedThreads.add(thread.id);
+    for (const id of deleted) deletedThreads.add(id);
     if (mutation === chatMutation) setChatStatus(() => t('ai.thread.saveError', { error: error.message }), true);
   });
 }
@@ -3967,6 +3993,7 @@ if (deleteChatBtn) deleteChatBtn.addEventListener('click', async () => {
   pendingSteer = null;
   if (activeAbort) activeAbort.abort();
   chatThreads = chatThreads.filter((x) => x.id !== targetId);
+  deletedThreads.add(targetId);
   if (!chatThreads.length) chatThreads.push(newThreadObject());
   setActiveChat(chatThreads[0].id);
   renderChatBar();

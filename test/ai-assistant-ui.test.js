@@ -306,6 +306,38 @@ test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳�
   assert.deepEqual([long.messages.length, long.messages.at(-1).text, long.omittedMessages], [200, '新的回答。', 9]);
 });
 
+test('另一个窗口同时续写和新建对话：保存时合并并提示，删除只作用于本窗口删掉的对话', async t => {
+  const page = await assistantPage(t, (_body, res) => say(res, 'A 答'));
+  if (!page) return;
+  const { browser, post, get, send, open } = page;
+  const project = await get('/api/project');
+  const messages = (...texts) => texts.map((text, i) => ({ role: i % 2 ? 'assistant' : 'user', text }));
+  await post('/api/ai/chats', { projectId: project.id, activeId: 't1', threads: [
+    { id: 't1', title: '一', updatedAt: 9, messages: messages('q1', 'a1') }, { id: 't3', title: '三', updatedAt: 1, messages: messages('q3', 'a3') }] });
+  await browser.send('Page.reload');
+  await open();
+  const [t1] = (await get('/api/ai/chats')).threads;
+  const other = await post('/api/ai/chats', { projectId: project.id, partial: true, activeId: 't2', order: ['t2', 't1', 't3'], threads: [
+    { id: 't2', title: '二', updatedAt: 20, messages: messages('q2', 'a2') }, { ...t1, messages: [...t1.messages, ...messages('B 问', 'B 答')] }] });
+  assert.deepEqual(other.merged, []);
+  await send('A 问');
+  await browser.waitFor("aiStopChat.hidden && aiMessages.textContent.includes('A 答') && aiMessages.textContent.includes('B 答')");
+  const stored = async () => (await get('/api/ai/chats')).threads;
+  const texts = thread => thread.messages.map(message => message.text);
+  const saved = await stored();
+  assert.deepEqual(saved.map(thread => thread.id).sort(), ['t1', 't2', 't3']);
+  assert.deepEqual(texts(saved.find(thread => thread.id === 't1')), ['q1', 'a1', 'B 问', 'B 答', 'A 问', 'A 答']);
+  // 换上合并结果后继续提问，不会重复或再次合并。
+  await send('A 再问');
+  await browser.waitFor("aiStopChat.hidden && aiMessages.querySelectorAll('.ai-msg.assistant').length === 4");
+  await browser.waitFor("fetch('/api/ai/chats').then(r => r.json()).then(r => r.threads.find(thread => thread.id === 't1').messages.length === 8)");
+  await browser.evaluate('aiDeleteChat.click()');
+  await browser.waitFor("document.querySelector('.confirm-modal [data-ok]')");
+  await browser.evaluate("document.querySelector('.confirm-modal [data-ok]').click()");
+  await browser.waitFor("fetch('/api/ai/chats').then(r => r.json()).then(r => !r.threads.some(thread => thread.id === 't1'))");
+  assert.deepEqual((await stored()).map(thread => thread.id).sort(), ['t2', 't3'], '没有载入的 t2 仍然保留');
+});
+
 test('首次配置：结果紧挨按钮可见，保存后回到对话并保留写好的问题', async t => {
   try { resolveChromePath(); } catch (error) { return t.skip(error.message); }
   const llm = http.createServer((req, res) => { req.resume(); req.on('end', () => { res.setHeader('Content-Type', 'application/json');

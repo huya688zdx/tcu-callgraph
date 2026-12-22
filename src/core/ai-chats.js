@@ -5,7 +5,8 @@ import { boundSavedEvidence, sourceEvidence } from '../../web/lib/ai-source-evid
 import { boundSavedCodeAttachments } from '../../web/lib/ai-code-attachments.js';
 import { sanitizeSuggestions } from './ai-agent.js';
 
-const MAX_THREADS = 30;
+// 总量由 MAX_TOTAL_TEXT 限制，条数只防止无限增长。
+const MAX_THREADS = 200;
 const MAX_MESSAGES = 200;
 const MAX_TEXT = 60_000;
 const MAX_TOTAL_TEXT = 4_000_000;
@@ -79,18 +80,81 @@ function boundTotalText(threads, activeId) {
   }
 }
 
+const messageKey = message => message.role + '\n' + message.text;
+/** 一次提问和它后面的回答是一组，合并时不拆开。 */
+function exchanges(messages) {
+  const groups = [];
+  for (const message of messages) {
+    if (message.role === 'user' || !groups.length) groups.push([]);
+    groups.at(-1).push(message);
+  }
+  return groups;
+}
+const isPrefix = (short, long) => short.length <= long.length && short.every((message, i) => messageKey(message) === messageKey(long[i]));
+
+/** 两个窗口各自续写了同一个对话：共同的开头只留一份，之后先放已保存的，再放这次带来的新问答。 */
+function mergeMessages(saved, incoming) {
+  const merged = exchanges(saved);
+  let last = -1;
+  for (const group of exchanges(incoming)) {
+    const at = merged.findIndex((item, i) => i > last && (isPrefix(group, item) || isPrefix(item, group)));
+    if (at < 0) merged.push(group);
+    else {
+      if (group.length >= merged[at].length) merged[at] = group;
+      last = at;
+    }
+  }
+  return merged.flat();
+}
+
 /**
- * 界面只上传改过的对话，其余沿用已保存的内容。order 是完整的对话编号列表，不在其中的视为已删除；
- * 列出但两边都没有的编号放进 missing，由界面补传。
+ * 界面只上传改过的对话，其余沿用已保存的内容。
+ * - deleted 明确列出要删除的编号。order 里没有的对话可能是另一个窗口新建的，照样保留。
+ * - 每个对话带版本号 rev。上传时的 rev 不是最新，说明另一个窗口也改过，合并两边而不是覆盖，
+ *   合并后的完整内容放进 merged，由界面换上。
+ * - 列出但两边都没有的编号放进 missing，由界面补传；超出数量上限移除的写进 dropped。
  */
 export function mergeChats(saved, update) {
-  if (update?.partial !== true) return { chats: sanitizeChats(update), missing: [] };
-  const known = new Map((saved?.threads || []).map(thread => [thread.id, thread]));
-  for (const thread of Array.isArray(update.threads) ? update.threads : []) if (thread?.id) known.set(thread.id, thread);
-  const order = (Array.isArray(update.order) ? update.order : []).filter(id => typeof id === 'string').slice(0, MAX_THREADS);
+  if (update?.partial !== true) {
+    const known = new Map((saved?.threads || []).map(thread => [thread.id, thread.rev || 0]));
+    const chats = sanitizeChats(update);
+    for (const thread of chats.threads) thread.rev = (known.get(thread.id) || 0) + 1;
+    return { chats, missing: [], merged: [], dropped: [], revs: {} };
+  }
+  const ids = list => (Array.isArray(list) ? list : []).filter(id => typeof id === 'string');
+  const deleted = new Set(ids(update.deleted));
+  const known = new Map((saved?.threads || []).filter(thread => !deleted.has(thread.id)).map(thread => [thread.id, thread]));
+  const conflicts = new Set(), uploaded = [];
+  // 先整理成保存格式，两边才能逐条比较。
+  for (const thread of (Array.isArray(update.threads) ? update.threads : []).flatMap(item => sanitizeChats({ threads: [item] }).threads)) {
+    if (deleted.has(thread.id)) continue;
+    const prior = known.get(thread.id);
+    if (prior && (thread.rev || 0) !== (prior.rev || 0)) {
+      const messages = mergeMessages(prior.messages || [], thread.messages);
+      if (messages.length !== thread.messages.length) {
+        conflicts.add(thread.id);
+        Object.assign(thread, { messages, updatedAt: Math.max(thread.updatedAt, prior.updatedAt || 0) });
+        thread.omittedMessages = Math.max(thread.omittedMessages || 0, prior.omittedMessages || 0) || undefined;
+      }
+    }
+    thread.rev = (prior?.rev || 0) + 1;
+    known.set(thread.id, thread);
+    uploaded.push(thread.id);
+  }
+  const order = ids(update.order).filter(id => !deleted.has(id));
+  const listed = new Set(order), others = [...known.keys()].filter(id => !listed.has(id));
+  let threads = [...order, ...others].map(id => known.get(id)).filter(Boolean);
+  const dropped = threads.length <= MAX_THREADS ? [] : threads.filter(thread => thread.id !== update.activeId)
+    .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0)).slice(0, threads.length - MAX_THREADS);
+  if (dropped.length) threads = threads.filter(thread => !dropped.includes(thread));
+  const chats = sanitizeChats({ activeId: update.activeId, threads });
   return {
-    chats: sanitizeChats({ activeId: update.activeId, threads: order.map(id => known.get(id)).filter(Boolean) }),
+    chats,
     missing: order.filter(id => !known.has(id)),
+    merged: chats.threads.filter(thread => conflicts.has(thread.id)),
+    others,
+    dropped: dropped.map(({ id, title }) => ({ id, title })),
+    revs: Object.fromEntries(chats.threads.filter(thread => uploaded.includes(thread.id)).map(thread => [thread.id, thread.rev])),
   };
 }
 
@@ -201,6 +265,7 @@ export function sanitizeChats(raw) {
       ...(bookmarkId ? { bookmarkId } : {}),
       ...(bookmarkName ? { bookmarkName } : {}),
       updatedAt,
+      ...(Number.isInteger(item.rev) && item.rev > 0 ? { rev: item.rev } : {}),
       ...omitted(Math.max(0, Number(item.omittedMessages) || 0) + allMessages.length - messages.length),
       messages,
     });

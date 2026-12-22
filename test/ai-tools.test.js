@@ -176,7 +176,7 @@ test('对话保存：长回答和长对话不再悄悄截断，只传改过的�
   assert.equal(huge.threads[0].messages[0].textOmitted, 100);
   assert.deepEqual(sanitizeChats(huge), huge, '再次保存不会累加省略数');
 
-  const { chats, missing } = mergeChats(saved, { partial: true, activeId: 'c', order: ['c', 'a', 'gone'], threads: [{ id: 'c', updatedAt: 3, messages: [{ role: 'user', text: '新' }] }] });
+  const { chats, missing } = mergeChats(saved, { partial: true, activeId: 'c', order: ['c', 'a', 'gone'], deleted: ['b'], threads: [{ id: 'c', updatedAt: 3, messages: [{ role: 'user', text: '新' }] }] });
   assert.deepEqual(chats.threads.map(thread => thread.id), ['c', 'a']);
   assert.deepEqual(chats.threads[1], saved.threads[0]);
   assert.deepEqual(missing, ['gone']);
