@@ -6319,7 +6319,8 @@ export const server = http.createServer(async (req, res) => {
       let p;
       try { p = await readJson(req, res); } catch { return; }
       if (p.projectId != null && p.projectId !== PROJECT.id) return json(res, { ok: false, error: '工程已切换' }, 409);
-      if (COMPARISON || pageState?.reviewing || p.reviewing === true || Number(p.at) > 0) {
+      // 在回看的是发请求的窗口才忽略；没带 at 的旧调用沿用最近上报的状态，别的窗口在回看不影响这里
+      if (COMPARISON || p.reviewing === true || (p.at === undefined ? pageState?.reviewing : Number(p.at) > 0)) {
         return json(res, { ok: true, ignored: true });
       }
       if (p.revision !== undefined && p.revision !== (store.getSetting('ui.last-view.' + PROJECT.id)?.revision ?? 0)) {

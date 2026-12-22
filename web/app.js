@@ -87,7 +87,7 @@ function recordViewEvent(op = 'view.snapshot') {
   const ctx = state.activeBookmark
     ? { bookmarkId: state.activeBookmark.id, bookmarkName: state.activeBookmark.name }
     : undefined;
-  api.recordViewEvent({ op, projectId: state.view.projectId, view: currentViewSnapshot(), ...(ctx ? { ctx } : {}) })
+  api.recordViewEvent({ op, at: state.at, projectId: state.view.projectId, view: currentViewSnapshot(), ...(ctx ? { ctx } : {}) })
     .then((result) => {
       if (!result?.ok) throw new Error(result?.error || t('app.viewFailed'));
       return reloadTimeline();

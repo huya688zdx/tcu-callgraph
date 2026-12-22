@@ -139,6 +139,7 @@ export const api = {
     guardWrite('viewEvent') ||
     post('/api/view-event', {
       op: 'view.checkpoint',
+      at: state.at,
       projectId: state.view?.projectId,
       label: checkpointName,
       view,
