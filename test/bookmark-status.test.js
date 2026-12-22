@@ -110,3 +110,21 @@ test('书签名很长时，更新按钮只写动作，不留半个名字', async
     })()`), lang);
   }
 });
+
+test('窄窗口里提示用足宽度，不挤成一列', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.group('period');
+  await u.open('油压');
+  await u.open('换挡');
+  assert.match(await u.toast(), /上次没保存的改动/);
+  await u.br.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  const box = await u.evaluate(`(() => {
+    const el = [...document.querySelectorAll('body > [role=status]')].find((el) => el.textContent.includes('上次没保存的改动'));
+    const r = el.getBoundingClientRect();
+    return { left: r.left, right: r.right, text: el.firstChild.getBoundingClientRect().height };
+  })()`);
+  assert.ok(box.left >= 0 && box.right <= 390 && box.text < 40, JSON.stringify(box));
+});

@@ -483,7 +483,8 @@ export function toast(text, { duration = 2600, actionLabel = '', onAction = null
     toastEl.setAttribute('role', 'status');
     toastEl.style.cssText =
       'position:fixed;left:50%;bottom:56px;transform:translateX(-50%);' +
-      'display:inline-flex;align-items:center;gap:10px;max-width:min(680px,calc(100vw - 32px));' +
+      // left:50% 会让可用宽度只剩半个窗口，窄窗口里文字挤成一列，所以宽度按内容定
+      'display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:max-content;max-width:min(680px,calc(100vw - 32px));' +
       'padding:8px 14px;border-radius:9px;background:rgba(28,33,44,.94);color:#fff;' +
       'font:13px/1.4 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;' +
       'box-shadow:0 6px 20px rgba(0,0,0,.28);opacity:0;pointer-events:none;' +
