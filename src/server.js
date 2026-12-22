@@ -4,6 +4,8 @@ import path from 'node:path';
 import { mergeChats, sanitizeChats } from './core/ai-chats.js';
 import { localizeToolError, toolErrorCode } from './core/ai-errors.js';
 import { canvasEffect, mergeEffects } from './core/ai-tool-outcome.js';
+import { describeNames, searchObjects } from './core/ai-lookup.js';
+import { lineDiff } from './core/line-diff.js';
 import { searchSources } from './core/ai-source-search.js';
 import { nearMisses, variantLens } from './core/ai-variants.js';
 import { readFunctionHeaderComment } from './core/detect-tasks.js';
@@ -11,14 +13,14 @@ import { createTurnRegistry } from './core/ai-turns.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { execFile, fork } from 'node:child_process';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { fork } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { loadModel, stats, subgraph, search, dataflowOf, rebuildIndex } from './core/index.js';
 import { decodeSource, sourceDecoder } from './core/source-files.js';
 import { isFlowchartFunction } from './core/flowchart.js';
 import { dataflowAttachment, dataflowFor, sharedVariables, listGlobals } from './core/dataflow.js';
 import { comparisonDataflow, comparisonGlobals } from './core/compare.js';
-import { compareGitProject, inspectGitRepo, quickGitDirtySummary, quickGitHunks, watchGitProject } from './core/git-compare.js';
+import { compareGitProject, inspectGitRepo, quickGitDirtySummary, quickGitHunks, readHeadFile, watchGitProject } from './core/git-compare.js';
 import { pairDataflow, comparisonPairDataflow } from './core/pair-dataflow.js';
 import { CHANGE_STATES, statusOverrides, comparisonStatus, statusSummary } from './core/comparison-status.js';
 import { exportXlsx } from './core/export-xlsx.js';
@@ -663,26 +665,11 @@ function saveProjectFlowchartCache(projectId, mem) {
   }
 }
 
-const execFileAsync = promisify(execFile);
-
 /** 仅读取单个文件在 Git HEAD 下的源码，用于普通模式下对已修改函数做逐块流程图差分（避免全库重解析）。 */
 async function readGitHeadFileText(projectRoot, relFile) {
   if (!projectRoot || !relFile || relFile.includes('..')) return null;
-  const rel = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
-  try {
-    const { stdout: prefixOut } = await execFileAsync(
-      'git', ['-c', 'core.quotePath=false', '-C', projectRoot, 'rev-parse', '--show-prefix'],
-      { encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, timeout: 5000, windowsHide: true }
-    );
-    const prefix = prefixOut.replace(/\r?\n$/, '');
-    const { stdout: buf } = await execFileAsync(
-      'git', ['-c', 'core.quotePath=false', '-C', projectRoot, 'show', `HEAD:${prefix}${rel}`],
-      { encoding: 'buffer', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 8 * 1024 * 1024, timeout: 8000, windowsHide: true }
-    );
-    return decodeSource(buf);
-  } catch {
-    return null;
-  }
+  const bytes = await readHeadFile(projectRoot, String(relFile).replace(/\\/g, '/').replace(/^\/+/, ''));
+  return bytes && decodeSource(bytes);
 }
 
 async function getOrBuildFlowchart(projectId, model, fn, opts = {}) {
@@ -1397,6 +1384,52 @@ async function readMcpSource(q, { analysisWait } = {}) {
       .map((edge) => ({ ...edge, edgeKey: edgeKeyOf(edge) })) : [],
     varAccess: fn?.varAccess || [],
   };
+}
+
+/** 首次变量分析尚未完成，此时查不到变量不等于没有。 */
+const variablesMissing = () => !COMPARISON && !MODEL._df && MODEL.source !== 'dot';
+
+const SOURCE_VIEW_LINES = 400;
+/**
+ * 助手回答里点开的源码：带未提交的旧行和所在函数。
+ * 只读当前工程已索引的文件，与外部程序的访问级别无关，所以不走 /api/source。
+ */
+async function readSourceView({ id, file, from, to, line, version }) {
+  if (id?.startsWith('var::') && variablesMissing()) await ensureAnalysis(MODEL);
+  const comparison = COMPARISON, notFound = message => Object.assign(new Error(message), { errorCode: 'notFound' });
+  const has = side => id ? side._index.byId.has(id) : side.files?.some(entry => entry.rel === file);
+  // 比较模式下默认看改动后；只存在于改动前的内容从改动前读取。
+  let { model, traceVersion } = traceContext(id, version ?? null);
+  if (comparison && version == null && !has(model) && has(comparison.beforeModel)) ({ model, traceVersion } = traceContext(id, 'before'));
+  const node = id ? model._index.byId.get(id) : null;
+  if (id && (!node?.file || node.external)) throw notFound(`无法找到函数源码：${id}`);
+  const rel = node?.file ?? file;
+  if (!model.files?.some(entry => entry.rel === rel)) throw notFound('只允许读取当前工程内已索引的源码相对路径');
+  const split = bytes => {
+    const lines = decodeSource(bytes).split(/\r\n|\n|\r/);
+    if (lines.at(-1) === '') lines.pop();
+    return lines;
+  };
+  const lines = split(await readIndexedSourceBytes(model, rel, comparison));
+  const whole = value => Math.trunc(Number(value)) || 0;
+  const start = node ? (node.endLine ? node.line : node.line - 4) : whole(from) || 1;
+  const first = Math.min(Math.max(1, start), Math.max(1, lines.length));
+  const wanted = Math.min(lines.length, Math.max(first, node ? node.endLine || node.line + 4 : whole(to) || first + SOURCE_VIEW_LINES - 1));
+  const last = Math.min(wanted, first + SOURCE_VIEW_LINES - 1);
+  const other = comparison?.[traceVersion === 'before' ? 'afterModel' : 'beforeModel'];
+  const base = comparison ? (other.files?.some(entry => entry.rel === rel) ? await readIndexedSourceBytes(other, rel, comparison) : null)
+    : await readHeadFile(model.root, rel);
+  const old = base && split(base);
+  const at = whole(line) || (node ? node.line : first);
+  const shown = model.functions.filter(fn => fn.file === rel && !fn.external && fn.line <= last && (fn.endLine || fn.line) >= first)
+    .map(fn => ({ id: fn.id, name: fn.name, line: fn.line, end: fn.endLine || fn.line }));
+  return { file: rel, from: first, to: last, total: lines.length, lines: lines.slice(first - 1, last), ...(node && { id: node.id, line: node.line }),
+    ...(wanted > last && { truncated: true }), ...(comparison && { version: traceVersion }),
+    functions: shown, enclosing: shown.find(fn => fn.line <= at && fn.end >= at) ?? null,
+    // 没有基准时不出现 changes，界面不能说「没有改动」。
+    ...(old && { base: comparison ? (traceVersion === 'before' ? 'after' : 'before') : 'HEAD',
+      changes: lineDiff(old, lines).filter(({ b: [index, count] }) => index < last && index + Math.max(1, count) >= first)
+        .map(({ a, b }) => ({ line: b[0] + 1, count: b[1], oldLine: a[0] + 1, old: old.slice(a[0], a[0] + Math.min(a[1], SOURCE_VIEW_LINES)), ...(a[1] > SOURCE_VIEW_LINES && { oldCount: a[1] }) })) }) };
 }
 
 let pendingGitChanges = null;
@@ -2775,6 +2808,9 @@ export const server = http.createServer(async (req, res) => {
       if (!guardLocalJson(req, res)) return;
       let p;
       try { p = await readJson(req, res); } catch { return; }
+      const wanted = Array.isArray(p.names) ? p.names.filter(name => typeof name === 'string' && name.length <= 320).slice(0, 400) : null;
+      // 全局变量要等首次变量分析。页面先取得函数和文件，再带 waitVariables 问一次。
+      if (wanted && p.waitVariables === true && variablesMissing()) await analysisWithin(MODEL, 300_000).catch(() => {});
       const lens = variantLens(MODEL), labels = {};
       for (const id of (Array.isArray(p.ids) ? p.ids : []).slice(0, 64)) {
         if (typeof id !== 'string') continue;
@@ -2782,7 +2818,32 @@ export const server = http.createServer(async (req, res) => {
         const twin = node ? lens.distinguish(node) : lens.distinguishFile(id, (MODEL.files || []).map(file => file.rel));
         if (twin) labels[id] = twin;
       }
-      return json(res, { ok: true, projectId: PROJECT.id, labels });
+      const names = wanted && describeNames(MODEL, wanted, lens);
+      return json(res, { ok: true, projectId: PROJECT.id, labels, ...(names && { names }),
+        ...(names && variablesMissing() && wanted.some(name => !Object.hasOwn(names, name)) && { variablesPending: true }) });
+    }
+
+    if (u.pathname === '/api/ai/source' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const { id: projectId } = PROJECT, comparison = COMPARISON;
+      try {
+        const view = async query => ({ ...await readSourceView(query), ...(query.id && { tag: variantLens(MODEL).distinguish(MODEL._index.byId.get(query.id))?.tag }) });
+        const text = value => typeof value === 'string' && value ? value : undefined;
+        let body;
+        if (text(p.a) && text(p.b)) {
+          const [a, b] = await Promise.all([p.a, p.b].map(id => view({ id })));
+          const diff = lineDiff(a.lines, b.lines).map(part => ({ aLine: a.from + part.a[0], aCount: part.a[1], bLine: b.from + part.b[0], bCount: part.b[1] }));
+          body = { a, b, diff, differing: diff.reduce((n, part) => n + Math.max(part.aCount, part.bCount), 0) };
+        } else if (text(p.id) || text(p.file)) body = await view({ id: text(p.id), file: text(p.file)?.replace(/\\/g, '/'), from: p.from, to: p.to, line: p.line, version: p.version });
+        else return bad(res, localizeToolError('请传函数 id，或同时传 file、startLine、endLine', p.language));
+        if (PROJECT.id !== projectId || COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
+        return json(res, { ok: true, projectId: PROJECT.id, ...body });
+      } catch (err) {
+        const errorCode = err.errorCode || toolErrorCode(err.message) || (err.code === 'ENOENT' ? 'notFound' : 'other');
+        return json(res, { ok: false, errorCode, error: localizeToolError(String(err.message || err), p.language) }, errorCode === 'notFound' ? 404 : 400);
+      }
     }
 
     if (u.pathname === '/api/ai/models' && req.method === 'POST') {
@@ -7449,6 +7510,11 @@ export const server = http.createServer(async (req, res) => {
 
     if (u.pathname === '/api/search') {
       const q = u.searchParams.get('q') || '';
+      if (u.searchParams.has('kinds')) {
+        const limit = Math.max(1, Math.min(40, Math.trunc(Number(u.searchParams.get('limit'))) || 20));
+        return json(res, { ok: true, projectId: PROJECT.id, ...searchObjects(MODEL, q, { kinds: u.searchParams.get('kinds').split(','), limit }),
+          ...(variablesMissing() && { variablesPending: true }) });
+      }
       const list = search(MODEL, q, 40);
       return json(
         res,
