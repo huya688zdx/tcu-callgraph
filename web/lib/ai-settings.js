@@ -9,6 +9,7 @@ import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { clearAiOverlay, setAiOverlay, toggleAiOverlay } from './ai-overlay.js';
 import { api, clientId } from './api.js';
+import { saveCanvasAs } from './bookmarks.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { refreshAfterAiUndo } from './live.js';
@@ -2727,6 +2728,10 @@ async function saveViewBookmark(name) {
     inputEl.focus();
     return;
   }
+  if (state.at) {
+    setChatStatus(() => t('timeline.blocked'), true);
+    return;
+  }
   const projectId = state.view?.projectId;
   if (projectId == null || !hasContent()) {
     setChatStatus(() => t('bookmark.noRoot'), true);
@@ -2738,12 +2743,10 @@ async function saveViewBookmark(name) {
   inputEl.value = '';
   setChatStatus(() => t('ai.savingBookmark'));
   try {
-    const result = await api.saveBookmark({
-      projectId, name, roots: state.roots, expansions: state.expansions,
-      up: state.up, down: state.down, group: state.group, groupMode: state.groupMode, vars: [...state.vars],
-    });
-    if (!result?.ok) throw new Error(result?.error || t('common.requestFailed'));
-    if (isCurrent()) setChatStatus(() => t(result.overwritten ? 'ai.bookmarkUpdated' : 'ai.bookmarkSaved', { name }));
+    await saveCanvasAs(name);
+    // 书签就是在这个对话里存的，不必再问要不要为它另开对话。
+    hideBookmarkBanner();
+    if (isCurrent()) setChatStatus(() => t('ai.bookmarkSaved', { name }));
   } catch (err) {
     if (isCurrent()) {
       if (!inputEl.value) inputEl.value = draft;

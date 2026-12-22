@@ -688,6 +688,7 @@ export function openStore({ dbPath, userData } = {}) {
     ),
     eventMax: db.prepare('SELECT MAX(id) AS id FROM event WHERE project_id = ?'),
     eventExists: db.prepare('SELECT 1 FROM event WHERE project_id = ? AND id = ?'),
+    eventGet: db.prepare('SELECT * FROM event WHERE project_id = ? AND id = ?'),
     canvasEventMax: db.prepare(`SELECT MAX(id) AS id FROM event WHERE project_id = ?
       AND op NOT IN ('bookmark.save', 'bookmark.delete', 'view.checkpoint', 'view.snapshot')
       AND (op != 'restore_point' OR COALESCE(json_extract(ctx, '$.canvasChanged'), 1) != 0)`),
@@ -982,6 +983,11 @@ export function openStore({ dbPath, userData } = {}) {
 
     hasEvent(projectId, eventId) {
       return !!q.eventExists.get(projectId, eventId);
+    },
+
+    getEvent(projectId, eventId) {
+      const r = q.eventGet.get(projectId, Number(eventId) || 0);
+      return r ? toEvent(r) : null;
     },
 
     latestCanvasEventId(projectId) {

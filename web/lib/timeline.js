@@ -140,7 +140,8 @@ function describe(e) {
     case 'manual.variable.bind':
       return t('op.manual.variable.bind');
     case 'bookmark.save': {
-      const act = e.ctx?.action === 'update' ? t('timeline.updateBookmark') : e.ctx?.action === 'rename' ? t('timeline.renameBookmark') : t('op.bookmark.save');
+      const act = e.ctx?.action === 'update' ? t('timeline.updateBookmark') : e.ctx?.action === 'rename' ? t('timeline.renameBookmark')
+        : e.ctx?.action === 'restore' ? t('timeline.undeleteBookmark') : t('op.bookmark.save');
       return [
         act,
         e.ctx?.diffSummary || '',

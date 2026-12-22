@@ -8,7 +8,7 @@ import { t } from '../i18n.js';
 import { api } from './api.js';
 import { bindingFor, currentViewScope, hasContent, isBookmarkDirty, scopeFingerprint, state } from './state.js';
 import { hooks } from './hooks.js';
-import { openModal, closeModal, wireModals, esc } from './modal.js';
+import { openModal, closeModal, confirmDialog, wireModals, esc } from './modal.js';
 import { describeChange, modeLabel } from './scope-diff.js';
 
 const btn = document.getElementById('bookmarkBtn');
@@ -118,10 +118,22 @@ function meta(b) {
   ].filter(Boolean).join(' · ');
 }
 
-function feedback(message, error = false) {
+/** 刚做完、还能撤销的一步。面板关掉再打开仍在，做了下一步或过一分钟才收回。 */
+let undoable = null;
+const UNDO_MS = 60_000;
+
+function feedback(message, error = false, undo = null) {
   if (!feedbackEl) return;
   feedbackEl.textContent = message;
   feedbackEl.classList.toggle('error', error);
+  undoable = undo && { message, undo, until: undoable?.undo === undo ? undoable.until : Date.now() + UNDO_MS };
+  if (!undo) return;
+  feedbackEl.append(' ', actionButton(t('common.undo'), (el) => void write(el, 'bookmark.undoFailed', undo)));
+}
+
+function restoreFeedback() {
+  if (undoable && Date.now() < undoable.until) feedback(undoable.message, false, undoable.undo);
+  else feedback('');
 }
 
 async function render() {
@@ -153,7 +165,7 @@ async function render() {
       actions.className = 'bm-summary-actions';
       if (kind === 'changed') actions.append(...conflictExits(bm, info));
       else if (kind === 'unsaved') {
-        const update = actionButton(t('bookmark.updateNamed', { name: bm.name }), (el) => void saveUpdateByBookmark({ ...bm }, el));
+        const update = actionButton(t('bookmark.updateNamed', { name: bm.name }), (el) => void updateCurrent(el));
         update.className = 'primary';
         update.disabled = !hasContent();
         const discard = actionButton(t('bookmark.discard'), (el) => void write(el, 'bookmark.openFailed', async () => {
@@ -215,7 +227,8 @@ async function render() {
       </div>
       <div class="bm-actions">
         <button type="button" class="bm-open">${esc(t('bookmark.open'))}</button>
-        <button type="button" class="bm-update">${esc(t('bookmark.update'))}</button>
+        ${active ? `<button type="button" class="bm-update">${esc(t('bookmark.update'))}</button>`
+          : `<button type="button" class="bm-replace">${esc(t('bookmark.replace'))}</button>`}
         <button type="button" class="bm-rename icon-btn" title="${renameLabel}" aria-label="${renameLabel}">✎</button>
         <button type="button" class="bm-delete">${esc(t('bookmark.delete'))}</button>
       </div>
@@ -238,21 +251,21 @@ async function render() {
   listEl.querySelectorAll('.bm:not(.bm-draft)').forEach((row, index) => {
     const b = rows[index];
     const open = row.querySelector('.bm-open');
-    const update = row.querySelector('.bm-update');
+    const update = row.querySelector('.bm-update'), replace = row.querySelector('.bm-replace');
     const rename = row.querySelector('.bm-rename');
     const remove = row.querySelector('.bm-delete');
     open.disabled = rename.disabled = remove.disabled = readOnly;
-    update.disabled = readOnly || !hasContent() || (state.activeBookmark?.id === b.id && canvasStatus().kind === 'saved');
-    update.title = t('bookmark.updateTarget', { name: b.name });
+    if (update) {
+      update.disabled = readOnly || !hasContent() || canvasStatus().kind === 'saved';
+      update.title = t('bookmark.updateTarget', { name: b.name });
+      update.addEventListener('click', () => updateCurrent(update));
+    } else {
+      replace.disabled = readOnly || !hasContent();
+      replace.addEventListener('click', () => void replaceBookmark(b, replace));
+    }
     wireOpen(row, open, () => hooks.applyBookmark(b));
-    update.addEventListener('click', () => saveUpdateByBookmark(b, update));
     rename.addEventListener('click', () => editName(row, b, rename));
-    remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
-      const result = await api.deleteBookmark(b.id);
-      if (!result?.ok) throw new Error(result?.error);
-      if (state.activeBookmark?.id === b.id) installBinding(null);
-      return t('bookmark.deleted');
-    }));
+    remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', () => deleteBookmark(b)));
   });
 }
 
@@ -273,7 +286,7 @@ function conflictExits(bm, info) {
     actionButton(t('bookmark.keepMine'), (el) => {
       // 用户已看过对方的改动，以那一版为准覆盖；这期间又有人改，服务端仍会拒绝。
       installBinding(reviseBookmark(bm, { ...bindingFor(bm.remote), remote: undefined }));
-      void saveUpdateByBookmark(state.activeBookmark, el);
+      void updateCurrent(el);
     }),
     actionButton(t('bookmark.takeTheirs'), (el) => void write(el, 'bookmark.openFailed', async () => {
       await hooks.applyBookmark(bm, { discard: true });
@@ -377,10 +390,11 @@ async function write(button, errorKey, action) {
   const projectId = state.view?.projectId;
   feedback('');
   try {
-    const message = await action();
-    if (message === undefined) return false;
-    if (projectId === state.view?.projectId && modal?.classList.contains('show')) {
-      feedback(message);
+    const done = await action();
+    if (done === undefined) return false;
+    const { message, undo } = typeof done === 'string' ? { message: done } : done;
+    if (projectId === state.view?.projectId && (undo || modal?.classList.contains('show'))) {
+      feedback(message, false, undo);
       refreshPending = true;
     }
     return true;
@@ -394,55 +408,119 @@ async function write(button, errorKey, action) {
   }
 }
 
-async function saveUpdateByBookmark(bookmark, button) {
+/** 更新画布所属的书签。别的书签不走这里，要覆盖它得先确认。 */
+async function updateCurrent(button) {
   if (!hasContent()) return feedback(t('bookmark.noRoot'), true);
+  const { name } = state.activeBookmark;
   return write(button, 'bookmark.failed', async () => {
-    const active = state.activeBookmark?.id === bookmark.id;
-    const reply = active ? await hooks.updateActiveBookmark() : await hooks.requestBookmarkSave(api.updateBookmark,
-      { id: bookmark.id, expectedRevision: bookmark.revision });
-    if (reply?.result?.status === 404) throw new Error(t('bookmark.deletedElsewhere', { name: bookmark.name }));
+    const reply = await hooks.updateActiveBookmark();
+    if (reply?.result?.status === 404) throw new Error(t('bookmark.deletedElsewhere', { name }));
     if (!reply?.isCurrent()) return;
-    const { result, fingerprint } = reply;
+    const { result } = reply;
     if (result?.conflict) {
       refreshPending = true;
-      throw new Error(t('bookmark.conflict', { name: bookmark.name }));
+      throw new Error(t('bookmark.conflict', { name }));
     }
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
-    if (active) return t('bookmark.updated');
-    const bm = result.bookmark;
-    installBinding({ ...bindingFor(bm), baseFingerprint: fingerprint });
     return t('bookmark.updated');
   });
 }
 
-function save(name, button) {
+const scopeOf = ({ roots, expansions, up, down, groupMode, vars, hiddenVars }) => ({ roots, expansions, up, down, groupMode, vars, hiddenVars });
+
+/** 用画布覆盖另一个书签：先说清会改掉什么，确认后才写，写完还能撤销。 */
+async function replaceBookmark({ id, name }, button) {
+  feedback('');
+  // 确认框里写的必须是现在的内容，面板列表可能是早先拉的。
+  const { list, drafts } = await api.bookmarks();
+  const target = list?.find((b) => b.id === id);
+  if (!target) { reloadBookmarks(); return feedback(t('bookmark.missing'), true); }
+  const change = describeChange(target, currentViewScope());
+  if (!change) return feedback(t('bookmark.replaceSame', { name: target.name }));
+  const scope = scopeFingerprint(currentViewScope());
+  const message = [t('bookmark.replaceConfirm', { name: target.name, meta: meta(target), change }),
+    drafts.some((d) => d.bookmarkId === id) && t('bookmark.replaceDraft')].filter(Boolean).join('\n');
+  if (!await confirmDialog({ title: t('bookmark.replaceTitle', { name: target.name }), message,
+    okText: t('bookmark.replaceOk'), danger: true })) return;
+  if (state.at || scopeFingerprint(currentViewScope()) !== scope) return feedback(t('common.viewChanged'), true);
+  const before = state.activeBookmark;
+  return write(button, 'bookmark.failed', async () => {
+    const reply = await hooks.requestBookmarkSave(api.updateBookmark, { id, expectedRevision: target.revision });
+    if (!reply) return;
+    const { result, fingerprint } = reply;
+    if (result?.conflict) {
+      refreshPending = true;
+      throw new Error(t('bookmark.replaceStale', { name: target.name }));
+    }
+    if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
+    const { revision } = result.bookmark;
+    if (reply.isCurrent()) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+    return { message: t('bookmark.replaced', { name: target.name }), undo: async () => {
+      const undone = await api.updateBookmark({ id, expectedRevision: revision, ...scopeOf(target) });
+      if (undone?.conflict) throw new Error(t('bookmark.replaceStale', { name: target.name }));
+      if (!undone?.ok) throw new Error(undone?.error);
+      const bound = state.activeBookmark;
+      if (bound?.id === id && bound.revision === revision) installBinding(before);
+      return t('bookmark.undone', { name: target.name });
+    } };
+  });
+}
+
+/** 删除不拦，但给撤销：按删除记录原样放回，画布没动过的话绑定也一起回来。 */
+async function deleteBookmark(b) {
+  const bound = state.activeBookmark?.id === b.id ? state.activeBookmark : null;
+  const result = await api.deleteBookmark(b.id);
+  if (!result?.ok) throw new Error(result?.error || t('bookmark.missing'));
+  if (bound) installBinding(null);
+  const scope = scopeFingerprint(currentViewScope());
+  return { message: t('bookmark.deletedNamed', { name: b.name }), undo: async () => {
+    const restored = await api.restoreBookmark(result.eventId);
+    if (!restored?.ok) throw new Error(restored?.code === 'duplicate' ? t('bookmark.undoTaken', { name: b.name }) : restored?.error);
+    if (bound && !state.at && !state.activeBookmark && scopeFingerprint(currentViewScope()) === scope) {
+      installBinding(reviseBookmark(bound, { revision: restored.bookmark.revision }));
+    }
+    return t('bookmark.undone', { name: b.name });
+  } };
+}
+
+/**
+ * 把画布另存为新书签并归它名下。面板和助手的 /bookmark 走同一处：重名只提示，不覆盖已有书签。
+ * current 表示回复到达时还是提交的那份画布，不是的话只存书签、不改绑定。
+ */
+export async function saveCanvasAs(name) {
+  const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name, createOnly: true });
+  if (!reply) return null;
+  const { result, fingerprint } = reply;
+  if (result?.code === 'duplicate') throw Object.assign(new Error(t('bookmark.duplicateName')), { duplicate: true });
+  if (result?.status === 409) throw new Error(t('project.retryAfterSwitch'));
+  if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
+  const current = reply.isCurrent();
+  if (current) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+  return { bookmark: result.bookmark, current };
+}
+
+function save(name) {
   if (state.at || state.view?.comparison) return;
   if (!name) return feedback(t('bookmark.needName'), true);
   if (!hasContent()) return feedback(t('bookmark.noRoot'), true);
-  return write(button, 'bookmark.failed', async () => {
-    // 另存只创建；更新已有范围必须走携带 revision 的更新入口。
-    const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name, createOnly: true });
-    if (!reply?.isCurrent()) return;
-    const { result, fingerprint } = reply;
-    if (result?.status === 409 && result.code !== 'duplicate') throw new Error(t('project.retryAfterSwitch'));
-    if (result?.code === 'duplicate') {
-      nameInput.focus();
-      nameInput.select();
-      throw new Error(t('bookmark.duplicateName'));
+  return write(saveBtn, 'bookmark.failed', async () => {
+    try {
+      const saved = await saveCanvasAs(name);
+      if (!saved?.current) return;
+    } catch (error) {
+      if (error.duplicate) { nameInput.focus(); nameInput.select(); }
+      throw error;
     }
-    if (!result?.ok) throw new Error(result?.error);
-    if (result.bookmark) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
-    if (button !== saveBtn) return t('bookmark.updated');
     if (nameInput.value.trim() === name) nameInput.value = '';
     return t('bookmark.saved');
   });
 }
 
-const saveCurrent = () => save(nameInput.value.trim(), saveBtn);
+const saveCurrent = () => save(nameInput.value.trim());
 
 btn?.addEventListener('click', () => {
   openModal('bookmarkModal');
-  feedback('');
+  restoreFeedback();
   render();
   nameInput?.focus();
   nameInput?.select();

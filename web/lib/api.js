@@ -153,6 +153,8 @@ export const api = {
   updateBookmark: (body) => guardWrite('bookmarks') || post('/api/bookmarks/update', body),
   renameBookmark: (id, name) => guardWrite('bookmarks') || post('/api/bookmarks/rename', { id, name }),
   deleteBookmark: (id) => guardWrite('bookmarks') || post('/api/bookmarks/delete', { id }),
+  /** 撤销删除：eventId 是删除时返回的时间轴事件 */
+  restoreBookmark: (eventId) => guardWrite('bookmarks') || post('/api/bookmarks/restore', { eventId }),
   /** 离开画布时没保存的改动；书签列表连同草稿一起返回 */
   saveDraft: (body) => writeDraft('/api/drafts', body),
   deleteDraft: (body) => writeDraft('/api/drafts/delete', body),

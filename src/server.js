@@ -7105,18 +7105,19 @@ export const server = http.createServer(async (req, res) => {
         .then((p) => {
           const id = Number(p.id);
           if (!Number.isFinite(id) || id <= 0) return bad(res, 'id 必须是正整数');
-          let deletedBm = null;
+          let deletedBm = null, eventId;
           const ok = store.transaction(() => {
             const gone = store.listBookmarks(PROJECT.id).find((b) => b.id === id);
             deletedBm = gone || null;
             const ok = store.deleteBookmark(PROJECT.id, id);
             // 删掉的整份内容进 before，将来要按事件重建才不至于只剩个名字
             if (ok) {
-              store.appendEvent(PROJECT.id, {
+              eventId = store.appendEvent(PROJECT.id, {
                 op: 'bookmark.delete',
                 target: gone?.name || `#${id}`,
                 before: gone ? bookmarkEventPayload(gone) : null,
-                ctx: { ...(gone?.id && { bookmarkId: gone.id }), bookmarkName: gone?.name || `#${id}`, action: 'delete', milestone: true },
+                ctx: { ...(gone?.id && { bookmarkId: gone.id, revision: gone.revision, createdAt: gone.createdAt }),
+                  bookmarkName: gone?.name || `#${id}`, action: 'delete', milestone: true },
               });
             }
             return ok;
@@ -7129,12 +7130,35 @@ export const server = http.createServer(async (req, res) => {
               clientId: req.headers['x-callgraph-client'],
             });
           }
-          json(res, { ok, removed: ok ? 1 : 0 });
+          json(res, { ok, removed: ok ? 1 : 0, ...(ok && { eventId }) });
         })
         .catch((err) => {
           if (!res.headersSent) json(res, { ok: false, error: String(err.message || err) }, 500);
         });
       return;
+    }
+
+    // 撤销删除：按时间轴里那条删除事件原样放回。编号不变，草稿和历史仍对得上；版本接着往后走，旧页面不会误盖。
+    if (u.pathname === '/api/bookmarks/restore' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const event = store.getEvent(PROJECT.id, p.eventId);
+      const id = event?.op === 'bookmark.delete' && event.before ? event.ctx?.bookmarkId : null;
+      if (!id) return bad(res, '当前工程没有这条删除记录');
+      const { name } = event.before;
+      if (store.getBookmark(PROJECT.id, id) || store.findBookmark(PROJECT.id, name)) {
+        return json(res, { ok: false, code: 'duplicate', error: '已存在同名书签，无法放回' }, 409);
+      }
+      const bookmark = store.transaction(() => {
+        const restored = store.restoreDeletedBookmark(PROJECT.id,
+          { ...viewSnapshot(event.before), id, name, createdAt: event.ctx.createdAt ?? event.ts }, event.ctx.revision ?? 1);
+        store.appendEvent(PROJECT.id, { op: 'bookmark.save', target: name, after: bookmarkEventPayload(restored),
+          ctx: { bookmarkId: id, bookmarkName: name, action: 'restore', milestone: true } });
+        return restored;
+      });
+      broadcastChange('bookmark.save', 'user', { bookmark, projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
+      return json(res, { ok: true, bookmark });
     }
 
     // 导出会话：标注 + 删除记录 + 手工布局 + 书签 + 操作历史，打成单个 .cgx
