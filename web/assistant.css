@@ -1,15 +1,15 @@
 /*
  * AI 助手的样式。
  *
- * 变量只挂在 #aiDrawer 上，其余规则全部嵌在 .ax 里，主界面和画布一条都不会命中。
- * .ax 是新界面的根：换成新样子的那部分先加上它，全部换完后只留在 #aiDrawer 上。
+ * 变量挂在 #aiDrawer 和 .ax 上，其余规则全部嵌在 .ax 里，主界面和画布一条都不会命中。
+ * .ax 是新界面的根：换成新样子的那部分先加上它，全部换完后只留在 #aiDrawer 和画布上那条提示上。
  *
  * 每种颜色只有一个意思：墨=内容，蓝=能点，紫=此刻标在画布上，琥珀=会改画布，
  * 红=失败且结果里缺着，黄=你要找的那一行、那个词。
  * 字号只有 12 13 14 16，行高一律写成定值：中文字体回退时行不会跳。
  * 间距是 4 的倍数；圆角 5 用于控件，8 用于容器。
  */
-#aiDrawer {
+#aiDrawer, .ax {
   --ink: #23231F; --ink2: #55534B; --ink3: #6B685F;
   --paper: #FFFFFF; --ground: #F7F6F2; --wash: #EFEDE6; --line: #E4E1D8; --line2: #C4C0B4;
   --act: #185FA5; --act-bg: #EAF2FA; --act-line: #8FB2D4;
@@ -21,10 +21,10 @@
   --ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --mono: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace;
   --r: 5px; --R: 8px; --pad: 16px;
-  /* 宽窄只看助手自己的宽度，和窗口无关。 */
-  container-name: ai-drawer ax;
 }
-#aiDrawer:lang(ja) {
+/* 宽窄只看助手自己的宽度，和窗口无关。 */
+#aiDrawer { container-name: ai-drawer ax; }
+#aiDrawer:lang(ja), .ax:lang(ja) {
   --ui: "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
   --mono: Consolas, "Cascadia Mono", "Yu Gothic UI", monospace;
 }
@@ -78,6 +78,9 @@
   .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .tag { flex: none; font: 600 12px/20px var(--mono); color: var(--ink2); }
   .tag.x { color: var(--edit); }
+  .sym.live { background: var(--live-bg); }
+  .sym.live :is(.nm, .nmw) { color: var(--live); }
+  .sym.live .mk.on { border-color: var(--live); background: var(--live-line); }
   .sym.pl { height: 20px; padding: 0; margin: 0; background: none; font-size: 12px; line-height: 20px; }
   .sym.pl:hover { box-shadow: none; }
   .sym.pl:hover .nm { text-decoration: underline; text-underline-offset: 3px; }
@@ -191,9 +194,32 @@
   .cl.on, .cl.on > i { background: var(--spot); }
   .cl.on > i { color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--spot-line); }
 }
+/* ---------- 画布上唯一的一条提示：标着什么、怎样回去、怎样取消 ---------- */
+.ax.cv-slot {
+  display: grid; justify-items: center; max-width: 100%; pointer-events: none;
+  &.low { position: absolute; inset-inline: 8px; bottom: 34px; z-index: 21; }
+
+  .cv-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 14px; max-width: 100%; padding: 5px 6px 5px 12px; border: 1px solid var(--live-line); border-radius: var(--R); background: var(--paper); box-shadow: 0 3px 14px rgba(40, 20, 90, .16); pointer-events: auto; }
+  .what { display: flex; flex-wrap: wrap; align-items: center; gap: 0 7px; min-width: 0; }
+  .what > .ai-icon, .kd { flex: none; color: var(--live); }
+  .who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; }
+  .who b { font: 600 13px/20px var(--mono); overflow-wrap: anywhere; }
+  .who .tag { font-size: 13px; }
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .b { height: 26px; padding: 0 8px; font-size: 12px; }
+  .ib { width: 26px; height: 26px; }
+  .pager, .done { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+  .done { color: var(--ink2); margin-inline: 4px; }
+  kbd { padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: var(--ground); color: var(--ink3); font: 11px/14px var(--ui); }
+  &.low .b { height: 34px; }
+  &.low .ib { width: 34px; height: 34px; }
+}
+.ax .flash { animation: ax-flash 1.4s ease-out; }
+
 #aiDrawer .copying { position: fixed; left: -9999px; width: 600px; }
 
 @keyframes ax-spin { to { rotate: 1turn; } }
+@keyframes ax-flash { 0%, 40% { background-color: var(--live-bg); } }
 @media (pointer: coarse) {
   .ax .ib { min-width: 36px; min-height: 36px; }
   .ax .code .cp { opacity: 1; }
@@ -208,6 +234,7 @@
     .mk { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
     .mk.on { background: CanvasText; }
     .sym:not(.cell), .pc { border: 1px solid; }
+    .sym.live { outline: 2px solid Highlight; }
     .cl.on { outline: 2px solid Highlight; outline-offset: -2px; }
   }
 }

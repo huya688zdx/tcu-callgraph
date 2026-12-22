@@ -46,7 +46,7 @@ async function openAssistant(t) {
     overlay: window.__cg.aiOverlay?.label ?? null,
     pressed: [...document.querySelectorAll('.ai-chain-actions [aria-pressed="true"]')].map(b =>
       b.closest('.ai-chain-card').querySelector('.ai-chain-title').textContent.split(' ').at(-1) + '/' + b.textContent),
-    bar: [...document.querySelectorAll('#aiOverlayFloat:not([hidden]) .pair-float-txt')].map(b => b.textContent)[0] ?? null,
+    bar: [...document.querySelectorAll('#aiOverlayFloat:not([hidden]) .what')].map(b => [...b.children].map(part => part.textContent).filter(Boolean).join(' '))[0] ?? null,
     hud: !document.getElementById('aiPresentationHud').hidden,
     drawer: document.getElementById('aiDrawer').classList.contains('show'),
   }))()`);
@@ -80,7 +80,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
 
   await t.test('再点同一个按钮取消，画布回到原样', async () => {
     await click(button(0, 1));
-    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/高亮'], bar: '正在高亮：初始化' });
+    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/高亮'], bar: '调用路径 main()Gear_Init()' });
     assert.notEqual(await pixels(), plain);
     await click(button(0, 1));
     assert.deepEqual(await seen(), idle);
@@ -93,7 +93,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
     assert.deepEqual((await seen()).pressed, ['只有入口/高亮']);
     await click(button(1, 2));
     const flow = await seen();
-    assert.deepEqual([flow.pressed, flow.bar], [['只有入口/动画'], '正在播放：只有入口']);
+    assert.deepEqual([flow.pressed, flow.bar], [['只有入口/动画'], '函数 main()']);
     await click(button(1, 2));
     assert.deepEqual(await seen(), idle);
   });
@@ -125,7 +125,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
   });
 
   await t.test('画布提示条的取消按钮、画布上的 Esc 与按钮状态同步', async () => {
-    await click('#aiOverlayFloat button');
+    await click('#aiOverlayFloat [data-key=off]');
     assert.deepEqual(await seen(), idle);
     await click(button(1, 1));
     await page.evaluate('document.activeElement.blur()');
@@ -143,7 +143,7 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
     assert.deepEqual(await seen(), idle);
     await click('.ai-pres-card button');
     await click(button(0, 1));
-    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/高亮'], bar: '正在高亮：初始化' });
+    assert.deepEqual(await seen(), { ...idle, overlay: '初始化', pressed: ['初始化/高亮'], bar: '调用路径 main()Gear_Init()' });
     await escape();
   });
 
@@ -155,11 +155,11 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
       const { setLang } = await import('/i18n.js');
       setLang('en');
       const texts = [...document.querySelectorAll('.ai-chain-actions [aria-pressed="true"]')].map(b => b.textContent);
-      const bar = document.querySelector('#aiOverlayFloat .pair-float-txt').textContent;
+      const bar = document.querySelector('#aiOverlayFloat .kd').textContent;
       setLang('zh');
       return { texts, bar };
     })()`);
-    assert.deepEqual(english, { texts: ['Highlight'], bar: 'Highlighted: 初始化' });
+    assert.deepEqual(english, { texts: ['Highlight'], bar: 'Call path' });
     await page.evaluate("document.getElementById('aiPromptInput').focus()");
     await escape();
     await page.evaluate(`(async () => {

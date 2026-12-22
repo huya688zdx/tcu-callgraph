@@ -8,7 +8,8 @@ import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { createAnswers } from './ai-answers.js';
-import { clearAiOverlay, setAiOverlay, toggleAiOverlay } from './ai-overlay.js';
+import { createCanvasLink } from './ai-canvas-link.js';
+import { clearAiOverlay, isMarked, overlayKey, setAiOverlay, showTourStep } from './ai-overlay.js';
 import { api, clientId } from './api.js';
 import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
@@ -20,7 +21,6 @@ import { refreshAfterAiUndo } from './live.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
-import { runSearch } from './panels.js';
 import { captureBoxImage, compositeEffects, draw } from './render.js';
 import { edgeKey, els, state } from './state.js';
 
@@ -99,15 +99,6 @@ const contextPopover = document.getElementById('aiContextPopover');
 const speedBadge = document.getElementById('aiSpeedBadge');
 const compactBtn = document.getElementById('aiCompactChat');
 const chatStatusEl = document.getElementById('aiChatStatus');
-
-// 导览 HUD DOM
-const presHudEl = document.getElementById('aiPresentationHud');
-const presHudTitleEl = document.getElementById('aiPresHudTitle');
-const presHudSubEl = document.getElementById('aiPresHudSub');
-const presHudCounterEl = document.getElementById('aiPresHudCounter');
-const presPrevBtn = document.getElementById('aiPresPrev');
-const presNextBtn = document.getElementById('aiPresNext');
-const presCloseBtn = document.getElementById('aiPresClose');
 
 // API 配置区 DOM
 const baseUrlEl = document.getElementById('aiBaseUrl');
@@ -731,47 +722,54 @@ function followChatScroll() {
   if (stickToBottom) messagesEl.scrollTop = messagesEl.querySelector('.empty') ? 0 : messagesEl.scrollHeight;
 }
 
-function findCanvasNodeBySymbol(rawSym) {
-  const nodes = state.view?.nodes;
-  if (!Array.isArray(nodes) || !nodes.length) return null;
-  const clean = String(rawSym || '').trim().replace(/\(\s*\)$/, '');
-  if (!clean) return null;
-  return nodes.find((n) => n.id === clean)
-    || nodes.find((n) => n.id === `var::${clean}`)
-    || nodes.find((n) => n.name === clean)
-    || nodes.find((n) => n.name?.toLowerCase() === clean.toLowerCase())
-    || null;
-}
-
-function locateSymbolFromChat(rawSym) {
-  const clean = String(rawSym || '').trim().replace(/\(\s*\)$/, '');
-  if (!clean) return;
-  revealCanvas();
-  const node = findCanvasNodeBySymbol(clean);
-  if (node) {
-    selectNode(node.id);
-    focusBox(node, 110, { keepZoom: true });
-    state.flash = { box: node, until: performance.now() + 900, dur: 900 };
-    draw({ geometryUnchanged: true });
-    setChatStatus(() => t('ai.located', { kind: node.kind === 'var' ? t('manual.kindVar') : t('manual.kindFn'), name: node.name }));
-    return;
-  }
-  if (els.search) {
-    const query = clean.replace(/^var::/, '').split('::').pop();
-    els.search.value = query;
-    els.search.focus();
-    void runSearch();
-    setChatStatus(() => t('ai.focusSearch', { query }));
-  }
-}
-
 /** 回答的正文和里面能点的名字、源码、路径。 */
 const answers = createAnswers({
-  thread: messagesEl, panel: drawer, messages: () => activeThread().messages,
-  locate: locateSymbolFromChat, showCanvas: revealCanvas, report: setChatStatus, onGrow: followChatScroll,
+  thread: messagesEl, panel: drawer, messages: () => activeThread().messages, report: setChatStatus, onGrow: followChatScroll,
+  markSymbol: (id, el) => link.markOne(id, originOf(el)), markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
   // 正在看展开的源码时，新到的文字不把它推走。
   onPeek: () => { stickToBottom = isNearBottom(messagesEl); },
 });
+
+/* ---------- 和画布之间的来回 ---------- */
+
+const singlePane = window.matchMedia('(max-width: 900px)');
+/** 从哪个对话、第几问、哪个控件点出来的。 */
+const originOf = el => ({ threadId: activeChatId, turn: Number(el.closest('[data-turn]')?.dataset.turn) || 0, el });
+/** 到这条消息为止是第几问。 */
+const turnOf = (messages, message) => messages.slice(0, messages.indexOf(message) + 1).filter(item => item.role === 'user').length;
+
+const link = createCanvasLink({
+  single: singlePane, about: answers.about, known: answers.known, report: setChatStatus,
+  showCanvas: revealCanvas, openAssistant: () => void showDrawer(), backToText,
+});
+
+/** 回到点出这次高亮的那句话，焦点也回去。对话重画过时按标的是哪一处重新找。 */
+function backToText({ origin, key, nodeIds }) {
+  if (origin.threadId !== activeChatId) {
+    if (activeAbort || !chatThreads.some(thread => thread.id === origin.threadId)) {
+      if (singlePane.matches) void showDrawer();
+      setChatStatus(() => t(activeAbort ? 'ai.mark.busy' : 'ai.mark.gone'));
+      return;
+    }
+    openThread(origin.threadId);
+  }
+  if (!drawer.classList.contains('show')) void showDrawer();
+  setTab('chat');
+  const boxes = () => [...messagesEl.querySelectorAll(`.ai-msg[data-turn="${origin.turn}"]`)];
+  while (!boxes().length && shownFrom.index && shownFrom.threadId === activeChatId) showEarlierMessages();
+  const box = boxes().at(-1), names = nodeIds.length === 1 ? `.sym[data-ai-sym="${CSS.escape(nodeIds[0])}"], ` : '';
+  let el = origin.el?.isConnected ? origin.el : box?.querySelector(`${names}[data-overlay-key="${CSS.escape(key || '')}"]`) || box;
+  // 收起来的内容里看不见，落到外面第一层看得见的。
+  while (el && !el.getClientRects().length) el = el.parentElement;
+  if (!el || !messagesEl.contains(el)) return;
+  const view = messagesEl.getBoundingClientRect(), at = el.getBoundingClientRect();
+  if (at.top < view.top + 8 || at.bottom > view.bottom - 8) messagesEl.scrollTop += at.top - view.top - view.height / 3;
+  el.focus({ preventScroll: true });
+  const flash = el.closest('p, li, tr, .ai-chain-card') || el;
+  flash.classList.remove('flash');
+  void flash.offsetWidth;
+  flash.classList.add('flash');
+}
 
 function followThinkingScroll(details, pre) {
   if (details.open && details.dataset.streaming === 'true' && pre.dataset.stickToBottom !== 'false') {
@@ -1167,9 +1165,15 @@ async function locateItem(item) {
   const edge = item.kind === 'edge' && state.view?.edges.find(entry => edgeKey(entry) === item.edgeKey);
   if (edge) { revealCanvas(); hooks.selectEdge(edge); }
   const target = ids.map(id => state.view?.nodes.find(node => node.id === id)).find(Boolean);
-  if (!target) return void (ids[0] ? locateSymbolFromChat(ids[0]) : missing());
-  if (edge) { focusBox(target, 110, { keepZoom: true }); return; }
-  locateSymbolFromChat(target.id);
+  // 不在画布上的按编号标出，画布上的提示条给出「加上」，不按名字去搜，那会找到别的车型。
+  if (!target) return void (ids[0] ? link.markOne(ids[0], { threadId: activeChatId, turn: 0, el: inputEl }) : missing());
+  revealCanvas();
+  focusBox(target, 110, { keepZoom: true });
+  if (edge) return;
+  selectNode(target.id);
+  state.flash = { box: target, until: performance.now() + 900, dur: 900 };
+  draw({ geometryUnchanged: true });
+  setChatStatus(() => t('ai.located', { kind: t(target.kind === 'var' ? 'manual.kindVar' : 'manual.kindFn'), name: target.name }));
 }
 
 function removePinned(key, { keepFocus = false } = {}) {
@@ -1849,45 +1853,6 @@ function showEmptyChat() {
   markChatStarted(false);
 }
 
-function syncPresentationHud() {
-  if (!presHudEl) return;
-  const pres = state.presentation;
-  const steps = Array.isArray(pres?.steps) ? pres.steps : [];
-  if (!pres || !steps.length) {
-    presHudEl.hidden = true;
-    return;
-  }
-  const idx = Math.max(0, Math.min(steps.length - 1, Number(pres.activeIndex) || 0));
-  const step = steps[idx];
-  presHudEl.hidden = false;
-  if (presHudTitleEl) presHudTitleEl.textContent = `${pres.title || t('ai.walkthrough')} · ${step.title || t('ai.step', { n: idx + 1 })}`;
-  if (presHudSubEl) presHudSubEl.textContent = step.summary || '';
-  if (presHudCounterEl) presHudCounterEl.textContent = `${idx + 1}/${steps.length}`;
-  if (presPrevBtn) presPrevBtn.disabled = idx <= 0;
-  if (presNextBtn) presNextBtn.disabled = idx >= steps.length - 1;
-}
-
-function activatePresentation(pres, stepIndex = 0) {
-  const steps = Array.isArray(pres?.steps) ? pres.steps : [];
-  if (!pres || !steps.length) {
-    setAiOverlay(null);
-    return;
-  }
-  const idx = Math.max(0, Math.min(steps.length - 1, stepIndex));
-  const step = steps[idx];
-  setAiOverlay({
-    action: 'highlight',
-    nodeIds: step.nodeIds || [],
-    edgeKeys: step.edgeKeys || [],
-    focusNodeId: step.focusNodeId || step.nodeIds?.[0] || null,
-    stepNumber: idx + 1,
-    label: step.title || pres.title || t('ai.walkthrough'),
-  }, { ...pres, activeIndex: idx });
-  const focusId = step.focusNodeId || step.nodeIds?.[0];
-  const node = focusId && state.view?.nodes?.find((n) => n.id === focusId);
-  if (node) focusBox(node, 110, { keepZoom: true });
-}
-
 function ensureInvestigateContainer(box, before, collapsed = false) {
   let inv = box.querySelector('.ai-investigate');
   if (!inv) {
@@ -1986,13 +1951,10 @@ function chainEdgeKeys(chain, nodeIds) {
 
 /** 卡片按钮跟随画布上实际生效的高亮，从别处取消或换掉时也一致。 */
 function syncOverlayButtons(root = messagesEl) {
-  const active = state.aiOverlay?.key;
-  for (const button of root.querySelectorAll('[data-overlay-key]')) {
-    const on = button.dataset.overlayKey === active;
-    const flow = button.dataset.overlayKey.startsWith('["play_flow"');
+  for (const button of root.querySelectorAll('.ai-chain-actions [data-overlay-key]')) {
+    const flow = button.dataset.action === 'play_flow', on = isMarked(button.dataset.overlayKey) && state.aiOverlay.action === button.dataset.action;
     button.setAttribute('aria-pressed', String(on));
     button.title = t(flow ? (on ? 'ai.animateOff' : 'ai.animateHint') : (on ? 'ai.highlightOff' : 'ai.highlightHint'));
-    if (button.matches('.go')) button.lastChild.textContent = t(on ? 'ai.prose.wayOff' : 'ai.prose.way');
   }
 }
 
@@ -2026,15 +1988,15 @@ function renderChainCards(box, chains) {
 
     const overlayButton = (action, iconName, label) => {
       // 按内容而不是按卡片识别：重新渲染对话后，同一条链路的按钮仍显示为已按下。
-      const key = JSON.stringify([action, nodeIds, edgeKeys]);
+      const key = overlayKey(nodeIds, edgeKeys), flow = chain.kind === 'dataflow';
       const button = document.createElement('button');
       button.type = 'button';
       setIconText(button, iconName, t(label));
       button.dataset.overlayKey = key;
+      button.dataset.action = action;
       button.addEventListener('click', (e) => {
         e.stopPropagation();
-        revealCanvas();
-        toggleAiOverlay({ action, key, nodeIds, edgeKeys, label: chain.title });
+        link.toggle({ action, key, nodeIds, edgeKeys, kind: nodeIds.length < 2 ? 'one' : flow ? 'data' : 'path', from: nodeIds[0], to: nodeIds.at(-1), label: chain.title, origin: originOf(button) });
       });
       return button;
     };
@@ -2071,7 +2033,7 @@ function renderChainCards(box, chains) {
       nodeBtn.title = `${step.id}${step.file ? ` (${step.file}${step.line ? `:${step.line}` : ''})` : ''}`;
       nodeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        locateSymbolFromChat(step.id || step.name);
+        link.markOne(step.id, originOf(nodeBtn));
       });
       nodeBtn.addEventListener('mouseenter', () => {
         if (!step.id) return;
@@ -2100,7 +2062,7 @@ function renderPresCard(box, pres) {
   const startBtn = document.createElement('button');
   startBtn.type = 'button';
   startBtn.textContent = t('ai.startWalkthrough');
-  startBtn.addEventListener('click', () => { revealCanvas(); activatePresentation(pres, 0); });
+  startBtn.addEventListener('click', () => link.startTour(pres, originOf(startBtn)));
   head.append(title, startBtn);
   const ol = document.createElement('ol');
   ol.className = 'ai-pres-steps';
@@ -2292,12 +2254,14 @@ function buildMessage(m, th) {
   if (m.role === 'user') {
     const div = document.createElement('div');
     div.className = 'ai-msg user';
+    div.dataset.turn = turnOf(th.messages, m);
     buildUserBubbleContent(div, m.text || '', m.attachedImages || [], m.attachedFiles || [], m.sentContext || []);
     return div;
   }
   const box = document.createElement('div');
   box.className = m.error ? 'ai-msg assistant error' : 'ai-msg assistant';
   if (m.partial) box.classList.add('partial');
+  box.dataset.turn = turnOf(th.messages, m);
   if (Array.isArray(m.tools) && m.tools.length) {
     const { inv, steps } = ensureInvestigateContainer(box, null, true);
     for (const tl of m.tools) {
@@ -2743,19 +2707,21 @@ function buildUserBubbleContent(div, text, attachedImages = [], attachedFiles = 
   div.appendChild(body);
 }
 
-function appendUserMessage(text, attachedImages = [], attachedFiles = [], sentContext = []) {
+function appendUserMessage(turn, text, attachedImages = [], attachedFiles = [], sentContext = []) {
   if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
   markChatStarted(true);
   const div = document.createElement('div');
   div.className = 'ai-msg user';
+  div.dataset.turn = turn;
   buildUserBubbleContent(div, text, attachedImages, attachedFiles, sentContext);
   messagesEl.appendChild(div);
 }
 
-function createAssistantBox() {
+function createAssistantBox(turn) {
   if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
   const box = document.createElement('div');
   box.className = 'ai-msg assistant';
+  box.dataset.turn = turn;
   box.innerHTML = '<div class="ai-msg-text ax"></div><details class="ai-investigate" hidden><summary></summary><div class="ai-steps"></div></details>';
   box.querySelector('summary').textContent = t('ai.investigation');
   box.querySelector('.ai-msg-text').textContent = t('ai.connecting');
@@ -3028,8 +2994,9 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   readOnlyDraft = null;
   if (!options.original || inputEl.value.trim() === rawInput) inputEl.value = '';
   stickToBottom = true;
-  appendUserMessage(rawInput, images, attachments, sentContext);
-  const ui = createAssistantBox();
+  const turn = turnOf(turnMessages, userEntry);
+  appendUserMessage(turn, rawInput, images, attachments, sentContext);
+  const ui = createAssistantBox(turn);
   const controller = new AbortController();
   activeAbort = controller;
   updateChatControls();
@@ -3306,7 +3273,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     } else if (ev.type === 'presentation' && ev.presentation) {
       collectedPresentation = ev.presentation;
       renderPresCard(ui.box, ev.presentation);
-      activatePresentation(ev.presentation, 0);
+      showTourStep(ev.presentation, 0, originOf(ui.box));
       dirtyScroll = true;
       scheduleStreamPaint();
     } else if (ev.type === 'health_report' && ev.report) {
@@ -3319,7 +3286,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
         action: ev.action || 'highlight',
         nodeIds: ev.nodeIds || [],
         edgeKeys: ev.edgeKeys || [],
-        label: ev.label,
+        label: ev.label, origin: originOf(ui.box),
       });
     } else if (ev.type === 'changeset' && ev.changesetId) {
       collectedChangeset = { id: ev.changesetId, ops: ev.ops || [] };
@@ -3456,8 +3423,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   }
 }
 
-const singlePane = window.matchMedia('(max-width: 900px)');
-
 function closeDrawer() {
   drawer.classList.remove('show');
   btn.setAttribute('aria-expanded', 'false');
@@ -3467,6 +3432,7 @@ function closeDrawer() {
 function revealCanvas() {
   if (!singlePane.matches || !drawer.classList.contains('show')) return;
   closeDrawer();
+  link.left(true);
   const canvas = document.getElementById('cv');
   canvas.scrollIntoView({ block: 'nearest' });
   canvas.focus({ preventScroll: true });
@@ -3475,6 +3441,7 @@ function revealCanvas() {
 function showDrawer(showSetup = false) {
   if (drawer.classList.contains('show')) return apiConfigLoad;
   drawer.classList.add('show');
+  link.left(false);
   btn.setAttribute('aria-expanded', 'true');
   if (singlePane.matches) closeBtn.focus({ preventScroll: true });
   showApiOnOpen = showSetup;
@@ -3592,14 +3559,6 @@ if (bookmarkBindChatBtn) {
 }
 if (bookmarkDismissBtn) bookmarkDismissBtn.addEventListener('click', hideBookmarkBanner);
 
-if (presPrevBtn) presPrevBtn.addEventListener('click', () => {
-  if (state.presentation) activatePresentation(state.presentation, (state.presentation.activeIndex || 0) - 1);
-});
-if (presNextBtn) presNextBtn.addEventListener('click', () => {
-  if (state.presentation) activatePresentation(state.presentation, (state.presentation.activeIndex || 0) + 1);
-});
-if (presCloseBtn) presCloseBtn.addEventListener('click', () => activatePresentation(null));
-document.addEventListener('cg:ai-overlay-changed', () => { syncPresentationHud(); syncOverlayButtons(); });
 
 const SLASH_COMMANDS = [
   { cmd: '/present', desc: 'ai.command.present', fill: '/present ' },
@@ -3816,7 +3775,7 @@ messagesEl.addEventListener('scroll', () => {
 document.addEventListener('cg:project-changed', () => {
   state.aiHover = null;
   stopCamAnim();
-  activatePresentation(null);
+  setAiOverlay(null);
   showEmptyChat();
   finishThreadRename(false);
   dismissedSelectionKeys.clear();
@@ -3851,14 +3810,15 @@ document.addEventListener('cg:project-changed', () => {
   if (drawer?.classList.contains('show')) void loadProjectChats({ force: true });
 });
 
-if (chatSelectEl) chatSelectEl.addEventListener('change', () => {
+function openThread(id) {
   pendingSteer = null;
   if (activeAbort) activeAbort.abort();
-  setActiveChat(chatSelectEl.value);
+  setActiveChat(id);
   renderChatBar();
   renderThreadMessages();
   persistChats();
-});
+}
+if (chatSelectEl) chatSelectEl.addEventListener('change', () => openThread(chatSelectEl.value));
 function startNewThread() {
   pendingSteer = null;
   if (activeAbort) activeAbort.abort();
@@ -4122,6 +4082,8 @@ if (saveApiBtn) saveApiBtn.addEventListener('click', async () => {
   }
 });
 
+document.addEventListener('cg:ai-overlay-changed', () => syncOverlayButtons());
+
 document.addEventListener('callgraph:langchange', () => {
   syncApiKeyHint();
   syncQuickControls();
@@ -4138,7 +4100,6 @@ document.addEventListener('callgraph:langchange', () => {
   if (slashMenuState.open) renderSlashMenu();
   if (attachMenuEl && !attachMenuEl.hidden) openAttachMenu();
   if (pendingBookmarkSwitch) bookmarkBannerTextEl.textContent = t('ai.bookmarkSwitch', { name: pendingBookmarkSwitch.name });
-  syncPresentationHud();
   if (levelsEl?.childElementCount) {
     const selected = levelsEl.querySelector('input:checked')?.value;
     renderMcp();

@@ -1,7 +1,7 @@
 /**
  * 回答里能点的几种东西，各有各的样子，不靠颜色也分得出来：
  * 函数是方块加括号，变量是菱形，源码位置是尖括号加点状下划线，路径用箭头连着，网页是实线下划线加外跳箭头。
- * 方块表示此刻在不在画布上；同名而定不下来的不给方块，写明有几个，点开再选。
+ * 方块表示此刻在不在画布上，标在画布上时变紫；同名而定不下来的不给方块，写明有几个，点开再选。
  */
 import { t } from '../i18n.js';
 import { h } from './ai-dom.js';
@@ -22,6 +22,9 @@ export function onCanvas(id) {
   return shown.ids.has(id);
 }
 
+/** 此刻单独标在画布上的就是这一个。 */
+const isMarked = id => state.aiOverlay?.kind === 'one' && state.aiOverlay.nodeIds[0] === id;
+
 const tagEl = tag => (tag ? h('span.tag', null, tag) : null);
 const kindName = kind => t(kind === 'var' ? 'manual.kindVar' : 'manual.kindFn');
 
@@ -35,7 +38,7 @@ function describeSymbol(button) {
 export function symbolEl(found, { cell = false, plain = false } = {}) {
   const item = found.one || found.list[0], many = found.one ? 0 : found.count, call = item.kind !== 'var';
   const tag = many ? h('span.tag.x', null, `×${many}`) : tagEl(item.tag);
-  const button = h('button.sym.ai-sym-link' + (cell ? '.cell' : plain ? '.pl' : ''), {
+  const button = h('button.sym.ai-sym-link' + (cell ? '.cell' : plain ? '.pl' : '') + (!many && isMarked(item.id) ? '.live' : ''), {
     type: 'button', 'data-ai-sym': many ? item.name : item.id, 'data-name': item.name, 'data-kind': item.kind,
     'data-tag': many ? null : item.tag || null, 'data-many': many || null,
   }, many ? null : h('i.mk' + (call ? '' : '.var') + (onCanvas(item.id) ? '.on' : '')), tag,
@@ -87,6 +90,12 @@ export function markCanvas(root) {
     mark.classList.toggle('on', on);
     labelRef(button);
   }
+}
+/** 画布上标着的换了一处。 */
+export function markLive(root) {
+  for (const button of root.querySelectorAll('.sym.live')) if (!isMarked(button.dataset.aiSym)) button.classList.remove('live');
+  if (state.aiOverlay?.kind !== 'one') return;
+  for (const button of root.querySelectorAll(`.sym[data-ai-sym="${CSS.escape(state.aiOverlay.nodeIds[0])}"]`)) button.classList.add('live');
 }
 export function relabelRefs(root) {
   for (const button of root.querySelectorAll('.sym, .src')) labelRef(button);

@@ -33,7 +33,7 @@ export function codeRows({ from, lines, changes = [] }, line = 0, end = 0) {
  * thread：滚动的容器。
  * read({ file, from, to }) 取源码，返回 { ok, from, lines, total, changes, enclosing, excerpt, error }。
  * wasRead(button, line)：回答时读过这一行没有，说不准时返回 null。
- * openSymbol(id)：选定了是哪一个函数。openWindow：另有大窗口时给出按钮。
+ * openSymbol(id, 点的位置)：选定了是哪一个函数。openWindow：另有大窗口时给出按钮。
  * onResize()：展开、收起或读到源码后内容高度变了。
  */
 export function createSourcePeek({ thread, read, wasRead = () => null, openSymbol, openWindow, onResize = () => {} }) {
@@ -144,7 +144,7 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openSymbo
       const place = { file: at.dataset.file, tag: at.dataset.tag, line: Number(at.dataset.line) || 0, end: Number(at.dataset.end) || 0 };
       if (place.file) { showSource(fresh, place); return; }
       choose(fresh, at.ref, (entry) => {
-        if (at.dataset.aiSym) { close(fresh); openSymbol(entry.id); return; }
+        if (at.dataset.aiSym) { close(fresh); openSymbol(entry.id, at); return; }
         showSource(fresh, { ...place, file: entry.file, tag: entry.tag });
         box.querySelector('.exc').focus({ preventScroll: true }); // 刚才的按钮没了，焦点留在框里，Esc 才收得起来
       });

@@ -66,13 +66,13 @@ test('同名的函数和文件标出是哪一个；这一问没有限定车型�
 
   await thread('all');
   assert.deepEqual((await refs()).slice(0, 5), [['x223', 'Shift_Calc()', true], ['×3', 'Task_10ms()', null], ['×3', 'Shift_Main()', null], ['x223', 'shift.c:6', null], ['×3', 'shift.c:7', null]]);
-  // 点开先选，选了才定位；画布上正好有 x223 也不替读者选。
+  // 点开先选，选了才标出来；画布上正好有 x223 也不替读者选。标出不改画布的选中项。
   await browser.evaluate("document.querySelectorAll('.ai-msg-text .sym')[2].click()");
   assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ex .pick')].map(b => [b.children[0].textContent, b.children[1].textContent, b.children[2].textContent])"),
     [['x222', 'vehicle/x222/app/shift.c:9', '不在画布上'], ['x223', FILE + ':9', '在画布上'], ['x251', 'vehicle/x251/app/shift.c:9', '不在画布上']]);
-  assert.equal(await browser.evaluate('__cg.selected.node'), null);
+  assert.equal(await browser.evaluate('__cg.aiOverlay'), null);
   await browser.evaluate("document.querySelectorAll('.ex .pick')[1].click()");
-  await browser.waitFor(`__cg.selected.node === ${JSON.stringify(shiftId('x223', 'Shift_Main'))}`);
+  assert.deepEqual(await browser.evaluate('[__cg.aiOverlay.nodeIds, __cg.selected.node]'), [[shiftId('x223', 'Shift_Main')], null]);
   assert.equal(await browser.evaluate("document.querySelectorAll('.ex').length"), 0);
 });
 
@@ -129,10 +129,10 @@ test('路径在正文里整条标出和取消，不移动镜头；画布变化�
   const camera = await browser.evaluate('JSON.stringify(__cg.cam)');
   await browser.evaluate("document.querySelector('.go').focus(); document.querySelector('.go').click()");
   assert.deepEqual(await browser.evaluate(overlay), [taskId('x223'), shiftId('x223', 'Shift_Main'), shiftId('x223')]);
-  assert.deepEqual(await browser.evaluate("[document.querySelector('.go').textContent, document.querySelector('.go').getAttribute('aria-pressed')]"), ['取消高亮', 'true']);
+  assert.deepEqual(await browser.evaluate("[document.querySelector('.go').textContent, document.querySelector('.go').getAttribute('aria-pressed')]"), ['取消标出', 'true']);
   assert.equal(await browser.evaluate('JSON.stringify(__cg.cam)'), camera);
   await key('Escape', 27);
-  assert.deepEqual([await browser.evaluate(overlay), await browser.evaluate("document.querySelector('.go').textContent")], [null, '高亮这条路径']);
+  assert.deepEqual([await browser.evaluate(overlay), await browser.evaluate("document.querySelector('.go').textContent")], [null, '在画布上标出']);
 
   await browser.evaluate("document.querySelector('.ai-msg-text .sym').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))");
   assert.equal(await browser.evaluate("import('/lib/state.js').then(m => m.state.aiHover?.nodeId)"), shiftId('x223'));
@@ -151,7 +151,7 @@ test('路径在正文里整条标出和取消，不移动镜头；画布变化�
     return data.getData('text/plain');
   })()`);
   assert.ok(copied.startsWith(`${shiftId('x223')} 由 ${taskId('x223')} 触发`), copied.slice(0, 120));
-  assert.ok(copied.includes(FILE + ':6') && copied.includes('vehicle/x222/app/shift.c:6') && /→/.test(copied) && !/高亮这条路径|…/.test(copied), copied);
+  assert.ok(copied.includes(FILE + ':6') && copied.includes('vehicle/x222/app/shift.c:6') && /→/.test(copied) && !/在画布上标出|…/.test(copied), copied);
 });
 
 test('边写边认出名字；窄窗、三种语言和拖动宽度后，名字都不超出所在的行', async t => {

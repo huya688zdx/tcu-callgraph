@@ -8,10 +8,10 @@ import { getLang, t } from '../i18n.js';
 import { fitNames, forgetNames, learnNames, measureNames, settleNames } from './ai-names.js';
 import { icon } from './ai-icons.js';
 import { codeOf, createProse, keysIn } from './ai-prose.js';
-import { copyFullNames, markCanvas, onCanvas, relabelRefs } from './ai-refs.js';
+import { copyFullNames, markCanvas, markLive, onCanvas, relabelRefs } from './ai-refs.js';
 import { createSourcePeek } from './ai-source.js';
-import { createSymbolBook } from './ai-symbols.js';
-import { toggleAiOverlay } from './ai-overlay.js';
+import { createSymbolBook, readRef } from './ai-symbols.js';
+import { isMarked } from './ai-overlay.js';
 import { api } from './api.js';
 import { draw } from './render.js';
 import { state } from './state.js';
@@ -29,10 +29,11 @@ const covers = (part, file, line) => part.file === file && (line || part.startLi
 
 /**
  * thread：消息的滚动容器，panel：整个助手。
- * messages()：正在看的对话的全部消息。locate(id)：在画布上找到它。showCanvas()：窄窗口里换到画布。
+ * messages()：正在看的对话的全部消息。
+ * markSymbol(id, 点的位置)、markPath(overlay, 点的位置)：标在画布上，再点一次取消。
  * report(取文字, 是否出错)：给读者的一句话。onGrow()：正文自己变高了。onPeek()：读者展开或收起了源码。
  */
-export function createAnswers({ thread, panel, messages, locate, showCanvas, report, onGrow, onPeek }) {
+export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, onGrow, onPeek }) {
   const proses = new WeakMap(); // 正文元素 → createProse
   const owners = new WeakMap(); // 正文元素 → 这条回答的消息，读过的源码记在上面
 
@@ -82,7 +83,7 @@ export function createAnswers({ thread, panel, messages, locate, showCanvas, rep
     },
     // 旧对话只留下部分摘录，不能断言没有读过。
     wasRead: (at, file, line) => (ownerOf(at)?.readComplete ? messages().some(message => message.evidence?.some(part => covers(part, file, line))) : null),
-    openSymbol: locate,
+    openSymbol: markSymbol,
     onResize: onPeek,
   });
 
@@ -104,12 +105,19 @@ export function createAnswers({ thread, panel, messages, locate, showCanvas, rep
 
   /* ---------- 点、指、复制 ---------- */
 
-  /** 正文里写成 A → B → C 的路径，整条标在画布上；再点一次取消。 */
+  /** 正文里写成 A → B → C 的路径，整条标在画布上。 */
   function toggleWay(button) {
-    const key = button.dataset.overlayKey, [action, nodeIds, edgeKeys] = JSON.parse(key);
-    showCanvas();
-    toggleAiOverlay({ action, key, nodeIds, edgeKeys, label: nodeIds.map(id => id.split('::').pop()).join(' → ') });
+    const key = button.dataset.overlayKey, [nodeIds, edgeKeys] = JSON.parse(key);
+    markPath({ action: 'highlight', kind: 'path', key, nodeIds, edgeKeys, from: nodeIds[0], to: nodeIds.at(-1) }, button);
   }
+  function syncWays() {
+    for (const button of thread.querySelectorAll('.go')) {
+      const on = isMarked(button.dataset.overlayKey);
+      button.setAttribute('aria-pressed', String(on));
+      button.lastChild.textContent = t(on ? 'ai.mark.unmark' : 'ai.mark.mark');
+    }
+  }
+  document.addEventListener('cg:ai-overlay-changed', () => { markLive(thread); syncWays(); });
   async function copyCode(button) {
     const copied = await navigator.clipboard.writeText(codeOf(button)).then(() => true, () => false);
     report(() => t(copied ? 'ai.prose.copied' : 'ai.prose.copyFailed'), !copied);
@@ -122,7 +130,7 @@ export function createAnswers({ thread, panel, messages, locate, showCanvas, rep
     const button = event.target.closest?.('button');
     if (!button) return;
     if (button.matches('.src, .sym[data-many]')) peek.toggle(button);
-    else if (button.matches('.sym')) locate(button.dataset.aiSym);
+    else if (button.matches('.sym')) markSymbol(button.dataset.aiSym, button);
     else if (button.matches('.go')) toggleWay(button);
     else if (button.matches('.cp')) void copyCode(button);
   });
@@ -151,9 +159,22 @@ export function createAnswers({ thread, panel, messages, locate, showCanvas, rep
     count = nodes?.length;
     markCanvas(thread);
   });
-  document.addEventListener('callgraph:langchange', () => relabelRefs(thread));
+  document.addEventListener('callgraph:langchange', () => { relabelRefs(thread); syncWays(); });
+
+  /** 完整编号 → { id, name, kind, tag, file, line }。还没问到的先按编号拆开；工程里没有这个函数时带 missing。 */
+  function about(id) {
+    const ref = readRef(id), found = ref?.type === 'symbol' ? book.find(ref) : null, isVar = id.startsWith('var::');
+    if (ref?.type === 'symbol') book.want([id]);
+    if (found?.one) return found.one;
+    const [file, name = file] = id.replace(/^(?:var|header)::/, '').split(/::(.*)/s);
+    return { id, name, kind: isVar ? 'var' : 'fn', tag: '', file: /[/.]/.test(file) ? file : '', line: 0, missing: found === null && !isVar };
+  }
 
   return {
+    about,
+    /** 等到这些编号都问清楚。 */
+    known: ids => book.want(ids.flatMap(id => readRef(id)?.keys || [])),
+    onNames: listener => book.onAnswer(listener),
     /** 在 root 里写一条回答。question 是它回答的那条消息，决定同名的函数指哪一个。 */
     write(root, question, message) {
       const prose = createProse(root, { book, scope: questionScope(question), onGrow });

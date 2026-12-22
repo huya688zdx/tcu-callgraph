@@ -446,7 +446,7 @@ test('浏览器延迟书签保存回复时保留当前画布绑定', async t => 
   });
 });
 
-test('助手停靠时留出真实画布，窄窗符号定位切回目标且保留草稿', async t => {
+test('助手停靠时留出真实画布，窄窗里点名字切到画布看见它，能回到原文且保留草稿', async t => {
   try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
   const srv = await launchServer();
   t.after(srv.close);
@@ -478,11 +478,11 @@ test('助手停靠时留出真实画布，窄窗符号定位切回目标且保�
     document.querySelector('[data-ai-sym]').click()`);
   await br.waitFor(`(async () => {
     const { state, cam } = await import('/lib/state.js');
-    const n = state.view.nodes.find(item => item.id === state.selected);
+    const n = state.view.nodes.find(item => item.id === state.aiOverlay?.nodeIds[0]);
     const cv = document.querySelector('#cv'), r = cv.getBoundingClientRect();
     return n?.id === 'gear.c::Gear_Init' && !document.querySelector('#aiDrawer.show') &&
       document.elementFromPoint(r.x + cam.x + (n.x + n.w / 2) * cam.k, r.y + cam.y + (n.y + n.h / 2) * cam.k) === cv;
   })()`);
-  await br.evaluate("document.querySelector('#aiBtn').click()");
-  assert.ok(await br.evaluate("document.querySelector('#aiPromptInput').value === '尚未发送' && Boolean(document.querySelector('[data-ai-sym]'))"));
+  await br.evaluate("document.querySelector('#aiOverlayFloat [data-key=assistant]').click()");
+  assert.ok(await br.evaluate("aiDrawer.classList.contains('show') && document.activeElement.dataset.aiSym === 'gear.c::Gear_Init' && document.querySelector('#aiPromptInput').value === '尚未发送'"), '焦点回到刚才点的名字');
 });

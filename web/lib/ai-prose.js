@@ -9,6 +9,7 @@ import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
 import { inlineParts, parseBlocks, refsIn, stablePrefix } from './ai-markdown.js';
 import { settleNames } from './ai-names.js';
+import { isMarked, overlayKey } from './ai-overlay.js';
 import { sourceEl, symbolEl, webLink } from './ai-refs.js';
 import { readRef } from './ai-symbols.js';
 
@@ -57,9 +58,8 @@ function ways(nodes) {
     else if (!queue.length) continue; // 箭头后面还没写出来
     if (stops.length < 3 || stops.some(stop => stop.dataset.many)) continue;
     const ids = stops.map(stop => stop.dataset.aiSym);
-    // 和链路卡片用同一种标识：同一条路径在哪里点亮，各处的按钮一起变。
-    const key = JSON.stringify(['highlight', ids, ids.slice(1).map((to, n) => `${ids[n]}->${to}`)]);
-    way.append(h('button.tx.go', { type: 'button', 'data-overlay-key': key, 'aria-pressed': 'false' }, icon('path', true), h('span', null, t('ai.prose.way'))));
+    const key = overlayKey(ids, ids.slice(1).map((to, n) => `${ids[n]}->${to}`)), on = isMarked(key);
+    way.append(h('button.tx.go', { type: 'button', 'data-overlay-key': key, 'aria-pressed': String(on) }, icon('path', true), h('span', null, t(on ? 'ai.mark.unmark' : 'ai.mark.mark'))));
   }
   return out;
 }
