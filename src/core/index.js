@@ -169,7 +169,7 @@ export function stats(model) {
     externals: model.externals?.length ?? 0,
     edges: pairs.size,
     calls: countCalls(model.edges),
-    macros: model.macros?.length ?? 0,
+    macros: space.none ? model.macros?.length ?? 0 : new Set(model.macros.map(m => m.name)).size,
     macroEdges: countCalls(model.edges.filter((e) => e.kind === 'macro')),
     fnptrEdges: countCalls(model.edges.filter((e) => e.kind === 'fnptr')),
     unknownEdges: countCalls(model.edges.filter((e) => e.kind === 'unknown')),

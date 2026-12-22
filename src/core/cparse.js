@@ -349,7 +349,8 @@ export function collectAccesses(fnNode, isGlobal, { bindings = new Map(), resolv
       case 'call_expression': {
         const args = n.childForFieldName('arguments');
         const callee = n.childForFieldName('function');
-        const target = callee?.type === 'identifier' && !locals.has(callee.text) ? resolveCall?.(callee.text) : null;
+        // 公共代码的一次调用可能对应各车型的多个实现，逐个绑定形参。
+        const candidates = callee?.type === 'identifier' && !locals.has(callee.text) ? resolveCall?.(callee.text) || [] : [];
         for (const [i, a] of (args?.namedChildren || []).entries()) {
           const targets = pointerTargets(a);
           // 取地址不访问目标值，但下标和条件表达式仍会被求值。
@@ -369,10 +370,11 @@ export function collectAccesses(fnNode, isGlobal, { bindings = new Map(), resolv
               indices(part.childForFieldName('argument'));
             } else if (part.type !== 'identifier') visit(part, 'read');
           };
-          if (target?.params[i]?.pointer && targets.size) {
-            calls.push({ to: target.id, param: target.params[i].name, targets });
+          const receivers = candidates.filter(target => target.params[i]?.pointer);
+          if (receivers.length && targets.size) {
+            for (const target of receivers) calls.push({ to: target.id, param: target.params[i].name, targets });
             visitAddress(a);
-          } else if (!target && targets.size) {
+          } else if (!candidates.length && targets.size) {
             // 外部调用无法知道如何使用指针，保留可能读写的保守口径。
             for (const name of targets) {
               touch(reads, name, a, { indirect: true });

@@ -205,6 +205,10 @@ export function macroContexts(space, headers, load) {
     take,
     /** 主记录沿用普通口径保留全部条件分支，只是宏取自文件所在的变体。 */
     baseFor: file => base(space.mask(file.rel)),
+    /** 全文展开用的宏表：取值随变体变化的宏会改变代码时每组世界一张，否则只有一张。 */
+    basesFor(file, input) {
+      return partition(space.mask(file.rel), decisive({ ...usage(input.tokens), conditions: [] })).map(base);
+    },
     /** 随变体变化的宏会影响这份文件的调用时，逐组重新展开；null 表示主记录已经准确。 */
     variantsOf(file, input) {
       const used = usage(input.tokens), names = decisive(used);

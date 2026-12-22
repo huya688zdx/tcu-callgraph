@@ -3,6 +3,7 @@ import { rebuildIndex } from './index.js';
 import { taskPeriods } from './task-periods.js';
 import { getParser } from './parsers/registry.js';
 import { applyDataflow, validateDataflow } from './parsers/ir.js';
+import { nodeWorlds, variantsOf } from './variants.js';
 
 const MAX_VARS = 16;
 const MAX_PEERS = 24;
@@ -71,11 +72,14 @@ export async function dataflowFor(model, fnId, dir = 'out') {
   const firstLine = (rec) => (rec && rec.lines.size ? Math.min(...rec.lines) : 0);
 
   const periods = taskPeriods(model);
+  // 经公共变量连起来的两端也要能出现在同一个车型里。
+  const space = variantsOf(model), here = nodeWorlds(space, variable || fn);
+  const coexists = id => (nodeWorlds(space, model._index.byId.get(id)) & here) !== 0n;
   const emitVar = (varId, rec, mode) => {
     const def = idx.byId.get(varId);
     if (!def) return null;
-    const peers = (mode === 'write' ? idx.readers.get(varId) : idx.writers.get(varId)) || new Set();
-    const list = [...peers].filter((id) => id !== fnId).slice(0, MAX_PEERS);
+    const peers = [...(mode === 'write' ? idx.readers.get(varId) : idx.writers.get(varId)) || []].filter((id) => id !== fnId && coexists(id));
+    const list = peers.slice(0, MAX_PEERS);
     if (!list.length) return null;
 
     addNode({
@@ -102,7 +106,7 @@ export async function dataflowFor(model, fnId, dir = 'out') {
       fields: [...(rec?.fields || [])],
       indirect: !!rec?.indirect,
       peers: [],
-      truncated: peers.size - (peers.has(fnId) ? 1 : 0) > list.length,
+      truncated: peers.length > list.length,
     };
 
     if (mode === 'write') {
@@ -244,12 +248,13 @@ export async function listGlobals(model) {
 /** 全局共享变量清单（供报告/统计用） */
 export async function sharedVariables(model) {
   const idx = await buildDataflowIndex(model);
+  const space = variantsOf(model), worlds = id => nodeWorlds(space, model._index.byId.get(id));
   const out = [];
   for (const def of idx.defs) {
     const w = idx.writers.get(def.id) || new Set();
     const r = idx.readers.get(def.id) || new Set();
     if (!w.size && !r.size) continue;
-    const crossFn = [...w].some((id) => [...r].some((rid) => rid !== id));
+    const crossFn = [...w].some((id) => [...r].some((rid) => rid !== id && (worlds(rid) & worlds(id))));
     if (!crossFn) continue;
     out.push({
       id: def.id,

@@ -526,14 +526,15 @@ export const variableId = (space, { name, file, isStatic }) => {
  */
 export function linkVariables(list, space) {
   const byName = Map.groupBy(list, v => v.name);
-  const dropped = new Set();
+  // spare：别的车型有定义、个别车型只有声明。只有那个车型真的访问它时才值得占一个节点。
+  const dropped = new Set(), spare = new Set();
   if (!space.none) for (const group of byName.values()) {
     const shared = group.filter(v => !v.isStatic);
     if (shared.length < 2) continue;
     const defined = shared.filter(v => !v.isExtern);
     const covering = defined.length ? defined : shared.filter(v => !space.size(v.file));
     const covered = covering.reduce((mask, v) => mask | space.mask(v.file), 0n);
-    for (const v of shared) if (v.isExtern && !covering.includes(v) && !(space.mask(v.file) & ~covered)) dropped.add(v);
+    for (const v of shared) if (v.isExtern && !covering.includes(v)) (space.mask(v.file) & ~covered ? spare : dropped).add(v);
   }
   const kept = list.filter(v => !dropped.has(v));
   const cache = new Map();
@@ -554,7 +555,7 @@ export function linkVariables(list, space) {
     }
     return cache.get(key);
   };
-  return { list: kept, byName, externals };
+  return { list: kept, byName, externals, spare };
 }
 
 // ---------------- 选定车型的视图 ----------------

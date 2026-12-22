@@ -4,6 +4,8 @@ import { buildIndex, dataflowOf, findPaths, rebuildIndex, search, stats, subgrap
 import { callNumbers, callSequence } from '../src/core/call-sequence.js';
 import { taskPeriods, withTaskPeriods } from '../src/core/task-periods.js';
 import { traceToTasks } from '../src/core/task-trace.js';
+import { dataflowFor, listGlobals, sharedVariables } from '../src/core/dataflow.js';
+import { pairDataflow } from '../src/core/pair-dataflow.js';
 import { detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
 import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
@@ -215,4 +217,64 @@ test('搜索把同名实现排在一起，车型再多也不挤掉别的名字',
   assert.equal(active[0].file, 'car/V15/cal/a.c');
   assert.equal(active.length, 12);
   assert.deepEqual(search(model, 'v13 cal_b').map(fn => fn.id), ['car/V13/cal/a.c::Cal_Bbb']);
+});
+
+test('各车型的同名全局变量各是一个节点，读写不跨车型', async (t) => {
+  const model = await buildIndex(writeProject(project({ ...zigzag,
+    'inc/shared.h': 'extern int g_mode;\ntypedef struct { int a; } Cfg;\nextern Cfg g_cfg;',
+    'lib/mode.c': '#include "shared.h"\nvoid Common_Set(void) { g_mode = 3; g_cfg.a = 1; }\nvoid Fill(int *p) { *p = 1; }\nint g_common;\nvoid Pass(void) { Store(&g_common); }',
+    'vehicle/Z144/mode.c': '#include "shared.h"\nCfg g_cfg;\nint Z144_Read(void) { return g_mode + g_cfg.a; }\nvoid Store(int *p) { *p = 1; }\nvoid Chain_Write(void) { g_bus = g_mode; }',
+    'vehicle/Z155/mode.c': '#include "shared.h"\nCfg g_cfg;\nint Z155_Read(void) { return g_mode + g_cfg.a; }\nint Store(int *p) { return *p; }\nvoid Chain_Read(void) { g_out = g_bus; }',
+    'lib/bus.c': 'int g_bus;\nint g_out;\nint Bus_Out(void) { return g_out; }',
+  }), t));
+  const globals = await listGlobals(model);
+  const modes = globals.filter(v => v.name === 'g_mode');
+  assert.deepEqual(modes.map(v => [v.id, v.file]), [['var::@Z144::g_mode', 'vehicle/Z144/ctrl.c'], ['var::@Z155::g_mode', 'vehicle/Z155/ctrl.c']]);
+  const names = list => list.map(peer => peer.id).sort();
+  assert.deepEqual(names(modes[0].writers), ['lib/mode.c::Common_Set', 'vehicle/Z144/ctrl.c::Veh_Main']);
+  assert.deepEqual(names(modes[0].readers), ['vehicle/Z144/mode.c::Chain_Write', 'vehicle/Z144/mode.c::Z144_Read']);
+  assert.deepEqual(names(modes[1].readers), ['vehicle/Z155/mode.c::Z155_Read']);
+
+  const peersOf = async (id, dir) => (await dataflowFor(model, id, dir)).vars.flatMap(v => v.peers.map(p => `${v.id} ${p.id}`)).sort();
+  assert.deepEqual(await peersOf('vehicle/Z144/ctrl.c::Veh_Main', 'out'), ['var::@Z144::g_mode vehicle/Z144/mode.c::Chain_Write', 'var::@Z144::g_mode vehicle/Z144/mode.c::Z144_Read']);
+  assert.deepEqual(await peersOf('lib/mode.c::Common_Set', 'out'), ['var::@Z144::g_cfg vehicle/Z144/mode.c::Z144_Read', 'var::@Z144::g_mode vehicle/Z144/mode.c::Chain_Write',
+    'var::@Z144::g_mode vehicle/Z144/mode.c::Z144_Read', 'var::@Z155::g_cfg vehicle/Z155/mode.c::Z155_Read', 'var::@Z155::g_mode vehicle/Z155/mode.c::Z155_Read']);
+  // g_shared 是公共变量，但写它的 Only_Z144 与读它的 Read_Z155 不会在同一次构建里。
+  assert.deepEqual(await peersOf('vehicle/Z155/ctrl.c::Read_Z155', 'in'), ['var::g_shared lib/lib.c::Lib_Leaf']);
+  assert.ok(!dataflowOf(model, 'vehicle/Z155/ctrl.c::Read_Z155').some(f => f.from.startsWith('vehicle/Z144/')));
+  // 一次传址按各车型的实现分别判断：Z144 的 Store 写，Z155 的 Store 只读。
+  const common = globals.find(v => v.id === 'var::g_common');
+  assert.deepEqual(names(common.writers), ['vehicle/Z144/mode.c::Store']);
+  assert.deepEqual(names(common.readers), ['vehicle/Z155/mode.c::Store']);
+  // Z144 写 g_bus、Z155 读 g_bus 再写 g_out，拼不成一条链。
+  assert.deepEqual((await pairDataflow(model, 'vehicle/Z144/mode.c::Chain_Write', 'lib/bus.c::Bus_Out')).paths, []);
+  assert.equal((await pairDataflow(model, 'vehicle/Z155/mode.c::Chain_Read', 'lib/bus.c::Bus_Out')).paths.length, 1);
+  assert.ok(!(await sharedVariables(model)).some(v => v.name === 'g_bus'));
+});
+
+test('随机多车型工程：变量读写只连到本车型的定义', async (t) => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const project = variantProject({ seed, layout: LAYOUTS[seed % LAYOUTS.length], vehicles: 2 + seed % 5 });
+    const model = await buildIndex(writeProject(project.files, t));
+    await listGlobals(model);
+    const vars = model.variables.filter(v => v.name === 'g_VehMode');
+    assert.equal(vars.length, project.names.length, `seed=${seed}`);
+    for (const world of project.worlds) {
+      const own = vars.find(v => v.file === project.variableFile(world));
+      const touching = new Set(model.edges.filter(e => e.kind === 'var' && e.to === own.id).map(e => e.from));
+      assert.equal(describe(`seed=${seed} ${world.label}`, touching, project.readers(world)), '');
+    }
+  }
+});
+
+test('公共调度表和任务注册登记的函数，各车型的实现都是任务入口', async (t) => {
+  const model = await buildIndex(writeProject(project({
+    'os/table.c': 'typedef struct { void (*fn)(void); int period; } Row;\nconst Row scheduleTable[] = { { Veh_Slow, 100 }, { App_Fast, 5 } };\nvoid App_Fast(void) {}\nvoid Boot(void) { xTaskCreate(Veh_Bg, "bg", 128, 0, 1, 0); }',
+    ...Object.fromEntries(['Z144', 'Z155'].map(v => [`vehicle/${v}/a.c`, 'void Veh_Slow(void) {}\nvoid Veh_Bg(void) {}'])),
+  }), t));
+  const periods = taskPeriods(model);
+  for (const v of ['Z144', 'Z155']) {
+    assert.deepEqual(periods.get(`vehicle/${v}/a.c::Veh_Slow`)?.map(p => p.us), [100000]);
+    assert.ok(model._index.byId.get(`vehicle/${v}/a.c::Veh_Bg`).taskRegistration);
+  }
 });

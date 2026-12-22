@@ -274,7 +274,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   const externalHeaders = new Map();
   const missingIncludes = new Set();
   const macros = new Map();
-  // 宏清单：同名后定义覆盖前定义，与「全局宏表」旧口径一致
+  // 宏清单：同名后定义覆盖前定义，与「全局宏表」旧口径一致；互斥变体各留一份
   const macroDefs = new Map();
   const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -414,7 +414,8 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     const dispatchScopes = new Set();
     const aliasUses = [];
     scheduleRows.push(...staticSchedule(tokens, rel, fileMacros));
-    for (const def of fileMacros.changes.values()) if (def) macroDefs.set(def.name, def);
+    const variant = space.tag(rel);
+    for (const def of fileMacros.changes.values()) if (def) macroDefs.set(variant ? `${variant}\0${def.name}` : def.name, def);
     includes.push(...inc);
     for (const fn of findFunctions(tokens, rel)) {
       if (taskDefs.isrs.has(fn.name)) fn.isrDeclaration = true;
@@ -1309,7 +1310,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     functions,
     headerSymbols: symbols,
     headerEdges,
-    variables,
+    variables: linkedVariables.spare.size ? variables.filter(v => !linkedVariables.spare.has(v) || edges.some(e => e.to === v.id)) : variables,
     externals: [...externals.values()],
     edges,
     macros: [...macroDefs.values()],
