@@ -297,11 +297,10 @@ hooks.applyComparison = async (roots) => {
   };
   state.at = 0;
   hideBar();
-  state.expansions = [];
-  state.vars = new Set(roots.filter((id) => id.startsWith('var::')));
-  state.hiddenVars.clear();
   navStack.length = 0;
-  await loadView(roots, { nav: false, incremental: true, exact: true, expansions: [] });
+  // 范围随比较画布一起换上：提前清空的话，等待期间显示和上报的是缺了内容的原画布。
+  await loadView(roots, { nav: false, incremental: true, exact: true, expansions: [],
+    vars: roots.filter((id) => id.startsWith('var::')), hiddenVars: [] });
   if (!state.view?.comparison) throw new Error(t('app.compareViewFailed'));
   // 比较视图固定零层展开（原层数已存进 comparisonPage）：只把 exact 用在首次请求的话，
   // 之后每次 reloadKeepCam 都会按原层数展开全部保留+选中的根，把未选中的调用者/被调用者拉回图里

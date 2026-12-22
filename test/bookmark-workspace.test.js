@@ -4,6 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fn, openWorkspace } from './fixtures/workspace.js';
 
 test('撤销书签切换时画布和绑定一起回来，再保存不会写进另一个书签', async (t) => {
@@ -163,4 +165,34 @@ test('仅看此函数、清空和 AI 替换都另起未命名画布，原书签�
   await compose('add', 'diag_read');
   assert.equal(await u.canvas(), '换挡 r1 * | shift_top / diag_clear+diag_read / file', 'AI 追加仍是这个书签的改动');
   assert.equal(await ws.page(), '换挡 | shift_top / diag_clear+diag_read / file');
+});
+
+test('进入比较的等待期间，原画布不会先被清空', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const [before, after] = ['before', 'after'].map((name) => path.join(ws.dir, name));
+  for (const root of [before, after]) fs.cpSync(ws.one, root, { recursive: true });
+  const source = path.join(after, 'main.c');
+  fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('g_temp = 2', 'g_temp = 3'));
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.add('diag_clear');
+  const mine = '换挡 r1 * | shift_top / diag_clear / file';
+  await u.evaluate(`(async () => {
+    const { api } = await import('/lib/api.js'), { hooks } = await import('/lib/hooks.js');
+    const { preview } = await api.compare(${JSON.stringify({ projectPath: ws.one, beforePath: before, afterPath: after })});
+    const { roots } = await api.applyComparison({ previewId: preview.id, selectedIds: ['${fn('oil_leaf')}'], retainIds: [] });
+    window.requests.hold = '/api/view';
+    window.entering = hooks.applyComparison(roots);
+  })()`);
+  await u.held();
+  assert.equal(await u.canvas(), mine);
+  // 等过一次定时存档
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await u.release();
+  await u.evaluate('window.entering');
+  assert.equal(await u.shown(), 'oil_leaf');
+  await u.go();
+  await u.click('#compareExit');
+  assert.equal(await u.canvas(), mine);
 });
