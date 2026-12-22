@@ -1,7 +1,7 @@
 /** 工具栏和面板要说清：画布现在是什么状态、保存会写进哪里、改了什么。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openWorkspace } from './fixtures/workspace.js';
+import { fn, openWorkspace } from './fixtures/workspace.js';
 
 const panelText = (u) => u.evaluate("document.getElementById('bookmarkSummary').innerText.replace(/\\s+/g, ' ')");
 
@@ -90,4 +90,23 @@ test('保存时工程已被切走，不能误报成名称已存在', async (t) =
   await u.br.waitFor("document.getElementById('bookmarkFeedback').textContent");
   assert.match(await u.feedback(), /工程已切换/);
   assert.deepEqual(await ws.marks(), {});
+});
+
+test('书签名很长时，更新按钮只写动作，不留半个名字', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const name = 'CalibrationReview_TransmissionHydraulicPressureCompensation_変速制御校正';
+  await ws.post('/api/bookmarks', { name, roots: [fn('adc_poll')] });
+  const u = await ws.window();
+  await u.open(name);
+  await u.add('diag_read');
+  for (const [lang, label] of [['zh-CN', '更新'], ['ja', '更新'], ['en', 'Update']]) {
+    await u.evaluate(`import('/i18n.js').then((m) => m.setLang('${lang}'))`);
+    await u.settle();
+    assert.equal(await u.button(), label);
+    assert.ok(await u.evaluate(`(() => {
+      const b = document.getElementById('bookmarkQuickSave');
+      return b.scrollWidth <= b.clientWidth && b.title.includes(${JSON.stringify(name)});
+    })()`), lang);
+  }
 });

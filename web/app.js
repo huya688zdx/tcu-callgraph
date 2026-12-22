@@ -364,6 +364,10 @@ function syncBookmarkBadge() {
     bookmarkDiscard.hidden = readOnly || kind !== 'unsaved';
     bookmarkDiscard.title = t('bookmark.discardHint', { name });
   }
+  // 放不下时截断只剩半个名字，看不出是更新
+  if (kind === 'unsaved' && bookmarkQuickSave?.scrollWidth > bookmarkQuickSave?.clientWidth) {
+    bookmarkQuickSave.textContent = t('bookmark.update');
+  }
 }
 hooks.syncBookmarkBadge = syncBookmarkBadge;
 
