@@ -5,15 +5,21 @@
  * 3) 扫描函数体，把宏展开后的调用算进图里
  */
 
+import { ANNOTATIONS, annotationStartAt, declaresParams, functionHeader, macroLike, matchOpenBack } from './function-header.js';
 import { collectArgs, lex } from './lexer.js';
 import { expandSeq } from './preproc.js';
+import { HDR_EXT } from './source-files.js';
 
+// 语法关键字和编译期运算符，后面跟括号也不是函数调用。
 const KEYWORDS = new Set([
   'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'return',
   'break', 'continue', 'goto', 'sizeof', 'typedef', 'struct', 'union', 'enum',
   'static', 'extern', 'const', 'volatile', 'register', 'inline', 'void', 'char',
   'short', 'int', 'long', 'float', 'double', 'signed', 'unsigned', 'auto',
-  'restrict', '_Bool', '_Complex', '_Atomic',
+  'restrict', '_Bool', '_Complex', '_Atomic', '_Generic', '_Static_assert', 'static_assert', '_Alignof', 'alignof',
+  '__alignof__', '__alignof', '_Alignas', 'alignas', 'typeof', '__typeof__', '__typeof', 'offsetof', '__builtin_offsetof',
+  '__extension__', '__inline', '__inline__', '__volatile__', '__restrict', '__restrict__', '__const', '_Noreturn', '_Thread_local',
+  '_Pragma', '__pragma', 'asm', '__asm', '__asm__', '_asm',
 ]);
 
 const TYPE_WORDS = new Set([
@@ -55,64 +61,6 @@ export function statementEnd(tokens, i, end = tokens.length) {
   return Math.min(i + 1, end);
 }
 
-/** 从右圆括号或右方括号反向找到成对的左括号。 */
-function matchOpenBack(tokens, closeIdx) {
-  const close = tokens[closeIdx].v;
-  const open = close === ']' ? '[' : '(';
-  let depth = 0;
-  for (let i = closeIdx; i >= 0; i--) {
-    if (tokens[i].v === close) depth++;
-    else if (tokens[i].v === open) {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-/** 函数声明/定义前后的注解关键字：void f(void) __attribute__((noreturn)) { } */
-const ANNOTATIONS = new Set([
-  '__attribute__', '__attribute', '_attribute', '__declspec', '__asm', '__asm__', 'asm', '_Pragma',
-]);
-
-/** 若 idx 处的 ')' 是 __attribute__((..)) / __declspec(..) 这类注解块的右括号，返回注解关键字下标 */
-function annotationStartAt(tokens, idx) {
-  if (idx < 0 || tokens[idx].v !== ')') return -1;
-  const open = matchOpenBack(tokens, idx);
-  if (open < 1) return -1;
-  const kw = tokens[open - 1];
-  if (!kw || kw.t !== 'id' || !ANNOTATIONS.has(kw.v)) return -1;
-  return open - 1;
-}
-
-/**
- * 从 idx 处的 ')' 往前定位真正的参数列表：跳过尾部的注解块
- * 返回 { open, close }（参数列表的 '(' 与 ')' 下标），失败返回 null
- */
-function paramListEnd(tokens, idx) {
-  let end = idx;
-  for (;;) {
-    const kw = annotationStartAt(tokens, end);
-    if (kw < 0) break;
-    end = kw - 1;
-    if (end < 0 || tokens[end].v !== ')') return null;
-  }
-  const open = matchOpenBack(tokens, end);
-  if (open < 1) return null;
-  return { open, close: end };
-}
-
-/** ')' 与 '{' 之间是否只由老式参数声明组成（int a; char *b;） */
-function isKnRDecls(tokens, from, to) {
-  if (to - from < 2) return false; // 至少要有 "int a;"
-  if (tokens[to - 1].v !== ';') return false;
-  for (let k = from; k < to; k++) {
-    const v = tokens[k].v;
-    if (v === '(' || v === ')' || v === '=' || v === '{' || v === '}') return false;
-  }
-  return true;
-}
-
 /** 从一段参数 token 里取参数名，追加进 names（重名只留一个） */
 function pushParamName(names, toks) {
   if (!toks.length) return;
@@ -124,121 +72,115 @@ function pushParamName(names, toks) {
   if (!names.includes(name)) names.push(name);
 }
 
+/** 形参名。老式定义的类型写在右括号后面，只补形参表里没有的名字。 */
+function parameterNames(tokens, header, brace) {
+  const params = [];
+  const inner = tokens.slice(header.open + 1, header.close);
+  if (inner.length && !(inner.length === 1 && inner[0].v === 'void')) {
+    for (const part of splitAtTopLevel(inner)) pushParamName(params, part);
+  }
+  if (header.knr) for (const part of splitAtTopLevel(tokens.slice(header.close + 1, brace), ';')) pushParamName(params, part);
+  return params;
+}
+
+// 工程没有带上编译器抽象头文件时，仍要认出 STATIC / LOCAL_INLINE 这类内部链接宏。
+const STATIC_WORD = /^(?:static|_*(?:STATIC|LOCAL|PRIVATE)(?:_?(?:FORCE)?_?INLINE)?_*)$/;
+const INTERRUPT_WORD = /^(?:_*interrupt_*|_*irq_*|_*isr_*|INTERRUPT|IRQ|OSAL_IRQ_HANDLER|CH_IRQ_HANDLER|INTERRUPT_HANDLER(?:_TRAP)?)$/;
+
+/** 返回宏包住的定义名：INTERRUPT_HANDLER(TIM4_IRQHandler, 23) {、TEST(Suite, Case) {。 */
+function wrappedName(tokens, { open, close, nameTok }) {
+  const args = splitAtTopLevel(tokens.slice(open + 1, close));
+  if (!args.length || args[0].length !== 1 || args[0][0].t !== 'id' || declaresParams(tokens, open, close)) return null;
+  if (!/^_*[A-Z][A-Z0-9_]*$/.test(nameTok.v)) return null;
+  const [first, second] = args;
+  if (/^(?:TYPED_)?TEST(?:_[FPG])?$/.test(nameTok.v) && second?.length === 1) {
+    return { token: first[0], name: `${first[0].v}_${second[0].v}` };
+  }
+  return { token: first[0], name: first[0].v };
+}
+
 /**
  * 识别函数定义
- * 支持：普通定义、带 __attribute__/__declspec 注解、K&R 老式定义
+ * 支持：普通定义、注解、K&R 老式定义、返回函数指针、AUTOSAR FUNC、宏包装的定义、C++ 成员函数，
+ * 以及 #if / #else 各写一个函数头、共用同一个函数体。
  * @returns {Array<{name,line,endLine,params,isStatic,cond,bodyStart,bodyEnd}>}
  */
 export function findFunctions(tokens, file) {
   const fns = [];
+  // 类和命名空间之外的花括号（初始化列表、枚举）里没有函数；类体内的函数要带上类名。
+  const classes = [];
+  const isHeader = HDR_EXT.test(file);
   for (let i = 0; i < tokens.length; i++) {
+    while (classes.length && classes.at(-1).end < i) classes.pop();
     if (tokens[i].v !== '{') continue;
-    const prev = tokens[i - 1];
-    if (!prev) continue;
-
-    let pl = null;
-    let knr = false;
-    if (prev.v === ')') {
-      pl = paramListEnd(tokens, i - 1);
-    } else if (prev.v === ';') {
-      // K&R 定义：int add(a, b) int a; int b; { ... } —— '{' 前是 ';'
-      // 回溯限制在 80 个 token 内，避免在长文件里跨语句线性回溯
-      let k = i - 2;
-      while (k >= 0 && k > i - 80 && tokens[k].v !== ')') k--;
-      if (k >= 0 && tokens[k].v === ')') {
-        const cand = paramListEnd(tokens, k);
-        // 中间必须是老式参数声明，排除 return foo(1); { 这类假阳
-        if (cand && isKnRDecls(tokens, cand.close + 1, i)) {
-          pl = cand;
-          knr = true;
-        }
-      }
+    if (['=', ',', '(', '[', 'return'].includes(tokens[i - 1]?.v)) {
+      i = matchBrace(tokens, i);
+      continue;
     }
-    if (!pl) continue;
-
-    const { open, close: paramsClose } = pl;
-    const nameTok = tokens[open - 1];
-    if (!nameTok || nameTok.t !== 'id') continue;
-    if (CONTROL.has(nameTok.v)) continue;
-
-    // 函数名前面必须像类型（id / * / 类型关键字），排除 a = foo() { 这类；
-    // 函数名与类型之间可能夹着注解块：void __attribute__((unused)) f(void)
-    let j = open - 2;
-    for (;;) {
-      if (j >= 0 && (tokens[j].v === '*' || tokens[j].v === 'const')) {
-        j--;
-        continue;
+    const header = i > 0 ? functionHeader(tokens, i) : null;
+    const definitions = [];
+    for (let h = header; h; h = h.alt) {
+      const owner = [...classes.map(c => c.name).filter(Boolean), ...(h.scope ? [h.scope] : [])].join('::');
+      let token = h.nameTok, name = h.name;
+      if (!h.typed) {
+        const constructor = owner.split('::').at(-1) === name.replace('~', '') || h.scope || name.startsWith('operator');
+        const wrapped = constructor ? null : wrappedName(tokens, h);
+        // 类体里的无类型函数头只可能是构造函数；块注释宏、标签一类写法不算定义。
+        if (wrapped) ({ token, name } = wrapped);
+        else if (!constructor && classes.length) continue;
       }
-      const kw = annotationStartAt(tokens, j);
-      if (kw >= 0) {
-        j = kw - 1;
-        continue;
-      }
-      break;
+      definitions.unshift({ header: h, token, name: owner ? owner + '::' + name : name });
     }
-    const typeTok = tokens[j];
-    if (!typeTok || (typeTok.t !== 'id' && typeTok.v !== ']')) continue;
-    if (typeTok.v === '=' || typeTok.v === ',' || typeTok.v === '(') continue;
-
-    // 参数：K&R 时参数列表只到 paramsClose，后面的老式声明另行补名字
-    const params = [];
-    const inner = tokens.slice(open + 1, paramsClose);
-    if (!(inner.length === 1 && inner[0].v === 'void') && inner.length) {
-      let cur = [];
-      let depth = 0;
-      for (const t of inner) {
-        if (t.v === '(' || t.v === '[') depth++;
-        if (t.v === ')' || t.v === ']') depth--;
-        if (t.v === ',' && depth === 0) {
-          pushParamName(params, cur);
-          cur = [];
-          continue;
-        }
-        cur.push(t);
-      }
-      if (cur.length) pushParamName(params, cur);
-    }
-    if (knr) {
-      // int a; int b; —— 只补名字（已有同名参数时不重复）
-      let cur = [];
-      for (let k = paramsClose + 1; k < i; k++) {
-        if (tokens[k].v === ';') {
-          pushParamName(params, cur);
-          cur = [];
-          continue;
-        }
-        cur.push(tokens[k]);
-      }
-      if (cur.length) pushParamName(params, cur);
+    if (!definitions.length) {
+      const owner = recordName(tokens, i);
+      if (owner !== null) classes.push({ name: owner, end: matchBrace(tokens, i) });
+      continue;
     }
 
     const close = matchBrace(tokens, i);
-
-    // static 判定：向前找最近的 ; { } 之间是否有 static
-    let isStatic = false;
-    for (let k = open - 2; k >= 0 && k > open - 24; k--) {
-      if (tokens[k].v === ';' || tokens[k].v === '}' || tokens[k].v === '{') break;
-      if (tokens[k].v === 'static') {
-        isStatic = true;
-        break;
-      }
+    const seen = new Set();
+    for (const { header: h, token, name } of definitions) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const words = tokens.slice(h.start, tokens.indexOf(token, h.start)).map(t => t.v);
+      const interrupt = words.some(v => INTERRUPT_WORD.test(v)) ||
+        tokens.slice(h.close + 1, i).some(t => t.t === 'id' && INTERRUPT_WORD.test(t.v));
+      fns.push({
+        name,
+        file,
+        line: token.line,
+        endLine: tokens[close] ? tokens[close].line : token.line,
+        params: token === h.nameTok ? parameterNames(tokens, h, i) : [],
+        // 头文件里的内联宏不改变可见性判断，头文件函数本来就要经包含关系才可见。
+        isStatic: words.includes('static') || (!isHeader && words.some(v => STATIC_WORD.test(v))),
+        cond: token.cond,
+        bodyStart: i,
+        bodyEnd: close,
+        ...(interrupt && { isrDeclaration: true }),
+      });
     }
-
-    fns.push({
-      name: nameTok.v,
-      file,
-      line: nameTok.line,
-      endLine: tokens[close] ? tokens[close].line : nameTok.line,
-      params,
-      isStatic,
-      cond: nameTok.cond,
-      bodyStart: i,
-      bodyEnd: close,
-    });
-
     i = close;
   }
   return fns;
+}
+
+/** '{' 若开始 C++ 类或带函数的结构体，返回其名字（匿名为 ''），否则返回 null。 */
+function recordName(tokens, brace) {
+  for (let k = brace - 1; k >= 0 && k > brace - 60; k--) {
+    const { v, t } = tokens[k];
+    if (['class', 'struct', 'union'].includes(v)) {
+      let name = '';
+      for (let j = k + 1; j < brace && tokens[j].v !== ':'; j++) {
+        if (tokens[j].v === '<') break;
+        if (tokens[j].t === 'id' && tokens[j].v !== 'final' && tokens[j + 1]?.v !== '(') name = tokens[j].v;
+      }
+      if (name) return name;
+      const after = tokens[matchBrace(tokens, brace) + 1];
+      return after?.t === 'id' ? after.v : '';
+    }
+    if (v === ';' || v === '{' || v === '}' || v === '=' || v === 'enum' || (t === 'str')) return null;
+  }
+  return null;
 }
 
 const NON_FN_IDENTS = new Set(['NULL', 'nullptr', 'true', 'false', 'TRUE', 'FALSE', 'STD_ON', 'STD_OFF', 'E_OK', 'E_NOT_OK']);
@@ -1310,21 +1252,62 @@ export function findDispatchWrites(body, macros, aliasUses = [], enumValues = nu
   return writes;
 }
 
-/** 粗略判断是否为块内局部函数原型声明，如 `void proto(void);` / `extern int foo(int x);` */
-function isLocalPrototype(tokens, idIdx) {
+// 这些词后面紧跟的 name( 仍是调用，其余「标识符 name(」只能是声明。
+const EXPRESSION_WORDS = new Set(['and', 'or', 'not', 'xor', 'new', 'throw', 'co_await', 'co_return', 'co_yield', 'nullptr']);
+const isTypeWord = t => TYPE_WORDS.has(t.v) || t.v === '*' || (t.t === 'id' && !KEYWORDS.has(t.v));
+const statementStart = (tokens, i) => {
+  while (i > 0 && ![';', '{', '}'].includes(tokens[i - 1].v)) i--;
+  return i;
+};
+
+/** 块内声明：`void proto(void);` / `extern int foo(int x);` / `uint8 Foo(uint8 x);` / C++ `Timer t(10);` */
+function isLocalDeclaration(tokens, idIdx, macros) {
   const prev = tokens[idIdx - 1];
-  if (!prev || !(TYPE_WORDS.has(prev.v) || prev.v === '*')) return false;
+  if (!prev || !(TYPE_WORDS.has(prev.v) || prev.v === '*' || prev.t === 'id')) return false;
+  if (prev.t === 'id' && !TYPE_WORDS.has(prev.v)) {
+    if (KEYWORDS.has(prev.v) || EXPRESSION_WORDS.has(prev.v)) return false;
+    // UNUSED foo(x)：前面是宏时要看展开结果，这里只排除真正的类型名。
+    return !macros.get(prev.v, prev.line) && (!macroLike(prev.v) ||
+      declaresParams(tokens, idIdx + 1, collectArgs(tokens, idIdx + 1)[1] - 1));
+  }
   const [args, next] = collectArgs(tokens, idIdx + 1);
   if (!args || tokens[next]?.v !== ';') return false;
-  let start = idIdx - 1;
-  while (start > 0 && ![';', '{', '}'].includes(tokens[start - 1].v)) start--;
   // 初始化表达式中也可能出现 `*f()`，声明前缀只能包含类型、标签和指针修饰。
-  const prefix = tokens.slice(start, idIdx);
-  if (!prefix.every(t => TYPE_WORDS.has(t.v) || t.v === '*' || (t.t === 'id' && !KEYWORDS.has(t.v)))) return false;
+  const prefix = tokens.slice(statementStart(tokens, idIdx - 1), idIdx);
+  if (!prefix.every(isTypeWord)) return false;
   if (args.length === 1 && args[0].length === 1 && args[0][0].v === 'void') return true;
   return TYPE_WORDS.has(prefix[0].v) &&
     args.every(arg => !arg.length || arg.some(t => TYPE_WORDS.has(t.v) || t.v === '*'));
 }
+
+/** 语句 `void (*cb)(int) = f;` 声明了函数指针，返回形参表之后的位置；不是这种声明返回 start。 */
+function skipPointerDeclarator(tokens, start, closeOf) {
+  let i = start;
+  while (i < tokens.length && isTypeWord(tokens[i])) i++;
+  if (i === start || tokens[i]?.v !== '(' || tokens[i + 1]?.v !== '*') return start;
+  const params = closeOf[i] + 1;
+  if (!params || tokens[params]?.v !== '(' || closeOf[params] < 0) return start;
+  const next = tokens[closeOf[params] + 1]?.v;
+  const declared = next === '=' || ([';', ','].includes(next) &&
+    (closeOf[params] === params + 1 || declaresParams(tokens, params, closeOf[params])));
+  return declared ? closeOf[params] + 1 : start;
+}
+
+/** 每个左圆括号对应的右括号下标，未闭合为 -1。一次算好，深层嵌套不会反复扫描。 */
+function matchParens(tokens) {
+  const closeOf = new Int32Array(tokens.length).fill(-1);
+  const stack = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v === '(') stack.push(i);
+    else if (tokens[i].v === ')' && stack.length) closeOf[stack.pop()] = i;
+  }
+  return closeOf;
+}
+
+// 操作数只取类型或在编译期求值，里面的调用不会执行。
+const UNEVALUATED = new Set(['typeof', '__typeof__', '__typeof', '_Alignof', 'alignof', '__alignof__', '__alignof',
+  '_Alignas', 'alignas', 'offsetof', '__builtin_offsetof', '_Static_assert', 'static_assert', 'decltype', 'typeid', 'noexcept',
+  '__attribute__', '__attribute', '_attribute', '__declspec', '__builtin_types_compatible_p']);
 
 const typeQualifiers = new Set(['const', 'volatile', 'restrict']);
 const taggedTypes = new Set(['struct', 'union', 'enum']);
@@ -1375,6 +1358,7 @@ function scanSizeofBounds(tokens, ctx, out, macroChain) {
  */
 export function scanCalls(tokens, ctx, out, macroChain = []) {
   const chainedArgs = new Map();
+  const closeOf = matchParens(tokens);
   const recordDispatch = (ref, token, requirements) => {
     const { receiver, member, path, indexExprs, via, firstOp } = ref;
     const table = ctx.fnptr?.get(receiver);
@@ -1389,10 +1373,28 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
     });
   };
   for (let i = 0; i < tokens.length; i++) {
+    if (!macroChain.length && (i === 0 || [';', '{', '}'].includes(tokens[i - 1].v))) {
+      i = skipPointerDeclarator(tokens, i, closeOf);
+      if (i >= tokens.length) break;
+    }
     const tk = tokens[i];
 
-    if (['__attribute__', '__attribute', '_attribute', '__declspec'].includes(tk.v) && tokens[i + 1]?.v === '(') {
+    if (UNEVALUATED.has(tk.v) && tokens[i + 1]?.v === '(') {
       i = collectArgs(tokens, i + 1)[1] - 1;
+      continue;
+    }
+    // _Generic 按类型选一个分支。类型未知，各分支都是可能的目标；控制表达式不求值。
+    if (tk.v === '_Generic' && tokens[i + 1]?.v === '(') {
+      const [args, next] = collectArgs(tokens, i + 1);
+      for (const arg of args.slice(1)) {
+        const value = arg.slice(arg.findIndex(t => t.v === ':') + 1);
+        if (tokens[next]?.v !== '(' || value.length !== 1) { scanCalls(value, ctx, out, macroChain); continue; }
+        // 选中的函数名和后面的实参拼成调用；实参只在下面统一扫描一次。
+        const call = [{ ...value[0], line: tk.line, col: tk.col }, { t: 'punct', v: '(' }, { t: 'punct', v: ')' }];
+        scanCalls(call, ctx, out, macroChain);
+      }
+      if (tokens[next]?.v === '(') chainedArgs.set(next, null);
+      i = next - 1;
       continue;
     }
     // sizeof 普通操作数不求值，变长数组类型的维度除外。
@@ -1407,12 +1409,8 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
 
     // 括号包裹调用：(fn)()、(*fp)()、(*z[idx])()、(*e[r][c])()
     if (tk.v === '(') {
-      let depth = 1, close = i + 1;
-      for (; close < tokens.length && depth > 0; close++) {
-        if (tokens[close].v === '(') depth++;
-        else if (tokens[close].v === ')') depth--;
-      }
-      if (depth === 0 && tokens[close]?.v === '(') {
+      const close = closeOf[i] + 1;
+      if (close && tokens[close]?.v === '(') {
         const prev = tokens[i - 1];
         const castType = chainedArgs.get(i);
         if (prev?.t === 'id' && conditionKeywords.has(prev.v)) continue;
@@ -1468,7 +1466,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
     }
 
     if (tk.t !== 'id') continue;
-    if (KEYWORDS.has(tk.v) || tk.v === 'asm' || tk.v === '__asm' || tk.v === '__asm__') continue;
+    if (KEYWORDS.has(tk.v)) continue;
 
     // 宏调用：按当前行号查定义（修复同文件 #undef / 重定义宏错连）
     const m = ctx.macros.get(tk.v, tk.line);
@@ -1507,7 +1505,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
     if (tokens[i + 1] && tokens[i + 1].v === '(') {
       const prev = tokens[i - 1];
       if (prev && (prev.v === '.' || prev.v === '->')) continue;
-      if (isLocalPrototype(tokens, i)) continue;
+      if (isStandardTypeName(tk.v) || isLocalDeclaration(tokens, i, ctx.macros)) continue;
       const origins = tk.macroOrigins || macroChain;
       out.push({
         callee: tk.v,
