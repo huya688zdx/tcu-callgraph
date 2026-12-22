@@ -119,6 +119,7 @@ function edgeDetail(e) {
   // 数据流按数据走的方向写：读取是从变量到函数。
   const ends = [row(from), row(to)];
   return `<h3>${t(data ? 'legend.var' : 'legend.call')}${data ? chip(access(e)) : callKind(e)}${status(e)}</h3>${flip ? ends.reverse().join('↓') : ends.join(edgeDirection(e) === 'both' ? '↕' : edgeDirection(e) === 'unknown' ? '—' : '↓')}${notes}` +
+    (e.count ? `<p><b>${esc(t('compare.callsChanged', { before: e.count[0], after: e.count[1] }))}</b></p>` : '') +
     (!data && e.via ? line(e.via) : '') + (e.reason ? line(e.reason) : '') + sites.map(([at, cond]) => line(`${from.file}:${at}${cond ? ` · ${cond}` : ''}`)).join('');
 }
 

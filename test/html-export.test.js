@@ -244,6 +244,21 @@ test('任何窗口大小都够得着右侧，画布也留得下', async (t) => {
   }
 });
 
+test('比较画布：连线写出调用次数的变化', async (t) => {
+  const code = (body) => `void Leaf(int x){ (void)x; }\nvoid Old(void){}\nvoid Mid(void){\n${body}}\nint main(void){ Mid(); return 0; }\n`, after = code('\n\n\n  Leaf(1); Leaf(2); Leaf(3);\n');
+  const dir = project(t, { 'before/m.c': code('  Leaf(1);\n  Old();\n'), 'after/m.c': after, 'project/m.c': after }), p = await pages(t, path.join(dir, 'project'));
+  if (!p) return;
+  const post = (url, body) => fetch(p.server.baseUrl + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { preview } = await post('/api/compare', { beforePath: path.join(dir, 'before'), afterPath: path.join(dir, 'after') });
+  assert.equal((await post('/api/compare/apply', { previewId: preview.id, selectedIds: preview.candidates.map((n) => n.id) })).ok, true);
+  await p.app.send('Page.reload');
+  await p.app.waitFor('window.__cg?.view?.comparison && window.__cg.view.nodes.length > 1', { timeoutMs: 30000 });
+  await p.open();
+  const lineText = (to) => p.offline.evaluate(`(__cg.select({edge:__cg.view.edges.find(e=>e.from==='m.c::Mid'&&e.to==='m.c::${to}')}),document.getElementById('detail').textContent)`);
+  assert.match(await lineText('Leaf'), /调用次数：1 → 3 次/);
+  assert.match(await lineText('Old'), /调用次数：1 → 0 次/);
+});
+
 test('比较画布：变更颜色、影响角色和原因带得走，比较目录的位置不带', async (t) => {
   const p = await pages(t, 'samples/diff/project');
   if (!p) return;

@@ -3,7 +3,7 @@
  */
 import { t } from '../i18n.js';
 import { els, state, esc, shortFile, edgeKey, nodeById } from './state.js';
-import { edgeCaption, isDataEdge } from './edge-flow.js';
+import { callCountChange, edgeCaption, isDataEdge } from './edge-flow.js';
 import { visibleCallEdge } from './relation-focus.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
 import { api } from './api.js';
@@ -928,15 +928,9 @@ function comparisonDetail(node, points) {
 }
 
 function showEdgeDetails(edge) {
-  if (!edge || isDataEdge(edge)) return false;
-  const count = (side) => {
-    const locations = edge.locations?.[side];
-    if (Array.isArray(locations)) return locations.length;
-    return edge[`${side}Calls`]?.length ?? (locations ? 1 : 0);
-  };
-  const before = count('before');
-  const after = count('after');
-  if (before === after) return false;
+  const change = edge && callCountChange(edge);
+  if (!change) return false;
+  const [before, after] = change;
   const name = (id) => state.view.nodes.find((n) => n.id === id)?.name || id;
   if (els.secDetail) els.secDetail.style.display = '';
   els.detail.innerHTML = `<div class="detail-title">${esc(edgeCaption(edge, name))}</div>

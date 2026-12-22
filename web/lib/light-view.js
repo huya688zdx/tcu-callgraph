@@ -7,7 +7,7 @@
  *
  * 画布新增会画出来的字段时，除 scene-index.js 外也要在这里登记，测试会核对两边一致。
  */
-import { isDataEdge } from './edge-flow.js';
+import { callCountChange, isDataEdge } from './edge-flow.js';
 import { nodeTag } from './node-tag.js';
 
 /** 照原样保留的节点字段。 */
@@ -74,6 +74,8 @@ export function packView(view, more = new Map()) {
   const edges = view.edges.map((e) => {
     const extra = pick(e, EDGE_FIELDS, { ...DEFAULTS, kind: 'direct' });
     if (e.callNumbers?.length) extra.order = e.callNumbers;
+    const count = view.comparison && callCountChange(e);
+    if (count) extra.count = count;
     const labels = Array.isArray(e.labels) ? e.labels : e.labels || e.label ? [e.labels || e.label] : [];
     if (labels.length) extra.labels = labels.filter(Boolean).map((l) => Object.fromEntries(LABEL_FIELDS.filter((key) => l[key] !== undefined && l[key] !== '').map((key) => [key, l[key]])));
     // 同一对函数的多处调用收在一条线上：把各处的行号和条件都写出来。
