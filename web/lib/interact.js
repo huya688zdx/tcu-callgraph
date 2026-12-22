@@ -39,6 +39,7 @@ import {
 } from './hierarchy.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
 import { pickPairFlow, clearPairFlow } from './pair-flow.js';
+import { clearAiOverlay } from './ai-overlay.js';
 import { hooks } from './hooks.js';
 
 const RESIZE_CURSORS = {
@@ -1261,13 +1262,9 @@ document.addEventListener('keydown', (e) => {
     els.tooltip.style.opacity = '0';
     cancelDrag();
     draw();
-  } else if (e.key === 'Escape' && (state.presentation || state.aiOverlay) && !document.querySelector('.modal.show')) {
+  } else if (e.key === 'Escape' && !document.querySelector('.modal.show') && clearAiOverlay()) {
     e.preventDefault();
     e.stopImmediatePropagation();
-    state.presentation = null;
-    state.aiOverlay = null;
-    document.dispatchEvent(new CustomEvent('cg:ai-overlay-cleared'));
-    draw();
   } else if (e.key === 'Escape' && state.pairFlow && !document.querySelector('.modal.show')) {
     e.preventDefault(); e.stopImmediatePropagation(); clearPairFlow();
   } else if ((state.multiSelection || activeTrunk()) && !document.querySelector('.modal.show')) {

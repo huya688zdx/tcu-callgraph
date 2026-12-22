@@ -24,6 +24,7 @@ import { bookmarkMetadata, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
 import { notifyGitChanged } from './git-compare.js';
+import { setAiOverlay } from './ai-overlay.js';
 
 // ---------------- SSE 监听 ----------------
 
@@ -237,19 +238,16 @@ if (es) {
     if (!m || m.projectId == null || m.projectId !== state.view?.projectId ||
         (m.sessionRevision != null && m.sessionRevision !== state.view.sessionRevision)) return;
     if (m.action === 'clear') {
-      state.aiOverlay = null;
-      state.presentation = null;
-      document.dispatchEvent(new CustomEvent('cg:ai-overlay-cleared'));
-      draw({ geometryUnchanged: true });
+      setAiOverlay(null);
       return;
     }
-    state.aiOverlay = {
+    setAiOverlay({
       action: m.action || 'spotlight',
       nodeIds: Array.isArray(m.nodeIds) ? m.nodeIds.filter(Boolean) : [],
       edgeKeys: Array.isArray(m.edgeKeys) ? m.edgeKeys.filter(Boolean) : [],
       title: typeof m.title === 'string' ? m.title : '',
       updatedAt: Date.now(),
-    };
+    }, state.presentation, { paint: false });
     if (m.focus && state.view && state.aiOverlay.nodeIds.length) {
       const hit = new Set(state.aiOverlay.nodeIds);
       const matched = (state.view.nodes || []).filter((n) => hit.has(n.id));

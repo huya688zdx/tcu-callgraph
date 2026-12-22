@@ -7,12 +7,13 @@
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
+import { clearAiOverlay, setAiOverlay, toggleAiOverlay } from './ai-overlay.js';
 import { api, clientId } from './api.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { refreshAfterAiUndo } from './live.js';
 import { selectNode } from './menu.js';
-import { confirmDialog, esc } from './modal.js';
+import { confirmDialog, esc, isModalOpen } from './modal.js';
 import { runSearch } from './panels.js';
 import { captureBoxImage, compositeEffects, draw } from './render.js';
 import { edgeKey, els, state } from './state.js';
@@ -1796,28 +1797,22 @@ function syncPresentationHud() {
 function activatePresentation(pres, stepIndex = 0) {
   const steps = Array.isArray(pres?.steps) ? pres.steps : [];
   if (!pres || !steps.length) {
-    state.presentation = null;
-    state.aiOverlay = null;
-    syncPresentationHud();
-    draw();
+    setAiOverlay(null);
     return;
   }
   const idx = Math.max(0, Math.min(steps.length - 1, stepIndex));
   const step = steps[idx];
-  state.presentation = { ...pres, activeIndex: idx };
-  state.aiOverlay = {
+  setAiOverlay({
     action: 'highlight',
     nodeIds: step.nodeIds || [],
     edgeKeys: step.edgeKeys || [],
     focusNodeId: step.focusNodeId || step.nodeIds?.[0] || null,
     stepNumber: idx + 1,
     label: step.title || pres.title || t('ai.walkthrough'),
-  };
-  syncPresentationHud();
+  }, { ...pres, activeIndex: idx });
   const focusId = step.focusNodeId || step.nodeIds?.[0];
   const node = focusId && state.view?.nodes?.find((n) => n.id === focusId);
   if (node) focusBox(node, 110, { keepZoom: true });
-  draw();
 }
 
 function ensureInvestigateContainer(box, before, collapsed = false) {
@@ -1917,6 +1912,17 @@ function chainEdgeKeys(chain, nodeIds) {
   });
 }
 
+/** 卡片按钮跟随画布上实际生效的高亮，从别处取消或换掉时也一致。 */
+function syncOverlayButtons(root = messagesEl) {
+  const active = state.aiOverlay?.key;
+  for (const button of root.querySelectorAll('[data-overlay-key]')) {
+    const on = button.dataset.overlayKey === active;
+    const flow = button.dataset.overlayKey.startsWith('["play_flow"');
+    button.setAttribute('aria-pressed', String(on));
+    button.title = t(flow ? (on ? 'ai.animateOff' : 'ai.animateHint') : (on ? 'ai.highlightOff' : 'ai.highlightHint'));
+  }
+}
+
 function clearChainHover(nodeId) {
   if (nodeId && state.aiHover?.nodeId === nodeId) {
     state.aiHover = null;
@@ -1944,27 +1950,22 @@ function renderChainCards(box, chains) {
     const nodeIds = steps.map((s) => s.id).filter(Boolean);
     const edgeKeys = chainEdgeKeys(chain, nodeIds);
 
-    const hlBtn = document.createElement('button');
-    hlBtn.type = 'button';
-    hlBtn.textContent = t('ai.highlight');
-    hlBtn.title = t('ai.highlightHint');
-    hlBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      revealCanvas();
-      state.aiOverlay = { action: 'highlight', nodeIds, edgeKeys, label: chain.title || t('ai.pathHighlight') };
-      draw();
-    });
-
-    const flowBtn = document.createElement('button');
-    flowBtn.type = 'button';
-    flowBtn.textContent = t('ai.animate');
-    flowBtn.title = t('ai.animateHint');
-    flowBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      revealCanvas();
-      state.aiOverlay = { action: 'play_flow', nodeIds, edgeKeys, label: chain.title || t('ai.flowAnimation') };
-      draw();
-    });
+    const overlayButton = (action, label) => {
+      // 按内容而不是按卡片识别：重新渲染对话后，同一条链路的按钮仍显示为已按下。
+      const key = JSON.stringify([action, nodeIds, edgeKeys]);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = t(label);
+      button.dataset.overlayKey = key;
+      button.addEventListener('click', (e) => {
+        e.stopPropagation();
+        revealCanvas();
+        toggleAiOverlay({ action, key, nodeIds, edgeKeys, label: chain.title });
+      });
+      return button;
+    };
+    const hlBtn = overlayButton('highlight', 'ai.highlight');
+    const flowBtn = overlayButton('play_flow', 'ai.animate');
 
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
@@ -2011,6 +2012,7 @@ function renderChainCards(box, chains) {
     if (anchor) box.insertBefore(card, anchor);
     else box.appendChild(card);
   }
+  syncOverlayButtons(box);
 }
 
 function renderPresCard(box, pres) {
@@ -3152,13 +3154,12 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       dirtyScroll = true;
       scheduleStreamPaint();
     } else if (ev.type === 'canvas_overlay') {
-      state.aiOverlay = ev.action === 'clear' ? null : {
+      setAiOverlay(ev.action === 'clear' ? null : {
         action: ev.action || 'highlight',
         nodeIds: ev.nodeIds || [],
         edgeKeys: ev.edgeKeys || [],
         label: ev.label,
-      };
-      draw();
+      });
     } else if (ev.type === 'changeset' && ev.changesetId) {
       collectedChangeset = { id: ev.changesetId, ops: ev.ops || [] };
     } else if (ev.type === 'metrics') {
@@ -3439,7 +3440,7 @@ if (presNextBtn) presNextBtn.addEventListener('click', () => {
   if (state.presentation) activatePresentation(state.presentation, (state.presentation.activeIndex || 0) + 1);
 });
 if (presCloseBtn) presCloseBtn.addEventListener('click', () => activatePresentation(null));
-document.addEventListener('cg:ai-overlay-cleared', () => syncPresentationHud());
+document.addEventListener('cg:ai-overlay-changed', () => { syncPresentationHud(); syncOverlayButtons(); });
 
 const SLASH_COMMANDS = [
   { cmd: '/present', desc: 'ai.command.present', fill: '/present ' },
@@ -3771,12 +3772,15 @@ if (btn) btn.addEventListener('click', () => {
 if (closeBtn) closeBtn.addEventListener('click', closeDrawer);
 // 隔离抽屉内按键事件，防止 F / Delete / Esc 误触画布快捷键
 if (drawer) drawer.addEventListener('keydown', (e) => {
+  // 上层弹窗打开时 Esc 归弹窗；输入法选字时 Esc 只取消候选词。
+  if (e.key === 'Escape' && isModalOpen()) return;
   e.stopPropagation();
-  if (e.key === 'Escape') {
-    if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
-    if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
-    closeDrawer();
-  }
+  if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+  if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
+  if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
+  // 点完高亮焦点还在抽屉里，先取消画布高亮，再按一次才收起抽屉。
+  if (clearAiOverlay()) return;
+  closeDrawer();
 });
 for (const tab of tabs) tab.addEventListener('click', () => setTab(tab.dataset.aiTab));
 if (goConfigBtn) goConfigBtn.addEventListener('click', () => setTab('api'));

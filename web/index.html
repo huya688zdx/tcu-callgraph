@@ -1405,6 +1405,8 @@
     box-shadow: 0 6px 20px rgba(15, 23, 42, 0.24);
   }
   .pair-flow-float[hidden] { display: none; }
+  /* 双点路径的提示条同时出现时，高亮提示让到下一行 */
+  main:has(#pairFlowFloat:not([hidden])) .ai-overlay-float { top: 50px; }
   .pair-float-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pair-flow-float kbd {
     padding: 0 4px; border-radius: 4px; background: rgba(255,255,255,0.16); font-size: 11px;
@@ -1833,6 +1835,7 @@
     border: 1px solid #C4D9EE; background: #FFFFFF; color: #185FA5;
   }
   #aiDrawer .ai-chain-actions button:hover { background: #E6F1FB; }
+  #aiDrawer .ai-chain-actions button[aria-pressed="true"] { background: #185FA5; border-color: #185FA5; color: #FFFFFF; }
   .ai-chain-steps {
     display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 8px 9px;
   }
