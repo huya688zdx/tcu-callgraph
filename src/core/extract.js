@@ -6,6 +6,7 @@
  */
 
 import { ANNOTATIONS, annotationStartAt, declaresParams, functionHeader, macroLike, matchOpenBack, qualifierBefore } from './function-header.js';
+import { evaluationRanks } from './call-sequence.js';
 import { collectArgs, lex } from './lexer.js';
 import { expandSeq } from './preproc.js';
 import { HDR_EXT } from './source-files.js';
@@ -1419,6 +1420,12 @@ function scanSizeofBounds(tokens, ctx, out, macroChain) {
 export function scanCalls(tokens, ctx, out, macroChain = []) {
   const chainedArgs = new Map();
   const closeOf = matchParens(tokens);
+  /** 扫描实参、下标一类内层表达式：它们在同一处产生的外层调用之前求值。 */
+  const scanInner = inner => {
+    const from = out.length;
+    scanCalls(inner, ctx, out, macroChain);
+    for (let k = from; k < out.length; k++) out[k].steps = [0, ...(out[k].steps || [])];
+  };
   // 形参和局部函数指针在整个函数体内有效，宏展开后的递归扫描沿用同一份。
   if (!ctx.pointers) ctx = { ...ctx, pointers: new Set([...(ctx.params || []), ...opaquePointers(tokens, closeOf)]) };
   const recordPointer = (name, token) => out.push({
@@ -1434,7 +1441,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
     const plain = out.length, tk = tokens[start], origins = tk.macroOrigins || [];
     out.push({ callee: name, kind: origins.length ? 'macro' : 'direct', line: tk.line, col: tk.col, cond: tk.cond,
       via: origins.length ? origins.join(' > ') : undefined, macroChain: origins.slice() });
-    scanCalls(tokens.slice(start + 2, end - 1), ctx, out, macroChain);
+    scanInner(tokens.slice(start + 2, end - 1));
     for (let k = plain; k < out.length; k++) out[k].ifDeclared ??= name;
   };
   const recordDispatch = (ref, token, requirements) => {
@@ -1450,7 +1457,16 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
       macroChain: (token.macroOrigins || []).slice(),
     });
   };
+  // 记住每个调用由哪个 token 产生，最后统一换成求值编号。
+  const start = out.length, placed = [], breaks = new Set();
+  let emitted = start, at = 0;
+  const place = () => {
+    if (out.length > emitted) placed.push([emitted, out.length, at]);
+    emitted = out.length;
+  };
   for (let i = 0; i < tokens.length; i++) {
+    place();
+    at = i;
     if (!macroChain.length && (i === 0 || [';', '{', '}'].includes(tokens[i - 1].v))) {
       i = skipPointerDeclarator(tokens, i, closeOf);
       if (i >= tokens.length) break;
@@ -1531,7 +1547,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
           const ref = dispatchReference(deref, deref.length - 1, ctx.macros, ctx.enumValues);
           if (ref?.start === 0 && (ref.path.length || deref.length === 1)) {
             // 下标和复杂接收表达式本身也可能包含调用。
-            scanCalls(deref, ctx, out, macroChain);
+            scanInner(deref);
             recordDispatch(ref, tk, requiresType);
             chainedArgs.set(close, null);
             i = close - 1;
@@ -1568,6 +1584,8 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
         }
         const expanded = expandSeq(tokens.slice(i, next), ctx.macros);
         scanCalls(expanded, ctx, out, [...macroChain, tk.v]);
+        // TX_RESTORE 这类宏自带分号，用的时候后面不再写。
+        if (expanded.at(-1)?.v === ';' || expanded.at(-1)?.v === '}') breaks.add(next - 1);
         i = next - 1;
         continue;
       }
@@ -1591,6 +1609,7 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
             }
           }
           scanCalls(expanded, ctx, out, [...macroChain, tk.v]);
+          if (expanded.at(-1)?.v === ';' || expanded.at(-1)?.v === '}') breaks.add(endIdx - 1);
           i = endIdx - 1;
           continue;
         }
@@ -1615,6 +1634,11 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
         macroChain: origins.slice(),
       });
     }
+  }
+  place();
+  if (out.length - start > 1) {
+    const ranks = evaluationRanks(tokens, closeOf, statementEnd, new Set(placed.map(([, , i]) => i)), breaks);
+    for (const [from, to, i] of placed) for (let k = from; k < to; k++) out[k].steps = [ranks[i], ...(out[k].steps || [])];
   }
   return out;
 }

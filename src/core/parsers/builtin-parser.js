@@ -315,7 +315,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     const deferred = calls.length > 1 && calls.some((c) => ['unknown', 'fnptr_indexed', 'fnptr_ptr'].includes(c.kind));
     if (!deferred && calls.length > 1 && hasNestedCall(body, calls)) fn.hasNestedCalls = true;
     record.nesting = deferred ? callNestingTokens(body) : null;
-    assignCallGroups(body, calls);
+    assignCallGroups(calls);
     record.taskEvidence = collectTaskEvidence(fn, body, fileMacros, calls);
   };
 
