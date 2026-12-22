@@ -365,6 +365,7 @@ export function savePage(force = false) {
   }
   return pendingSave ?? Promise.resolve();
 }
+hooks.savePage = () => savePage(true).catch(() => {});
 setInterval(() => {
   if ((pendingCompose || dirtyCount) && !state.at && !reviewTransition() && !flushTimer && !applyingCompose) {
     dirtyCount ||= 1;
@@ -444,6 +445,12 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
 let toastEl = null;
 let toastTimer = null;
 
+function hideToast() {
+  if (toastEl) Object.assign(toastEl.style, { opacity: '0', pointerEvents: 'none' });
+}
+// 提示里的操作针对的是最新画布，进入回看后就点不得了。
+document.addEventListener('cg:review-mode', () => { if (state.at) hideToast(); });
+
 export function toast(text, { duration = 2600, actionLabel = '', onAction = null } = {}) {
   if (!toastEl) {
     toastEl = document.createElement('div');
@@ -476,8 +483,5 @@ export function toast(text, { duration = 2600, actionLabel = '', onAction = null
   }
   toastEl.style.opacity = '1';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.style.opacity = '0';
-    toastEl.style.pointerEvents = 'none';
-  }, duration);
+  toastTimer = setTimeout(hideToast, duration);
 }

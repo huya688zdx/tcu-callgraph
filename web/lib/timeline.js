@@ -31,6 +31,7 @@ const checkpointInput = document.getElementById('tlCheckpointInput');
 const checkpointBtn = document.getElementById('tlCheckpointBtn');
 const bar = document.getElementById('reviewBar');
 const barText = document.getElementById('reviewText');
+const hintText = document.getElementById('reviewHint');
 const restoreBtn = document.getElementById('reviewRestore');
 const exitBtn = document.getElementById('reviewExit');
 
@@ -315,6 +316,10 @@ function showBar() {
     : state.view?.reviewSnapshot ? 'timeline.reviewSnapshot' : 'timeline.reviewOverlay';
   barText.textContent = [t(key, { time, n: state.view?.nodes.length || 0 }),
     latestUpdated && t('live.reviewLatestUpdated')].filter(Boolean).join(' · ');
+  // 恢复动的不只是画布，点之前要说清楚会改到哪里、恢复后归谁。
+  const to = state.view?.reviewBookmark;
+  hintText.textContent = changingReview ? '' : [t('timeline.restoreScope'), state.view?.reviewSnapshot &&
+    (to ? t('timeline.restoreTo', { name: to }) : t('timeline.restoreUnnamed'))].filter(Boolean).join(' ');
   bar.classList.add('show');
   syncReviewControls();
 }

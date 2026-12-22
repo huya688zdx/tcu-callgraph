@@ -9,7 +9,7 @@ import { api } from './api.js';
 import { bindingFor, currentViewScope, hasContent, isBookmarkDirty, scopeFingerprint, state } from './state.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
-import { describeChange } from './scope-diff.js';
+import { describeChange, modeLabel } from './scope-diff.js';
 
 const btn = document.getElementById('bookmarkBtn');
 const listEl = document.getElementById('bookmarkList');
@@ -21,8 +21,6 @@ const modal = document.getElementById('bookmarkModal');
 let writing = false;
 let refreshPending = false;
 let renderSeq = 0;
-
-const modeLabel = (group) => t(group ? 'bookmark.grouped' : 'bookmark.flat');
 
 // 元数据刷新继承原绑定；重新打开同一 ID 或另存书签会得到独立绑定。
 const bookmarkBindings = new WeakMap();
@@ -72,13 +70,26 @@ export const bookmarkBindingAt = (bookmark, draft) => (draft
     bookmark, scopeFingerprint(draft.scope))
   : bindingFor(bookmark));
 
-/** 当前画布改绑：更新工具栏、面板和时间轴筛选 */
+const STATUS_TEXT = { review: 'bookmark.statusReview', empty: 'bookmark.statusEmpty', unnamed: 'bookmark.unnamed',
+  saved: 'bookmark.statusSaved', unsaved: 'bookmark.statusUnsaved', changed: 'bookmark.statusChanged' };
+
+/** 画布现在是什么状态、属于哪个书签、比保存的多了什么。工具栏和面板用同一份说法。 */
+export function canvasStatus() {
+  const bm = state.at ? null : state.activeBookmark;
+  const kind = state.at ? 'review' : !bm ? (hasContent() ? 'unnamed' : 'empty')
+    : bm.remote ? 'changed' : isBookmarkDirty() ? 'unsaved' : 'saved';
+  return { kind, name: bm?.name ?? '', text: t(STATUS_TEXT[kind]),
+    change: bm?.baseFingerprint ? describeChange(bm.baseFingerprint, currentViewScope()) : '' };
+}
+
+/** 当前画布改绑：更新工具栏、面板和时间轴筛选，并马上存进最近画布 */
 export function installBinding(next, { remote = false } = {}) {
   const prev = state.activeBookmark;
   if (next === prev) return;
   state.activeBookmark = next;
   hooks.syncBookmarkBadge?.();
   window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: next, prev, remote } }));
+  hooks.savePage?.();
 }
 
 /** 撤销跳转带回早先的绑定、或断线重连后，书签可能已经变过，对一次账。 */
@@ -103,7 +114,7 @@ function meta(b) {
       : added.length ? t('bookmark.added', { names: nameList(added) }) : t('bookmark.noEntries'),
     t('bookmark.range', { n: range }),
     b.vars?.length ? t('bookmark.vars', { n: b.vars.length }) : '',
-    modeLabel(b.group),
+    modeLabel(b),
   ].filter(Boolean).join(' · ');
 }
 
@@ -128,43 +139,33 @@ async function render() {
     const baseText = t('bookmark.summary', {
       functions: nodes.length - vars,
       vars,
-      mode: modeLabel(state.group),
+      mode: modeLabel(state),
     });
     const bm = state.activeBookmark;
-    const dirty = isBookmarkDirty();
-    summaryEl.replaceChildren();
+    const { kind, name, text, change } = canvasStatus();
     const info = document.createElement('span');
-    info.textContent = bm
-      ? `${baseText} · ${t('bookmark.currentName', { name: bm.name })}${dirty ? t('bookmark.unsaved') : ''}`
-      : `${baseText} · ${t('bookmark.unnamed')}`;
-    summaryEl.append(info);
-    if (bm) {
+    info.innerHTML = `<b>${esc(name ? `${name} · ${text}` : text)}</b>
+      <span>${esc([kind === 'review' ? t('bookmark.reviewLocked') : change && t('bookmark.change', { change }), baseText].filter(Boolean).join(' · '))}</span>`;
+    summaryEl.replaceChildren(info);
+    summaryEl.dataset.status = kind;
+    if (bm && !readOnly) {
       const actions = document.createElement('span');
       actions.className = 'bm-summary-actions';
-      if (bm.remote && !readOnly) actions.append(...conflictExits(bm, info));
-      else if (dirty && hasContent() && !state.at && !state.view?.comparison) {
-        const updateCurrentBtn = document.createElement('button');
-        updateCurrentBtn.type = 'button';
-        updateCurrentBtn.className = 'primary';
-        updateCurrentBtn.textContent = t('bookmark.updateCurrent');
-        updateCurrentBtn.addEventListener('click', () => {
-          void saveUpdateByBookmark({ ...bm }, updateCurrentBtn);
-        });
-        const discardBtn = document.createElement('button');
-        discardBtn.type = 'button';
-        discardBtn.textContent = t('bookmark.discard');
-        discardBtn.title = t('bookmark.discardHint', { name: bm.name });
-        discardBtn.addEventListener('click', () => write(discardBtn, 'bookmark.openFailed', async () => {
+      if (kind === 'changed') actions.append(...conflictExits(bm, info));
+      else if (kind === 'unsaved') {
+        const update = actionButton(t('bookmark.updateNamed', { name: bm.name }), (el) => void saveUpdateByBookmark({ ...bm }, el));
+        update.className = 'primary';
+        update.disabled = !hasContent();
+        const discard = actionButton(t('bookmark.discard'), (el) => void write(el, 'bookmark.openFailed', async () => {
           await hooks.applyBookmark(bm, { discard: true });
           return t('bookmark.discarded', { name: bm.name });
         }));
-        actions.append(updateCurrentBtn, discardBtn);
+        discard.title = t('bookmark.discardHint', { name: bm.name });
+        actions.append(update, discard);
       }
-      const detachBtn = document.createElement('button');
-      detachBtn.type = 'button';
-      detachBtn.textContent = t('bookmark.detach');
-      detachBtn.addEventListener('click', () => installBinding(null));
-      actions.append(detachBtn);
+      const detach = actionButton(t('bookmark.detach'), () => installBinding(null));
+      detach.title = t('bookmark.detachHint', { name: bm.name });
+      actions.append(detach);
       summaryEl.append(actions);
     }
   }
@@ -205,11 +206,11 @@ async function render() {
     .map(
       (b) => {
         const active = state.activeBookmark?.id === b.id;
-        const dirty = active && isBookmarkDirty();
+        const status = active && canvasStatus();
         return `
     <div class="bm${active ? ' is-active' : ''}">
       <div class="bm-content">
-        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag'))}${dirty ? ' ●' : ''}</span>` : drafted.has(b.id) ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
+        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : drafted.has(b.id) ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
         <div class="meta">${esc(meta(b))}</div>
       </div>
       <div class="bm-actions">
@@ -240,8 +241,8 @@ async function render() {
     const update = row.querySelector('.bm-update');
     const rename = row.querySelector('.bm-rename');
     const remove = row.querySelector('.bm-delete');
-    rename.disabled = remove.disabled = readOnly;
-    update.disabled = readOnly || !hasContent();
+    open.disabled = rename.disabled = remove.disabled = readOnly;
+    update.disabled = readOnly || !hasContent() || (state.activeBookmark?.id === b.id && canvasStatus().kind === 'saved');
     update.title = t('bookmark.updateTarget', { name: b.name });
     wireOpen(row, open, () => hooks.applyBookmark(b));
     update.addEventListener('click', () => saveUpdateByBookmark(b, update));
@@ -255,29 +256,30 @@ async function render() {
   });
 }
 
+function actionButton(text, action) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.textContent = text;
+  el.addEventListener('click', () => action(el));
+  return el;
+}
+
 /** 书签在别处改过：说清两边各改了什么，给出三个出口。任何一个都不会悄悄盖掉对方。 */
 function conflictExits(bm, info) {
   const mine = bm.baseFingerprint && describeChange(bm.baseFingerprint, currentViewScope());
   info.textContent = t('bookmark.conflictDetail', { name: bm.name,
     mine: mine || t('scope.none'), theirs: bm.baseFingerprint ? describeChange(bm.baseFingerprint, bm.remote) || t('scope.none') : meta(bm.remote) });
-  const button = (key, action) => {
-    const el = document.createElement('button');
-    el.type = 'button';
-    el.textContent = t(key);
-    el.addEventListener('click', () => action(el));
-    return el;
-  };
   return [
-    button('bookmark.keepMine', (el) => {
+    actionButton(t('bookmark.keepMine'), (el) => {
       // 用户已看过对方的改动，以那一版为准覆盖；这期间又有人改，服务端仍会拒绝。
       installBinding(reviseBookmark(bm, { ...bindingFor(bm.remote), remote: undefined }));
       void saveUpdateByBookmark(state.activeBookmark, el);
     }),
-    button('bookmark.takeTheirs', (el) => void write(el, 'bookmark.openFailed', async () => {
+    actionButton(t('bookmark.takeTheirs'), (el) => void write(el, 'bookmark.openFailed', async () => {
       await hooks.applyBookmark(bm, { discard: true });
       return t('bookmark.tookTheirs', { name: bm.name });
     })),
-    button('bookmark.saveMineAs', () => { nameInput.focus(); feedback(t('bookmark.needName')); }),
+    actionButton(t('bookmark.saveMineAs'), () => { nameInput.focus(); feedback(t('bookmark.needName')); }),
   ];
 }
 
@@ -408,17 +410,7 @@ async function saveUpdateByBookmark(bookmark, button) {
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
     if (active) return t('bookmark.updated');
     const bm = result.bookmark;
-    const prev = state.activeBookmark;
-    state.activeBookmark = {
-      id: bm.id,
-      name: bm.name,
-      revision: bm.revision || 1,
-      baseFingerprint: fingerprint,
-    };
-    hooks.syncBookmarkBadge?.();
-    if (prev?.id !== bm.id || prev?.name !== bm.name) {
-      window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev } }));
-    }
+    installBinding({ ...bindingFor(bm), baseFingerprint: fingerprint });
     return t('bookmark.updated');
   });
 }
@@ -432,24 +424,14 @@ function save(name, button) {
     const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name, createOnly: true });
     if (!reply?.isCurrent()) return;
     const { result, fingerprint } = reply;
-    if (result?.status === 409) {
+    if (result?.status === 409 && result.code !== 'duplicate') throw new Error(t('project.retryAfterSwitch'));
+    if (result?.code === 'duplicate') {
       nameInput.focus();
       nameInput.select();
       throw new Error(t('bookmark.duplicateName'));
     }
     if (!result?.ok) throw new Error(result?.error);
-    if (result.bookmark) {
-      const bm = result.bookmark;
-      const prev = state.activeBookmark;
-      state.activeBookmark = {
-        id: bm.id,
-        name: bm.name,
-        revision: bm.revision || 1,
-        baseFingerprint: fingerprint,
-      };
-      hooks.syncBookmarkBadge?.();
-      window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev } }));
-    }
+    if (result.bookmark) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
     if (button !== saveBtn) return t('bookmark.updated');
     if (nameInput.value.trim() === name) nameInput.value = '';
     return t('bookmark.saved');

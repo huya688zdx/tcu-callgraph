@@ -6994,7 +6994,7 @@ export const server = http.createServer(async (req, res) => {
           .then((p) => {
             try {
               if (p.createOnly && store.findBookmark(PROJECT.id, p.name)) {
-                return json(res, { ok: false, error: '已存在同名书签，请换个名称或选择更新已有书签' }, 409);
+                return json(res, { ok: false, code: 'duplicate', error: '已存在同名书签，请换个名称或选择更新已有书签' }, 409);
               }
               const r = saveBookmarkWithEvent(p, 'user', { isForeground: p.foreground !== false });
               broadcastChange('bookmark.save', 'user', {
@@ -7512,7 +7512,8 @@ export const server = http.createServer(async (req, res) => {
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
       if (COMPARISON && at > 0) return bad(res, '比较视图不支持回看普通工程历史');
       const reviewSnapshot = at > 0 && useSnapshot ? store.viewAt(PROJECT.id, at) : undefined;
-      const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view : { ...view, reviewSnapshot };
+      const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view
+        : { ...view, reviewSnapshot, reviewBookmark: store.bookmarkAt(PROJECT.id, at)?.name ?? null };
       const viewOverlay = at > 0 ? store.overlayAt(PROJECT.id, at) : overlay;
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;

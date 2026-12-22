@@ -6,6 +6,7 @@ const NAMES_MAX = 3;
 
 const functionsOf = (scope) => new Set([...(scope.roots || []), ...(scope.expansions || []).map((e) => e.root)]);
 const modeOf = (scope) => scope.groupMode ?? (scope.group === false ? 'flat' : 'file');
+export const modeLabel = (scope) => t(MODE_LABEL[modeOf(scope)]);
 const missingFrom = (from, to) => [...from].filter((id) => !to.has(id));
 
 function listed(key, ids) {
@@ -28,7 +29,7 @@ export function describeChange(before, after) {
     listed('scope.varsAdded', missingFrom(nowVars, wasVars)),
     listed('scope.varsRemoved', missingFrom(wasVars, nowVars)),
     before.up !== after.up || before.down !== after.down ? t('scope.depth', { up: after.up, down: after.down }) : '',
-    modeOf(before) !== modeOf(after) ? t('scope.mode', { mode: t(MODE_LABEL[modeOf(after)]) }) : '',
+    modeOf(before) !== modeOf(after) ? t('scope.mode', { mode: modeLabel(after) }) : '',
   ].filter(Boolean);
   // 入口和局部展开互换、只改局部层数或变量显隐，看不出增减，归成一句。
   if (!parts.length && !(same(before.roots, after.roots) && same(before.hiddenVars, after.hiddenVars) && depths(before) === depths(after))) {

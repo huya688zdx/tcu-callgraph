@@ -261,7 +261,8 @@ const bindingFor = (b) => (b?.id
   ? { id: b.id, name: b.name, revision: b.revision || 1, baseFingerprint: scopeFingerprint(b) }
   : null);
 
-const isBookmarkDirty = () => !!state.activeBookmark?.baseFingerprint && isUnsaved(currentViewScope());
+/** 回看时画布是历史，不是对书签的改动。 */
+const isBookmarkDirty = () => !state.at && !!state.activeBookmark?.baseFingerprint && isUnsaved(currentViewScope());
 
 /** 这份画布离开后会丢东西：和书签保存的范围不同，或是还没起名的画布。 */
 const isUnsaved = (scope) => {

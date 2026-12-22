@@ -23,7 +23,7 @@ import { clearDataflow } from './lib/df.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
-import { bookmarkBinding, bookmarkBindingAt, installBinding, recheckBinding, reviseBookmark } from './lib/bookmarks.js';
+import { bookmarkBinding, bookmarkBindingAt, canvasStatus, installBinding, recheckBinding, reviseBookmark } from './lib/bookmarks.js';
 import { claimDraft, parkDraft, unsavedCanvas } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
@@ -336,36 +336,33 @@ const bookmarkQuickSave = document.getElementById('bookmarkQuickSave');
 const bookmarkDiscard = document.getElementById('bookmarkDiscard');
 
 function syncBookmarkBadge() {
-  const bm = state.activeBookmark;
-  const dirty = isBookmarkDirty();
+  const { kind, name, text, change } = canvasStatus();
   const readOnly = state.at > 0 || !!state.view?.comparison;
+  const unsaved = kind === 'unsaved' || kind === 'changed';
   if (bookmarkSplit) {
-    bookmarkSplit.classList.toggle('active', !!bm);
-    bookmarkSplit.classList.toggle('dirty', !!bm && dirty);
+    bookmarkSplit.classList.toggle('active', !!name);
+    bookmarkSplit.classList.toggle('dirty', unsaved);
   }
   if (bookmarkBtn) {
-    if (bm) {
-      const name = document.createElement('span');
-      name.textContent = bm.name + (bm.remote && !readOnly ? ` · ${t('bookmark.statusChanged')}` : dirty ? ' ●' : '');
-      bookmarkBtn.replaceChildren('🔖 ', name);
-      bookmarkBtn.title = dirty ? t('bookmark.dirtyHint') : t('bookmark.currentName', { name: bm.name });
-    } else if (hasContent() && !state.view?.comparison) {
-      bookmarkBtn.textContent = `🔖 ${t('bookmark.unnamed')}`;
-      bookmarkBtn.title = t('btn.bookmark');
-    } else {
-      bookmarkBtn.textContent = t('btn.bookmark');
-      bookmarkBtn.title = t('btn.bookmark');
-    }
+    const part = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent });
+    bookmarkBtn.replaceChildren('🔖 ', ...(name ? [part('bm-name', name), part('bm-status', ' · ' + text)]
+      : [part('bm-status', kind === 'empty' ? t('btn.bookmark') : text)]));
+    bookmarkBtn.title = [name && `${name} · ${text}`, change || t('btn.bookmark')].filter(Boolean).join('\n');
   }
   if (bookmarkQuickSave) {
-    bookmarkQuickSave.hidden = readOnly || !hasContent() || (!!bm && !dirty && !bm.remote);
-    bookmarkQuickSave.classList.toggle('dirty', dirty);
-    bookmarkQuickSave.textContent = bm?.remote ? t('bookmark.resolve') : bm ? t('common.save') : t('bookmark.saveAs');
-    bookmarkQuickSave.title = bm?.remote ? t('bookmark.conflict', { name: bm.name }) : bm ? t('bookmark.quickUpdate') : t('bookmark.quickSave');
+    const [label, hint] = {
+      unnamed: [t('bookmark.saveAs'), t('bookmark.quickSave')],
+      unsaved: [t('bookmark.updateNamed', { name }), t('bookmark.updateHint', { name, change })],
+      changed: [t('bookmark.resolve'), t('bookmark.conflict', { name })],
+    }[kind] ?? ['', ''];
+    bookmarkQuickSave.hidden = readOnly || !label || !hasContent();
+    bookmarkQuickSave.classList.toggle('dirty', unsaved);
+    bookmarkQuickSave.textContent = label;
+    bookmarkQuickSave.title = hint;
   }
   if (bookmarkDiscard) {
-    bookmarkDiscard.hidden = readOnly || !bm || !dirty || !!bm.remote;
-    bookmarkDiscard.title = bm ? t('bookmark.discardHint', { name: bm.name }) : '';
+    bookmarkDiscard.hidden = readOnly || kind !== 'unsaved';
+    bookmarkDiscard.title = t('bookmark.discardHint', { name });
   }
 }
 hooks.syncBookmarkBadge = syncBookmarkBadge;
@@ -427,7 +424,11 @@ function updateActiveBookmark() {
 hooks.updateActiveBookmark = updateActiveBookmark;
 
 async function saveActiveBookmark({ saveAs = false } = {}) {
-  if (state.at || state.view?.comparison || !hasContent()) return;
+  // 不能存的时候也要给出原因，否则像是按键坏了。
+  if (state.at) { document.dispatchEvent(new CustomEvent('cg:review-blocked')); return; }
+  if (state.view?.comparison) { toast(t('bookmark.compareLocked')); return; }
+  if (!hasContent()) { toast(t('bookmark.noRoot')); return; }
+  if (!saveAs && canvasStatus().kind === 'saved') { toast(t('bookmark.alreadySaved', { name: state.activeBookmark.name })); return; }
   if (saveAs || !state.activeBookmark?.id) {
     bookmarkBtn?.click();
     return;
@@ -583,6 +584,7 @@ function syncCanvasControls() {
 
 document.addEventListener('cg:canvas-selection', syncCanvasControls);
 document.addEventListener('cg:review-mode', () => {
+  syncBookmarkBadge();
   syncCanvasControls();
   syncTreeSelection();
 });

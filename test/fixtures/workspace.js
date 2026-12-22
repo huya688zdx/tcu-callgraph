@@ -209,7 +209,7 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
     })()`),
     shown: () => br.evaluate("window.__cg.view.nodes.filter((n) => n.kind !== 'var').map((n) => n.name).sort().join('+')"),
     alerts: () => br.evaluate('window.alerts.splice(0)'),
-    toolbar: () => br.evaluate("[...document.querySelectorAll('#bookmarkSplit > button')].filter((b) => b.checkVisibility()).map((b) => b.textContent.trim()).join(' | ')"),
+    toolbar: () => br.evaluate("[...document.querySelectorAll('#bookmarkSplit > button')].filter((b) => b.checkVisibility()).map((b) => b.innerText.trim() || b.ariaLabel).join(' | ')"),
     toast: () => br.evaluate("[...document.querySelectorAll('[role=status]')].map((el) => el.textContent).join(' ')"),
     button: () => br.evaluate("(() => { const b = document.getElementById('bookmarkQuickSave'); return b.checkVisibility() ? b.textContent : ''; })()"),
   };
