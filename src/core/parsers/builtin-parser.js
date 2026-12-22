@@ -11,6 +11,7 @@ import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { settleCalls, tokenEnums } from './builtin-extract.js';
 import { collectFacts, collectProfileFacts, headerResolver } from './builtin-facts.js';
+import { loadFacts } from './builtin-loader.js';
 
 const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
 const isHostSimFile = (file) => /(^|\/)(host|sim|simulator|pc|posix|win32)(\/|_|-)/i.test(file);
@@ -998,6 +999,17 @@ export const builtinParser = {
     const startedAt = Date.now();
     const plan = parsePlan(root, sourceFiles, scan, parserOptions);
     return linkFacts(root, plan, collectAll(root, plan), { scan, startedAt });
+  },
+  /**
+   * 与 parse 结果相同，但复用缓存里没有失效的文件，其余按待处理的源码量决定是否分给多个线程。
+   * save 把本次结果写回缓存，可以等模型交出去之后再调用。
+   */
+  async load(root, { scan, parserOptions, cache = null, threads }) {
+    const startedAt = Date.now();
+    const plan = parsePlan(root, null, scan, parserOptions);
+    if (plan.options.pruneInactive) return { model: linkFacts(root, plan, collectAll(root, plan), { scan, startedAt }), extracted: plan.files.length, threads: 1, save() {} };
+    const { facts, ...rest } = await loadFacts(root, plan.files, plan.options, { cache, threads });
+    return { model: linkFacts(root, plan, { facts }, { scan, startedAt }), ...rest };
   },
   buildDataflow: buildBuiltinDataflow,
   compareDefinitions: definitionsOf,
