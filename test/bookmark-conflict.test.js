@@ -1,6 +1,8 @@
 /** 书签在别处被改名、改范围或删除：不冒充还在，也不让用户卡在保存失败里。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fn, openWorkspace } from './fixtures/workspace.js';
 
 test('页面关着时书签被改名或删除，重新打开后绑定与书签现状一致', async (t) => {
@@ -103,4 +105,24 @@ test('书签在别处改过范围时给出三个出口，每个都做到它说�
   await u.open('换挡');
   assert.match(await u.toolbar(), /换挡 · 已在别处更新 \| 处理…/);
   assert.equal((await ws.scopes()).换挡, 'oil_top /  / file');
+});
+
+test('书签显示不出来时说明原因，画布和别的书签不受影响', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.post('/api/bookmarks', { name: '坏的', roots: [fn('adc_poll')] });
+  const db = new DatabaseSync(path.join(ws.dir, 'callgraph.db'));
+  db.prepare('UPDATE bookmark SET expansions = ? WHERE name = ?').run(JSON.stringify([{ root: fn('diag_read'), up: 99, down: 1 }]), '坏的');
+  db.close();
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.group('period');
+  await u.open('坏的');
+  assert.match(await u.feedback(), /打开书签失败：局部展开需要/);
+  assert.equal(await u.canvas(), '换挡 r1 * | shift_top /  / period');
+  await u.closePanel();
+  await u.alone('adc_poll');
+  await u.add('diag_read');
+  await u.open('油压');
+  assert.equal(Object.keys(await ws.drafts()).length, 2, '坏书签不能挡住草稿');
 });

@@ -154,7 +154,8 @@ async function loadView(rootId, opts = {}) {
   if (data?.error || !Array.isArray(data?.nodes) || !Array.isArray(data?.edges)) {
     renderVars();
     if (opts.restore) return { error: data?.error || t('app.noView') };
-    if (choices.length || addVars.length) throw new Error(data?.error || t('app.viewFailed'));
+    // 打开书签、草稿等换画布的操作没做成，要说明原因，不能像没点过一样
+    if (choices.length || addVars.length || opts.binding !== undefined) throw new Error(data?.error || t('app.viewFailed'));
     console.warn(data?.error || t('app.viewFailed'));
     return;
   }
