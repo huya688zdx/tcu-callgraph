@@ -223,7 +223,6 @@
   #canvasEmptyGuide[hidden], #multiSelectBar[hidden], #shownBatchBar[hidden] { display: none; }
   canvas { display: block; width: 100%; height: 100%; cursor: default; }
   canvas.panning { cursor: grabbing; }
-  canvas.over-node { cursor: move; }
   canvas.linking { cursor: crosshair; }
 
   .sec { padding: 8px 10px; border-bottom: 1px solid rgba(0,0,0,.07); }
@@ -1983,11 +1982,12 @@
             <p><span data-i18n="help.zoomRange">缩放范围</span><kbd data-i18n="help.zoomRangeHint">50%–200% · 大图支持整图预览</kbd></p>
             <p><span data-i18n="help.pan">平移画布</span><kbd data-i18n="help.dragBlank">拖拽空白处</kbd></p>
             <p><span data-i18n="help.details">查看函数 / 变量详情</span><kbd data-i18n="help.clickNode">单击节点</kbd></p>
+            <p><span data-i18n="help.clearSelection">取消选中</span><kbd data-i18n="help.clearSelectionKeys">单击画布空白处 / Esc</kbd></p>
             <p><span data-i18n="help.trace">追踪两个节点间已有的连线路径</span><kbd data-i18n="help.traceKeys">Ctrl+依次点击两个节点 · Esc 清除</kbd></p>
             <p><span data-i18n="help.addSearch">搜索结果加入画布</span><kbd data-i18n="help.addSearchKeys">单击 · 双击单独打开</kbd></p>
             <p><span data-i18n="help.moveNode">移动函数 / 变量</span><kbd data-i18n="help.moveNodeKeys">双击选中后拖动</kbd></p>
             <p><span data-i18n="help.moveGroup">整体移动文件 / 目录</span><kbd data-i18n="help.moveGroupKeys">双击标题选中后拖动</kbd></p>
-            <p><span data-i18n="help.moveMode">移动状态</span><kbd data-i18n="help.moveModeKeys">实线高亮 · 空白处 / Esc 退出</kbd></p>
+            <p><span data-i18n="help.moveMode">移动状态</span><kbd data-i18n="help.moveModeKeys">外圈流动虚线 · 空白处 / Esc 退出</kbd></p>
             <p><span data-i18n="help.groupDrag">层级拖动</span><kbd data-i18n="help.groupDragKeys">Shift 暂停吸附 · Esc 撤回</kbd></p>
             <p><span data-i18n="help.adjustEdge">调整连线</span><kbd data-i18n="help.adjustEdgeKeys">双击选中后拖动线段</kbd></p>
             <p><span data-i18n="help.reconnect">重新连接端点</span><kbd data-i18n="help.reconnectKeys">双击连线后拖动圆点</kbd></p>

@@ -14,6 +14,7 @@ import { hooks } from './hooks.js';
 import { setStatus } from './change-status.js';
 import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { removeManualNodePermanently } from './manual-node.js';
+import { applySelection } from './selection-state.js';
 // ---------------- 右键菜单：标记变更分类 / 连线状态 ----------------
 
 // 色块用 getter 在菜单打开时现读 THEME：样式面板改色后菜单立即跟上
@@ -88,21 +89,10 @@ async function setEdgeChange(edge, change) {
   return result;
 }
 
+/** 选中函数 / 变量；id 为空时清空点选。面板跟着切换，画布规则见 selection-state.js。 */
 function selectNode(id) {
-  state.multiSelection = null;
-  state.moveTarget = null;
-  state.hoverRelation = null;
-  state.selected = id;
-  // 选中节点就不再是「选连线 / 选标签」状态，右侧面板跟着切换。
-  // selectedEdge 不清的话，点完连线再点节点，标签面板会一直挂着旧连线
-  state.selectedEdge = null;
-  state.selectedLabel = null;
-  if (id) {
-    const n = state.view ? state.view.nodes.find((x) => x.id === id) : null;
-    if (n && n.group) state.ctxBox = { kind: 'file', id: n.group };
-  } else {
-    state.ctxBox = null;
-  }
+  const n = id && state.view ? state.view.nodes.find((x) => x.id === id) : null;
+  applySelection(state, id ? { node: id, group: n?.group } : null);
   draw();
   renderDetail(id);
   renderVars(); // 变量面板跟着当前点选的框走

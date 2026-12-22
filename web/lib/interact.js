@@ -5,17 +5,19 @@ import { edgeCaption, isDataEdge } from './edge-flow.js';
  */
 import { t } from '../i18n.js';
 import { nodePeriodBadge } from './period-text.js';
-import { els, state, cam, FONT, esc, edgeKey, THEME } from './state.js';
+import { els, state, cam, esc, edgeKey, THEME } from './state.js';
 import {
   moveNodeNoOverlap,
   moveEdgeSegment,
   rerouteScope,
   fullReroute,
   edgePoints,
-  distToSegment,
 } from './geometry.js';
-import { draw, panCanvas, finishPan, viewport, boxVisible } from './render.js';
-import { contentBounds, stopCamAnim, panCam, zoomCam } from './camera.js';
+import { draw, panCanvas, finishPan, hintAt, viewport, boxVisible } from './render.js';
+import { titlePlan } from './paint.js';
+import { sceneOf, segmentDistance } from './scene-index.js';
+import { applySelection, escapeLayer, nextTrunkPick, nextEndpointPick } from './selection-state.js';
+import { contentBounds, focusBox, stopCamAnim, panCam, zoomCam } from './camera.js';
 import { nearestSide, routeEdges, collectSegments, collapse } from '/core/routing.js';
 import {
   selectNode,
@@ -114,89 +116,100 @@ function worldPos(e) {
 // 浏览器会对屏幕坐标取整。去掉换算后的尾差，避免同一落点选出不同的绕线路径。
 const dragDelta = (pixels) => Math.round(pixels / cam.k * 1000) / 1000;
 
+/** 命中查询都走场景索引，与上一次绘制的内容一致：看到什么就点到什么。 */
 function hitTest(e) {
   if (!state.view) return null;
-  const p = worldPos(e);
-  const nodes = state.view.nodes;
-  for (let i = nodes.length - 1; i >= 0; i--) {
-    const n = nodes[i];
-    if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return n;
-  }
-  return null;
+  const { x, y } = worldPos(e);
+  return sceneOf(state.view, false).nodeAt(x, y);
 }
 
 /**
  * 命中文件框 / 目录容器的标题：单击查看范围，双击选中后才允许整体移动。
- * 文件框有标题栏（整条可点），目录容器只有左上角一行文字，按实际文字宽度判定，
- * 避免大容器的标题命中区挡住内部的文件框
+ * 位置取自绘制用的同一份标题布局。文件框整条标题栏可点，目录只有胶囊本身。
  */
 function hitTitle(e) {
   const v = state.view;
   if (!v) return null;
-  const p = worldPos(e);
-
+  const { x, y } = worldPos(e), scene = sceneOf(v, false), titles = titlePlan(scene, cam.k);
   for (const g of v.groups || []) {
-    if (p.x >= g.x && p.x <= g.x + g.w && p.y >= g.y && p.y <= g.y + 26) {
-      return { box: g, kind: 'file' };
-    }
+    if (x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.y + 26) return { box: g, kind: 'file' };
   }
-
-  // 深层的先判，避免被外层容器的大标题区吞掉
-  const conts = (v.containers || []).slice().sort((a, b) => b.depth - a.depth);
-  for (const c of conts) {
-    const fs = Math.min(22, Math.max(12, 11 / cam.k));
-    els.ctx.font = `600 ${fs}px ${FONT}`;
-    const tw = els.ctx.measureText(String(c.label)).width;
-    const padX = fs * 0.5;
-    const bh = fs * 1.4;
-    // 与 drawContainer 里标题胶囊的几何保持一致
-    if (p.x >= c.x + 2 && p.x <= c.x + 10 + tw + padX * 2 && p.y >= c.y + 2 && p.y <= c.y + 8 + bh) {
-      return { box: c, kind: 'dir' };
-    }
+  // 深层的先判，避免被外层容器的标题吞掉
+  for (const c of scene.grids().containers) {
+    const r = titles.get(c), pad = 2 / cam.k;
+    if (r && x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad) return { box: c, kind: 'dir' };
   }
   return null;
 }
 
-function edgeHitDistance(edge, p, limit = Infinity) {
-  const pts = edgePoints(edge);
-  let distance = Infinity;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1];
-    if (p.x < Math.min(a[0], b[0]) - limit || p.x > Math.max(a[0], b[0]) + limit ||
-        p.y < Math.min(a[1], b[1]) - limit || p.y > Math.max(a[1], b[1]) + limit) continue;
-    distance = Math.min(distance, distToSegment(p, a, b));
-    if (!distance) break;
-  }
-  return distance;
-}
+const EDGE_RADIUS = 9;
 
 function hitEdges(e) {
   if (!state.view) return [];
-  const p = worldPos(e);
-  const radius = 9 / cam.k, tie = 0.5 / cam.k;
-  let nearest = radius;
-  const hits = [];
-  for (const edge of state.view.edges) {
-    const limit = Math.min(radius, nearest + tie);
-    const distance = edgeHitDistance(edge, p, limit);
-    if (distance > limit) continue;
-    hits.push({ edge, distance });
-    nearest = Math.min(nearest, distance);
-  }
-  return hits.filter((hit) => hit.distance <= nearest + tie).map((hit) => hit.edge);
+  const { x, y } = worldPos(e);
+  return sceneOf(state.view, false).edgesAt(x, y, EDGE_RADIUS / cam.k, 0.5 / cam.k);
 }
 
 function selectedEdgeHit(e) {
   const edge = state.selectedEdge;
-  if (!edge || !state.view?.edges?.includes(edge)) return false;
-  const radius = 9 / cam.k;
-  return edgeHitDistance(edge, worldPos(e), radius) <= radius;
+  if (!edge || !state.view?.edges.includes(edge)) return false;
+  const { x, y } = worldPos(e), pts = edgePoints(edge), radius = EDGE_RADIUS / cam.k;
+  return pts.some((p, i) => i > 0 && segmentDistance(x, y, pts[i - 1], p) <= radius);
 }
 
 function hitEdge(e) {
   if (state.selectedEdge && !state.multiSelection?.trunk && selectedEdgeHit(e)) return state.selectedEdge;
   const hits = hitEdges(e);
   return hits.includes(state.selectedEdge) ? state.selectedEdge : hits[0] || null;
+}
+
+/** 当前已聚焦单条连线、指针也落在这条线上时，不让别的线的标签抢走点击。 */
+function hitOwnLabel(e) {
+  const hit = hitLabel(worldPos(e));
+  return hit && state.selectedEdge && !state.multiSelection?.trunk && hit.edge !== state.selectedEdge && selectedEdgeHit(e) ? null : hit;
+}
+
+function hitHint(e) {
+  const rect = els.cv.getBoundingClientRect();
+  return hintAt(e.clientX - rect.left, e.clientY - rect.top);
+}
+
+/** 已解锁的文件框 / 目录：框内空白也能拖动，不必瞄准标题。 */
+function hitUnlockedBody(e) {
+  const { moveTarget } = state;
+  if (moveTarget?.view !== state.view || (moveTarget?.kind !== 'file' && moveTarget?.kind !== 'dir')) return null;
+  const { x, y } = worldPos(e), b = moveTarget.item;
+  return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h ? { kind: moveTarget.kind, box: b } : null;
+}
+
+const canEdit = () => !state.view?.comparison && !state.at;
+
+/**
+ * 指针下最上面的可操作对象，次序与绘制的上下层一致。悬停高亮、光标、提示和按下鼠标都只看这一个结果，
+ * 因此光标显示什么，点下去就操作什么。
+ */
+function pick(e) {
+  if (!state.view) return { kind: 'none' };
+  const hint = hitHint(e);
+  if (hint) return { kind: 'hint', hint };
+  const label = hitOwnLabel(e);
+  if (label) return { kind: 'label', label };
+  if (canEdit()) {
+    const end = hitEnd(e);
+    if (end) return { kind: 'end', end };
+    const segment = hitSegment(e);
+    if (segment) return { kind: 'segment', segment };
+    const handle = hitResizeHandle(e);
+    if (handle) return { kind: 'handle', handle };
+  }
+  const node = hitTest(e);
+  if (node) return { kind: 'node', node };
+  const title = hitTitle(e);
+  if (title) return { kind: 'title', title };
+  const edges = state.selectedEdge && !state.multiSelection?.trunk && selectedEdgeHit(e) ? [state.selectedEdge] : hitEdges(e);
+  if (edges.length) return { kind: 'edge', edges };
+  const body = canEdit() && hitUnlockedBody(e);
+  return body ? { kind: 'body', body } : { kind: 'none' };
 }
 
 let preTrunkCycle = null;
@@ -263,9 +276,8 @@ function pickEdgeAt(e, onPick, useSelection = false) {
   } else {
     preTrunkCycle = null;
   }
-  const next = !continuing ? null : group
-    ? (sameTrunk(group) ? trunkHits[0] : null) : trunkHits[trunkHits.indexOf(state.selectedEdge) + 1];
-  onPick(next || trunkHits[0], { trunkHits, trunkGroup: next ? null : trunkHits, scrollToTrunkBranch: Boolean(next) });
+  const next = nextTrunkPick(trunkHits, { selectedEdge: state.selectedEdge, group, continuing });
+  onPick(next.edge, { trunkHits, trunkGroup: next.group, scrollToTrunkBranch: !next.group });
   return true;
 }
 
@@ -277,7 +289,7 @@ function hitSegment(e) {
   let distance = 8 / cam.k, best = null;
   for (let i = 0; i < pts.length - 1; i++) {
     if (Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) < 0.01) continue;
-    const d = distToSegment(p, pts[i], pts[i + 1]);
+    const d = segmentDistance(p.x, p.y, pts[i], pts[i + 1]);
     if (d <= distance) {
       const orient = Math.abs(pts[i + 1][0] - pts[i][0]) < 0.5 ? 'v' : 'h';
       best = { edge: state.selectedEdge, index: i, orient };
@@ -319,25 +331,9 @@ let pendingMove = null;
 const moveReady = (kind, item) => state.moveTarget?.view === state.view &&
   state.moveTarget.kind === kind && state.moveTarget.item === item;
 
-function selectEdge(edge, { labelId = null, trunkHits = null, trunkGroup = null, focusNode = null, scrollToTrunkBranch = false, directPair = false } = {}) {
+function selectEdge(edge, { scrollToTrunkBranch = false, ...options } = {}) {
   if (state.pairFlow) clearPairFlow({ paint: false });
-  state.moveTarget = null;
-  state.hoverRelation = null;
-  state.selected = null;
-  state.selectedEdge = edge;
-  state.selectedLabel = labelId ? `${edgeKey(edge)}#${labelId}` : null;
-  state.trunkHits = trunkHits;
-  state.prevTrunkHits = trunkHits;
-  state.trunkFocusNode = focusNode;
-  state.directPairEdge = Boolean(directPair);
-  state.multiSelection = trunkGroup?.length > 1 ? {
-    kind: 'edge',
-    anchor: edge,
-    view: state.view,
-    edges: new Set(trunkGroup.map(edgeKey)),
-    trunk: true,
-    hits: trunkGroup,
-  } : null;
+  applySelection(state, { edge, ...options });
   draw();
   renderDetail(null);
   renderLabelPanel({ scrollToTrunkBranch });
@@ -350,33 +346,15 @@ function activeTrunk() {
   return hits?.length > 1 && (hits.includes(state.selectedEdge) || state.multiSelection?.trunk) ? hits : null;
 }
 
-function clearTrunk() {
-  state.trunkHits = null;
-  state.prevTrunkHits = null;
-  state.trunkFocusNode = null;
-  state.directPairEdge = false;
-  preTrunkCycle = null;
-}
-
+/** 共线分支的端点：依次展示整组、单条分支，轮完一圈后返回 false，由普通点击选中这个函数。 */
 function pickTrunkEndpoint(id) {
   if (state.directPairEdge) return false;
   const trunkHits = activeTrunk();
-  if (!trunkHits) return false;
-  const outgoing = trunkHits.filter((edge) => edge.from === id);
-  const incoming = trunkHits.filter((edge) => edge.to === id && edge.from !== id);
-  const connected = [...outgoing, ...incoming];
-  if (!connected.length) return false;
-
-  // 多分支端点依次展示整组、单条分支，再回到整组。自调用只计一次。
-  const options = { trunkHits, focusNode: id, scrollToTrunkBranch: true };
-  if (connected.length === 1) {
-    selectEdge(connected[0], options);
-    return true;
-  }
-  const currentIndex = connected.indexOf(state.selectedEdge);
-  const next = state.trunkFocusNode === id && currentIndex >= 0
-    ? connected[state.multiSelection?.trunk ? 0 : currentIndex + 1] : null;
-  selectEdge(next || connected[0], { ...options, trunkGroup: next ? null : connected });
+  const next = trunkHits && nextEndpointPick(trunkHits, id, {
+    selectedEdge: state.selectedEdge, group: state.multiSelection?.trunk ? state.multiSelection.hits : null, focusNode: state.trunkFocusNode,
+  });
+  if (!next) return false;
+  selectEdge(next.edge, { trunkHits, trunkGroup: next.group, focusNode: id, scrollToTrunkBranch: true });
   return true;
 }
 
@@ -432,15 +410,10 @@ function hitBox(e) {
   if (!v) return null;
   const p = worldPos(e);
   for (const g of v.groups || []) {
-    if (p.x >= g.x && p.x <= g.x + g.w && p.y >= g.y && p.y <= g.y + g.h) {
-      return { kind: 'file', box: g };
-    }
+    if (p.x >= g.x && p.x <= g.x + g.w && p.y >= g.y && p.y <= g.y + g.h) return { kind: 'file', box: g };
   }
-  const conts = (v.containers || []).slice().sort((a, b) => b.depth - a.depth);
-  for (const c of conts) {
-    if (p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h) {
-      return { kind: 'dir', box: c };
-    }
+  for (const c of sceneOf(v, false).grids().containers) {
+    if (p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h) return { kind: 'dir', box: c };
   }
   return null;
 }
@@ -451,12 +424,10 @@ function boxAiDetail({ kind, box }) {
   return fileAiDetail(box.id, kind, box.label || box.id);
 }
 
-function selectBox(hit) {
-  state.ctxBox = { kind: hit.kind, id: hit.box.id };
-  state.hoverRelation = null;
-  state.selected = null;
-  state.selectedEdge = null;
-  state.selectedLabel = null;
+function selectBox(hit, { unlock = false } = {}) {
+  if (state.pairFlow) clearPairFlow({ paint: false });
+  applySelection(state, { box: { kind: hit.kind, id: hit.box.id } });
+  if (unlock) state.moveTarget = { kind: hit.kind, item: hit.box, view: state.view };
   renderDetail(null, boxAiDetail(hit));
   renderVars();
   renderLabelPanel();
@@ -498,18 +469,17 @@ function openEdgeMenu(e, edge, selection) {
 els.cv.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   if (!state.view) return;
+  hideTooltip();
   if (state.linkFrom) {
     resetDragState();
-    els.tooltip.style.opacity = '0';
     draw({ geometryUnchanged: true });
     return;
   }
-  if (state.moveTarget) { state.moveTarget = null; draw(); }
-  if (state.multiSelection) { state.multiSelection = null; draw(); }
+  if (state.moveTarget || state.multiSelection) { state.moveTarget = state.multiSelection = null; draw(); }
   const comparing = Boolean(state.view?.comparison);
   const editable = !comparing && !state.at;
 
-  const label = hitLabel(worldPos(e));
+  const label = hitOwnLabel(e);
   if (label) {
     openEdgeMenu(e, label.edge, { labelId: label.label.id });
     return;
@@ -517,7 +487,7 @@ els.cv.addEventListener('contextmenu', (e) => {
 
   const n = hitTest(e);
   if (n) {
-    clearTrunk();
+    if (state.pairFlow) clearPairFlow({ paint: false });
     selectNode(n.id);
     if (n.kind === 'var') {
       const items = (comparing ? COMPARISON_ITEMS : CHANGE_ITEMS).map((it) => ({
@@ -553,10 +523,8 @@ els.cv.addEventListener('contextmenu', (e) => {
   // 文件框 / 目录容器：添加手工函数或变量、调整大小、收缩空白、定位到文件树
   const box = hitBox(e);
   if (box) {
-    state.ctxBox = { kind: box.kind, id: box.box.id };
-    renderVars();
+    selectBox(box);
     const detail = boxAiDetail(box);
-    if (detail) publishAiSelection(detail);
     const title = String(box.box.label || box.box.id || '');
     const sections = [];
     const isRealFileBox = box.kind === 'file' && state.groupMode !== 'period' &&
@@ -596,11 +564,7 @@ els.cv.addEventListener('contextmenu', (e) => {
       if (v === 'askAi') return askAi(detail);
       if (v === 'addFn') return openManualNodeDialog({ file: box.box.id, kind: 'fn' });
       if (v === 'addVar') return openManualNodeDialog({ file: box.box.id, kind: 'var' });
-      if (v === 'unlockBox') {
-        state.moveTarget = { kind: box.kind, item: box.box, view: state.view };
-        selectBox(box);
-        return;
-      }
+      if (v === 'unlockBox') return selectBox(box, { unlock: true });
       if (v === 'fitBox') {
         pushHistory();
         if (shrinkBoxToFit(state.view, box)) pushHistory();
@@ -616,38 +580,33 @@ els.cv.addEventListener('contextmenu', (e) => {
 
 els.cv.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  hideTooltip();
   if (state.linkFrom && state.linkMode === 'click') {
     const from = state.linkFrom;
     const target = hitTest(e);
     resetDragState();
-    els.tooltip.style.opacity = '0';
-    if (target && target.id !== from.id && !state.at && !state.view?.comparison && state.view?.nodes.includes(from)) {
+    if (target && target.id !== from.id && canEdit() && state.view?.nodes.includes(from)) {
       addManualEdge(from.id, target.id);
     }
     draw();
     return;
   }
-  if (state.multiSelection && !state.multiSelection.trunk && (!e.shiftKey || state.multiSelection.kind !== 'nodes')) {
-    state.multiSelection = null;
-    draw();
-  }
   hideMenu();
   stopCamAnim();
   resetDragState(); // 兜底：上一次手势若没收到 pointerup/pointercancel，这里先清干净
-  const comparing = Boolean(state.view?.comparison);
-  const editable = !comparing && !state.at;
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-    const node = hitTest(e);
-    if (node) {
-      clearTrunk();
-      e.preventDefault(); document.activeElement?.blur(); void pickPairFlow(node.id);
-      els.tooltip.style.opacity = '0';
-      renderDetail(null); renderLabelPanel(); return;
-    }
-  }
-
-  // 标签先判：选中连线后中点的段手柄正好压在标签上，先给标签才拖得动
+  if (!state.view) return;
+  const editable = canEdit();
   const n = hitTest(e);
+  if (n && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    document.activeElement?.blur();
+    applySelection(state, null);
+    void pickPairFlow(n.id);
+    renderDetail(null);
+    renderVars();
+    renderLabelPanel();
+    return;
+  }
   if (n && e.shiftKey && editable) {
     state.moveTarget = null;
     state.linkFrom = n;
@@ -655,72 +614,6 @@ els.cv.addEventListener('pointerdown', (e) => {
     state.dragStart = { x: e.clientX, y: e.clientY };
     els.cv.classList.add('linking');
     els.cv.setPointerCapture(e.pointerId);
-    return;
-  }
-  const rawLb = hitLabel(worldPos(e));
-  // 当前已聚焦单条连线且光标正落在这条线上时，不被背景中其他淡化边的标签抢走单击/双击编辑。
-  const lb = rawLb && state.selectedEdge && !state.multiSelection?.trunk && rawLb.edge !== state.selectedEdge && selectedEdgeHit(e)
-    ? null
-    : rawLb;
-  if (lb && !(e.detail >= 2 && state.selectedEdge && lb.edge !== state.selectedEdge)) {
-    if (!editable) {
-      selectEdge(lb.edge, { labelId: lb.label.id });
-      return;
-    }
-    clearTrunk();
-    state.multiSelection = null;
-    state.moveTarget = null;
-    state.hoverRelation = null;
-    const anchor = labelAnchor(lb.edge);
-    state.selected = null;
-    state.selectedEdge = lb.edge;
-    state.selectedLabel = `${edgeKey(lb.edge)}#${lb.label.id}`;
-    state.dragLabel = {
-      edge: lb.edge,
-      label: lb.label,
-      start: worldPos(e),
-      dx: lb.rect.x + lb.rect.w / 2 - anchor.x,
-      dy: lb.rect.y + lb.rect.h / 2 - anchor.y,
-      moved: false,
-    };
-    els.cv.setPointerCapture(e.pointerId);
-    draw();
-    renderDetail(null);
-    renderLabelPanel();
-    return;
-  }
-
-  const end = hitEnd(e);
-  if (end && editable) {
-    state.dragEnd = { edge: state.selectedEdge, which: end, pos: worldPos(e), hover: null };
-    els.cv.setPointerCapture(e.pointerId);
-    return;
-  }
-
-  const seg = hitSegment(e);
-  if (seg && editable) {
-    pushHistory();
-    state.dragSeg = { ...seg, view: state.view, original: seg.edge.points.map((p) => [...p]), custom: seg.edge.custom,
-      start: worldPos(e), origin: [...seg.edge.points[seg.index]], guides: [] };
-    state.dragStart = { x: e.clientX, y: e.clientY };
-    els.cv.style.cursor = seg.orient === 'h' ? 'row-resize' : 'col-resize';
-    els.cv.setPointerCapture(e.pointerId);
-    return;
-  }
-
-  if (n && !e.shiftKey && pickTrunkEndpoint(n.id)) return;
-
-  const rh = hitResizeHandle(e);
-  if (rh && editable) {
-    clearTrunk();
-    state.multiSelection = null;
-    pushHistory();
-    state.resizeBox = beginBoxResize(state.view, { kind: rh.kind, box: rh.box }, rh.edge);
-    state.dragStart = { x: e.clientX, y: e.clientY };
-    els.cv.style.cursor = RESIZE_CURSORS[rh.edge] || 'nwse-resize';
-    els.tooltip.style.opacity = '0';
-    els.cv.setPointerCapture(e.pointerId);
-    draw();
     return;
   }
 
@@ -735,34 +628,66 @@ els.cv.addEventListener('pointerdown', (e) => {
     els.cv.style.cursor = 'grabbing';
     els.cv.setPointerCapture(e.pointerId);
   };
-  const title = hitTitle(e);
-  if (title) {
-    clearTrunk();
-    state.multiSelection = null;
-    if (editable && moveReady(title.kind, title.box)) startBoxDrag(title);
-    else state.moveTarget = null;
-    state.flash = null;
-    els.tooltip.style.opacity = '0';
-    selectBox(title);
+
+  let hit = pick(e);
+  // 双击连线的第二下落在别的线的标签上时，仍按连线处理。
+  if (hit.kind === 'label' && e.detail >= 2 && state.selectedEdge && hit.label.edge !== state.selectedEdge) hit = { kind: 'edge' };
+  if (hit.kind !== 'edge') preTrunkCycle = null;
+
+  if (hit.kind === 'hint') {
+    revealHint(hit.hint);
     return;
   }
 
-  if (n) {
-    clearTrunk();
+  if (hit.kind === 'label') {
+    const lb = hit.label;
+    selectEdge(lb.edge, { labelId: lb.label.id });
+    if (!editable) return;
+    const anchor = labelAnchor(lb.edge);
+    state.dragLabel = {
+      edge: lb.edge,
+      label: lb.label,
+      start: worldPos(e),
+      dx: lb.rect.x + lb.rect.w / 2 - anchor.x,
+      dy: lb.rect.y + lb.rect.h / 2 - anchor.y,
+      moved: false,
+    };
+    els.cv.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  if (hit.kind === 'end') {
+    state.dragEnd = { edge: state.selectedEdge, which: hit.end, pos: worldPos(e), hover: null };
+    els.cv.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  if (hit.kind === 'segment') {
+    const seg = hit.segment;
+    pushHistory();
+    state.dragSeg = { ...seg, view: state.view, original: seg.edge.points.map((p) => [...p]), custom: seg.edge.custom,
+      start: worldPos(e), origin: [...seg.edge.points[seg.index]], guides: [] };
+    state.dragStart = { x: e.clientX, y: e.clientY };
+    els.cv.style.cursor = seg.orient === 'h' ? 'row-resize' : 'col-resize';
+    els.cv.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  if (hit.kind === 'handle') {
+    const rh = hit.handle;
+    pushHistory();
+    state.resizeBox = beginBoxResize(state.view, { kind: rh.kind, box: rh.box }, rh.edge);
+    state.dragStart = { x: e.clientX, y: e.clientY };
+    els.cv.style.cursor = RESIZE_CURSORS[rh.edge] || 'nwse-resize';
+    els.cv.setPointerCapture(e.pointerId);
+    draw();
+    return;
+  }
+
+  if (hit.kind === 'node') {
+    if (!e.shiftKey && pickTrunkEndpoint(n.id)) return;
     if (!editable || !moveReady('node', n)) {
-      const prev = state.selected;
-      if (prev && prev !== n.id && !state.selectedEdge) {
-        const direct = (state.view?.edges || []).filter((ed) =>
-          (ed.from === prev && ed.to === n.id) || (ed.from === n.id && ed.to === prev));
-        if (direct.length) {
-          selectEdge(direct[0], {
-            trunkHits: direct.length > 1 ? direct : null,
-            trunkGroup: direct.length > 1 ? direct : null,
-            directPair: true,
-          });
-          return;
-        }
-      }
+      if (state.pairFlow) clearPairFlow({ paint: false });
       selectNode(n.id);
       return;
     }
@@ -779,30 +704,33 @@ els.cv.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  if (e.detail >= 2 && preTrunkCycle && preTrunkCycle.view === state.view &&
-      performance.now() - preTrunkCycle.at <= 700 &&
-      Math.hypot(e.clientX - preTrunkCycle.clientX, e.clientY - preTrunkCycle.clientY) <= 12 &&
-      state.view?.edges?.includes(preTrunkCycle.edge)) {
-    selectEdge(preTrunkCycle.edge, {
-      trunkHits: preTrunkCycle.trunkHits,
-      directPair: preTrunkCycle.directPair,
-    });
+  if (hit.kind === 'title') {
+    state.flash = null;
+    if (editable && moveReady(hit.title.kind, hit.title.box)) startBoxDrag(hit.title);
+    else selectBox(hit.title);
     return;
   }
-  if (pickEdgeAt(e, selectEdge, e.detail >= 2)) return;
-  // 双击解锁文件框/目录容器后，拖拽框内空白区域也能直接移动，不必瞄准左上角标题胶囊。
-  if (editable && state.moveTarget?.view === state.view && (state.moveTarget.kind === 'file' || state.moveTarget.kind === 'dir')) {
-    const p = worldPos(e);
-    const b = state.moveTarget.item;
-    if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
-      clearTrunk();
-      state.multiSelection = null;
-      startBoxDrag({ kind: state.moveTarget.kind, box: b });
-      state.flash = null;
-      els.tooltip.style.opacity = '0';
+
+  if (hit.kind === 'edge') {
+    if (e.detail >= 2 && preTrunkCycle && preTrunkCycle.view === state.view &&
+        performance.now() - preTrunkCycle.at <= 700 &&
+        Math.hypot(e.clientX - preTrunkCycle.clientX, e.clientY - preTrunkCycle.clientY) <= 12 &&
+        state.view?.edges?.includes(preTrunkCycle.edge)) {
+      selectEdge(preTrunkCycle.edge, {
+        trunkHits: preTrunkCycle.trunkHits,
+        directPair: preTrunkCycle.directPair,
+      });
       return;
     }
+    if (pickEdgeAt(e, selectEdge, e.detail >= 2)) return;
   }
+
+  if (hit.kind === 'body') {
+    state.flash = null;
+    startBoxDrag(hit.body);
+    return;
+  }
+
   if (e.shiftKey && editable && state.view?.nodes.length) {
     const { x, y } = worldPos(e);
     state.marquee = { x0: x, y0: y, x1: x, y1: y, view: state.view };
@@ -872,7 +800,7 @@ function handlePointerMove(e) {
       const center = { x: anchor.x + dx + (p.x - start.x), y: anchor.y + dy + (p.y - start.y) };
       if (dragLabelTo(edge, label, center)) {
         state.dragLabel.moved = true;
-        draw();
+        draw({ labelsOf: edge });
       }
     }
     return;
@@ -927,14 +855,10 @@ function handlePointerMove(e) {
     state.linkPos = worldPos(e);
     const over = hitTest(e);
     state.hover = over && over.id !== state.linkFrom.id ? over.id : null;
-    const rect = els.cv.getBoundingClientRect();
-    els.tooltip.style.opacity = '1';
-    els.tooltip.style.left = e.clientX - rect.left + 14 + 'px';
-    els.tooltip.style.top = e.clientY - rect.top + 14 + 'px';
-    els.tooltip.innerHTML = over && over.id !== state.linkFrom.id
+    showTooltip(e, state.hover
       ? `<b>${esc(state.linkFrom.name)} → ${esc(over.name)}</b><br>${t(state.linkMode === 'click' ? 'manual.linkClickComplete' : 'manual.linkReleaseComplete')}`
-      : `<b>${esc(state.linkFrom.name)} → …</b><br>${t('manual.linkHint')}`;
-    draw({ geometryUnchanged: true });
+      : `<b>${esc(state.linkFrom.name)} → …</b><br>${t('manual.linkHint')}`, 0);
+    draw({ cameraOnly: true });
     return;
   }
 
@@ -949,66 +873,120 @@ function handlePointerMove(e) {
     return;
   }
 
-  const n = hitTest(e);
-  const next = n ? n.id : null;
-  if (next !== state.hover) {
-    state.hover = next;
-    els.cv.classList.toggle('over-node', !!next);
-    draw({ geometryUnchanged: true });
-  }
-  const rh = hitResizeHandle(e);
-  const title = next || rh ? null : hitTitle(e);
-  const hits = !n && !title && !rh ? hitEdges(e) : [];
-  const hoveredEdge = hits[0];
-  const unlockedBody = !n && !rh && !title && !hoveredEdge &&
-    state.moveTarget?.view === state.view && (state.moveTarget.kind === 'file' || state.moveTarget.kind === 'dir') && (() => {
-      const p = worldPos(e);
-      const b = state.moveTarget.item;
-      return p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
-    })();
-  let cursor = rh ? (RESIZE_CURSORS[rh.edge] || 'nwse-resize')
-    : title ? (moveReady(title.kind, title.box) ? 'grab' : 'pointer')
-    : n ? (moveReady('node', n) ? 'move' : 'pointer')
-    : hoveredEdge ? 'pointer'
-    : unlockedBody ? 'grab' : '';
+  hoverAt(e);
+}
 
-  // 光标反馈：选中边的端点 / 线段手柄
-  if (state.selectedEdge) {
-    if (hitEnd(e)) cursor = 'crosshair';
-    else {
-      const seg = hitSegment(e);
-      if (seg) cursor = seg.orient === 'h' ? 'row-resize' : 'col-resize';
+const sameList = (a, b) => a === b || (a?.length === b?.length && !!a && a.every((item, i) => item === b[i]));
+
+/** 悬停只改高亮、光标和提示。高亮没变就不重绘。 */
+function hoverAt(e) {
+  const hit = pick(e);
+  const node = hit.kind === 'node' ? hit.node.id : null;
+  const edges = hit.kind === 'edge' ? hit.edges : hit.kind === 'label' ? [hit.label.edge] : null;
+  if (node !== state.hover || !sameList(edges, state.hoverEdges)) {
+    state.hover = node;
+    state.hoverEdges = edges;
+    draw({ cameraOnly: true });
+  }
+  els.cv.style.cursor = cursorOf(hit);
+  const text = tooltipOf(hit);
+  if (text) showTooltip(e, text);
+  else hideTooltip();
+}
+
+function cursorOf(hit) {
+  if (hit.kind === 'handle') return RESIZE_CURSORS[hit.handle.edge] || 'nwse-resize';
+  if (hit.kind === 'end') return 'crosshair';
+  if (hit.kind === 'segment') return hit.segment.orient === 'h' ? 'row-resize' : 'col-resize';
+  if (hit.kind === 'label') return canEdit() ? 'move' : 'pointer';
+  if (hit.kind === 'node') return moveReady('node', hit.node) ? 'move' : 'pointer';
+  if (hit.kind === 'title') return moveReady(hit.title.kind, hit.title.box) ? 'grab' : 'pointer';
+  if (hit.kind === 'body') return 'grab';
+  return hit.kind === 'none' ? '' : 'pointer';
+}
+
+/** 提示先说「这是什么」，操作说明只在对象已选中、下一步确实可做时给一行。 */
+function tooltipOf(hit) {
+  const lines = [];
+  const status = (target) => {
+    const manual = target.statusSource === 'manual';
+    if (manual || (target.change && target.change !== 'existing')) {
+      lines.push(t('canvas.status', { status: statusLabel(target.change) }) + (manual ? t('canvas.manualStatus') : ''));
     }
+  };
+  const minor = (text) => `<span style="opacity:.7">${text}</span>`;
+  if (hit.kind === 'node') {
+    const n = hit.node;
+    lines.push(`<b>${esc(n.displayName || n.name)}</b>`);
+    lines.push(minor(esc(n.file) + (n.manual ? ` · ${t(n.kind === 'var' ? 'node.manualVar' : 'node.manualFn')}` : `:${n.line}`)));
+    const badge = nodePeriodBadge(n);
+    if (badge) lines.push(`<b>${esc(badge.text)}</b>${badge.multi ? ' · ' + t('period.multiRate') : ''}`);
+    status(n);
+    if (activeTrunk()?.some((edge) => edge.from === n.id || edge.to === n.id)) lines.push(minor(t('trunk.switch')));
+    else if (moveReady('node', n)) lines.push(minor(t('canvas.dragActive')));
+    else if (state.selected === n.id && canEdit()) lines.push(minor(t('canvas.dragInactive')));
+  } else if (hit.kind === 'edge' && hit.edges.length > 1) {
+    lines.push(`<b>${t('trunk.title', { n: hit.edges.length })}</b>`, minor(t('trunk.hitHint')));
+  } else if (hit.kind === 'edge' || hit.kind === 'segment' || hit.kind === 'end') {
+    const edge = hit.edges?.[0] || state.selectedEdge;
+    lines.push(`<b>${esc(edgeCaption(edge, id => id.split('::').pop()))}</b>`);
+    status(edge);
+    if (state.view?.comparison) lines.push(minor(t('canvas.edgeComparison')));
+    else if (moveReady('edge', edge)) lines.push(minor(t('canvas.edgeActive')));
+    else if (edge === state.selectedEdge && canEdit()) lines.push(minor(t('canvas.edgeInactive')));
+  } else if (hit.kind === 'title') {
+    const { kind, box } = hit.title;
+    lines.push(`<b>${esc(box.label || box.id)}</b>`);
+    if (moveReady(kind, box)) lines.push(minor(t('canvas.groupDragActive')));
+    else if (state.ctxBox?.kind === kind && state.ctxBox.id === box.id && canEdit()) lines.push(minor(t('canvas.groupDragInactive')));
+  } else if (hit.kind === 'handle') {
+    lines.push(`<b>${esc(hit.handle.box.label || hit.handle.box.id)}</b>`, minor(t('box.resizeHint')));
+  } else if (hit.kind === 'hint') {
+    const { names } = hit.hint;
+    lines.push(`<b>${names.slice(0, 8).map(esc).join('<br>')}${names.length > 8 ? '<br>…' : ''}</b>`, minor(t('canvas.offscreenHint')));
   }
-  els.cv.style.cursor = cursor;
+  return lines.join('<br>');
+}
 
-  // 标签可以拖：悬停时给个抓手光标，比默认箭头好认
-  if (hitLabel(worldPos(e))) els.cv.style.cursor = 'move';
+const TOOLTIP_DELAY = 260; // 快速划过时不弹提示
+let tooltipTimer = 0;
 
-  if (n || rh || title || hoveredEdge) {
+function showTooltip(e, html, delay = TOOLTIP_DELAY) {
+  const tip = els.tooltip, { clientX, clientY } = e;
+  clearTimeout(tooltipTimer);
+  const place = () => {
+    if (tip.innerHTML !== html) tip.innerHTML = html;
     const rect = els.cv.getBoundingClientRect();
-    const trunkEndpoint = n && activeTrunk()?.some((edge) => edge.from === n.id || edge.to === n.id);
-    const nodeAction = trunkEndpoint ? t('trunk.switch')
-      : moveReady('node', n) ? t('canvas.dragActive') : t('canvas.dragInactive');
-    els.tooltip.style.opacity = '1';
-    els.tooltip.style.left = e.clientX - rect.left + 14 + 'px';
-    els.tooltip.style.top = e.clientY - rect.top + 14 + 'px';
-    els.tooltip.innerHTML = n
-      ? `<b>${esc(n.name)}</b><br><span style="opacity:.7">${esc(n.file)}${n.manual ? ` · ${t(n.kind === 'var' ? 'node.manualVar' : 'node.manualFn')}` : `:${n.line}`}</span><br>${nodeAction}${state.view?.comparison ? '' : `<br><span style="opacity:.5;font-size:11px">${t('canvas.connectHint')}</span>`}`
-      : rh ? `<b>${esc(rh.box.label || rh.box.id)}</b><br>${t('box.resizeHint')}`
-      : title ? `<b>${esc(title.box.label || title.box.id)}</b><br>${moveReady(title.kind, title.box) ? t('canvas.groupDragActive') : t('canvas.groupDragInactive')}`
-      : hits.length > 1 ? `<b>${t('trunk.title', { n: hits.length })}</b><br>${t('trunk.hitHint')}`
-      : `<b>${esc(edgeCaption(hoveredEdge, id => id.split('::').pop()))}</b><br>${state.view?.comparison ? t('canvas.edgeComparison') : moveReady('edge', hoveredEdge) ? t('canvas.edgeActive') : t('canvas.edgeInactive')}`;
-    if (n || hits.length === 1) {
-      const target = n || hoveredEdge;
-      els.tooltip.innerHTML += `<br>${t('canvas.status', { status: statusLabel(target.change) })}${target.statusSource === 'manual' ? t('canvas.manualStatus') : ''}`;
-    }
-    const badge = n && nodePeriodBadge(n);
-    if (badge) els.tooltip.innerHTML += `<br><b>${esc(badge.text)}</b>${badge.multi ? ' · ' + t('period.multiRate') : ''}`;
-    if (n && !trunkEndpoint) els.tooltip.innerHTML += `<br><span style="opacity:.7;font-size:11px">${t('canvas.traceHint')}</span>`;
-  } else {
-    els.tooltip.style.opacity = '0';
-  }
+    const x = clientX - rect.left, y = clientY - rect.top, w = tip.offsetWidth, h = tip.offsetHeight;
+    // 靠近右边、下边时翻到指针另一侧，不被画布裁掉。
+    tip.style.left = `${x + 14 + w > rect.width - 6 ? Math.max(6, x - w - 10) : x + 14}px`;
+    tip.style.top = `${y + 16 + h > rect.height - 6 ? Math.max(6, y - h - 10) : y + 16}px`;
+    tip.style.opacity = '1';
+  };
+  if (!delay || tip.style.opacity === '1') place();
+  else tooltipTimer = setTimeout(place, delay);
+}
+
+function hideTooltip() {
+  clearTimeout(tooltipTimer);
+  if (els.tooltip.style.opacity !== '0') els.tooltip.style.opacity = '0';
+}
+
+/** 指针离开画布后不留悬停高亮和提示。 */
+els.cv.addEventListener('pointerleave', () => {
+  hideTooltip();
+  if (state.linkFrom || (state.hover == null && !state.hoverEdges)) return;
+  state.hover = null;
+  state.hoverEdges = null;
+  if (state.view) draw({ cameraOnly: true });
+});
+
+/** 点屏外小签：把对面的函数移到画面里，不改变点选。 */
+function revealHint({ ids }) {
+  const list = state.view.nodes.filter((n) => ids.includes(n.id));
+  if (!list.length) return;
+  const x = Math.min(...list.map((n) => n.x)), y = Math.min(...list.map((n) => n.y));
+  focusBox({ x, y, w: Math.max(...list.map((n) => n.x + n.w)) - x, h: Math.max(...list.map((n) => n.y + n.h)) - y }, 60, { keepZoom: false });
 }
 
 function flushPointerMove() {
@@ -1030,10 +1008,17 @@ els.cv.addEventListener('pointermove', (e) => {
 
 function selectNodes(nodes) {
   if (state.pairFlow) clearPairFlow({ paint: false });
-  clearTrunk();
+  applySelection(state, { nodes });
+  draw();
+  renderDetail(null);
+  renderVars();
+  renderLabelPanel();
+}
+
+/** 清空全部点选（点画布空白、Esc）。 */
+function clearSelection() {
+  if (state.pairFlow) clearPairFlow({ paint: false });
   selectNode(null);
-  state.multiSelection = nodes.size ? { kind: 'nodes', nodes, view: state.view } : null;
-  draw({ geometryUnchanged: true });
 }
 
 els.cv.addEventListener('pointerup', (e) => {
@@ -1177,13 +1162,11 @@ els.cv.addEventListener('pointerup', (e) => {
 
   if (panning) {
     finishPan();
-    if (!panMoved && !pickEdgeAt(e, selectEdge)) {
-      clearTrunk();
-      const box = hitBox(e);
-      // 工程根框铺底，其内部留白仍可用于清空选择。
-      if (box && !box.box.root && state.groupMode !== 'period') selectBox(box);
-      else selectNode(null);
-    }
+    if (panMoved) return;
+    const box = hitBox(e);
+    // 工程根框铺底，其内部留白仍可用于清空选择。
+    if (box && !box.box.root && state.groupMode !== 'period') selectBox(box);
+    else clearSelection();
     return;
   }
 });
@@ -1208,14 +1191,32 @@ const labelSelectionType = (l) => JSON.stringify([
   l.preset, (l.border || '').toLowerCase(), (l.color || '#2C2C2A').toLowerCase(),
 ]);
 
+/** Esc 每按一次退一层，次序见 selection-state.js。返回是否处理了这次按键。 */
+function escape() {
+  const layer = escapeLayer(state);
+  if (!layer) return false;
+  hideTooltip();
+  if (layer === 'gesture') cancelDrag();
+  else if (layer === 'move') { state.moveTarget = null; draw({ geometryUnchanged: true }); }
+  else if (layer === 'guide') clearAiOverlay();
+  else if (layer === 'pair') clearPairFlow();
+  else clearSelection();
+  return true;
+}
+
+/** 本次 Esc 是否可以用来清空点选：弹窗、右键菜单和顶栏菜单要先收自己，同一次按键不再动画布。 */
+let escapeFree = false;
 document.addEventListener('keydown', (e) => {
   if (e.target?.closest?.('#aiDrawer')) return;
-  if (e.key === 'Escape' && (state.marquee || state.multiSelection?.kind === 'nodes') && !document.querySelector('.modal.show')) {
+  if (e.key === 'Escape') {
+    const layer = escapeLayer(state);
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
+    escapeFree = !e.defaultPrevented && !document.querySelector('.modal.show, .tool-menu[open]') && (!typing || layer === 'gesture');
+    // 清空点选留到冒泡阶段：焦点所在的面板（数据流、流程图等）可以先用 Esc 返回上一级。
+    if (!escapeFree || !layer || layer === 'selection') return;
+    escape();
     e.preventDefault();
     e.stopImmediatePropagation();
-    state.multiSelection = null;
-    cancelDrag();
-    draw();
     return;
   }
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
@@ -1255,36 +1256,25 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.key === 'Escape' && (state.dragBox || state.resizeBox || state.dragNode || state.dragSeg || state.linkFrom || state.moveTarget) && !document.querySelector('.modal.show')) {
+  if (state.multiSelection && state.multiSelection.kind !== 'nodes' && (e.key === 'Delete' || e.key === 'Backspace') &&
+      !document.querySelector('.modal.show')) {
+    // 全选只用于查看；避免旧的单选删除逻辑误删其中一个组件。
     e.preventDefault();
     e.stopImmediatePropagation();
-    state.moveTarget = null;
-    els.tooltip.style.opacity = '0';
-    cancelDrag();
-    draw();
-  } else if (e.key === 'Escape' && !document.querySelector('.modal.show') && clearAiOverlay()) {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  } else if (e.key === 'Escape' && state.pairFlow && !document.querySelector('.modal.show')) {
-    e.preventDefault(); e.stopImmediatePropagation(); clearPairFlow();
-  } else if ((state.multiSelection || activeTrunk()) && !document.querySelector('.modal.show')) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      clearTrunk();
-      selectNode(null);
-    } else if (state.multiSelection && state.multiSelection.kind !== 'nodes' && (e.key === 'Delete' || e.key === 'Backspace')) {
-      // 全选只用于查看；避免旧的单选删除逻辑误删其中一个组件。
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    }
   }
 }, true);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !escapeFree || e.defaultPrevented || !escape()) return;
+  e.preventDefault();
+});
 
 els.cv.addEventListener('dblclick', (e) => {
   if (e.ctrlKey || e.metaKey || e.shiftKey || state.at) { e.preventDefault(); return; }
   const n = hitTest(e);
   if (n) {
     if (activeTrunk()?.some((edge) => edge.from === n.id || edge.to === n.id)) return;
+    if (state.pairFlow) clearPairFlow({ paint: false });
     selectNode(n.id);
     state.moveTarget = { kind: 'node', item: n, view: state.view };
     els.cv.style.cursor = 'move';
@@ -1293,10 +1283,8 @@ els.cv.addEventListener('dblclick', (e) => {
   }
   const title = hitTitle(e);
   if (title) {
-    state.ctxBox = { kind: title.kind, id: title.box.id };
-    state.moveTarget = { kind: title.kind, item: title.box, view: state.view };
-    els.cv.style.cursor = 'grab';
-    draw();
+    selectBox(title, { unlock: !state.view?.comparison });
+    if (state.moveTarget) els.cv.style.cursor = 'grab';
     return;
   }
   hideMenu();
@@ -1318,10 +1306,7 @@ els.cv.addEventListener('dblclick', (e) => {
     draw();
   }, true)) return;
   const box = !state.view?.comparison ? hitBox(e) : null;
-  if (box) {
-    state.moveTarget = { kind: box.kind, item: box.box, view: state.view };
-    selectBox(box);
-  }
+  if (box) selectBox(box, { unlock: true });
 });
 
 els.cv.addEventListener(
@@ -1329,6 +1314,7 @@ els.cv.addEventListener(
   (e) => {
     e.preventDefault();
     if (state.dragBox) return;
+    hideTooltip(); // 画面在指针下移动，提示指着的已经不是原来的对象
     const rect = els.cv.parentElement.getBoundingClientRect();
     if (!e.ctrlKey) {
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (e.shiftKey ? rect.width : rect.height) : 1;

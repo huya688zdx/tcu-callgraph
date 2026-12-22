@@ -225,15 +225,6 @@ function fullReroute(movedIds = null) {
   }
 }
 
-function distToSegment(p, a, b) {
-  const dx = b[0] - a[0];
-  const dy = b[1] - a[1];
-  const len2 = dx * dx + dy * dy;
-  if (!len2) return Math.hypot(p.x - a[0], p.y - a[1]);
-  let t = ((p.x - a[0]) * dx + (p.y - a[1]) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(p.x - (a[0] + t * dx), p.y - (a[1] + t * dy));
-}
 export {
   moveNodeNoOverlap,
   moveEdgeSegment,
@@ -241,5 +232,4 @@ export {
   rerouteScope,
   liveReroute,
   fullReroute,
-  distToSegment,
 };

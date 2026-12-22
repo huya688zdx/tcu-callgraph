@@ -11,6 +11,7 @@ import { draw } from './render.js';
 import { hooks } from './hooks.js';
 import { renderLabelPanel } from './label-panel.js';
 import { clearPairFlow } from './pair-flow.js';
+import { applySelection } from './selection-state.js';
 
 const FLASH_MS = 1500;
 
@@ -31,11 +32,7 @@ export async function locateNode(id) {
   }
   if (!n) return false;
   if (state.pairFlow) clearPairFlow({ paint: false });
-  state.multiSelection = null;
-  state.moveTarget = null;
-  state.selected = id;
-  state.selectedEdge = null;
-  state.selectedLabel = null;
+  applySelection(state, { node: id, group: n.group });
   hooks.renderDetail(id);
   renderLabelPanel();
   draw();
@@ -70,7 +67,10 @@ export async function locateBox(kind, id, fnIds = []) {
     box = pick(state.view).find((b) => b.id === id);
   }
   if (!box) return false;
-  state.ctxBox = { kind, id };
+  if (state.pairFlow) clearPairFlow({ paint: false });
+  applySelection(state, { box: { kind, id } });
+  hooks.renderDetail(null);
+  renderLabelPanel();
   focusBox(box, 70, { keepZoom: false });
   flash(box);
   return true;
