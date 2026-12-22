@@ -6,7 +6,6 @@ import { edgeCaption, isDataEdge, svgEdgeStroke } from '../../web/lib/edge-flow.
 import fs from 'node:fs';
 import path from 'node:path';
 import { stats } from './index.js';
-import { layoutElk } from './layout-elk.js';
 import { roundedPathD } from './routing.js';
 import { callNumbers, callSequence } from './call-sequence.js';
 import { needsCounterAnalysis, withTaskPeriods } from './task-periods.js';
@@ -108,6 +107,8 @@ async function layoutForExport(model, { root, ...opts }) {
     if (!orders.has(e.from)) orders.set(e.from, callNumbers(callSequence(model, e.from), visibleNodes));
     return { ...e, callNumbers: orders.get(e.from).get(e.to) };
   });
+  // ELK 有 1.5 MB，只在导出时才需要，不拖慢服务启动。
+  const { layoutElk } = await import('./layout-elk.js');
   return { ...await layoutElk(functions.map(publicNode), edges, { group: false, ...opts }), root };
 }
 

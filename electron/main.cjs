@@ -19,6 +19,8 @@ let win = null;
 let child = null;
 let currentTarget = null;
 let serverOrigin = null;
+// 端口就绪后马上加载页面，由页面显示上次的画布和进度；工程真正打开之前退出仍算启动失败。
+let opened = false, everOpened = false;
 let quitting = false;
 ipcMain.handle('cg:save-export', (event, payload) => {
   if (event.sender !== win?.webContents || event.senderFrame !== win.webContents.mainFrame ||
@@ -109,7 +111,7 @@ function reportStartupFailure(code) {
   } catch {
     /* 对话框本身失败就算了，控制台里还有一份 */
   }
-  if (!serverOrigin) app.quit(); // 首次启动失败时退出，释放单实例锁。
+  if (!everOpened) app.quit(); // 首次启动失败时退出，释放单实例锁。
 }
 
 let startQueue = Promise.resolve();
@@ -127,7 +129,7 @@ async function startTargetNow(target) {
   serverLog = '';
 
   try {
-    child = fork(path.join(ROOT, 'src', 'server.js'), [target, '0'], {
+    child = fork(path.join(ROOT, 'src', 'launch.js'), [target, '0'], {
       cwd: ROOT,
       // 数据库放在 Electron 的 userData 目录。只有主进程能拿到这个路径，
       // 解析跑在子进程里，所以必须用环境变量传过去，否则打包后两边指向不同目录，
@@ -136,14 +138,14 @@ async function startTargetNow(target) {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
   } catch (err) {
-    // fork 本身失败（例如打包漏了 src/server.js）：别再让 Promise 静默 reject
+    // fork 本身失败（例如打包漏了 src/launch.js）：别再让 Promise 静默 reject
     noteServerLog(String(err && err.message ? err.message : err));
     reportStartupFailure(-1);
     return;
   }
 
   const server = child;
-  let ready = false;
+  opened = false;
   server.stdout.on('data', (d) => {
     noteServerLog(String(d));
     process.stdout.write('[server] ' + d);
@@ -155,8 +157,8 @@ async function startTargetNow(target) {
 
   server.on('message', (m) => {
     if (quitting || stopping || child !== server) return;
+    if (m && m.opened) opened = everOpened = true;
     if (m && m.ready) {
-      ready = true;
       const url = `http://127.0.0.1:${m.port}`;
       try {
         serverOrigin = new URL(url).origin;
@@ -176,7 +178,7 @@ async function startTargetNow(target) {
     // 主动停（切工程 / 退出）不算失败
     if (quitting || stopping || child !== server) return;
     child = null;
-    if (!ready) reportStartupFailure(code ?? signal ?? '未知');
+    if (!opened) reportStartupFailure(code ?? signal ?? '未知');
     else if (code && code !== 0) {
       console.error('[server] exited with', code);
     }
@@ -311,8 +313,8 @@ async function showFolderDialog() {
 async function pickFolder() {
   const dir = await showFolderDialog();
   if (!dir) return;
-  // 服务已就绪时交由前端走 /api/switch（带清晰加载提示、无需杀进程重启）；仅在冷启动/失联时重启服务。
-  if (win && child && !stopping && serverOrigin) {
+  // 工程已打开时交由前端走 /api/switch（带清晰加载提示、无需杀进程重启）；还在打开上一个工程或失联时重启服务。
+  if (win && child && !stopping && serverOrigin && opened) {
     currentTarget = dir;
     win.webContents.executeJavaScript(
       `window.dispatchEvent(new CustomEvent('cg:switch-project-path', { detail: ${JSON.stringify(dir)} }))`

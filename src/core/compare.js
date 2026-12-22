@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildIndex, rebuildIndex } from './index.js';
+import { buildIndex, openModel, rebuildIndex } from './index.js';
+import { FactsCache } from './parsers/facts-cache.js';
 import { comparisonFiles } from './compare-files.js';
 import { resolveBuildProfileOptions, selectedBuildProfile } from './build-profile-options.js';
 import { HDR_EXT } from './source-files.js';
@@ -182,6 +183,9 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
   };
   const sameSources = snapshots ? snapshots.sameSources === true : [...scope].every(isScheduleFile);
+  let factsCache = null;
+  try { if (options.factsCache) factsCache = new FactsCache(options.factsCache); }
+  catch { /* 没有缓存时从头解析 */ }
   const buildSide = async (overrides, reuse) => {
     const sources = new Map(), schedules = new Map();
     for (const [rel, abs] of withOverrides(overrides)) {
@@ -200,7 +204,10 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
       const cacheDir = profile && parserId === 'clang-ast' ? fs.mkdtempSync(path.join(os.tmpdir(), 'cg-compare-db-')) : null;
       try {
         const parserOptions = resolveBuildProfileOptions(projectPath, parserId, options.parserOptions, files, profile, cacheDir);
-        model = await buildIndex(projectPath, sources, null, { parserId, parserOptions });
+        // 两侧通常只差几个文件，沿用打开工程时留下的逐文件事实。只读不写，免得历史版本挤掉当前版本。
+        model = factsCache && !profile && parserId === 'builtin'
+          ? rebuildIndex((await openModel(projectPath, null, { parserId, parserOptions, sourceFiles: sources, cache: factsCache })).model)
+          : await buildIndex(projectPath, sources, null, { parserId, parserOptions });
       } finally {
         if (cacheDir) fs.rmSync(cacheDir, { recursive: true, force: true });
       }
@@ -216,7 +223,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     const df = await buildDataflowIndex(model);
     if (df.failedFiles) throw new Error('部分源码分析失败，无法发布不完整的比较结果');
   };
-  const beforeModel = await buildSide(beforeFiles);
+  const beforeModel = await buildSide(beforeFiles).catch((error) => { factsCache?.close(); throw error; });
   const parser = getParser(beforeModel.parserId);
   const fingerprint = parser.fingerprint || ((value) => value.trim());
   const definitionsOf = parser.id === 'builtin' ? parser.compareDefinitions
@@ -242,6 +249,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     delete afterModel._analysisSources;
     if (parser.id === 'builtin') delete beforeDefs._byFile;
   } finally {
+    factsCache?.close();
     for (const model of [beforeModel, afterModel]) {
       if (!model) continue;
       delete model._analysisSources;

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { getParser, collectDefinitions, collectFunctions, declaratorName } from '../cparse.js';
 import { lex } from '../lexer.js';
 import { fingerprint } from '../source-fingerprint.js';
-import { expandSeq } from '../preproc.js';
+import { expandSeq, macroTable } from '../preproc.js';
 import { analysisSources } from './builtin-dataflow.js';
 
 export { fingerprint };
@@ -294,8 +294,7 @@ export function macroDiff(beforeModel, afterModel) {
   const newMacros = new Map(afterModel.macros.map((m) => [macroKey(m), m]));
   const signature = (macro) => macro && fingerprint(JSON.stringify(macro.params) + ' ' + macro.raw);
   const macroChanges = [...unionKeys(oldMacros, newMacros)].filter(key => signature(oldMacros.get(key)) !== signature(newMacros.get(key)));
-  const before = new Map(beforeModel.macros.map(m => [m.name, m]));
-  const after = new Map(afterModel.macros.map(m => [m.name, m]));
+  const before = macroTable(beforeModel.macros), after = macroTable(afterModel.macros);
   const names = new Set(macroChanges.map(key => (newMacros.get(key) || oldMacros.get(key)).name));
   const numeric = (body) => /^[+-]?\s*(?:0[xX][\da-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?)$/.test(body.replace(/[()]/g, '').trim());
   const macroDetails = [...names].map(name => {

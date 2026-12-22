@@ -189,6 +189,16 @@
     background-image: radial-gradient(rgba(31, 31, 29, 0.08) 1px, transparent 1px);
     background-size: 20px 20px;
   }
+  /* 工程仍在后台打开：画布是上次的，只能看。 */
+  .opening #cv { opacity: .55; }
+  #openingBar {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 44;
+    display: grid; gap: 6px; max-width: calc(100% - 24px); padding: 8px 14px; border-radius: 9px;
+    background: #fff; border: 1px solid #D3D1C7; color: #303c45; font-size: 13px; line-height: 1.5; text-align: center;
+  }
+  #openingBar[hidden] { display: none; }
+  #openingBar progress { width: 100%; height: 6px; accent-color: #185FA5; }
+  #openingBar.failed { border-color: #C2410C; color: #993C1D; }
   /* 桌面放大或窗口变窄时，让画布独占一行，仍可向下访问文件和详情。 */
   @media (max-width: 720px) {
     #app { overflow: auto; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2023,6 +2033,10 @@
 
   <main>
     <canvas id="cv" tabindex="-1"></canvas>
+    <div id="openingBar" role="status" hidden>
+      <span id="openingText"></span>
+      <progress id="openingMeter" hidden></progress>
+    </div>
     <section id="canvasEmptyGuide" aria-labelledby="canvasEmptyTitle" hidden>
       <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">当前画布为空</h2>
       <p data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>

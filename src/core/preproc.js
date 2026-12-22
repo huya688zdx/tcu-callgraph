@@ -82,16 +82,41 @@ function parseDefineParams(text) {
   return { params, variadic, variadicName, rest: text.slice(i + 1) };
 }
 
+/**
+ * 一条宏定义。寄存器头文件动辄上万条，绝大多数从不展开，宏体在第一次用到时才做词法分析，
+ * 所以保存和传输只需要 raw。
+ */
+export class Macro {
+  #body;
+  constructor({ name, params, variadic, variadicName, file, line, cond, raw }) {
+    this.name = name;
+    this.params = params;
+    if (variadic) {
+      this.variadic = true;
+      this.variadicName = variadicName;
+    }
+    this.file = file;
+    this.line = line;
+    this.cond = cond;
+    this.raw = raw;
+  }
+  get body() { return this.#body ??= lex(this.raw, this.file); }
+}
+
+/** 写进模型的宏只留文本。 */
+export const plainMacro = ({ name, params, variadic, variadicName, file, line, cond, raw }) =>
+  ({ name, params, ...(variadic ? { variadic: true, variadicName } : {}), file, line, cond, raw });
+
+/** 模型里只存宏的文本，需要展开时用它取回可用的宏表。 */
+export const macroTable = macros => new Map((macros || []).map(macro => [macro.name, macro.body ? macro : new Macro(macro)]));
+
 export function parseMacroDefinition(text, file, line, cond) {
   const name = /^([A-Za-z_]\w*)/.exec(text)?.[1];
   if (!name) return null;
   const after = text.slice(name.length);
   const { params = null, variadic, variadicName, rest } = after.startsWith('(')
     ? parseDefineParams(after) : { rest: after };
-  return {
-    name, params, ...(variadic ? { variadic: true, variadicName } : {}),
-    body: lex(rest, file), file, line, cond, raw: rest.trim(),
-  };
+  return new Macro({ name, params, variadic, variadicName, file, line, cond, raw: rest.trim() });
 }
 
 /** 仅用于构建配置裁剪模式的轻量 C 预处理器常量表达式求值（支持 defined、!、&&、||、==、!=、<、<=、>、>=、位/算术运算）。 */

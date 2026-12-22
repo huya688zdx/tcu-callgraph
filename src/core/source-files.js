@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isUtf8 } from 'node:buffer';
+import { isAscii, isUtf8 } from 'node:buffer';
 
 export const SRC_EXT = /\.(c|cc|cpp)$/i;
 export const HDR_EXT = /\.(h|hh|hpp)$/i;
@@ -9,7 +9,7 @@ const CJK_KANA = /[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]/g;
 const MOJIBAKE_HINT = /[\u0080-\u009f\ufffd]/;
 
 function preferCp932OverUtf8(buf, hint) {
-  if (!buf.some((b) => b >= 0x80)) return false;
+  if (isAscii(buf)) return false;
   let sjis;
   try {
     sjis = new TextDecoder('shift_jis', { fatal: true, ignoreBOM: true }).decode(buf);
@@ -56,6 +56,15 @@ export function decodeSource(buf, options = {}) {
   return decoder.decode(buf.subarray(decoder.bomLength));
 }
 
+/**
+ * 源文件的固定次序：逐级按名字的大写形式比较，NTFS 本来就这样排列。
+ * 同名宏以排在后面的头文件为准，逐文件缓存也据此认定头文件的先后不变，所以不能取决于文件系统或调用方。
+ */
+export function compareSourcePaths(a, b) {
+  const x = a.toUpperCase().replaceAll('/', '\0'), y = b.toUpperCase().replaceAll('/', '\0');
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function listSourceFiles(root) {
   const out = [];
   const walk = (dir) => {
@@ -65,7 +74,7 @@ export function listSourceFiles(root) {
     } catch {
       return;
     }
-    for (const e of entries) {
+    for (const e of entries.sort((a, b) => compareSourcePaths(a.name, b.name))) {
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p);

@@ -3,10 +3,11 @@
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
+import { finishOpening, showOpening, untilOpened } from './lib/startup.js';
 import { els, state, cam, deleteStack, edgeKey, currentViewScope, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
-import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
+import { fit, holdCommon, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, pushHistory, undo, redo } from './lib/history.js';
 import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
@@ -127,7 +128,7 @@ async function loadView(rootId, opts = {}) {
       if (seq !== viewSeq) return;
     }
     data = await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
-      at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
+      canvas: opts.restore ? 'restore' : 'show', at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
     if (seq !== viewSeq) return;
     pendingVarChoices.clear();
@@ -194,13 +195,7 @@ async function loadView(rootId, opts = {}) {
     fit({ paint: false });
   } else if (keepCam && !opts.keepViewport) {
     // 先按共同节点的位移锚定当前镜头起点，避免重排瞬间旧节点在屏幕上跳变，再平滑移向新增节点。
-    const common = data.nodes.filter((n) => oldNodes.has(n.id));
-    if (common.length) {
-      for (const axis of ['x', 'y']) {
-        const shifts = common.map((n) => oldNodes.get(n.id)[axis] - n[axis]).sort((a, b) => a - b);
-        cam[axis] += shifts[Math.floor(shifts.length / 2)] * cam.k;
-      }
-    }
+    holdCommon(priorView.nodes, data.nodes);
     if (addedNodes.length || addedEdges.length) {
       revealAdded(addedNodes, addedEdges);
     }
@@ -1167,9 +1162,24 @@ new ResizeObserver(([entry]) => {
 }).observe(document.querySelector('header'));
 resize();
 // 添加偏好与现有画布范围分开；没有已保存视图时，首屏使用默认查找层数。
+function showLastCanvas({ canvas, page }) {
+  if (!canvas?.nodes?.length || new URLSearchParams(location.search).get('root')) return false;
+  state.view = canvas;
+  state.group = canvas.groupMode !== 'flat';
+  state.groupMode = canvas.groupMode;
+  if (page?.cam) Object.assign(cam, page.cam);
+  else fit({ paint: false });
+  constrainCam();
+  draw();
+  return true;
+}
+
 (async () => {
   const myEpoch = reloadEpoch;
   const seq = viewSeq;
+  const opened = await untilOpened(showLastCanvas);
+  if (opened.error) return;
+  if (opened.preview) showOpening({ phase: 'layout' }, true);
   void loadParsers();
   void loadBuildConfigs();
   try {
@@ -1194,6 +1204,7 @@ resize();
   void loadTree();
   void loadStats().catch((error) => console.warn(error));
   const res = await pendingRestore;
+  finishOpening();
   if (myEpoch !== reloadEpoch || res.status === 'superseded') return;
   if (res.status === 'error' || !state.view) {
     if (confirm(t('app.retryStart', { error: res.error || t('app.noView') }))) location.reload();

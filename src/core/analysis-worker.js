@@ -1,5 +1,5 @@
 import { parentPort } from 'node:worker_threads';
-import { scanSources, rebuildIndex } from './index.js';
+// 每种任务各有一个线程，只加载自己要用的模块。扫描线程因此能在几毫秒内开始工作。
 
 async function restoreModel(model) {
   if (model._sourceBuffers) {
@@ -7,13 +7,14 @@ async function restoreModel(model) {
     const { repoRoot, entries } = model._sourceBuffers;
     model._sourceBuffers = new SnapshotBuffers(repoRoot, entries);
   }
-  return rebuildIndex(model);
+  return (await import('./index.js')).rebuildIndex(model);
 }
 
 let flowModels = [];
 let taskModel;
 const jobs = {
-  scan(root) {
+  async scan(root) {
+    const { scanSources } = await import('./source-files.js');
     const warnings = [];
     return { files: scanSources(root, warnings), warnings };
   },
@@ -31,12 +32,9 @@ const jobs = {
     const { layoutElk } = await import('./layout-elk.js');
     return layoutElk(...args);
   },
-  async cache({ model, bytes, maxBytes }) {
-    const { packModel, unpackModel } = await import('./model-cache.js');
-    if (!bytes) return packModel(model, maxBytes);
-    const cached = unpackModel(bytes);
-    const { externalDependenciesCurrent } = await import('./parsers/clang-config.js');
-    return externalDependenciesCurrent(cached) ? cached : null;
+  async cache({ model, maxBytes }) {
+    const { packModel } = await import('./model-cache.js');
+    return packModel(model, maxBytes);
   },
   async task({ model, from, onlyIds, headerId }) {
     const { detectTasks, readFunctionHeaderComment } = await import('./detect-tasks.js');

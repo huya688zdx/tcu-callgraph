@@ -59,13 +59,34 @@ export function rebuildIndex(model) {
 function parseWith(parser, target, context) {
   const status = parser.available(context.parserOptions);
   if (!status.ok) throw new Error(status.reason || `解析器不可用：${parser.id}`);
-  const finish = (raw) => rebuildIndex(normalizeGraphIR(raw, {
-    root: raw?.root ?? target, parserId: parser.id, parserName: parser.name,
-    ...(context.sourceFiles ? { _sourceFiles: context.sourceFiles } : {}),
-    ...(context.focusFile ? { focusFile: context.focusFile } : {}),
-  }));
+  const finish = (raw) => {
+    const model = normalizeGraphIR(raw, {
+      root: raw?.root ?? target, parserId: parser.id, parserName: parser.name,
+      ...(context.sourceFiles ? { _sourceFiles: context.sourceFiles } : {}),
+      ...(context.focusFile ? { focusFile: context.focusFile } : {}),
+    });
+    return context.bare ? model : rebuildIndex(model);
+  };
   const result = parser.parse(target, context);
   return typeof result?.then === 'function' ? result.then(finish) : finish(result);
+}
+
+/**
+ * 打开工程用的入口，结果与 loadModel 相同。解析器自带 load 时可以复用缓存里没有失效的文件，
+ * 返回的 save 把本次结果写回缓存，等模型交出去之后再调用。模型要交给别的线程，不含索引。
+ * sourceFiles（相对路径 → 实际文件）用于比较：源码来自快照，身份仍相对于 target。
+ */
+export async function openModel(target, scan, { parserId, parserOptions = {}, sourceFiles = null, cache = null, prefetched, threads, onProgress } = {}) {
+  const isFile = fs.statSync(target).isFile();
+  const parser = resolveParserForTarget(isFile ? target : target + path.sep, parserId);
+  let opened = { save() {} };
+  const adapter = !parser.load ? parser : { ...parser, async parse(root, context) {
+    opened = await parser.load(root, { ...context, cache, prefetched, threads, onProgress });
+    return opened.model;
+  } };
+  const context = { scan, parserOptions, sourceFiles, bare: true, ...(isFile ? { focusFile: path.basename(target) } : {}) };
+  const model = await parseWith(adapter, isFile ? path.dirname(target) : target, context);
+  return { ...opened, model };
 }
 
 /** 内置解析保留同步返回值，外部引擎可以返回 Promise。 */
@@ -107,45 +128,30 @@ export function loadModel(target, scan = null, options = {}) {
 /** 统计画像 */
 export function stats(model) {
   // 统计口径与画布一致：同一对节点的多次调用只算一条关系边
-  const pairs = new Set(model.edges.map((e) => `${e.from}|${e.to}`));
-  const outSet = new Map();
-  const inSet = new Map();
-  for (const e of model.edges) {
-    if (!outSet.has(e.from)) outSet.set(e.from, new Set());
-    outSet.get(e.from).add(e.to);
-    if (!inSet.has(e.to)) inSet.set(e.to, new Set());
-    inSet.get(e.to).add(e.from);
-  }
-
-  let maxFanOut = 0;
-  let maxFanOutFn = '';
-  let maxFanIn = 0;
-  let maxFanInFn = '';
-
-  for (const [id, set] of outSet) {
-    if (set.size > maxFanOut) {
-      maxFanOut = set.size;
-      maxFanOutFn = id;
+  const { outAdj, inAdj } = model._index;
+  const widest = (adjacency, side) => {
+    let max = 0, id = '', pairs = 0;
+    for (const [node, edges] of adjacency) {
+      const count = edges.length === 1 ? 1 : new Set(edges.map(edge => edge[side])).size;
+      pairs += count;
+      if (count > max) { max = count; id = node; }
     }
-  }
-  for (const [id, set] of inSet) {
-    if (set.size > maxFanIn) {
-      maxFanIn = set.size;
-      maxFanInFn = id;
-    }
-  }
+    return { max, id, pairs };
+  };
+  const out = widest(outAdj, 'to'), into = widest(inAdj, 'from');
+  const kinds = { macro: 0, fnptr: 0, unknown: 0 };
+  for (const { kind } of model.edges) if (kind in kinds) kinds[kind]++;
 
   const sccs = tarjan(model);
   // 自递归（函数直接调用自己）在 tarjan 里是单点分量，同样要算作一个环。
   // cycleGroups 保持「id 数组的数组」旧结构（cli/scan.js 直接 join 打印），
   // 自环另外在 selfLoops 里给出，便于界面区分「自递归」与「环组」。
-  const outAdj = model._index?.outAdj;
   const cycleGroups = [];
   const selfLoops = [];
   for (const c of sccs) {
     if (c.length > 1) {
       cycleGroups.push(c);
-    } else if (c.length === 1 && (outAdj?.get(c[0]) || []).some((e) => e.to === c[0])) {
+    } else if (c.length === 1 && (outAdj.get(c[0]) || []).some((e) => e.to === c[0])) {
       cycleGroups.push(c);
       selfLoops.push(c[0]);
     }
@@ -157,16 +163,16 @@ export function stats(model) {
     functions: new Set(model.functions.map((f) => f.id)).size,
     variables: model.variables?.length ?? 0,
     externals: model.externals?.length ?? 0,
-    edges: pairs.size,
+    edges: out.pairs,
     calls: model.edges.length,
     macros: model.macros?.length ?? 0,
-    macroEdges: model.edges.filter((e) => e.kind === 'macro').length,
-    fnptrEdges: model.edges.filter((e) => e.kind === 'fnptr').length,
-    unknownEdges: model.edges.filter((e) => e.kind === 'unknown').length,
-    maxFanOut,
-    maxFanOutFn,
-    maxFanIn,
-    maxFanInFn,
+    macroEdges: kinds.macro,
+    fnptrEdges: kinds.fnptr,
+    unknownEdges: kinds.unknown,
+    maxFanOut: out.max,
+    maxFanOutFn: out.id,
+    maxFanIn: into.max,
+    maxFanInFn: into.id,
     cycles: cycleGroups.length,
     cycleGroups,
     selfLoops,
@@ -203,7 +209,7 @@ export function dataflowOf(model, nodeId) {
   return out;
 }
 
-/** Tarjan 强连通分量 */
+/** Tarjan 强连通分量。用显式的栈代替递归：上万层的调用链会耗尽线程栈。 */
 export function tarjan(model) {
   const { outAdj } = model._index;
   const ids = new Set();
@@ -213,41 +219,38 @@ export function tarjan(model) {
     ids.add(e.to);
   }
 
-  let idx = 0;
-  const index = new Map();
-  const low = new Map();
-  const onStack = new Set();
-  const stack = [];
-  const result = [];
-
-  const strong = (v) => {
-    index.set(v, idx);
-    low.set(v, idx);
-    idx++;
-    stack.push(v);
-    onStack.add(v);
-    for (const e of outAdj.get(v) || []) {
-      const w = e.to;
-      if (!index.has(w)) {
-        strong(w);
-        low.set(v, Math.min(low.get(v), low.get(w)));
-      } else if (onStack.has(w)) {
-        low.set(v, Math.min(low.get(v), index.get(w)));
-      }
-    }
-    if (low.get(v) === index.get(v)) {
-      const comp = [];
-      let w;
-      do {
-        w = stack.pop();
-        onStack.delete(w);
-        comp.push(w);
-      } while (w !== v);
-      result.push(comp);
-    }
+  const seen = new Map(); // id → { id, index, low, open, edges, next }
+  const stack = [], work = [], result = [];
+  const enter = (id) => {
+    const node = { id, index: seen.size, low: seen.size, open: true, edges: outAdj.get(id) || [], next: 0 };
+    seen.set(id, node);
+    stack.push(node);
+    work.push(node);
   };
-
-  for (const v of ids) if (!index.has(v)) strong(v);
+  for (const root of ids) {
+    if (seen.has(root)) continue;
+    enter(root);
+    while (work.length) {
+      const node = work.at(-1);
+      if (node.next < node.edges.length) {
+        const target = node.edges[node.next++].to, known = seen.get(target);
+        if (!known) enter(target);
+        else if (known.open) node.low = Math.min(node.low, known.index);
+        continue;
+      }
+      work.pop();
+      if (work.length) work.at(-1).low = Math.min(work.at(-1).low, node.low);
+      if (node.low !== node.index) continue;
+      const component = [];
+      let member;
+      do {
+        member = stack.pop();
+        member.open = false;
+        component.push(member.id);
+      } while (member !== node);
+      result.push(component);
+    }
+  }
   return result;
 }
 
@@ -369,15 +372,39 @@ export function subgraph(model, rootId, {
   };
 }
 
+const searchable = new WeakMap();
+/** 名字和路径的小写形式。模型不变就只转换一次，不在每次按键时重做几万遍。 */
+function searchFields(model) {
+  const { _index: index } = model;
+  if (!searchable.has(index)) {
+    const files = new Map();
+    const fold = (file) => {
+      if (!files.has(file)) files.set(file, file.toLowerCase());
+      return files.get(file);
+    };
+    searchable.set(index, [...model.functions, ...(model.headerSymbols || [])].map(fn => ({
+      fn, name: fn.name.toLowerCase(), file: fold(fn.file), targets: fn.targetNames ? fn.targetNames.join(' ').toLowerCase() : '',
+    })));
+  }
+  return searchable.get(index);
+}
+
+/** 得分高的在前，同分时名字短的在前，再同则保持原来的次序。只取前几十个，不为整个结果集排序。 */
+function topScored(scored, limit) {
+  const groups = Map.groupBy(scored, ({ fn, score }) => (100 - score) * 1e6 + fn.name.length);
+  const top = [];
+  for (const rank of [...groups.keys()].sort((a, b) => a - b)) {
+    for (const { fn } of groups.get(rank)) if (top.push(fn) === limit) return top;
+  }
+  return top;
+}
+
 /** 按名字模糊搜索 */
 export function search(model, q, limit = 30) {
   const query = q.trim().toLowerCase();
-  if (!query) return [];
+  if (!query || !(limit > 0)) return [];
   const scored = [];
-  for (const fn of [...model.functions, ...(model.headerSymbols || [])]) {
-    const name = fn.name.toLowerCase();
-    const targets = (fn.targetNames || []).join(' ').toLowerCase();
-    const file = fn.file.toLowerCase();
+  for (const { fn, name, file, targets } of searchFields(model)) {
     let score = 0;
     if (name === query) score = 100;
     else if (name.startsWith(query)) score = 80;
@@ -386,8 +413,7 @@ export function search(model, q, limit = 30) {
     else if (file.includes(query)) score = 20;
     if (score) scored.push({ fn, score });
   }
-  scored.sort((a, b) => b.score - a.score || a.fn.name.length - b.fn.name.length);
-  return scored.slice(0, limit).map((s) => s.fn);
+  return topScored(scored, limit);
 }
 
 /** 两点之间的所有路径（用于高亮调用链） */

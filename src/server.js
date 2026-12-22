@@ -24,6 +24,9 @@ import { needsCounterAnalysis, projectTasks, taskPeriods, withTaskPeriods } from
 import { traceToTasks } from './core/task-trace.js';
 import { readChangeQuery, changesPage } from './core/mcp-changes.js';
 import { analysisJob, analysisModel } from './core/analysis-jobs.js';
+import { takeOpenThread } from './core/open-thread.js';
+import { canvasGraph, createCanvasMemory } from './core/canvas-memory.js';
+import { factsCachePath } from './core/data-dir.js';
 import { createMcpServer } from './mcp.js';
 import {
   DEFAULT_AI_CONFIG,
@@ -85,6 +88,9 @@ let root = '';
 let ROOT_LABEL = '';
 let MODEL = null;
 let S = null;
+// 打开工程时统计在解析线程里稍后算完，不让首屏等它。
+let statsPending = null;
+const currentStats = async () => S ?? await statsPending ?? S;
 let PROJECT = null;
 let overlay = { nodes: {}, edges: {}, notes: [], deleted: { nodes: {}, edges: {} }, layout: {} };
 // 工程切换互斥：openTarget 里有 await，不挡的话两个切换请求会交错改写上面这批变量
@@ -127,6 +133,8 @@ const reviewWriteResult = () => reviewingPage(pageState)
 
 // 单库多工程：所有状态按 project_id 隔离，见 docs/superpowers/specs/2026-10-22-persistence-design.md
 const store = openStore();
+const canvasMemory = createCanvasMemory(store);
+const viewLayouts = new WeakMap(); // 视图 → 产生它的排版，供页面实际显示之后保存
 const modelCacheKeys = new WeakMap();
 const analysisPending = new WeakMap();
 const configuredParser = () => store.getSetting('parser.active', 'builtin');
@@ -158,8 +166,8 @@ const parserOptionsFor = (id, scanRoot = scanRootFor(root)) => {
 };
 const parserInfo = () => ({ id: MODEL.parserId, name: MODEL.parserName });
 let parserFallback = null;
-async function compareProjects(...args) {
-  const comparison = await analysisJob('compare', () => args);
+async function compareProjects(projectPath, beforePath, afterPath, options) {
+  const comparison = await analysisJob('compare', () => [projectPath, beforePath, afterPath, { ...options, factsCache: factsCachePath(store.file) }]);
   for (const model of [comparison.model, comparison.beforeModel, comparison.afterModel]) rebuildIndex(model);
   return comparison;
 }
@@ -173,7 +181,17 @@ function analyzeTasks(model, opts = {}) {
 }
 
 // Electron 停止服务时断开 IPC，让服务先终止正在扫描源码的子进程。
-if (process.connected) process.once('disconnect', () => process.exit(0));
+const cacheWrites = new Set();
+function trackWrite(promise) {
+  const write = promise.catch(() => {}).finally(() => cacheWrites.delete(write));
+  cacheWrites.add(write);
+}
+if (process.connected) process.once('disconnect', async () => {
+  try { canvasMemory.flush(); } catch { /* 下次打开时少一张预览 */ }
+  // 刚解析完就关闭时让缓存写完，下次才不用重来；主进程最多等 2 秒。
+  if (cacheWrites.size) await Promise.race([Promise.all(cacheWrites), new Promise(resolve => setTimeout(resolve, 1500))]);
+  process.exit(0);
+});
 
 /** 变量/数据流查询或失效标注检查需要 AST 时再构建；完成后升级磁盘缓存。 */
 async function ensureAnalysis(model) {
@@ -371,8 +389,9 @@ function scanInProcess(target, scan, options) {
   });
 }
 
-async function loadTargetModel(abs, isFile, parserId, parserOptions) {
+async function loadTargetModel(abs, isFile, parserId, parserOptions, onProgress = () => {}) {
   const t0 = performance.now();
+  onProgress({ phase: 'scan' });
   const parser = resolveParserForTarget(isFile ? abs : abs + path.sep, parserId);
   const status = parser.available(parserOptions);
   if (!status.ok) throw new Error(status.reason || `解析器不可用：${parser.id}`);
@@ -381,46 +400,57 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   const isDot = parser.id === 'dot';
   const scanRoot = isFile ? path.dirname(abs) : abs;
   const focus = isFile ? path.relative(path.dirname(abs), abs).replace(/\\/g, '/') : '';
-  const scan = isDot ? null : await analysisJob('scan', () => scanRoot);
+  const thread = isDot ? null : takeOpenThread(scanRoot, factsCachePath(store.file));
+  const scan = thread && await thread.scan();
   const resolvedOptions = isDot ? (parserOptions || {}) : resolveBuildProfileOptions(scanRoot, parser.id, parserOptions, scan?.files || []);
   const parserKey = parser.cacheKey?.(scanRoot, resolvedOptions, status) ?? parser.id + ':2';
   const key = scan && !scan.warnings.length ? cacheKey(scan.files, focus, parserKey) : '';
   const scanMs = performance.now() - t0;
 
   const readAt = performance.now();
-  let model = key ? await store.getCachedModelAsync(key) : null;
-  const fromCache = !!model;
+  let opened = key ? await store.openCachedModel(key) : null;
+  const fromCache = !!opened;
+  if (fromCache || !parser.load) thread?.close();
   const cacheReadMs = performance.now() - readAt;
   const parseAt = performance.now();
-  if (model) {
+  if (opened) {
+    const { model } = opened;
     model.root = isFile ? path.dirname(abs) : abs;
     model.parserId = parser.id;
     model.parserName = parser.name;
     if (focus) model.focusFile = focus;
-    rebuildIndex(model);
-  } else if (parser.id === 'builtin' || parser.id === 'clang-ast') {
-    model = rebuildIndex(await scanInProcess(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }));
+  } else if (parser.load) {
+    opened = await thread.parse({ target: abs, parserId: parser.id, parserOptions: resolvedOptions }, onProgress);
+  } else if (parser.id === 'clang-ast') {
+    opened = { model: await scanInProcess(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }) };
   } else {
-    model = await loadModel(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions });
+    opened = { model: await loadModel(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }) };
   }
+  const model = rebuildIndex(opened.model);
   const analyzeMs = performance.now() - parseAt;
 
   // 首屏只需要调用关系；变量清单/数据流由 ensureAnalysis 按需构建。
-  const saveAt = performance.now();
   modelCacheKeys.set(model, key);
-  if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
-    try {
-      const r = await store.putCachedModelAsync(key, model);
-      if (!r.cached) console.log(`[缓存] 未缓存：${r.reason}`);
-    } catch (error) {
-      console.warn('[缓存] 解析缓存写入失败：', error.message);
-    }
-  }
-  const cacheWriteMs = performance.now() - saveAt;
   const loadMs = Math.round(performance.now() - t0);
   model.elapsedMs = loadMs;
-  if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms / 缓存写入 ${Math.round(cacheWriteMs)}ms`);
-  return { model, fromCache, loadMs };
+  if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms${
+    opened.extracted === undefined ? '' : ` / 重新提取 ${opened.extracted} 个文件`}${opened.threads > 1 ? `（${opened.threads} 线程）` : ''}`);
+  // 落盘不影响结果，不让首屏等它。外部解析器重做一遍代价很高，仍等写完再继续。
+  if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
+    const saving = opened.bytes ? opened.stats.then(summary => store.saveOpenedModel(key, opened.bytes, summary))
+      : store.putCachedModelAsync(key, model);
+    const saved = saving.then(r => { if (!r.cached) console.log(`[缓存] 未缓存：${r.reason}`); })
+      .catch(error => console.warn('[缓存] 解析缓存写入失败：', error.message));
+    if (opened.bytes) trackWrite(Promise.all([saved, thread.closed]));
+    else await saved;
+  }
+  // 没有补过手工节点和推断边时，统计可以直接沿用。
+  const { _index: index } = model;
+  const statsOf = async (current) => {
+    const summary = current._index === index && await Promise.resolve(opened.stats).catch(() => null);
+    return summary ? { ...summary, elapsedMs: loadMs } : stats(current);
+  };
+  return { model, fromCache, loadMs, statsOf };
 }
 
 const manualNodesKey = (projectId) => `manual.nodes.${projectId}`;
@@ -823,7 +853,7 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
 }
 
 /** 加载完成后整体切换会话，工程标注仍以 project_id 为准。 */
-async function openTarget(targetPath, { first = false, selection, refreshCurrent } = {}) {
+async function openTarget(targetPath, { first = false, selection, refreshCurrent, onProgress } = {}) {
   const abs = path.resolve(targetPath);
   const entry = await fs.promises.stat(abs).catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -836,14 +866,14 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   console.log(`[加载] ${abs}`);
   let loaded, fallback = null;
   try {
-    loaded = await loadTargetModel(abs, isFile, parserId, selection?.parserOptions ?? parserOptionsFor(parserId, isFile ? path.dirname(abs) : abs));
+    loaded = await loadTargetModel(abs, isFile, parserId, selection?.parserOptions ?? parserOptionsFor(parserId, isFile ? path.dirname(abs) : abs), onProgress);
   } catch (error) {
     if (selection || parserId === 'builtin' || (isFile && /\.(dot|gv)$/i.test(abs))) throw error;
     fallback = `${parserId} 加载失败，已回退到内置快速解析：${error.message}`;
     console.warn(`[解析器] ${fallback}`);
-    loaded = await loadTargetModel(abs, isFile, 'builtin', parserOptionsFor('builtin', isFile ? path.dirname(abs) : abs));
+    loaded = await loadTargetModel(abs, isFile, 'builtin', parserOptionsFor('builtin', isFile ? path.dirname(abs) : abs), onProgress);
   }
-  const { model, fromCache, loadMs } = loaded;
+  const { model, fromCache, loadMs, statsOf } = loaded;
   // 同工程刷新期间照常接受写入。先在局部构建模型，发布前再检查会话并读最新存档。
   if (refreshCurrent) {
     refreshCurrent();
@@ -876,8 +906,6 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   });
   applyManualNodes(model, project.id, reconciled.list);
   applyInferredEdges(model, project.id);
-  const st = stats(model);
-
   const ov = store.loadOverlay(project.id);
   ov.deleted = ov.deleted || { nodes: {}, edges: {} };
   ov.deleted.nodes = ov.deleted.nodes || {};
@@ -901,7 +929,7 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   ROOT_LABEL = project.name;
   MODEL = model;
   parserFallback = fallback;
-  S = st;
+  S = null;
   if (PROJECT?.id !== project.id) gitBeforeSnapshotByProject.clear();
   PROJECT = project;
   COMPARISON = null;
@@ -915,20 +943,24 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
     store.appendEvent(project.id, { op: 'baseline', target: 'open', after: { ...ov, manualNodes: manualNodesMap(reconciled.list) }, actor: 'system' });
   }
 
-  console.log(
-    `[就绪] 文件 ${st.files} / 函数 ${st.functions} / 边 ${st.edges} / 宏 ${st.macros} / 耗时 ${loadMs}ms${
-      fromCache ? '（解析缓存）' : ''
-    }`
-  );
+  statsPending = statsOf(model).then((st) => {
+    if (MODEL === model) S ??= st;
+    console.log(
+      `[就绪] 文件 ${st.files} / 函数 ${st.functions} / 边 ${st.edges} / 宏 ${st.macros} / 耗时 ${loadMs}ms${
+        fromCache ? '（解析缓存）' : ''
+      }`
+    );
+    return st;
+  });
   console.log(`[存储] ${store.file} · 工程 #${project.id} ${project.isNew ? '(新建)' : ''}`);
   // Git 监听异步安装，不阻塞切换工程接口返回；同时后台预热已有变更标记的函数流程图
-  if (refreshCurrent) return { project, stats: st };
+  if (refreshCurrent) return { project, stats: await statsPending };
   void startGitWatch(abs, project.id);
   const prewarmEntries = Object.entries(ov.nodes || {})
     .filter(([, data]) => data && ['modified', 'added'].includes(data.change))
     .map(([id, data]) => ({ id, change: data.change }));
   if (prewarmEntries.length) prewarmChangedFlowcharts(project.id, model, prewarmEntries);
-  return { project, stats: st };
+  return { project, stats: first ? null : await statsPending };
 }
 
 let liveRefresh;
@@ -1775,6 +1807,17 @@ function buildFileTree(model) {
   return toObj(root);
 }
 
+/**
+ * 页面用的文件树：路径和函数 ID 都能由层级推出，几万个函数时响应从数 MB 减到几百 KB。
+ * 展开见 web/lib/file-tree.js。
+ */
+const compactTrees = new WeakMap();
+function compactTree({ name, type, path: at, functions, children }) {
+  if (type === 'dir') return [name, children.map(compactTree)];
+  return [name, functions.flatMap(({ id, name: fn, line, manual }) =>
+    (id === `${at}::${fn}` && !manual ? [fn, line] : [[id, fn, line, manual ? 1 : 0]])), 0];
+}
+
 const MIME = {  '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -1783,14 +1826,14 @@ const MIME = {  '.html': 'text/html; charset=utf-8',
   '.png': 'image/png',
 };
 
-const json = (res, obj, code = 200) => {
-  const body = JSON.stringify(obj);
+const sendJson = (res, body, code = 200) => {
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
   res.end(body);
 };
+const json = (res, obj, code = 200) => sendJson(res, JSON.stringify(obj), code);
 
 const bad = (res, msg) => json(res, { ok: false, error: msg }, 400);
 
@@ -2545,8 +2588,14 @@ async function buildView(
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
   const positions = COMPARISON ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
-  const laid = await layoutElk(clean, viewEdges, { group, groupMode, rootLabel: ROOT_LABEL, previous });
+  const layoutOptions = { group, groupMode, rootLabel: ROOT_LABEL };
+  const ordinary = !COMPARISON && viewOverlay === overlay;
+  const graph = ordinary ? canvasGraph(clean, viewEdges, layoutOptions) : null;
+  const last = varSel.restore && ordinary && !previous ? canvasMemory.layout(projectId) : null;
+  if (last && last.graph !== graph && last.laid.groupMode === groupMode) previous = last.laid;
+  const laid = last?.graph === graph ? last.laid : await layoutElk(clean, viewEdges, { ...layoutOptions, previous });
   assertCurrent();
+  const arrangement = ordinary ? { graph, laid: structuredClone({ ...laid, groupMode }) } : null;
   applyArrangedPositions(laid, positions, groupMode, previous);
 
   // 合并标注 + 变更状态
@@ -2569,9 +2618,11 @@ async function buildView(
       e.label = labels[0];
     }
   }
-  return { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, truncated, layoutEngine: 'elk', projectId, macroNameMode,
+  const view = { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, truncated, layoutEngine: 'elk', projectId, macroNameMode,
     ...(!roots.length && !cleanExpansions.length ? { empty: true } : {}),
     comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: laid.nodes.length, truncated } : null };
+  if (arrangement) viewLayouts.set(view, arrangement);
+  return view;
 }
 
 // ---- MCP（AI 访问）----
@@ -2608,16 +2659,36 @@ function readRawBody(req, limit = 4 * 1024 * 1024) {
   });
 }
 
-await openTarget(target, { first: true });
+// ---- 启动 ----
+// 端口先开，工程在后台打开。页面立刻可以显示上次的画布和真实进度；依赖模型的接口一律等工程就绪后再回答，
+// 不返回半成品。页面侧见 web/lib/startup.js。
+const startup = { ready: false, phase: 'scan', done: 0, total: 0, error: null, startedAt: Date.now() };
+const opening = openTarget(target, { first: true, onProgress: progress => Object.assign(startup, { done: 0, total: 0 }, progress) })
+  .then(() => { startup.ready = true; });
+opening.catch((error) => {
+  startup.error = String(error?.message || error);
+  console.error('[启动] 工程未能打开：', error);
+  process.send?.({ failed: startup.error });
+  process.exitCode = 1;
+  // 留出时间让页面取到原因。
+  setTimeout(() => process.exit(1), 400);
+});
+
+function startupState(withCanvas) {
+  const { startedAt, ...state } = startup;
+  const abs = path.resolve(target), project = PROJECT || store.getProjectByPath(abs);
+  return { ...state, elapsedMs: Date.now() - startedAt, project: { name: project?.name || path.basename(abs), path: abs },
+    ...(withCanvas && !startup.ready && project && { canvas: canvasMemory.view(project.id), page: store.getSetting('ui.last-view.' + project.id) }) };
+}
+/** 静态文件、启动进度和推送通道与工程内容无关，工程打开之前就能回答。 */
+const servedWhileOpening = pathname => pathname === '/api/startup' || pathname === '/api/stream' ||
+  !(pathname.startsWith('/api/') || pathname === '/mcp');
 
 // 回调是 async：/mcp 端点里要 await body 读取；其他端点不受影响（同步 return 路径不变）
 export const server = http.createServer(async (req, res) => {
   if (!/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(req.headers.host || '')) {
     return json(res, { ok: false, error: 'forbidden host' }, 403);
   }
-  // 请求体可能稍后才读完，工程身份必须在进入请求时固定。
-  req.projectId = PROJECT.id;
-  req.sessionRevision = sessionRevision;
   // 畸形请求目标（如 "//["）会让 new URL 抛异常，必须挡在 try 内，
   // 否则异常冒泡成未捕获异常，整个进程退出
   let u;
@@ -2629,8 +2700,17 @@ export const server = http.createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('bad request');
   }
+  if (!startup.ready && !servedWhileOpening(u.pathname)) {
+    await opening.catch(() => {});
+    if (res.destroyed) return;
+    if (!startup.ready) return json(res, { ok: false, error: startup.error }, 503);
+  }
+  // 请求体可能稍后才读完，工程身份必须在进入请求时固定。
+  req.projectId = PROJECT?.id;
+  req.sessionRevision = sessionRevision;
 
   try {
+    if (u.pathname === '/api/startup') return json(res, startupState(u.searchParams.get('canvas') === '1'));
     if (req.method === 'GET' && req.headers['x-callgraph-session'] !== undefined && !currentSession(req)) {
       return sessionConflict(res);
     }
@@ -6605,6 +6685,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/stats') {
+      const S = await currentStats();
       const tasks = () => COMPARISON ? [
         ...projectTasks(COMPARISON.beforeModel).map(task => ({ ...task, version: 'before' })),
         ...projectTasks(COMPARISON.afterModel).map(task => ({ ...task, version: 'after' })),
@@ -6642,7 +6723,11 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/tree') {
-      return json(res, buildFileTree(MODEL));
+      if (u.searchParams.get('compact') !== '1') return json(res, buildFileTree(MODEL));
+      // 工程可以改名，只缓存根目录以下的部分。
+      const { _index: index } = MODEL;
+      if (!compactTrees.has(index)) compactTrees.set(index, JSON.stringify(compactTree(buildFileTree(MODEL))[1]));
+      return sendJson(res, `[${JSON.stringify(ROOT_LABEL)},${compactTrees.get(index)}]`);
     }
 
     // 当前工程身份：前端用它显示工程名、判断是否需要提示「代码已变更」
@@ -7059,6 +7144,7 @@ export const server = http.createServer(async (req, res) => {
     // 导出会话：标注 + 删除记录 + 手工布局 + 书签 + 操作历史，打成单个 .cgx
     if (u.pathname === '/api/session/export') {
       const withEvents = u.searchParams.get('events') !== '0';
+      const S = await currentStats();
       const eventsTotal = store.countEvents(PROJECT.id);
       const savedPage = store.getSetting('ui.last-view.' + PROJECT.id);
       const payload = {
@@ -7424,13 +7510,19 @@ export const server = http.createServer(async (req, res) => {
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
-      const varSel = { want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      // 页面主画布的请求：show 会成为下次打开时的预览，restore 是打开工程后的第一张，沿用上次的排版。
+      const canvas = u.searchParams.get('canvas');
+      const varSel = { restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
       if (COMPARISON && at > 0) return bad(res, '比较视图不支持回看普通工程历史');
       const reviewSnapshot = at > 0 && useSnapshot ? store.viewAt(PROJECT.id, at) : undefined;
       const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view : { ...view, reviewSnapshot };
       const viewOverlay = at > 0 ? store.overlayAt(PROJECT.id, at) : overlay;
+      const reply = (view) => {
+        if (canvas && !COMPARISON && !at && !varSel.preview) canvasMemory.remember(PROJECT.id, view, viewLayouts.get(view));
+        return json(res, withReviewSnapshot(view));
+      };
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
@@ -7443,23 +7535,21 @@ export const server = http.createServer(async (req, res) => {
         return json(res, withReviewSnapshot(view));
       }
       if (emptyRequested && !roots.length && !expansions.length && !varSel.want.length) {
-        return json(res, withReviewSnapshot({
-          ...emptyCanvasView(groupMode), ...(COMPARISON ? { comparison: comparisonInfo() } : {}),
-        }));
+        return reply({ ...emptyCanvasView(groupMode), ...(COMPARISON ? { comparison: comparisonInfo() } : {}) });
       }
       if (!roots.length) {
         if (COMPARISON) return json(res, await buildView(COMPARISON.roots, 0, 0, group, null, varSel, viewOverlay, previous));
         if (expansions.length) {
-          return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+          return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
         }
         if (emptyRequested) {
-          return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+          return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
         }
         if (!MODEL.functions.length && !MODEL.headerSymbols?.length) {
           if (varSel.want.length) {
-            return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+            return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
           }
-          return json(res, withReviewSnapshot(emptyCanvasView(groupMode)));
+          return reply(emptyCanvasView(groupMode));
         }
         // 默认：入度为 0 的入口函数（如 main / ISR）；单文件模式优先该文件
         const pool = MODEL.focusFile
@@ -7470,12 +7560,9 @@ export const server = http.createServer(async (req, res) => {
           .filter((f) => !(MODEL._index.inAdj.get(f.id) || []).length)
           .sort((a, b) => deg(b.id) - deg(a.id));
         const pick = entries[0] || [...pool].sort((a, b) => deg(b.id) - deg(a.id))[0] || MODEL.functions[0] || MODEL.headerSymbols?.[0];
-        return json(
-          res,
-          withReviewSnapshot(await buildView([pick.id], up, down, group, df, varSel, viewOverlay, previous))
-        );
+        return reply(await buildView([pick.id], up, down, group, df, varSel, viewOverlay, previous));
       }
-      return json(res, withReviewSnapshot(await buildView(roots, up, down, group, df, varSel, viewOverlay, previous)));
+      return reply(await buildView(roots, up, down, group, df, varSel, viewOverlay, previous));
     }
 
     if (u.pathname === '/api/trace-to-task' && req.method === 'GET') {
@@ -8208,6 +8295,7 @@ server.once('listening', () => {
   const actual = server.address().port;
   console.log(`[服务] http://localhost:${actual}`);
   if (process.send) process.send({ ready: true, port: actual });
+  opening.then(() => process.send?.({ opened: true }), () => {});
 });
 
 if (PORT === 0) {
@@ -8235,3 +8323,7 @@ server.on('error', (err) => {
 });
 
 if (PORT !== 0) server.listen(PORT, '127.0.0.1');
+
+// 被其他模块导入时，导入完成仍表示工程已经打开。
+await opening.catch(() => {});
+await statsPending;
