@@ -377,6 +377,9 @@ function drawNotice(text) {
   ctx.fillText(text, cv.width / dpr / 2, cv.height / dpr / 2);
 }
 
+/** 大图的标签在后台摆好了，补画一次。拖动途中不插手，松手后的重绘自然会用上。 */
+const labelsReady = () => { if (!state.dragNode && !state.dragBox && !state.resizeBox && !panOrigin) draw({ geometryUnchanged: true }); };
+
 /** 已经不属于当前视图的移动目标和批量选择在这里收掉，别的模块换视图时不必逐项清理。 */
 function dropStaleSelection(v) {
   const moving = state.moveTarget;
@@ -450,7 +453,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const { k } = cam;
   const focus = focusModel(scene, state);
   const titles = titlePlan(scene, k);
-  const labels = labelBoxes(scene, labelLayout(v, geometryUnchanged || cameraOnly, labelsOf), k, focus.labelEdges, titles.values());
+  const labels = labelBoxes(scene, labelLayout(v, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
   setShownLabels(v, labels);
 
   // 有焦点时底图整体退淡，相关的框在两层之间补回原样，函数框始终压在框的底色上。

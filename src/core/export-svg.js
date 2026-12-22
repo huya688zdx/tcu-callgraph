@@ -15,45 +15,37 @@ import {
   deletedEdgeMarkSvg,
   displayEdgeLabels,
   placeEdgeLabels,
-  viewHeaderObstacles,
+  labelObstacles,
   orderLabeledEdges,
   labelBoxSize,
   estimateTextWidth,
   labelSvg,
 } from './labels.js';
-import { boundsMeet, routeBounds } from './routing.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from '../../web/lib/period-text.js';
 import { createNamer } from '../../web/lib/short-name.js';
 import { nodeTag, nodeTagSvg } from '../../web/lib/node-tag.js';
 
 export function layoutExportEdgeLabels(view) {
   const placed = [];
-  const occupied = [];
-  const nodes = view.nodes || [];
-  const edges = view.edges || [];
-  const headers = viewHeaderObstacles(view);
   const labeled = [];
-  for (const e of edges) {
+  for (const e of view.edges || []) {
     const rawLabels = e.labels?.length ? e.labels : e.label ? [e.label] : [];
     const labels = displayEdgeLabels(e, rawLabels, view);
     if (labels.length) labeled.push({ e, labels });
   }
-  const paths = labeled.length ? edges.map((edge) => ({ edge, bounds: routeBounds(edge.points) })) : [];
+  if (!labeled.length) return placed;
+  const index = labelObstacles(view);
   for (const { e, labels } of orderLabeledEdges(labeled)) {
-    const bounds = routeBounds(e.points);
     const rects = placeEdgeLabels({
       items: labels.map(label => ({ label, size: labelBoxSize(label, estimateTextWidth) })),
       pts: e.points || [],
-      nodes,
-      headers,
-      others: occupied,
-      otherPaths: paths.filter((other) => other.edge !== e && boundsMeet(bounds, other.bounds, 120))
-        .map(({ edge }) => edge.points || []),
+      edge: e,
+      index,
     });
     labels.forEach((label, i) => {
       const rect = rects[i];
       if (!rect) return;
-      occupied.push(rect);
+      index.placed.insertBox(rect);
       placed.push({ label, rect });
     });
   }

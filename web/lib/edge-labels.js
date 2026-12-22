@@ -16,7 +16,7 @@ import { syncLanguage, textWidth } from './paint.js';
 import { LOD, pixel } from './visual-states.js';
 import { api } from './api.js';
 import { t } from '../i18n.js';
-import { boundsMeet, routeBounds } from '/core/routing.js';
+import { routeBounds } from '/core/routing.js';
 import {
   LABEL_FONT,
   LABEL_MAX_DIST,
@@ -29,6 +29,8 @@ import {
   displayEdgeLabels,
   labelBoxSize,
   placeEdgeLabels,
+  labelObstacles,
+  withoutLabels,
   viewHeaderObstacles,
   orderLabeledEdges,
   clampLabelCenter,
@@ -111,88 +113,181 @@ function rectGrid(rects) {
   return grid;
 }
 
-/** 上一次摆放时用到的全部数值和结果。附近什么都没变的线直接沿用，移动一个函数不必重排整张图。 */
-const placements = new WeakMap();
-const sameNumbers = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
-
-/** 只把折线附近的对象交给摆放算法；范围只多不少，结果与检查整张图完全一致。 */
-function placeOne(ctx, e, labels) {
-  const items = labels.map((label) => ({ label, size: labelSizeOf(label) }));
-  const points = e.points || [];
-  const reach = LABEL_REACH + Math.max(0, ...items.map(({ size }) => Math.max(size.w, size.h))) / 2;
-  const bounds = routeBounds(points);
-  const { scene, headers, headerGrid, placed, placedGrid, paths } = ctx;
-  const { nodes, segments, owners, starts } = scene.grids();
-  const otherPaths = [];
-  for (const s of segments.near(points, reach)) {
-    const { edge: other, bounds: box } = paths[owners[s]];
-    // 与服务端导出相同的取舍：外接矩形相距 120 以上的线不参与避让。
-    if (other !== e && boundsMeet(bounds, box, 120)) otherPaths.push([other.points[starts[s]], other.points[starts[s] + 1]]);
-  }
-  const boxes = [nodes.near(points, reach).map((i) => scene.view.nodes[i]), headerGrid.near(points, reach).map((i) => headers[i]),
-    placedGrid.near(points, reach).map((i) => placed[i])];
-  const inputs = [points.length, ...points.flat(), items.length];
-  for (const { label, size } of items) inputs.push(size.w, size.h, label.dx || 0, label.dy || 0, Number(label.preset === 'task'));
-  for (const list of boxes) { inputs.push(list.length); for (const r of list) inputs.push(r.x, r.y, r.w, r.h); }
-  for (const [p, q] of otherPaths) inputs.push(p[0], p[1], q[0], q[1]);
-  const saved = placements.get(e);
-  if (saved && sameNumbers(saved.inputs, inputs)) return saved.rects;
-  const rects = placeEdgeLabels({ items, pts: points, nodes: boxes[0], headers: boxes[1], others: boxes[2], otherPaths });
-  placements.set(e, { inputs, rects });
-  return rects;
+/** 函数框、标题和线段的索引，位置没变就一直用；已放好的标签每次重新登记。 */
+const obstacles = new WeakMap();
+function obstaclesOf(scene, headers) {
+  const saved = obstacles.get(scene);
+  if (saved?.rev === scene.geomRev) return withoutLabels(saved.index);
+  const index = labelObstacles(scene.view, headers);
+  obstacles.set(scene, { rev: scene.geomRev, index });
+  return withoutLabels(index);
 }
 
-/** 编号只和调用方自己的几条线有关，按调用方查一次即可。 */
-function callerView(scene) {
-  const cache = new Map();
-  return (e) => {
-    let own = cache.get(e.from);
-    if (!own) cache.set(e.from, own = { edges: scene.callsFrom(e.from).filter((call) => scene.node(call.to)) });
-    return own;
-  };
+/** 每条线要显示的标签。编号只和调用方自己的几条线有关，按调用方查一次；对象和外观没变就不必重算。 */
+const labelLists = new WeakMap();
+function labelsOf(scene) {
+  const stamp = `${scene.idRev}/${scene.lookRev}/${scene.labelRev}`, saved = labelLists.get(scene);
+  if (saved?.stamp === stamp) return saved.lists;
+  const callers = new Map(), lists = new Map();
+  for (const e of scene.view.edges) {
+    let own = callers.get(e.from);
+    if (!own) callers.set(e.from, own = { edges: scene.callsFrom(e.from).filter((call) => scene.node(call.to)) });
+    lists.set(e, visibleEdgeLabels(e, own));
+  }
+  labelLists.set(scene, { stamp, lists });
+  return lists;
+}
+
+const sameNumbers = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+const boxNumbers = (b) => [b.x, b.y, b.w, b.h];
+/** 一条线的标签取决于自己的折线、标签尺寸和偏移。 */
+function edgeNumbers(e, items) {
+  const out = (e.points || []).flat();
+  for (const { label, size } of items) out.push(size.w, size.h, label.dx || 0, label.dy || 0, Number(label.preset === 'task'));
+  return out;
 }
 
 /**
- * 算出当前视图里所有标签的矩形，写回 edge._lbs 供命中测试复用。
+ * 上一次整图摆放时的位置和结果，按 id 对应，撤销或重新载入换成新对象后仍然可用。
+ * 摆放按固定次序进行，每条线只看附近的对象，所以附近没有任何变化的线直接沿用旧位置，与从头摆放的结果相同。
+ */
+let previous = null;
+
+/** 和上次相比动过的地方（旧位置和新位置都算），以及每条线是否自己没变。 */
+function changesSince(prior, now) {
+  const dirty = [], touch = (x0, y0, x1, y1) => dirty.push([Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]);
+  const touchBox = ([x, y, w, h]) => touch(x, y, x + w, y + h);
+  const compare = (before, after) => {
+    for (const [key, box] of after) {
+      const old = before.get(key);
+      if (old && sameNumbers(old, box)) continue;
+      if (old) touchBox(old);
+      touchBox(box);
+    }
+    for (const [key, box] of before) if (!after.has(key)) touchBox(box);
+  };
+  compare(prior.nodes, now.nodes);
+  compare(prior.headers, now.headers);
+  const steady = new Set();
+  const touchEdge = ({ points, rects }) => {
+    for (let i = 1; i < points.length; i++) touch(...points[i - 1], ...points[i]);
+    for (const r of rects) if (r) touchBox(boxNumbers(r));
+  };
+  for (const [key, edge] of now.edges) {
+    const old = prior.edges.get(key);
+    if (old && sameNumbers(old.numbers, edge.numbers)) { steady.add(key); continue; }
+    if (old) touchEdge(old);
+    touchEdge(edge);
+  }
+  for (const [key, old] of prior.edges) if (!now.edges.has(key)) touchEdge(old);
+  return { dirty, steady };
+}
+
+/** 折线外扩 reach 的范围里有没有动过的地方。 */
+function nearChange(points, reach, dirty) {
+  const { minX, minY, maxX, maxY } = routeBounds(points);
+  for (const [x0, y0, x1, y1] of dirty) {
+    if (x0 > maxX + reach || x1 < minX - reach || y0 > maxY + reach || y1 < minY - reach) continue;
+    for (let i = 1; i < points.length; i++) {
+      const [ax, ay] = points[i - 1], [bx, by] = points[i];
+      if (x0 <= Math.max(ax, bx) + reach && x1 >= Math.min(ax, bx) - reach && y0 <= Math.max(ay, by) + reach && y1 >= Math.min(ay, by) - reach) return true;
+    }
+  }
+  return false;
+}
+
+const layoutStamp = (scene) => `${scene.geomRev}/${scene.lookRev}/${scene.labelRev}/${syncLanguage()}`;
+
+/** 连线超过这么多条的图，改动后先画别的，标签在后台分批摆好再补上。 */
+const LATER_EDGES = 250, SLICE_MS = 8;
+let job = null;
+
+/** 后台摆放：每次只占用几毫秒，操作不会卡住；期间内容又变了就作废，由下一次重绘重新开始。 */
+function layoutLater(view, scene, stamp, done) {
+  if (job?.view === view && job.stamp === stamp) return;
+  const wait = job ? 120 : 0; // 上一次还没摆完就又变了，多半正在拖动，等停一下再开始
+  clearTimeout(job?.timer);
+  const steps = placeAll(view, scene, stamp, null), own = job = { view, stamp, timer: 0 };
+  const run = () => {
+    if (state.view !== view || layoutStamp(scene) !== stamp) { if (job === own) job = null; return; }
+    const until = performance.now() + SLICE_MS;
+    let finished = false;
+    while (!finished && performance.now() < until) finished = steps.next().done;
+    if (!finished) { own.timer = setTimeout(run); return; }
+    job = null;
+    done();
+  };
+  own.timer = setTimeout(run, wait);
+}
+
+/**
+ * 当前视图里所有标签的矩形，写回 edge._lbs 供命中测试复用。
  * 同一条线的多条标签优先分放两侧，并避开节点与已放标签；不同线之间先放的矩形参与后者的避让。
  * 视图内容没变就直接复用。reuse：拖动过程中即使位置变了也沿用旧结果，松手后再重算。
  * only：只重新摆放这一条线（拖标签时每帧用），其余标签保持不动。
+ * later：大图允许先返回旧位置，后台摆好后调用它。
  */
-export function labelLayout(view = state.view, reuse = false, only = null) {
+export function labelLayout(view = state.view, reuse = false, only = null, later = null) {
   if (!view) return [];
   const scene = sceneOf(view, false);
   const cached = layouts.get(view);
-  const stamp = `${scene.geomRev}/${scene.lookRev}/${scene.labelRev}/${syncLanguage()}`;
+  const stamp = layoutStamp(scene);
   if (cached && !only && (cached.stamp === stamp || reuse)) return cached.items;
-
-  const viewOf = callerView(scene);
-  const headers = viewHeaderObstacles(view);
-  const kept = only && cached ? cached.items.filter((item) => item.edge !== only) : [];
-  const ctx = { scene, headers, headerGrid: rectGrid(headers), placed: kept.map((item) => item.rect), placedGrid: null,
-    paths: view.edges.map((edge) => ({ edge, bounds: routeBounds(edge.points) })) };
-  ctx.placedGrid = rectGrid(ctx.placed);
-  const out = [...kept];
-  const labeled = [];
-  for (const e of only ? [only] : view.edges) {
-    e._lbs = null;
-    const labels = visibleEdgeLabels(e, viewOf(e));
-    if (labels.length) labeled.push({ e, labels });
+  if (later && !only && view.edges.length > LATER_EDGES) {
+    layoutLater(view, scene, stamp, later);
+    const live = cached && new Set(view.edges);
+    return cached ? cached.items.filter((item) => live.has(item.edge)) : [];
   }
-  for (const { e, labels } of orderLabeledEdges(labeled)) {
-    const rects = placeOne(ctx, e, labels);
+  const steps = placeAll(view, scene, stamp, only);
+  while (!steps.next().done);
+  return layouts.get(view).items;
+}
+
+/** 逐条线摆放，每摆一条让出一次；全部摆完才一次写回结果。 */
+function* placeAll(view, scene, stamp, only) {
+  const cached = layouts.get(view);
+  const headers = viewHeaderObstacles(view), index = obstaclesOf(scene, headers), lists = labelsOf(scene);
+  const kept = only && cached ? cached.items.filter((item) => item.edge !== only) : [];
+  for (const { rect } of kept) index.placed.insertBox(rect);
+  const out = [...kept], labeled = [];
+  const now = { nodes: new Map(view.nodes.map((n) => [n.id, boxNumbers(n)])), headers: new Map(headers.map((h, i) => [i, boxNumbers(h)])), edges: new Map() };
+  for (const e of only ? [only] : view.edges) {
+    const labels = lists.get(e) || visibleEdgeLabels(e, view), items = labels.map((label) => ({ label, size: labelSizeOf(label) }));
+    let key = edgeKey(e);
+    while (now.edges.has(key)) key += '+'; // 同一处调用偶尔有两条
+    const entry = { points: (e.points || []).map(([x, y]) => [x, y]), numbers: edgeNumbers(e, items), rects: [] };
+    now.edges.set(key, entry);
+    if (labels.length) labeled.push({ e, labels, items, key, entry });
+  }
+  const prior = previous, { dirty, steady } = prior && !only ? changesSince(prior, now) : { dirty: [], steady: new Set() };
+  const boxes = new Map();
+  for (const { e, labels, items, key, entry } of orderLabeledEdges(labeled)) {
+    const old = steady.has(key) ? prior.edges.get(key).rects : null;
+    const reach = LABEL_REACH + Math.max(...items.map(({ size }) => Math.max(size.w, size.h))) / 2;
+    if (old && !nearChange(entry.points, reach, dirty)) entry.rects = old;
+    else {
+      entry.rects = placeEdgeLabels({ items, pts: entry.points, edge: e, index });
+      if (old) entry.rects.forEach((r, i) => {
+        const was = old[i];
+        if (r && was && r.x === was.x && r.y === was.y) return;
+        for (const b of [r, was]) if (b) dirty.push([b.x, b.y, b.x + b.w, b.y + b.h]);
+      });
+      else for (const b of entry.rects) if (b) dirty.push([b.x, b.y, b.x + b.w, b.y + b.h]);
+    }
     const own = [];
     labels.forEach((label, i) => {
-      const rect = rects[i];
+      const rect = entry.rects[i];
       if (!rect) return;
       own.push({ id: label.id, rect });
-      ctx.placedGrid.insert(ctx.placed.length, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
-      ctx.placed.push(rect);
+      index.placed.insertBox(rect);
       out.push({ edge: e, label, rect });
     });
-    if (own.length) e._lbs = own;
+    boxes.set(e, own);
+    yield;
   }
+  for (const e of only ? [only] : view.edges) e._lbs = boxes.get(e) || null;
+  if (!only) previous = now;
   layouts.set(view, { stamp: only ? null : stamp, items: out });
-  return out;
 }
 
 /** 命中最上层的标签（标签画在节点之上，所以倒序找）；优先命中当前已选连线的标签，防止共线处被别的标签抢走点击。 */

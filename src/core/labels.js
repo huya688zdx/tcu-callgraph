@@ -9,6 +9,7 @@
  * 标签挂在连线上（overlay.edges[edgeKey].labels，旧数据是单条 label），
  * 连线没了标签自然就没了，不需要单独清理。
  */
+import { boundsMeet, routeBounds } from './routing.js';
 
 /** 世界坐标下的字号与内边距：画布缩放时标签跟着一起缩，和函数框观感一致 */
 export const LABEL_FONT = 12;
@@ -429,16 +430,83 @@ function rectIntersectsSegment(rect, a, b, pad = EDGE_HIT_PAD) {
   return t0 <= t1;
 }
 
-/** 超过 limit 就不必数完：调用方只关心是否比当前最优更差。 */
-function pathEdgeHitCount(rect, paths, pad = EDGE_HIT_PAD, limit = Infinity) {
+/** 超过 limit 就不必数完：调用方只关心是否比当前最优更差。segments 为 { a, b } 的列表。 */
+function segmentHitCount(rect, segments, pad = EDGE_HIT_PAD, limit = Infinity) {
   let count = 0;
-  for (const pts of paths || []) {
-    if (!Array.isArray(pts)) continue;
-    for (let i = 1; i < pts.length; i++) {
-      if (rectIntersectsSegment(rect, pts[i - 1], pts[i], pad) && ++count > limit) return count;
+  for (const { a, b } of segments) if (rectIntersectsSegment(rect, a, b, pad) && ++count > limit) return count;
+  return count;
+}
+
+const segmentsOf = (pts) => {
+  const out = [];
+  if (Array.isArray(pts)) for (let i = 1; i < pts.length; i++) out.push({ a: pts[i - 1], b: pts[i] });
+  return out;
+};
+
+const NEAR_CELL = 128;
+/** 「矩形附近有哪些障碍」：按格子查，只多不少，保持登记的先后。 */
+class NearGrid {
+  constructor() { this.items = []; this.cells = new Map(); this.seen = []; this.pass = 0; }
+
+  insert(item, x0, y0, x1, y1) {
+    const i = this.items.push(item) - 1, at = (v) => Math.floor(v / NEAR_CELL);
+    this.seen.push(0);
+    for (let cx = at(x0); cx <= at(x1); cx++) for (let cy = at(y0); cy <= at(y1); cy++) {
+      const key = cx * 1048576 + cy, cell = this.cells.get(key);
+      if (cell) cell.push(i); else this.cells.set(key, [i]);
     }
   }
-  return count;
+
+  insertBox(b) { this.insert(b, b.x, b.y, b.x + b.w, b.y + b.h); }
+
+  query({ x, y, w, h }, pad) {
+    const found = [], pass = ++this.pass, { seen, cells, items } = this;
+    const ex = Math.floor((x + w + pad) / NEAR_CELL), ey = Math.floor((y + h + pad) / NEAR_CELL);
+    for (let cx = Math.floor((x - pad) / NEAR_CELL); cx <= ex; cx++) for (let cy = Math.floor((y - pad) / NEAR_CELL); cy <= ey; cy++) {
+      const cell = cells.get(cx * 1048576 + cy);
+      if (cell) for (const i of cell) if (seen[i] !== pass) { seen[i] = pass; found.push(i); }
+    }
+    if (found.length > 1) found.sort((a, b) => a - b);
+    for (let i = 0; i < found.length; i++) found[i] = items[found[i]];
+    return found;
+  }
+}
+
+/**
+ * 整张图的障碍索引，摆放每条线时共用（见 placeEdgeLabels 的 index）。一条横穿大图的线周围有几百个函数框和线段，
+ * 要试的位置又有几十个，逐个比较占去摆放的大半时间。位置变了要重建；放好的标签用 insertBox 逐个登记到 placed。
+ */
+export function labelObstacles(view, headers = viewHeaderObstacles(view)) {
+  const index = { nodes: new NearGrid(), headers: new NearGrid(), segments: new NearGrid(), placed: new NearGrid() };
+  for (const n of view.nodes || []) index.nodes.insertBox(n);
+  for (const h of headers) index.headers.insertBox(h);
+  for (const edge of view.edges || []) {
+    const bounds = routeBounds(edge.points);
+    for (const { a, b } of segmentsOf(edge.points)) {
+      index.segments.insert({ a, b, edge, bounds }, Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]));
+    }
+  }
+  return index;
+}
+
+/** 另开一份空的标签登记，其余照用。 */
+export const withoutLabels = (index) => ({ ...index, placed: new NearGrid() });
+
+/** 摆放时查障碍的统一接口：有索引按附近查，没有就把传进来的列表原样给出。own 是同一条线上先放好的标签。 */
+function obstaclesFor({ index, edge, pts, nodes, headers, others, otherPaths }) {
+  if (!index) {
+    const segments = (otherPaths || []).flatMap(segmentsOf);
+    return { nodes: () => nodes, headers: () => headers, others: () => others, segments: () => segments, own: [] };
+  }
+  const bounds = routeBounds(pts);
+  return {
+    nodes: (rect, pad) => index.nodes.query(rect, pad),
+    headers: (rect, pad) => index.headers.query(rect, pad),
+    others: (rect, pad) => index.placed.query(rect, pad),
+    // 外接矩形相距 120 以上的线不参与避让，和服务端导出的取舍相同。
+    segments: (rect, pad) => index.segments.query(rect, pad).filter((s) => s.edge !== edge && boundsMeet(bounds, s.bounds, 120)),
+    own: [],
+  };
 }
 
 /** 自动标签遍历独立线段。手动偏移以整条折线的中点为基准。 */
@@ -446,17 +514,15 @@ export function placeLabel({
   label, size, pts = [], nodes = [], headers = [], others = [], otherPaths = [],
   maxDist = LABEL_MAX_DIST, preferredSide = -1,
 } = {}) {
+  const near = obstaclesFor({ nodes, headers, others, otherPaths });
   return findLabelRect({
-    label, size, pts, nodes, headers, others, otherPaths, maxDist, preferredSide,
-    paths: privateLabelPaths(pts, otherPaths),
+    label, size, pts, near, maxDist, preferredSide,
+    paths: privateLabelPaths(pts, near),
     centerUnstyled: otherPaths.length === 0,
   });
 }
 
-function findLabelRect({
-  label, size, pts, nodes, headers = [], others, otherPaths = [],
-  maxDist, preferredSide, paths, centerUnstyled,
-}) {
+function findLabelRect({ label, size, pts, near, maxDist, preferredSide, paths, centerUnstyled }) {
   const anchor = midAnchor(pts);
   if (!anchor || !size) return null;
   const dx = label?.dx || 0;
@@ -466,11 +532,11 @@ function findLabelRect({
   const manualCenter = manual && limitLabelCenter({ x: anchor.x + dx, y: anchor.y + dy }, pts, maxDist);
   if (manualCenter) {
     const rect = rectAt(manualCenter.x, manualCenter.y, size);
-    if (!overlapCount(rect, nodes, NODE_PAD)) return rect;
-    paths = privateLabelPaths(pts, []);
+    if (!overlapCount(rect, near.nodes(rect, NODE_PAD), NODE_PAD)) return rect;
+    paths = privateLabelPaths(pts, null);
   }
 
-  const totalArc = polylineLength(pts);
+  const totalArc = polylineLength(pts), own = segmentsOf(pts);
   const candidateLimit = manual ? maxDist : AUTO_MAX_DIST;
   const escapeLimit = manual ? maxDist : ESCAPE_MAX_DIST;
   let best = null;
@@ -481,7 +547,7 @@ function findLabelRect({
     const distance = distToPolyline(center, path);
     if (distance > limit + 1e-6) return { nodeHits: [], headerHits: [] };
     const rect = rectAt(center.x, center.y, size);
-    const nodeHits = nodes.filter((node) => rectsOverlap(rect, node, NODE_PAD));
+    const nodeHits = near.nodes(rect, NODE_PAD).filter((node) => rectsOverlap(rect, node, NODE_PAD));
     let nodeArea = 0;
     let nodeTitleArea = 0;
     let nodeTitleGap = Infinity;
@@ -492,7 +558,7 @@ function findLabelRect({
       const gap = Math.max(title.y - rect.y - rect.h, rect.y - title.y - title.h, 0);
       nodeTitleGap = Math.min(nodeTitleGap, gap);
     }
-    const headerHits = headers.filter((h) => rectsOverlap(rect, h, HEADER_PAD));
+    const headerHits = near.headers(rect, HEADER_PAD).filter((h) => rectsOverlap(rect, h, HEADER_PAD));
     let headerArea = 0;
     for (const h of headerHits) headerArea += overlapArea(rect, h);
     const surfaceClearance = Math.max(0, distance - (meta.halfPerp ?? 0));
@@ -514,13 +580,13 @@ function findLabelRect({
     if (bestClean && cost >= bestScore.at(-1)) return { nodeHits, headerHits };
     // 评分逐项比较，前几项已经更差的位置不必再数交叉连线，这是整段里最贵的一步。
     const head = [Number(nodeHits.length > 0), nodeArea, nodeTitleArea, nodeHits.length ? -nodeTitleGap : 0,
-      overlapCount(rect, others, LABEL_GAP), Number(headerHits.length > 0), headerArea];
+      overlapCount(rect, near.others(rect, LABEL_GAP), LABEL_GAP) + overlapCount(rect, near.own, LABEL_GAP), Number(headerHits.length > 0), headerArea];
     const worse = bestScore ? head.findIndex((value, i) => value !== bestScore[i]) : -1;
     if (worse >= 0 && head[worse] > bestScore[worse]) return { nodeHits, headerHits };
     const edgeLimit = bestScore && worse < 0 ? bestScore[7] : Infinity;
-    const otherEdgeHits = pathEdgeHitCount(rect, otherPaths, EDGE_HIT_PAD, edgeLimit);
+    const otherEdgeHits = segmentHitCount(rect, near.segments(rect, EDGE_HIT_PAD), EDGE_HIT_PAD, edgeLimit);
     if (otherEdgeHits > edgeLimit) return { nodeHits, headerHits };
-    const ownEdgeHits = meta.onLine ? 0 : pathEdgeHitCount(rect, [pts], EDGE_HIT_PAD);
+    const ownEdgeHits = meta.onLine ? 0 : segmentHitCount(rect, own, EDGE_HIT_PAD);
     // 按优先级逐项比较：节点、已有标签、文件/目录标题、交叉连线，其次是溢出短段与贴线距离。
     const score = [
       ...head,
@@ -600,26 +666,29 @@ function findLabelRect({
   return best;
 }
 
-/** 依次摆放同一条边上的标签，让后放的标签避开已有标签。 */
+/**
+ * 依次摆放同一条边上的标签，让后放的标签避开已有标签。
+ * 障碍可以直接给列表，也可以给 labelObstacles 建好的 index（连同 edge，用来排除这条线自己），两种结果相同。
+ */
 export function placeEdgeLabels({
-  items = [], pts = [], nodes = [], headers = [], others = [], otherPaths = [], maxDist = LABEL_MAX_DIST,
+  items = [], pts = [], nodes = [], headers = [], others = [], otherPaths = [], maxDist = LABEL_MAX_DIST, index = null, edge = null,
 } = {}) {
-  const placed = [...others];
-  const paths = privateLabelPaths(pts, otherPaths);
+  const near = obstaclesFor({ index, edge, pts, nodes, headers, others, otherPaths });
+  const paths = privateLabelPaths(pts, near);
   return items.map(({ label, size }, i) => {
     if (!label || !size) return null;
     const rect = findLabelRect({
-      label, size, pts, nodes, headers, others: placed, otherPaths, maxDist, paths,
+      label, size, pts, near, maxDist, paths,
       preferredSide: i % 2 === 0 ? -1 : 1,
       centerUnstyled: false,
     });
-    if (rect) placed.push(rect);
+    if (rect) near.own.push(rect);
     return rect;
   });
 }
 
 /** 从正交线段中扣除共用部分，保留沿原折线方向的所有独立线段及弧长元信息。 */
-function privateLabelPaths(pts, otherPaths) {
+function privateLabelPaths(pts, near) {
   const paths = [];
   if (!Array.isArray(pts)) return paths;
   let arcCursor = 0;
@@ -643,19 +712,17 @@ function privateLabelPaths(pts, otherPaths) {
     const forward = b[axis] > a[axis];
     const segStartVal = a[axis];
     let parts = [[Math.min(a[axis], b[axis]), Math.max(a[axis], b[axis])]];
-    for (const other of otherPaths) {
+    const strip = { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(a[0] - b[0]), h: Math.abs(a[1] - b[1]) };
+    for (const { a: c, b: d } of near?.segments(strip, 1) || []) {
       if (!parts.length) break;
-      for (let j = 1; j < other.length && parts.length; j++) {
-        const c = other[j - 1], d = other[j];
-        if (Math.abs(c[cross] - d[cross]) > 0.5 || Math.abs(c[cross] - a[cross]) > 0.5) continue;
-        const lo = Math.min(c[axis], d[axis]), hi = Math.max(c[axis], d[axis]);
-        if (!parts.some(([start, end]) => Math.min(end, hi) - Math.max(start, lo) > 0.5)) continue;
-        parts = parts.flatMap(([start, end]) => {
-          const left = Math.max(start, lo), right = Math.min(end, hi);
-          if (right - left <= 0.5) return [[start, end]];
-          return [...(left > start ? [[start, left]] : []), ...(right < end ? [[right, end]] : [])];
-        });
-      }
+      if (Math.abs(c[cross] - d[cross]) > 0.5 || Math.abs(c[cross] - a[cross]) > 0.5) continue;
+      const lo = Math.min(c[axis], d[axis]), hi = Math.max(c[axis], d[axis]);
+      if (!parts.some(([start, end]) => Math.min(end, hi) - Math.max(start, lo) > 0.5)) continue;
+      parts = parts.flatMap(([start, end]) => {
+        const left = Math.max(start, lo), right = Math.min(end, hi);
+        if (right - left <= 0.5) return [[start, end]];
+        return [...(left > start ? [[start, left]] : []), ...(right < end ? [[right, end]] : [])];
+      });
     }
     if (!forward) parts.reverse();
     for (const [lo, hi] of parts) {
