@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { layoutElk, validLayout } from '../src/core/layout-elk.js';
+import { FRESH_RATIO, insertIntoLayout, priceOf } from '../src/core/layout-insert.js';
+import { placeCanvas } from '../src/core/placement.js';
+import { randomGraph, seeded, tcuGraph } from '../scripts/lib/tcu-graph.mjs';
+import { checkBoxes, sized } from './fixtures/canvas-checks.mjs';
+
+const part = ({ nodes, edges }, keep) => { const list = nodes.filter((n, i) => keep(n, i)), ids = new Set(list.map(n => n.id)); return { nodes: list, edges: edges.filter(e => ids.has(e.from) && ids.has(e.to)) }; };
+const placed = (nodes, edges) => { const view = placeCanvas(nodes, edges); view.layoutBase = { n: nodes.length, price: priceOf(view) }; return view; };
+const fresh = (nodes, edges) => () => placeCanvas(nodes, edges);
+const where = view => new Map(view.nodes.map(n => [n.id, n]));
+
+/** 原有函数的左右、上下先后不变：原来完全在左侧 / 上方的，之后不会跑到右侧 / 下方。 */
+function sameOrder(before, after, kept) {
+  const a = where(before), b = where(after);
+  for (const p of kept) for (const q of kept) {
+    if (p === q) continue;
+    const [p0, q0, p1, q1] = [a.get(p), a.get(q), b.get(p), b.get(q)];
+    if (p0.x + p0.w <= q0.x && p0.y < q0.y + q0.h && q0.y < p0.y + p0.h) assert.ok(p1.x < q1.x, `${p} 与 ${q} 左右颠倒`);
+    if (p0.y + p0.h <= q0.y && p0.x < q0.x + q0.w && q0.x < p0.x + p0.w) assert.ok(p1.y < q1.y, `${p} 与 ${q} 上下颠倒`);
+  }
+}
+
+test('逐个新增函数：已有函数少动，先后不变，画面始终合法', () => {
+  for (const [functions, seed, variables] of [[90, 1, 0], [70, 2, 12], [110, 3, 0]]) {
+    const all = tcuGraph({ functions, seed, variables }), nodes = sized(all.nodes), start = Math.floor(functions / 2);
+    let view = placed(...Object.values(part({ nodes, edges: all.edges }, (n, i) => i < start))), moved = 0, steps = 0, replaced = 0;
+    for (let size = start + 1; size <= nodes.length; size++) {
+      const now = part({ nodes, edges: all.edges }, (n, i) => i < size), grown = insertIntoLayout(view, now.nodes, now.edges, { fresh: fresh(now.nodes, now.edges) });
+      if (!grown.view) { replaced++; view = { ...grown.fresh, layoutBase: { n: size, price: priceOf(grown.fresh) } }; continue; }
+      checkBoxes(grown.view, { gap: 9 });
+      sameOrder(view, grown.view, view.nodes.map(n => n.id));
+      moved += grown.moved / grown.kept; steps++;
+      view = { ...grown.view, edges: now.edges };
+    }
+    assert.ok(moved / steps < 0.2, `平均挪动了 ${(moved / steps * 100).toFixed(0)}% 的函数`);
+    assert.ok(replaced <= 2, `重新摆放了 ${replaced} 次`);
+    const ratio = priceOf(view) / priceOf(placeCanvas(nodes, all.edges));
+    assert.ok(ratio < FRESH_RATIO * 1.05, `长到 ${nodes.length} 个后比重新摆放贵 ${ratio.toFixed(2)} 倍`);
+  }
+});
+
+test('框里有空位时已有内容一个都不动', () => {
+  const nodes = sized([['a', 'app/main.c'], ['b', 'app/main.c'], ['c', 'app/main.c'], ['d', 'app/main.c'], ['lib', 'lib/math.c'], ['x', 'lib/other.c'], ['y', 'lib/other.c'], ['z', 'lib/other.c']].map(([id, file]) => ({ id, name: id, file })));
+  const edges = [['a', 'b'], ['a', 'c'], ['b', 'd'], ['d', 'lib']].map(([from, to], i) => ({ from, to, kind: 'direct', line: i + 1 }));
+  const view = placed(nodes, edges), hole = view.nodes.find(n => n.id === 'd');
+  // 删掉 d 之后原位留空，新函数应当用上这块空地。
+  const left = { ...view, nodes: view.nodes.filter(n => n.id !== 'd'), edges: edges.filter(e => e.from !== 'd' && e.to !== 'd').map(e => ({ ...e, points: [[0, 0], [1, 0]] })) };
+  const next = [...nodes.filter(n => n.id !== 'd'), { id: 'e', name: 'e', file: 'app/main.c', w: hole.w, h: hole.h }], calls = [...edges.filter(e => e.from !== 'd' && e.to !== 'd'), { from: 'b', to: 'e', kind: 'direct', line: 9 }];
+  const grown = insertIntoLayout(left, next, calls, {});
+  assert.equal(grown.moved, 0);
+  const e = grown.view.nodes.find(n => n.id === 'e');
+  assert.deepEqual([e.x, e.y], [hole.x, hole.y]);
+  assert.deepEqual([grown.view.width, grown.view.height], [view.width, view.height]);
+});
+
+test('新文件和新目录整块放入，已有框保持原大小', () => {
+  const all = tcuGraph({ functions: 60 }), nodes = sized(all.nodes), view = placed(nodes, all.edges);
+  const extra = sized(['Plant_Run', 'Plant_Step', 'Plant_Read'].map((name, i) => ({ id: name, name, file: `model/plant/${i < 2 ? 'plant' : 'input'}.c` })));
+  const edges = [...all.edges, { from: nodes[1].id, to: 'Plant_Run', kind: 'direct', line: 90 }, { from: 'Plant_Run', to: 'Plant_Step', kind: 'direct', line: 3 }, { from: 'Plant_Step', to: 'Plant_Read', kind: 'direct', line: 5 }];
+  const grown = insertIntoLayout(view, [...nodes, ...extra], edges, {});
+  checkBoxes(grown.view, { gap: 9 });
+  assert.deepEqual(grown.view.containers.filter(c => c.id.startsWith('model')).map(c => [c.id, c.depth]), [['model', 1], ['model/plant', 2]]);
+  assert.deepEqual(grown.view.groups.filter(g => g.id.startsWith('model')).map(g => g.label).sort(), ['input.c', 'plant.c']);
+  const before = new Map(view.groups.map(g => [g.id, g]));
+  for (const g of grown.view.groups) if (before.has(g.id)) assert.deepEqual([g.w, g.h], [before.get(g.id).w, before.get(g.id).h]);
+});
+
+test('一次加入许多函数也合法；多于原有的一半时按价格决定去留', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const all = tcuGraph({ functions: 100, seed }), nodes = sized(all.nodes), start = part({ nodes, edges: all.edges }, (n, i) => i < 60);
+    const grown = insertIntoLayout(placed(start.nodes, start.edges), nodes, all.edges, { fresh: fresh(nodes, all.edges) });
+    assert.equal(grown.added, 40);
+    if (grown.view) checkBoxes(grown.view, { gap: 9 });
+    else assert.ok(grown.ratio > FRESH_RATIO);
+  }
+});
+
+test('比重新摆放贵三成以上才放弃原画面', () => {
+  const all = tcuGraph({ functions: 80 }), nodes = sized(all.nodes), start = part({ nodes, edges: all.edges }, (n, i) => i < 79), view = placed(start.nodes, start.edges);
+  const add = previous => insertIntoLayout(previous, nodes, all.edges, { fresh: fresh(nodes, all.edges) });
+  const near = add(view);
+  assert.ok(near.view, '紧凑的画面就地放入');
+  // 同一画面拉长一倍半：位置都合法，但连线和占地远超重新摆放。
+  const stretch = by => ({ ...view, width: view.width * by, layoutBase: undefined, groups: view.groups.map(g => ({ ...g })), containers: view.containers.map(c => ({ ...c })),
+    nodes: view.nodes.map(n => ({ ...n })) });
+  const far = stretch(1), roots = far.containers.filter(c => !c.id.includes('/'));
+  const last = roots.reduce((a, b) => a.x > b.x ? a : b), shift = view.width * 1.5;
+  for (const list of [far.nodes, far.groups, far.containers]) for (const b of list) if ((b.group || b.id) === last.id || (b.group || b.id).startsWith(last.id + '/')) b.x += shift;
+  far.width += shift;
+  const result = add(far);
+  assert.equal(result.view, undefined);
+  assert.ok(result.ratio > FRESH_RATIO, `比值 ${result.ratio}`);
+  assert.equal(result.fresh.nodes.length, 80);
+  // 差一点没到三成：仍然保留。
+  const some = stretch(1), mild = view.width * 0.12;
+  for (const list of [some.nodes, some.groups, some.containers]) for (const b of list) if ((b.group || b.id) === last.id || (b.group || b.id).startsWith(last.id + '/')) b.x += mild;
+  some.width += mild;
+  assert.ok(add(some).view, '稍微松散的画面仍就地放入');
+});
+
+test('随机画面上反复增删，重叠和归属始终正确', () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    const rnd = seeded(seed * 31), all = randomGraph(seed, { most: 50 }), nodes = sized(all.nodes);
+    if (nodes.length < 6) continue;
+    let shown = new Set(nodes.filter(() => rnd() < 0.5).map(n => n.id));
+    if (!shown.size) shown.add(nodes[0].id);
+    let now = part({ nodes, edges: all.edges }, n => shown.has(n.id)), view = placed(now.nodes, now.edges);
+    for (let step = 0; step < 6; step++) {
+      for (const n of nodes) if (rnd() < 0.12) { if (shown.has(n.id) && shown.size > 2) shown.delete(n.id); else shown.add(n.id); }
+      now = part({ nodes, edges: all.edges }, n => shown.has(n.id));
+      const known = where(view);
+      if (now.nodes.every(n => known.has(n.id)) || !now.nodes.some(n => known.has(n.id))) continue;
+      const grown = insertIntoLayout(view, now.nodes, now.edges, { fresh: fresh(now.nodes, now.edges) });
+      view = grown.view ? { ...grown.view, edges: now.edges } : placed(now.nodes, now.edges);
+      checkBoxes(view, { gap: 9 });
+      assert.deepEqual(new Set(view.nodes.map(n => n.id)), shown);
+    }
+  }
+});
+
+test('经过布线的新增：没动过的连线原样保留，只补新增和受影响的', async () => {
+  const all = tcuGraph({ functions: 34 }), base = part(all, (n, i) => i < 30), key = e => `${e.from}>${e.to}:${e.line}`;
+  const before = await layoutElk(base.nodes, base.edges, { rootLabel: 'demo' }), old = where(before), routes = new Map(before.edges.map(e => [key(e), JSON.stringify(e.points)]));
+  const stayed = [];
+  for (let k = 30; k < 34; k++) {
+    const next = part(all, (n, i) => i < 30 || i === k), after = await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) });
+    assert.ok(validLayout(after));
+    const still = new Set(after.nodes.filter(n => old.has(n.id) && n.x === old.get(n.id).x && n.y === old.get(n.id).y).map(n => n.id));
+    stayed.push(still.size);
+    const both = after.edges.filter(e => still.has(e.from) && still.has(e.to)), same = both.filter(e => JSON.stringify(e.points) === routes.get(key(e)));
+    assert.ok(same.length >= both.length * 0.7, `${same.length} / ${both.length} 条连线没有变`);
+    // 同样的输入再来一次，结果相同。
+    if (k === 30) assert.deepEqual(await layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(before)) }), after);
+  }
+  assert.ok(stayed.sort((a, b) => a - b)[2] >= 24, `留在原位的函数数 ${stayed}`);
+});

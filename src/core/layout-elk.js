@@ -6,6 +6,7 @@ import { textWidth, routeScore, directoryWhitespace, improveEdgeRoutes, mergeSha
 import { edgeStyleKey, routeEdges, collectSegments, pathBlockedByNodes, pathCrossesBody, routeOverlapConflicts,
   incompatibleOverlap, straightConnection, shortPortDeficit, nearFacing, portAt } from './routing.js';
 import { callRank, fileClearance, flowSource, flowTarget, isReverseFlow, placeCanvas } from './placement.js';
+import { insertIntoLayout, priceOf } from './layout-insert.js';
 const require = createRequire(import.meta.url);
 // elkjs 体积大，载入要几百毫秒；只有用到它的小图才载入。
 let engine;
@@ -1113,13 +1114,19 @@ function withRoot(view, rootLabel) {
 }
 
 /** 画面里的矩形已经定下，只修连线：旧路径能用就留着，被挡住、互相遮盖或没有路径的重新布线。 */
-function repairRoutes(view) {
+function repairRoutes(view, bent = []) {
   const groupDirections = new Map(view.groups?.map(g => [g.id, g.layoutDirection]));
   const layoutDirection = view.layoutDirection, byId = new Map(view.nodes.map(n => [n.id, n]));
+  if (bent.length) {
+    // 只有一端挪了位置的线先保留原来的走廊，只调整端部；撞上东西再重新寻路。
+    const moving = new Set(bent);
+    routeEdges(view.nodes, bent, { existing: collectSegments(view.edges.filter(e => e.points && !moving.has(e))),
+      preservePaths: true, layoutDirection, groupDirections });
+  }
   const saved = view.edges.filter(e => e.points);
   const conflicts = routeOverlapConflicts(saved, { differentStylesOnly: true }).byEdge;
   const barriers = siblingBarriers(view);
-  const reroute = [], polish = [];
+  const reroute = [], polish = [...bent];
   for (const e of view.edges) {
     if (!e.points) { reroute.push(e); continue; }
     const a = byId.get(e.from), b = byId.get(e.to), boxes = barriers(a.group, b.group);
@@ -1144,8 +1151,8 @@ function repairRoutes(view) {
     routeEdges(view.nodes, reroute, { existing: collectSegments(saved.filter(e => !moving.has(e))),
       layoutDirection, groupDirections });
   }
-  const changed = [...reroute, ...polish];
-  improveEdgeRoutes(view, changed, () => false);
+  const changed = [...new Set([...reroute, ...polish])], loose = new Set(bent);
+  improveEdgeRoutes(view, changed, e => loose.has(e));
   finishRoutes(view, changed);
   for (const e of changed) for (const [x, y] of e.points) {
     view.width = Math.max(view.width, x + ROOT_PAD);
@@ -1187,13 +1194,35 @@ function keepLayout(previous, sized, edges, group) {
     groups: group ? (previous.groups || []).filter((g) => files.has(g.id)).map((g) => ({ ...g })) : [],
     containers: group ? (previous.containers || []).filter((c) => c.root || directories.has(c.id)).map((c) => ({ ...c })) : [],
   });
+  if (previous.layoutBase) view.layoutBase = previous.layoutBase;
   const ids = new Set(sized.map(n => n.id));
   if (previous.nodes.some((n) => !ids.has(n.id))) {
     // 只保存一层快照，不递归携带历史画面。
-    const { nodes, edges, groups, containers, width, height, layoutDirection } = previous;
-    view.layoutSlots = { nodes, edges, groups, containers, width, height, layoutDirection };
+    const { nodes, edges, groups, containers, width, height, layoutDirection, layoutBase } = previous;
+    view.layoutSlots = { nodes, edges, groups, containers, width, height, layoutDirection, ...(layoutBase && { layoutBase }) };
   }
   return view;
+}
+
+/** 就地放入新增项以后的连线：没动过的线原样保留，跟着整块平移的线一起平移，其余按需重布。放不下时返回 null。 */
+function growLayout({ view, shift }, previous, edges) {
+  const oldEdges = new Map(previous.edges.map((e) => [edgeKey(e), e]));
+  const bent = [];
+  view.edges = edges.map((edge) => {
+    const e = priorRoute(edge, oldEdges), a = shift.get(e.from), b = shift.get(e.to);
+    if (!e.points) return e;
+    if (!a || !b) { e.points = undefined; return e; }
+    if (Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01) {
+      if (a[0] || a[1]) for (const p of e.points) { p[0] += a[0]; p[1] += a[1]; }
+    } else bent.push(e);
+    return e;
+  });
+  repairRoutes(view, bent);
+  if (validLayout(view)) return view;
+  // 窄缝里个别线修不好时，位置不变，整图重新布线。
+  const whole = routeCandidate({ ...view, edges });
+  for (const c of whole.containers) if (c.root) Object.assign(c, { x: 0, y: 0, w: whole.width, h: whole.height });
+  return validLayout(whole) || !validLayout(previous) ? whole : null;
 }
 
 /** 小图：比较 ELK 的横向、纵向布局和自底向上的几种分组排布，按走线实际得分取优。 */
@@ -1271,7 +1300,7 @@ const isChain = (nodes, edges) => edges.length === nodes.length - 1 && new Set(e
   new Set(edges.map(e => e.to)).size === edges.length && !nodes.some(n => n.kind === 'var');
 
 /** 整图重新摆放。大图用 placement.js，间距从标准值起，窄缝里布不下线时逐步放宽；都不行再交给 ELK。 */
-async function freshLayout(sized, edges, group) {
+async function freshLayout(sized, edges, group, placed) {
   if (group && sized.length > 120 && isChain(sized, edges)) {
     const view = await chainLayout(sized, edges);
     if (view) return view;
@@ -1280,8 +1309,8 @@ async function freshLayout(sized, edges, group) {
     // 函数不多时布线便宜：几种偏好各布一次，按实际走线取优。估价看不出的交叉因此少将近两成。
     const takes = sized.length <= 60 ? [{}, { below: 60 }, { area: 0.6 }] : [{}];
     let best = null, score = Infinity;
-    for (const tune of takes) {
-      const view = routeCandidate(placeCanvas(sized, edges, { group, loose, tune }));
+    for (const [i, tune] of takes.entries()) {
+      const view = routeCandidate(!i && loose === 1 && placed || placeCanvas(sized, edges, { group, loose, tune }));
       if (!validLayout(view)) continue;
       const next = takes.length > 1 ? quality(view) : 0;
       if (next < score) { best = view; score = next; }
@@ -1326,13 +1355,22 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       previous = { ...slots, edges: [...new Map([...slots.edges, ...previous.edges].map((e) => [edgeKey(e), e])).values()] };
     }
   }
-  // 新增函数或变量时使用与“重新排版”相同的完整布局。
+  let placed = null;
   if (previous) {
     const old = new Map(previous.nodes.map((n) => [n.id, n]));
     if (sized.every((n) => { const was = old.get(n.id); return was && was.file === n.file && was.w === n.w && was.h === n.h; })) {
       return keepLayout(previous, sized, edges, group);
     }
+    // 新增函数、变量时已有内容尽量不动；明显不如重新摆放时才换成新摆的画面。
+    const grown = insertIntoLayout(previous, sized, edges, { group,
+      fresh: sized.length >= FAST_FROM ? () => placeCanvas(sized, edges, { group }) : null });
+    if (grown?.view) {
+      const view = growLayout(grown, previous, edges);
+      if (view) return view;
+    }
+    placed = grown?.fresh;
   }
-  const view = await freshLayout(sized, edges, group);
+  const view = await freshLayout(sized, edges, group, placed);
+  if (view.nodes.length) view.layoutBase = { n: view.nodes.length, price: priceOf(view) };
   return withRoot(view, group && rootLabel);
 }
