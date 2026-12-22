@@ -155,8 +155,11 @@ ${right.outerHTML}
     return { css, body, name: '__EXPORT', data: { snapshot, sources }, code: `{
 const imports = {}, add = (type, text) => { const script = document.createElement('script'); script.type = type; script.textContent = text; document.body.append(script); };
 for (const [url, source] of Object.entries(__EXPORT.sources)) imports['https://callgraph.invalid' + url] = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+const blocked = [];
+addEventListener('securitypolicyviolation', (e) => blocked.push(e.violatedDirective + ' ' + e.blockedURI));
 add('importmap', JSON.stringify({ imports }));
 add('module', 'import "https://callgraph.invalid/lib/offline.js"; document.getElementById("fallback").remove();');
+document.body.lastElementChild.onerror = () => { document.getElementById('fallback').textContent = ${JSON.stringify(t('offline.blocked'))} + (blocked.length ? ' (' + blocked[0] + ')' : ''); };
 }` };
   };
 }

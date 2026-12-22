@@ -113,7 +113,25 @@ async function pages(t, target) {
       const c=window.__cg; c.select(to||null); Object.assign(c.cam,${JSON.stringify(camera)}); c.state.hover=c.state.hoverEdges=null; c.draw({repaint:true}); await new Promise(r=>setTimeout(r,60)); c.draw({repaint:true}); return cv.toDataURL();})()`);
     return image === shown;
   };
-  return { server, app, offline, run, open, same, target: path.resolve(root, target) };
+  const click = async (id) => {
+    const [x, y] = await offline.evaluate(`(()=>{const n=__cg.view.nodes.find(n=>n.id===${JSON.stringify(id)}),c=__cg.cam,r=cv.getBoundingClientRect();return [r.x+c.x+(n.x+n.w/2)*c.k,r.y+c.y+(n.y+n.h/2)*c.k]})()`);
+    await offline.click(x, y);
+    await offline.waitFor(`__cg.state.selected===${JSON.stringify(id)}`);
+  };
+  /** 右侧现在的文字，每行一条。 */
+  const detail = () => offline.evaluate(`[...document.querySelectorAll('#detail :is(h2,h3,p,button)')].map(e=>e.textContent.trim())`);
+  return { server, app, offline, run, open, same, click, detail, dir, target: path.resolve(root, target) };
+}
+
+/** 临时工程：{ 相对路径: 源码 }。 */
+function project(t, files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-html-src-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  }
+  return dir;
 }
 
 test('轻量导出离线打开后与应用画布逐像素相同，不联网，也不带本机路径', async (t) => {
@@ -148,11 +166,7 @@ test('跨文件的数据流：在离线页里从写入端点到变量，再点�
   assert.ok(chain, '样例工程里有跨文件的读写');
   await p.open();
   await p.offline.evaluate(`document.getElementById('offlineFit').click()`);
-  const click = async (id) => {
-    const [x, y] = await p.offline.evaluate(`(()=>{const n=__cg.view.nodes.find(n=>n.id===${JSON.stringify(id)}),c=__cg.cam,r=cv.getBoundingClientRect();return [r.x+c.x+(n.x+n.w/2)*c.k,r.y+c.y+(n.y+n.h/2)*c.k]})()`);
-    await p.offline.click(x, y);
-    await p.offline.waitFor(`__cg.state.selected===${JSON.stringify(id)}`);
-  };
+  const { click } = p;
   /** 右侧某一组里列出的对象和箭头。 */
   const listed = (title) => p.offline.evaluate(`(()=>{const h=[...document.querySelectorAll('#detail h3')].find(h=>h.textContent.startsWith(${JSON.stringify(title)}));const out=[];for(let e=h?.nextElementSibling;e?.tagName==='BUTTON';e=e.nextElementSibling)out.push([e.dataset.id,e.querySelector('u').textContent]);return out})()`);
   await click(chain.w);
@@ -222,7 +236,18 @@ test('完整导出仍可用，也不带本机路径；浏览器不支持时显�
   assert.ok(await p.offline.evaluate(`document.getElementById('offlinePng') && __EXPORT.snapshot.variables.length > 0 && Object.keys(__EXPORT.snapshot.details).length > 0`));
   const text = await p.offline.evaluate('JSON.stringify(__EXPORT)');
   assert.ok(!text.includes(p.target) && !text.includes(os.homedir()));
+  // 安全策略不许 blob: 脚本时说清原因，并指向不受影响的看图版。
+  const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'">', file = path.join(p.dir, 'policy.html');
   await p.offline.send('Page.enable');
+  const openWithPolicy = async (options) => {
+    fs.writeFileSync(file, (await p.run(`return (await import('/lib/html.js')).buildStandaloneHtml(${options});`)).replace('<head>', '<head>' + policy));
+    await p.offline.send('Page.navigate', { url: pathToFileURL(file).href });
+  };
+  await openWithPolicy('{ complete: true }');
+  await p.offline.waitFor(`/blob:.*看图.*script-src/s.test(document.getElementById('fallback')?.textContent)`);
+  await openWithPolicy('{}');
+  await p.offline.waitFor(`window.__cg?.view && !document.getElementById('fallback')`);
+  await p.open('{ complete: true }');
   await p.offline.send('Page.addScriptToEvaluateOnNewDocument', { source: 'delete window.DecompressionStream' });
   await p.offline.send('Page.reload');
   await p.offline.waitFor(`document.getElementById('fallback')?.textContent.includes('DecompressionStream')`);
