@@ -13,7 +13,7 @@ import { chipLabels, createChip, describeChip, fitChips, setChipName } from './a
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
 import { hydrateIcons, icon, setIconText } from './ai-icons.js';
 import { createMarkdownView, renderMarkdown } from './ai-markdown.js';
-import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
+import { estimateTokens, historyMessageChars, historyMessageLimit, recentMessages } from './ai-tokens.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { refreshAfterAiUndo } from './live.js';
@@ -373,7 +373,7 @@ function savedThread(thread) {
   const messages = thread.messages || [];
   const dropped = Math.max(0, messages.length - SAVED_MESSAGES);
   return { ...thread, ...(dropped && { omittedMessages: (thread.omittedMessages || 0) + dropped }),
-    messages: messages.slice(dropped).map(({ attachedImages, ...rest }) => rest) };
+    messages: recentMessages(messages, SAVED_MESSAGES).map(({ attachedImages, ...rest }) => rest) };
 }
 
 /** 两个窗口都改过同一个对话时，换上服务端合并后的内容。发送之后又有新消息的留到下次保存再合并。 */
@@ -476,8 +476,12 @@ function messageContext(message) {
 }
 
 function chatHistory(messages) {
-  const history = messages.filter(m => !m.error || m.tools?.some(t => t.ok)).slice(-historyMessageLimit(contextWindow())).map((m) => ({
+  const usable = messages.filter(m => !m.error || m.tools?.some(t => t.ok)), recent = recentMessages(usable, historyMessageLimit(contextWindow()));
+  const omitted = usable.length - recent.length;
+  const history = recent.map((m, i) => ({
     role: m.role,
+    // 服务端据此告诉模型前面还有多少条没有附上。
+    ...(!i && omitted ? { omittedBefore: omitted } : {}),
     content: messageContext(m),
     ...(m.isSummary ? { isSummary: true } : {}),
     ...(m.attachedFiles?.length ? { attachedFiles: m.attachedFiles } : {}),

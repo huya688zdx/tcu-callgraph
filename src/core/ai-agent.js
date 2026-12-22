@@ -1683,7 +1683,8 @@ async function runTurn({
   const historyBudget = Math.floor(config.contextWindow * 0.65);
   const historyAttachmentChars = Math.min(MAX_CODE_ATTACHMENT_CHARS, Math.floor(historyBudget / 3));
   const cleanHistory = buildModelHistory(history, historyMessageChars(config.contextWindow), historyAttachmentChars, tr);
-  let omittedHistory = trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget,
+  let omittedHistory = (Array.isArray(history) ? history : []).reduce((sum, message) => sum + Math.max(0, Math.trunc(Number(message?.omittedBefore)) || 0), 0);
+  omittedHistory += trimOldTurns(cleanHistory, 0, cleanHistory.length, estimateMessagesTokens(cleanHistory) - historyBudget,
     cleanHistory.length - historyMessageLimit(config.contextWindow));
   shortenSummary(cleanHistory, estimateMessagesTokens(cleanHistory) - historyBudget, tr);
   const { explaining, hasEditIntent } = readIntent(userText);

@@ -73,6 +73,11 @@ export function historyMessageLimit(contextWindow) {
   const size = Number(contextWindow);
   return Math.max(20, Math.min(200, Math.floor((Number.isFinite(size) ? size : 32768) / 1638)));
 }
+/** 最近的 limit 条。开头的压缩摘要代替了更早的全部对话，丢掉它等于丢掉之前的约定，所以始终保留。 */
+export function recentMessages(messages, limit) {
+  const recent = messages.slice(-limit), [first] = messages;
+  return first?.isSummary && recent[0] !== first ? [first, ...recent.slice(1)] : recent;
+}
 /** 单条历史消息的字符上限，超出部分带标记截断。 */
 export function historyMessageChars(contextWindow) {
   const size = Number(contextWindow);

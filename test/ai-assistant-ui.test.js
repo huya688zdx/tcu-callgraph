@@ -271,7 +271,7 @@ test('流式回答：已显示的内容和选区保持不变，过渡短句进�
 test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳动；保存只上传当前对话', async t => {
   const page = await assistantPage(t, (_body, res) => say(res, '新的回答。'));
   if (!page) return;
-  const { browser, post, get, send, open } = page;
+  const { browser, post, get, send, open, requests } = page;
   const project = await get('/api/project');
   const messages = Array.from({ length: 200 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: '第' + i + '条 ' + '内容。'.repeat(20) }));
   await post('/api/ai/chats', { projectId: project.id, activeId: 'long', threads: [
@@ -298,6 +298,8 @@ test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳�
   await send('再问一句');
   await browser.waitFor("aiStopChat.hidden && aiMessages.lastElementChild.textContent.includes('新的回答。')");
   await browser.waitFor('saves.length >= 2');
+  // 32k 窗口带 20 条历史，模型要知道前面还有多少条。
+  assert.match(requests.at(-1).messages[0].content, /更早的 180 条对话因窗口不足没有附上/);
   const saves = await browser.evaluate('saves.map(body => [body.partial, body.order, body.threads.map(thread => thread.id)])');
   for (const [partial, order, ids] of saves) assert.deepEqual([partial, [...order].sort(), ids], [true, ['long', 'other'], ['long']]);
   const stored = await get('/api/ai/chats');

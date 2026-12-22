@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compactConversation, isToolUnsupportedError, runAiAgent, testConnection } from '../src/core/ai-agent.js';
+import { sanitizeChats } from '../src/core/ai-chats.js';
+import { recentMessages } from '../web/lib/ai-tokens.js';
 import { createCallCollector, createContentReader, extractThinkingAndText, parsePromptToolCalls, readAnswer, readToolArguments, safeJsonParse } from '../src/core/ai-reply.js';
 
 const config = { baseUrl: 'http://localhost/v1', model: 'mock', toolMode: 'auto', maxTokens: 2048, contextWindow: 32768 };
@@ -238,6 +240,14 @@ test('放不下全部历史时保留压缩摘要，并告诉模型略去了多�
     assert.ok(messages.at(-2).content.startsWith('11'), '最近的对话保留');
     assert.match(messages[0].content, new RegExp(`更早的 ${12 - kept} 条对话因窗口不足没有附上`));
   }
+  // 界面只送最近若干条，前面略去的数量由第一条带来，与服务端移除的合计。
+  const told = await converse([say('好')], { run: { history: [{ ...summary, omittedBefore: 30 }, ...turns.slice(0, 2)] } });
+  assert.match(told.requests[0].messages[0].content, /更早的 30 条对话/);
+  assert.deepEqual(recentMessages([summary, 1, 2, 3, 4], 3), [summary, 3, 4]);
+  assert.deepEqual(recentMessages([summary, 1, 2], 3), [summary, 1, 2]);
+  assert.deepEqual(recentMessages([1, 2, 3, 4], 3), [2, 3, 4]);
+  const stored = sanitizeChats({ threads: [{ id: 't', messages: [summary, ...Array.from({ length: 230 }, (_, i) => ({ role: 'user', text: 'm' + i }))] }] }).threads[0];
+  assert.deepEqual([stored.messages[0].text, stored.messages.length, stored.messages[1].text, stored.omittedMessages], [summary.text, 200, 'm31', 31]);
   const complete = await converse([say('好')], { run: { history: [summary, ...turns.slice(0, 2)] } });
   assert.doesNotMatch(complete.requests[0].messages[0].content, /没有附上/);
   // 摘要本身过长时从最早的记录开始省略。

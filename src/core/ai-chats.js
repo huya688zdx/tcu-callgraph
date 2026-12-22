@@ -3,6 +3,7 @@
  */
 import { boundSavedEvidence, sourceEvidence } from '../../web/lib/ai-source-evidence.js';
 import { boundSavedCodeAttachments } from '../../web/lib/ai-code-attachments.js';
+import { recentMessages } from '../../web/lib/ai-tokens.js';
 import { sanitizeSuggestions } from './ai-agent.js';
 
 // 总量由 MAX_TOTAL_TEXT 限制，条数只防止无限增长。
@@ -72,10 +73,11 @@ function boundTotalText(threads, activeId) {
   let total = threads.reduce((sum, thread) => sum + thread.messages.reduce((n, message) => n + size(message), 0), 0);
   const order = [...threads].sort((a, b) => Number(a.id === activeId) - Number(b.id === activeId) || a.updatedAt - b.updatedAt);
   for (const thread of order) {
+    const first = thread.messages[0]?.isSummary ? 1 : 0;
     let drop = 0;
-    while (total > MAX_TOTAL_TEXT && thread.messages.length - drop > 4) total -= size(thread.messages[drop++]);
+    while (total > MAX_TOTAL_TEXT && thread.messages.length - drop > 4) total -= size(thread.messages[first + drop++]);
     if (!drop) continue;
-    thread.messages.splice(0, drop);
+    thread.messages.splice(first, drop);
     thread.omittedMessages = (thread.omittedMessages || 0) + drop;
   }
 }
@@ -174,7 +176,7 @@ export function sanitizeChats(raw) {
     const bookmarkName = typeof item.bookmarkName === 'string' && item.bookmarkName.trim()
       ? item.bookmarkName.trim().slice(0, 80) : '';
     const allMessages = Array.isArray(item.messages) ? item.messages : [];
-    const messages = allMessages.slice(-MAX_MESSAGES)
+    const messages = recentMessages(allMessages, MAX_MESSAGES)
       .filter((m) => m && ['user', 'assistant'].includes(m.role))
       .map((m) => {
         const chains = m.role === 'assistant' ? sanitizeChainList(m.chains) : [];
