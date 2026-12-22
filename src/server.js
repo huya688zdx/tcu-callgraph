@@ -2051,6 +2051,8 @@ function sendFile(res, file, headers) {
 const layoutKey = (rootId, mode) => `${rootId || ''}::${mode}`;
 
 const CANVAS_SNAPSHOT_LIMIT = 200;
+// 画布最多显示 600 个节点，快照完整时查看布局不必重新排版。
+const CANVAS_VIEW_LIMIT = 600;
 const canvasNumber = (value) => Number.isFinite(value) && Math.abs(value) <= 1_000_000;
 const canvasRect = ({ id, x, y, w, h }) => ({ id, x, y, w, h });
 const canvasNode = (node) => ({ ...canvasRect(node), name: node.name, kind: node.kind, file: node.file });
@@ -2061,7 +2063,7 @@ function sanitizeCanvasLayout(raw) {
   const rects = (items, nodes = false) => {
     if (!Array.isArray(items)) return null;
     const byId = new Map();
-    for (const item of items.slice(0, CANVAS_SNAPSHOT_LIMIT)) {
+    for (const item of items.slice(0, CANVAS_VIEW_LIMIT)) {
       if (!isPlainObject(item) || typeof item.id !== 'string' || item.id.length > 1024 ||
           (nodes && !item.id) || byId.has(item.id) ||
           ![item.x, item.y, item.w, item.h].every(canvasNumber) || item.w <= 0 || item.h <= 0) continue;
@@ -3164,7 +3166,9 @@ export const server = http.createServer(async (req, res) => {
         return {
           canvasNodeCount: nodeIds.size,
           canvasEdges,
+          ...(edgeMap.size > canvasEdges.length && { canvasEdgesOmitted: edgeMap.size - canvasEdges.length }),
           suggestedLabels: suggestedLabels.slice(0, 60),
+          ...(suggestedLabels.length > 60 && { suggestedLabelsOmitted: suggestedLabels.length - 60 }),
           commentTasks: (detected.tasks || []).filter((t) => t.period).slice(0, 20),
         };
       };
@@ -3513,6 +3517,26 @@ export const server = http.createServer(async (req, res) => {
         const layoutMode = group ? 'group' : 'flat';
         const key = layoutKey(layoutRoot, layoutMode);
         const beforeSlot = overlay.layout[key];
+        const shown = canvasSnapshot && snapshotKey === key && snapshotSlot === beforeSlot &&
+          (canvasSnapshot.mode === groupMode || canvasSnapshot.mode === layoutMode) &&
+          isDeepStrictEqual(snapshotView, activeView) ? canvasSnapshot : null;
+        if (action === 'inspect' && shown?.groups && shown.containers) {
+          // 浏览器已随请求送来当前坐标，只需核对范围和关系。重新排版在大图上要十几秒。
+          const scope = await buildView(roots, up, down, group, null, {
+            want: vars, skip: hiddenVars, expansions, groupMode, preview: true, signal: abort.signal,
+          });
+          assertActive();
+          if (scope.nodes.length && scope.nodes.every(n => shown.nodes.has(n.id)) && isDeepStrictEqual(activeView, viewSnapshot(latestPage() || {}))) {
+            return {
+              ok: true, action, root: layoutRoot, mode: layoutMode,
+              nodes: scope.nodes.map(n => canvasNode({ ...n, ...shown.nodes.get(n.id), kind: n.kind === 'var' ? 'var' : 'fn' })),
+              groups: [...shown.groups.values()], containers: [...shown.containers.values()],
+              canvas: { width: shown.width, height: shown.height },
+              edges: scope.edges.map(({ from, to, kind }) => ({ from, to, kind })),
+              ...(scope.truncated ? { truncated: true } : {}),
+            };
+          }
+        }
         const view = await buildView(roots, up, down, group, null, {
           want: vars, skip: hiddenVars, expansions, groupMode, signal: abort.signal,
         });

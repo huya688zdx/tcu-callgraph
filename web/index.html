@@ -1469,6 +1469,11 @@
   .ai-ctx-parts dt { overflow-wrap: anywhere; }
   .ai-ctx-parts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   .ai-ctx-parts small { color: #6E6C65; }
+  /* 高对比度主题会抹掉背景色，占用条和图例的颜色本身就是信息，要保留。 */
+  @media (forced-colors: active) {
+    .ai-ctx-meter, .ai-ctx-fill, .ai-ctx-stack > span, .ai-ctx-parts i { forced-color-adjust: none; }
+    .ai-pinned-chip.is-pinned { border-width: 2px; }
+  }
   .ai-ctx-note { margin: 9px 0 0; color: #5F5E5A; line-height: 1.5; }
   .ai-ctx-next { display: flex; align-items: center; gap: 8px; margin-top: 9px; padding-top: 9px; border-top: 1px solid #ECEAE2; line-height: 1.45; }
   .ai-ctx-next[hidden] { display: none; }

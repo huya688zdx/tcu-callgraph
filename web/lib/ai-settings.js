@@ -1488,7 +1488,7 @@ function buildCanvasLayoutSnapshot() {
     mode: state.groupMode || (state.group ? 'file' : 'flat'),
     width: Math.round(v.width || 0),
     height: Math.round(v.height || 0),
-    nodes: v.nodes.slice(0, 200).map((n) => ({
+    nodes: v.nodes.slice(0, 600).map((n) => ({
       id: n.id,
       name: n.name,
       kind: n.kind === 'var' ? 'var' : 'fn',
@@ -1499,14 +1499,14 @@ function buildCanvasLayoutSnapshot() {
       w: Math.round(n.w),
       h: Math.round(n.h),
     })),
-    groups: (v.groups || []).slice(0, 100).map((g) => ({
+    groups: (v.groups || []).slice(0, 600).map((g) => ({
       id: g.id,
       x: Math.round(g.x),
       y: Math.round(g.y),
       w: Math.round(g.w),
       h: Math.round(g.h),
     })),
-    containers: (v.containers || []).slice(0, 100).map((c) => ({
+    containers: (v.containers || []).slice(0, 600).map((c) => ({
       id: c.id,
       x: Math.round(c.x),
       y: Math.round(c.y),

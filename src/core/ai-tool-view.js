@@ -30,7 +30,25 @@ function compact(value) {
 
 const uniqueLists = lists => [...new Map((lists || []).map(list => [JSON.stringify(list), list])).values()];
 
+const callLine = ({ from, to, line }) => `${from} -> ${to}:${line}`;
+
 const VIEWS = {
+  // 画布摘要：连线写成「调用方 -> 被调方:行号」，已有标签附在后面；建议标签同样成行，周期附上依据。
+  find_symbols: ({ canvasEdges, suggestedLabels, ...output }) => !canvasEdges ? output : { ...output,
+    canvasEdges: canvasEdges.map(edge => callLine(edge) + (edge.labels?.length ? ` [${edge.labels.map(label => label.text).join(', ')}]` : '')),
+    suggestedLabels: suggestedLabels?.map(label => `${callLine(label)} = ${label.text}` +
+      (label.preset === 'task' && label.evidence ? ` (${label.evidence})` : '')),
+  },
+  arrange_canvas(output) {
+    if (output.action !== 'inspect' || !Array.isArray(output.nodes)) return output;
+    const names = new Map();
+    for (const node of output.nodes) names.set(node.name, (names.get(node.name) || 0) + 1);
+    const label = new Map(output.nodes.map(node => [node.id, names.get(node.name) === 1 ? node.name : node.id]));
+    const row = ({ id, x, y, w, h }) => [id, x, y, w, h];
+    // 坐标按 [id, x, y, w, h] 成行；连线在画布内名称唯一时只写名称。
+    return { ...output, columns: 'id, x, y, w, h', nodes: output.nodes.map(row), groups: output.groups?.map(row), containers: output.containers?.map(row),
+      edges: output.edges?.map(edge => `${label.get(edge.from) || edge.from} -> ${label.get(edge.to) || edge.to}${edge.kind === 'var' ? ' (var)' : ''}`) };
+  },
   trace_upstream({ chains, ...output }) {
     return { ...output, traces: output.traces?.map(trace => ({ ...trace,
       // 链路首项就是任务 ID；多次调用同一函数只算一条路径。
@@ -130,7 +148,8 @@ export function renderToolOutput(name, output, { maxChars = 12000, hint = '' } =
   const raw = JSON.stringify(output) ?? 'null';
   if (raw.length <= Math.min(RAW_LIMIT, maxChars)) return raw;
   if (output?.action === 'inspect' && Array.isArray(output.nodes)) {
-    return raw.length <= maxChars ? raw : clipInspection(output, maxChars);
+    const view = VIEWS.arrange_canvas(output), text = JSON.stringify(view);
+    return text.length <= maxChars ? text : clipInspection(view, maxChars);
   }
   if (!isObject(output)) {
     const text = typeof output === 'string' ? output : raw;

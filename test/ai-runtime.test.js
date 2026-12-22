@@ -384,6 +384,22 @@ test('工具结果整理：任意结构都得到合法 JSON，不超上限，丢
   }
 });
 
+test('画布布局和连线摘要成行发送，信息不减少', () => {
+  const nodes = Array.from({ length: 60 }, (_, i) => ({ id: `common/app/f${i % 7}.c::Fn_${i < 2 ? 'Same' : i}`, name: `Fn_${i < 2 ? 'Same' : i}`, file: `common/app/f${i % 7}.c`, kind: 'fn', x: i * 10, y: i * 7, w: 90, h: 28 }));
+  const edges = nodes.slice(1).map((node, i) => ({ from: nodes[i].id, to: node.id, kind: i % 9 ? 'direct' : 'var' }));
+  const output = { ok: true, action: 'inspect', mode: 'group', nodes, groups: [{ id: 'common/app/f1.c', x: 1, y: 2, w: 3, h: 4 }], containers: [], edges };
+  const text = renderToolOutput('arrange_canvas', output, { maxChars: 72000 });
+  const view = JSON.parse(text);
+  assert.ok(text.length < JSON.stringify(output).length * 0.45, `${text.length}`);
+  assert.deepEqual(view.nodes, nodes.map(({ id, x, y, w, h }) => [id, x, y, w, h]));
+  assert.equal(view.edges.length, edges.length);
+  assert.equal(view.edges[0], `${nodes[0].id} -> ${nodes[1].id} (var)`, '重名节点仍写完整 ID');
+  assert.equal(view.edges[5], 'Fn_5 -> Fn_6');
+  const clipped = JSON.parse(renderToolOutput('arrange_canvas', output, { maxChars: 3000 }));
+  assert.equal(clipped.nodes.length + clipped.omitted.nodes, 60);
+  assert.equal(clipped.truncated, true);
+});
+
 test('工具结果整理：去掉界面专用字段，保留完整 ID、车型前缀和源码续读行号', () => {
   const id = 'common/app/shift/shift_ctrl.c::Shift_Calc';
   const steps = Array.from({ length: 5 }, (_, i) => ({ title: '层 ' + i, summary: 's'.repeat(300), nodeIds: [id + i], edgeKeys: [`${id}->${id}${i}:3`, 'shared:1'] }));
