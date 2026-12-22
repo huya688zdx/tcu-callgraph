@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { resolveGroupMode } from './store.js';
 import { normalizeExpansions } from './expansion.js';
 
@@ -25,6 +26,8 @@ export function normalizeViewScope(scope = {}) {
     expansions: normalizeExpansions(s.expansions || []),
   };
 }
+
+export const sameViewScope = (a, b) => isDeepStrictEqual(normalizeViewScope(a), normalizeViewScope(b));
 
 /** 计算视图作用域的稳定 SHA-1 指纹，用于判断书签是否有未保存改动。 */
 export function viewScopeFingerprint(scope = {}) {

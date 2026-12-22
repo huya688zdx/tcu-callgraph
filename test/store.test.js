@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openStore, fingerprintFiles, importLegacyOverlay, resolveDbPath } from '../src/core/store.js';
 
 /** 每个用例一个独立临时库，互不干扰，也不碰用户真实的 userData 库 */
@@ -433,9 +434,58 @@ test('store：同一路径不同大小写认成同一个工程（Windows 大小�
   assert.equal(s.listProjects().length, 1, '工程表里只应有一条');
 });
 
+test('store：旧版本写出的 v6 库升级后一行不少，并可存草稿', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-v6-'));
+  const file = path.join(dir, 'callgraph.db');
+  let store;
+  t.after(() => { store?.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const old = new DatabaseSync(file, { enableForeignKeyConstraints: false });
+  old.exec(fs.readFileSync(new URL('./fixtures/store-v6.sql', import.meta.url), 'utf8'));
+  const tables = old.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+  const dump = (db) => Object.fromEntries(tables.map((name) => [name, db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]));
+  const before = dump(old);
+  assert.equal(old.prepare('PRAGMA user_version').get().user_version, 6);
+  assert.ok(before.bookmark.length && before.event.length && before.setting.length);
+  old.close();
+
+  store = openStore({ dbPath: file });
+  assert.equal(store.version, 7);
+  assert.deepEqual(dump(store.db), before);
+  const id = before.project[0].id;
+  assert.deepEqual(store.listDrafts(id), []);
+  const [bookmark] = store.listBookmarks(id).filter((b) => b.name === '换挡');
+  assert.deepEqual([bookmark.groupMode, bookmark.revision, bookmark.hiddenVars], ['period', 2, ['var::g_ops_4at']]);
+  assert.equal(store.viewAt(id, store.latestEventId(id)).roots[0], 'gear.c::Gear_Apply');
+
+  const scope = { roots: ['a.c::f'], expansions: [], up: 0, down: 1, groupMode: 'period', vars: [], hiddenVars: [] };
+  store.saveDraft(id, { bookmarkId: bookmark.id, name: bookmark.name, scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 } });
+  store.close();
+  store = openStore({ dbPath: file });
+  const { updatedAt, ...draft } = store.getDraft(id, bookmark.id);
+  assert.deepEqual(draft, { bookmarkId: bookmark.id, name: '换挡', scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 }, owner: null });
+  assert.deepEqual(dump(store.db), before, '再次打开不重复迁移');
+});
+
+test('store：删除书签后草稿仍在，删除工程时一起清掉', (t) => {
+  const store = tmpStore(t);
+  const a = store.upsertProject({ path: PROJ_A, name: 'alpha' }), b = store.upsertProject({ path: PROJ_B, name: 'beta' });
+  const { bookmark } = store.saveBookmark(a.id, { name: '换挡', roots: ['a.c::f'] });
+  const scope = { roots: ['a.c::g'] };
+  store.saveDraft(a.id, { bookmarkId: bookmark.id, name: '换挡', scope });
+  store.saveDraft(a.id, { scope });
+  store.saveDraft(b.id, { scope });
+  store.saveDraft(a.id, { scope: { roots: ['a.c::h'] } });
+  assert.deepEqual(store.getDraft(a.id, 0).scope.roots, ['a.c::h'], '每个书签只留最近一份');
+  store.deleteBookmark(a.id, bookmark.id);
+  assert.equal(store.getDraft(a.id, bookmark.id).name, '换挡');
+  assert.equal(store.deleteDraft(a.id, bookmark.id), true);
+  store.db.prepare('DELETE FROM project WHERE id = ?').run(a.id);
+  assert.deepEqual([store.listDrafts(a.id).length, store.listDrafts(b.id).length], [0, 1]);
+});
+
 test('store：v6 书签支持 hiddenVars / revision 乐观锁与 milestone / bookmarkId 事件过滤', (t) => {
   const s = tmpStore(t);
-  assert.equal(s.version, 6);
+  assert.equal(s.version, 7);
   const p = s.upsertProject({ path: PROJ_A, name: 'alpha' });
   const r1 = s.saveBookmark(p.id, { name: '链路A', roots: ['a.c::f1'], hiddenVars: ['var::v1'], vars: ['var::v2'] });
   assert.equal(r1.bookmark.revision, 1);

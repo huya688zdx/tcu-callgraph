@@ -21,7 +21,7 @@ import { analysisJob } from './analysis-jobs.js';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeExpansions } from './expansion.js';
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 export function resolveGroupMode(mode, grouped) {
   return ['file', 'period', 'flat'].includes(mode) ? mode : grouped === false ? 'flat' : 'file';
@@ -52,6 +52,26 @@ CREATE TABLE IF NOT EXISTS bookmark (
   UNIQUE (project_id, name)
 );
 CREATE INDEX IF NOT EXISTS bookmark_by_project ON bookmark(project_id, updated_at DESC);
+`;
+
+/**
+ * v7 新增的表：离开画布时没保存的改动，每个书签一份，bookmark_id = 0 是未命名画布。
+ * bookmark_id 不设外键：书签删掉后草稿仍要留着，name 用来说明它原来属于谁。
+ * base_* 是改动所依据的书签版本，owner 是改出这份画布的窗口。
+ */
+const DRAFT_DDL = `
+CREATE TABLE IF NOT EXISTS view_draft (
+  project_id    INTEGER NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  bookmark_id   INTEGER NOT NULL DEFAULT 0,
+  scope         TEXT NOT NULL,
+  name          TEXT,
+  base_scope    TEXT,
+  base_revision INTEGER,
+  cam           TEXT,
+  owner         TEXT,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (project_id, bookmark_id)
+);
 `;
 
 const SCHEMA = `
@@ -142,6 +162,7 @@ CREATE TABLE IF NOT EXISTS parse_cache (
 );
 
 ${BOOKMARK_DDL}
+${DRAFT_DDL}
 
 CREATE TABLE IF NOT EXISTS setting (
   key   TEXT PRIMARY KEY,
@@ -246,6 +267,17 @@ const toBookmark = (r) => ({
   expansions: parse(r.expansions, []),
   revision: Number(r.revision) || 1,
   createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const toDraft = (r) => ({
+  bookmarkId: r.bookmark_id,
+  name: r.name || '',
+  scope: parse(r.scope, {}),
+  baseFingerprint: r.base_scope,
+  baseRevision: r.base_revision,
+  cam: parse(r.cam, null),
+  owner: r.owner,
   updatedAt: r.updated_at,
 });
 
@@ -496,6 +528,7 @@ function migrate(db) {
       if (!cols.has('hidden_vars')) db.exec("ALTER TABLE bookmark ADD COLUMN hidden_vars TEXT NOT NULL DEFAULT '[]'");
       if (!cols.has('revision')) db.exec('ALTER TABLE bookmark ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
     }
+    if (cur < 7) db.exec(DRAFT_DDL);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (err) {
@@ -700,6 +733,14 @@ export function openStore({ dbPath, userData } = {}) {
     ),
     bmRename: db.prepare('UPDATE bookmark SET name = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? RETURNING *'),
     bmDelete: db.prepare('DELETE FROM bookmark WHERE project_id = ? AND id = ?'),
+
+    draftList: db.prepare('SELECT * FROM view_draft WHERE project_id = ? ORDER BY updated_at DESC'),
+    draftGet: db.prepare('SELECT * FROM view_draft WHERE project_id = ? AND bookmark_id = ?'),
+    draftPut: db.prepare(
+      `INSERT OR REPLACE INTO view_draft (project_id, bookmark_id, scope, name, base_scope, base_revision, cam, owner, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+    ),
+    draftDelete: db.prepare('DELETE FROM view_draft WHERE project_id = ? AND bookmark_id = ?'),
   };
 
   function writePackedModel(key, packed, keep) {
@@ -1142,6 +1183,25 @@ export function openStore({ dbPath, userData } = {}) {
     deleteBookmark(projectId, id) {
       const r = q.bmDelete.run(projectId, Number(id));
       return r.changes > 0;
+    },
+
+    /** 没保存的画布改动，最近的在前。bookmarkId = 0 是未命名画布。 */
+    listDrafts(projectId) {
+      return q.draftList.all(projectId).map(toDraft);
+    },
+
+    getDraft(projectId, bookmarkId) {
+      const r = q.draftGet.get(projectId, Number(bookmarkId) || 0);
+      return r ? toDraft(r) : null;
+    },
+
+    saveDraft(projectId, { bookmarkId = 0, scope, name = '', baseFingerprint = null, baseRevision = null, cam = null, owner = null }) {
+      return toDraft(q.draftPut.get(projectId, Number(bookmarkId) || 0, str(scope), name, baseFingerprint, baseRevision,
+        cam && str(cam), owner, nowMs()));
+    },
+
+    deleteDraft(projectId, bookmarkId) {
+      return q.draftDelete.run(projectId, Number(bookmarkId) || 0).changes > 0;
     },
 
     /**

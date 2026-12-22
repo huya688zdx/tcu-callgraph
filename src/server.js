@@ -43,7 +43,7 @@ import { routeEdges } from './core/routing.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
 import { boundSavedCodeAttachments, sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
-import { diffViewScopes } from './core/view-scope.js';
+import { diffViewScopes, sameViewScope } from './core/view-scope.js';
 import { collectOrphans as collectOrphansOf, countOrphans } from './core/orphans.js';
 import { getParser, listParsers, resolveParserForTarget } from './core/parsers/registry.js';
 import { detectClang, fileKey, findCompileCommands } from './core/parsers/clang-config.js';
@@ -1855,6 +1855,34 @@ function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, acti
   });
 }
 
+const draftSize = ({ roots, expansions }) => new Set([...roots, ...expansions.map(({ root }) => root)]).size;
+
+/** 存下离开时没保存的画布。和书签现状相同就没有改动可存。 */
+function parkDraft(p) {
+  const bookmarkId = Math.max(0, Number(p.bookmarkId) || 0);
+  const scope = viewSnapshot(p.scope);
+  const saved = bookmarkId && store.getBookmark(PROJECT.id, bookmarkId);
+  if (saved && sameViewScope(saved, scope)) return null;
+  // 未命名画布只留一份：随手打开的单个函数不顶掉已经攒了一批函数的那份。
+  const kept = !bookmarkId && store.getDraft(PROJECT.id, 0);
+  if (kept && draftSize(scope) < 2 && draftSize(kept.scope) > 1) return kept;
+  const text = (value) => (typeof value === 'string' ? value : null);
+  const cam = p.cam && [p.cam.x, p.cam.y, p.cam.k].every(Number.isFinite) && p.cam.k > 0 ? p.cam : null;
+  return store.saveDraft(PROJECT.id, { bookmarkId, scope, cam, name: (text(p.name) || '').slice(0, 80),
+    baseFingerprint: text(p.baseFingerprint), baseRevision: Number(p.baseRevision) || null, owner: text(p.owner)?.slice(0, 64) });
+}
+
+/**
+ * 这份草稿已经摆在画布上或存进书签时才删。内容不同就留着，除非是同一个窗口改同一个书签时
+ * 留下的旧样子；未命名画布各不相干，只认内容。
+ */
+function dropDraft(bookmarkId, { scope, owner }) {
+  const draft = store.getDraft(PROJECT.id, bookmarkId);
+  if (!draft) return false;
+  const older = bookmarkId > 0 && owner && draft.owner === owner;
+  return (older || sameViewScope(draft.scope, scope)) && store.deleteDraft(PROJECT.id, bookmarkId);
+}
+
 function updateBookmarkWithEvent(id, patch, actor, expectedRevision) {
   return store.transaction(() => {
     const result = store.updateBookmarkById(PROJECT.id, id, patch, expectedRevision);
@@ -2650,7 +2678,7 @@ export const server = http.createServer(async (req, res) => {
         ((req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) || req.headers['sec-fetch-site'] === 'cross-site')) {
       return json(res, { ok: false, error: 'forbidden origin' }, 403);
     }
-    if (COMPARISON && ((req.method === 'POST' && /^\/api\/(overlay|delete|layout|orphans\/purge|bookmarks|session|restore|labels|mcp-task-labels)/.test(u.pathname)) ||
+    if (COMPARISON && ((req.method === 'POST' && /^\/api\/(overlay|delete|layout|orphans\/purge|bookmarks|drafts|session|restore|labels|mcp-task-labels)/.test(u.pathname)) ||
         u.pathname === '/api/session/export')) {
       return json(res, { ok: false, error: '比较视图仅供查看，请退出比较后编辑普通工程' }, 409);
     }
@@ -6946,7 +6974,7 @@ export const server = http.createServer(async (req, res) => {
 
     // 书签：把「入口集合 + 深度 + 模式」存成名字，一键跳回
     if (u.pathname === '/api/bookmarks') {
-      if (req.method === 'GET') return json(res, { list: store.listBookmarks(PROJECT.id) });
+      if (req.method === 'GET') return json(res, { list: store.listBookmarks(PROJECT.id), drafts: store.listDrafts(PROJECT.id) });
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         readJson(req, res)
@@ -6971,6 +6999,27 @@ export const server = http.createServer(async (req, res) => {
           });
         return;
       }
+    }
+
+    // 没保存的画布改动：离开画布时存，重新打开后（scope 相同）或用户放弃时删
+    if (['/api/drafts', '/api/drafts/delete'].includes(u.pathname) && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const id = p.bookmarkId ?? 0;
+      if (!Number.isInteger(id) || id < 0) return bad(res, 'bookmarkId 必须是非负整数');
+      if (p.scope !== undefined && !isPlainObject(p.scope)) return bad(res, 'scope 必须是画布范围');
+      try {
+        if (u.pathname.endsWith('/delete')) {
+          const removed = p.scope ? dropDraft(id, p) : store.deleteDraft(PROJECT.id, id);
+          if (removed) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
+          return json(res, { ok: true, removed });
+        }
+        if (!p.scope) return bad(res, 'scope 必须是画布范围');
+        const draft = parkDraft(p);
+        broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
+        return json(res, { ok: true, draft });
+      } catch (err) { return bad(res, err.message); }
     }
 
     if (u.pathname === '/api/bookmarks/update' && req.method === 'POST') {
