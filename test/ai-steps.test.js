@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { AGENT_TOOLS } from '../src/core/ai-agent.js';
 import { describeCall } from '../src/core/ai-tool-outcome.js';
 import { ICON_NAMES } from '../web/lib/ai-icons.js';
-import { doubtsOf, OUTCOME_ICONS, outcomeWord, plainError, reasonsOf, resultOf, settleSteps, stepOf, verbOf } from '../web/lib/ai-steps.js';
+import { doubtsOf, OUTCOME_ICONS, outcomeWord, plainError, progressOf, reasonsOf, resultOf, settledWords, settleSteps, stepOf, verbOf } from '../web/lib/ai-steps.js';
 
 const A = 'vehicle/x222/app/shift.c::Calc', B = 'vehicle/x223/app/shift.c::Calc', TASK = 'vehicle/x223/os/os.c::Task_10ms';
 const tool = (name, outcome, more = {}) => ({ callId: 'c' + (tool.n = (tool.n || 0) + 1), name, op: name, access: 'read', ok: !['fail', 'block', 'dup'].includes(outcome), outcome, ids: [], summary: '摘要', ...more });
@@ -95,4 +95,18 @@ test('结论下面只写影响结论的：失败在前，补上了的、搜了�
     ['fail', '追踪上游 Calc 没有成功。', '30 秒内没有返回'], ['fail', 'x251 的读写任务 没有查成。', '模型显存不足'],
     ['block', '加入画布 Calc 没有执行。', '现在是只读'], ['doubt', '没有读全。', '搜索源码 g_Clutch_ 只读了前 25 处，共 63 处'],
   ]);
+});
+
+test('没有确认的写明白：不知道是谁的调用、几个候选、说到风险时才提醒是推断；同一处只写一次', () => {
+  const site = { cert: 'unknown', from: A, file: 'a.c', line: 9, via: ['s_Hook'] };
+  const steps = [tool('trace_upstream', 'ok', { ids: [B], uncertain: [site, { cert: 'maybe', count: 12, via: ['s_Tab[i]', 's_Two[i]'] }] }), tool('inspect_indirect_calls', 'ok', { ids: [B], uncertain: [site] }), tool('inspect_dataflow', 'ok', { ids: ['var::g'], uncertain: [{ cert: 'inferred', kind: 'race' }] }),
+    tool('trace_upstream', 'fail', { ids: [A, B], error: '超时' })].map(stepOf);
+  const plain = doubtsOf(steps, [], { tagOf: () => 'x251' });
+  assert.deepEqual(plain.map(item => [item.kind, item.title]), [['fail', 'x251 没有查完。'], ['doubt', '1 处调用没有确认。'], ['doubt', '12 个只是候选。']]);
+  assert.deepEqual(plain[1].parts, [{ id: A }, ' 在 ', { file: 'a.c', line: 9 }, ' 调用 ', { code: 's_Hook' }, '，源码里没有找到登记的是哪个函数，这一处没有算进来。']);
+  assert.deepEqual([plain[0].action.tag, plain[2].action], ['x251', { list: B, n: 12 }]);
+  assert.equal(doubtsOf(steps, [], { about: '有跨周期风险吗' }).at(-1).title, '这个风险是推断的。');
+  assert.equal(doubtsOf(steps)[0].title, '追踪上游 2 个函数和变量 没有成功。', '不属于同一款车时照样说是哪一步');
+  assert.deepEqual(settledWords([tool('read_source', 'fail', { fixedBy: 'c1' }), tool('find_symbols', 'none', { query: 'x' }), tool('find_symbols', 'none', { query: 'y', fixedBy: 'c2' }), tool('read_function', 'fail')].map(stepOf)), ['1 步没成功，后面已补上', '1 次搜索没有结果']);
+  assert.deepEqual(progressOf([tool('read_source', 'run')].map(stepOf)), { found: '', failed: null });
 });

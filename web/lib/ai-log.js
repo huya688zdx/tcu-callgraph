@@ -10,8 +10,8 @@ import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
 import { loosenNames, nameEl, settleNames } from './ai-names.js';
-import { namesEl, sourceEl } from './ai-refs.js';
-import { doubtsOf, isEdit, OUTCOME_ICONS, outcomeWord, reasonsOf, resultOf, stepOf, verbOf } from './ai-steps.js';
+import { namesEl, sourceEl, symbolEl } from './ai-refs.js';
+import { doubtsOf, isEdit, OUTCOME_ICONS, outcomeWord, progressOf, reasonsOf, resultOf, settledWords, stepOf, subjectOf, verbOf } from './ai-steps.js';
 
 export const clock = seconds => (seconds < 60 ? t('ai.log.seconds', { n: seconds }) : t('ai.log.minutes', { m: Math.floor(seconds / 60), s: String(seconds % 60).padStart(2, '0') }));
 /** 结果一栏至少留这么宽。执行中就按最后会写的长度分行，结束时不会突然变成两行，把下面的推走。 */
@@ -31,8 +31,9 @@ const spinner = () => h('i.spin', { 'aria-hidden': 'true' });
  * thread：消息的滚动容器。about(id)：名字和车型标记。keyOf(消息元素)：哪个对话的第几问，记住展开状态用。
  * hasMade(消息元素, 步骤, 去处)、showMade(...)：这一步的结果在下面有没有图或改动，点了带读者过去。
  * openCard(元素, 编号)：打开这个函数的卡片。say(文字)：读屏播报。onLine()：正在做的事换了。onResize()：内容高度变了。
+ * retryStep(步骤, 说法)：只重做没查成的那一步。openCandidates(编号, 元素)：列出全部候选。topicOf(消息)：这一问和回答的文字。
  */
-export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, openCard, say, onLine, onResize }) {
+export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, openCard, say, onLine, onResize, retryStep, openCandidates, topicOf }) {
   const opened = new Map(); // 哪一问展开着
   const logs = new WeakMap(); // 元素 → 记录
   const itemsOf = ids => ids.map(about);
@@ -109,24 +110,38 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, o
         const seconds = Math.round((state.metrics?.elapsedMs || 0) / 1000), edits = done.map(stepOf).some(step => isEdit(step) && step.outcome !== 'block');
         const words = n ? t(edits ? 'ai.log.did' : 'ai.log.looked', { n }) : t('ai.log.noSteps');
         drawn = '';
-        put(text, h('span', null, words + (seconds ? t('ai.prose.pause') + clock(seconds) : '')));
+        // 放不下时后面的半句先省掉，展开都在。
+        const after = settledWords(done.map(stepOf));
+        text.classList.toggle('more1', after.length > 0);
+        put(text, h('span', null, words + (seconds ? t('ai.prose.pause') + clock(seconds) : '')), after.map(part => h('span.aft', null, part)));
         return;
       }
-      const active = done.filter(tool => tool.outcome === 'run'), missed = done.filter(tool => tool.outcome === 'fail').length, [one] = active;
+      const active = done.filter(tool => tool.outcome === 'run'), [one] = active;
       const what = state.writing ? t(n ? 'ai.log.writing' : 'ai.log.writingOnly', { n })
         : state.thinkingLive ? t('ai.log.thinking')
           : one ? t('ai.log.step', { n, verb: verbOf(stepOf(one)) }) + (active.length > 1 ? t('ai.log.atOnce', { n: active.length }) : '')
             : state.status || (n ? t('ai.log.reading', { n }) : t('ai.log.waiting'));
       const alone = !state.writing && active.length === 1 ? one : null, split = alone?.name === 'run_subagent' ? resultOf(stepOf(one), subsOf(state, one)).text : '';
       // 思考时每秒更新几十次，字没变就不重画，转圈也不会从头开始。
-      const next = JSON.stringify([what, alone?.callId, split, missed, state.named, thread.clientWidth]);
+      const next = JSON.stringify([what, alone?.callId, split, state.named, thread.clientWidth]);
       if (next === drawn) return;
       drawn = next;
       // 动作写全，对象按剩下的宽度取短写法。
       const object = alone && !split && objectEls(stepOf(one), Math.max(14, Math.floor((thread.clientWidth - 230) / 6.6))).slice(0, 1);
       put(text, spinner(), h('span.w', null, what), alone ? h('span.o', { inert: true }, split || object) : null,
-        missed && !state.writing ? h('span.missed', null, t('ai.log.missed', { n: missed })) : null, h('span.num.clk', { 'aria-hidden': 'true' }, elapsed()));
+        h('span.num.clk', { 'aria-hidden': 'true' }, elapsed()));
+      settleNames(text);
       if (what !== said) { said = what; say(what); onLine(); }
+    }
+
+    /** 执行中、又没有展开时，那一行下面写两句：刚查到什么，哪一步没成。开始写回答就拿掉，不推动写好的文字。 */
+    function nowLine(open) {
+      const { found, failed } = state.running && !state.writing && !open ? progressOf(tools().map(stepOf)) : {}, value = JSON.stringify([found, failed]), old = el.querySelector(':scope > .nowl');
+      if (!found && !failed) { if (old) { old.remove(); onResize(); } return; }
+      if (old?.dataset.v === value) return;
+      const next = h('div.nowl', { 'data-v': value }, found ? h('p', null, t('ai.log.found', { what: found })) : null, failed ? h('p', null, h('b', null, t(failed.n > 1 ? 'ai.log.missedMany' : 'ai.log.missed', { n: failed.n })), [failed.what, failed.why].filter(Boolean).join(t('ai.prose.pause'))) : null);
+      if (old) old.replaceWith(next); else button.after(next);
+      onResize();
     }
 
     function stepRow(key) {
@@ -248,6 +263,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, o
       line();
       const open = isOpen();
       button.setAttribute('aria-expanded', String(open));
+      nowLine(open);
       if (!open) {
         if (list) { el.querySelector('.logf')?.remove(); list.remove(); list = null; rows.clear(); }
         return;
@@ -295,14 +311,23 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, o
     return create(box, { tools: message.tools || [], subagents: message.subagents || [], thinking: message.thinking || '', metrics: message.metrics, mode: message.mode || message.recovery?.mode || (message.readTurn ? 'read' : '') });
   }
 
-  /** 结论下面的一格：没有查成、没有读全的。从不收起，也不放进过程里让读者去找。 */
-  function doubtsEl(message, openLog) {
+  /** 句子里的名字和位置，和正文里一样能点。 */
+  const partEl = (part) => {
+    if (typeof part === 'string') return part;
+    if (part.id) { const item = about(part.id); return symbolEl({ one: item, list: [item], count: 1 }, { plain: true, max: 30 }); }
+    return part.file ? sourceEl({ one: { file: part.file, tag: '' } }, { line: part.line }) : h('code.pc', null, part.code);
+  };
+  /** 接着能做什么：只重做没查成的那一步，或看是哪几个候选。 */
+  const actionEl = ({ retry, tag, list, n }) => (retry ? h('button.tx', { type: 'button', 'data-doubt': 'retry', onclick: () => retryStep(retry, tag || [verbOf(retry), subjectOf(retry)].filter(Boolean).join(' ')) }, t('ai.doubt.again', { what: tag || '' }).trim())
+    : h('button.tx', { type: 'button', 'data-doubt': 'list', 'aria-haspopup': 'dialog', onclick: event => openCandidates(list, event.currentTarget) }, t('ai.doubt.see', { n })));
+  /** 结论下面的一格：没有查成、没有读全、没有确认的。从不收起，也不放进过程里让读者去找。live：还在回答，先不给按钮。 */
+  function doubtsEl(message, openLog, { live = false } = {}) {
     // 读者自己停下的，没查完的几路不算失败。
-    const all = doubtsOf((message.tools || []).map(stepOf), (message.subagents || []).filter(sub => !message.stopped || sub.error), { receipt: Boolean(message.changeset) });
+    const all = doubtsOf((message.tools || []).map(stepOf), (message.subagents || []).filter(sub => !message.stopped || sub.error), { receipt: Boolean(message.changeset), tagOf: id => about(id).tag, about: topicOf(message) });
     if (!all.length) return null;
     const rest = all.length - DEF.doubts;
-    return h('div.ai-caveat.ax', { role: 'note', 'aria-label': t('ai.doubt.label') }, all.slice(0, DEF.doubts).map(({ kind, title, text }) =>
-      h('p', { class: kind }, icon({ fail: 'fail', old: 'fail', block: 'block', doubt: 'help' }[kind], true), h('span', null, h('b', null, title), text ? ' ' + text : null))),
+    return h('div.ai-caveat.ax' + (all[0].kind === 'fail' ? '.bad' : ''), { role: 'note', 'aria-label': t('ai.doubt.label') }, all.slice(0, DEF.doubts).map(({ kind, title, text, parts, action }) =>
+      h('p', { class: kind }, icon({ fail: 'fail', old: 'fail', block: 'block', doubt: 'help' }[kind], true), h('span', null, h('b', null, title), ' ', parts ? parts.map(partEl) : text, action && !live ? [' ', actionEl(action)] : null))),
     rest > 0 ? h('p', null, h('button.tx', { type: 'button', onclick: openLog }, t('ai.doubt.more', { n: rest }))) : null);
   }
 

@@ -19,7 +19,7 @@ test('较早的回答只留结论、没有查成的和改过画布的；点开�
   const { browser, ev, ask, push } = page;
   await browser.waitFor("document.querySelectorAll('.ai-msg.brief').length === 2");
   let now = await ev(shown);
-  assert.match(now[0][1], /^第 1 问的结论。\|.*没有成功.*30 秒内没有返回$/);
+  assert.match(now[0][1], /^第 1 问的结论。\|x223 没有查完.*30 秒内没有返回 再查一次 x223$/);
   assert.match(now[1][1], /^第 2 问的结论。\|画布已改/);
   assert.deepEqual([now[2], now[3][0], now[3][1].split('|').length], [[false, '短答。'], false, 4]);
   assert.equal(await ev("document.querySelectorAll('.q img, .outline img').length"), 0);

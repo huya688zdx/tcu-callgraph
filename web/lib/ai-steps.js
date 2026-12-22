@@ -152,18 +152,45 @@ export function settleSteps(tools, subagents = []) {
 /** 过程以外的地方写到对象时名字最多这么长，全名在执行记录里。 */
 const SUBJECT = 34;
 export const subjectOf = step => shortName(step.query || (step.ids?.length === 1 ? shortId(step.ids[0]) : '') || step.file || '', SUBJECT);
+/** 一句译文里夹着名字和源码位置：[文字 | 值]，值由画的一方换成能点的东西。 */
+function phrase(key, values) {
+  const text = t(key, Object.fromEntries(Object.keys(values).map(name => [name, `\u0001${name}\u0001`])));
+  return text.split('\u0001').map((part, i) => (i % 2 ? values[part] : part)).filter(part => part !== '');
+}
+/** 没有确认的调用。同一处被几步查到只写一次。 */
+function openCalls(steps) {
+  const found = new Map();
+  for (const step of steps) for (const item of step.uncertain || []) if (item.cert === 'unknown' && item.file) found.set([item.from, item.file, item.line].join('\n'), item);
+  const list = [...found.values()], n = Math.max(list.length, ...list.map(item => item.count || 0));
+  if (!list.length) return [];
+  const [{ from, file, line, via }] = list;
+  return [{ kind: 'doubt', order: 3, title: t('ai.doubt.unknown', { n }), parts: phrase(n > 1 ? 'ai.doubt.unknownMany' : 'ai.doubt.unknownOne', { from: { id: from }, place: { file, line }, via: { code: via?.[0] || '' } }) }];
+}
+/** 说到风险时才提醒：跨周期的读写会不会撞上只是推断。 */
+const RISK = /风险|竞争|冲突|撕裂|不一致|抢占|リスク|競合|不整合|\brisks?\b|\braces?\b|\btear|inconsisten|preempt/i;
+
 /**
- * 影响结论的问题：没有成功、没有读全、后面也没有补上的。写在结论下面，不用读者去过程里找。
- * 每条 { kind: fail | doubt | block, title, text, candidates }，失败的在前。旧对话不知道后面补上没有，用中性的样子。
+ * 影响结论的问题：没有成功、没有读全、没有确认，后面也没有补上的。写在结论下面，不用读者去过程里找。
+ * 每条 { kind: fail | old | doubt | block, title, text 或 parts, action }，失败的在前。旧对话不知道后面补上没有，用中性的样子。
+ * action：{ retry: 步骤 } 再查一次，{ list: 编号, n } 看这几个候选。
  * 等读者点头的修改有自己的框；receipt：有画布改动的回执时，没改成的写在回执里，这里都不重复。
+ * tagOf(编号)：车型，失败的几个对象都属于一款车时直接说是哪一款。about：这一问和回答的文字。
  */
-export function doubtsOf(steps, subagents = [], { receipt = false } = {}) {
-  const out = [];
+export function doubtsOf(steps, subagents = [], { receipt = false, tagOf = () => '', about = '' } = {}) {
+  const out = openCalls(steps);
+  for (const step of steps) for (const item of step.uncertain || []) {
+    if (item.cert === 'maybe' && step.ids?.length === 1) out.push({ kind: 'doubt', order: 4, title: t('ai.doubt.maybe', { n: item.count }), text: item.via?.length ? t('ai.doubt.maybeVia', { via: item.via.join(t('ai.prose.comma')) }) : t('ai.doubt.maybeOnly'), action: { list: step.ids[0], n: item.count } });
+    if (item.cert === 'inferred' && RISK.test(about) && !out.some(other => other.order === 6)) out.push({ kind: 'doubt', order: 6, title: t('ai.doubt.inferred'), text: t('ai.doubt.inferredWhy') });
+  }
   for (const step of steps) {
     if (step.kind !== 'tool' || step.fixedBy !== undefined || (isEdit(step) && (receipt || waitsForYou(step)))) continue;
-    const verb = verbOf(step), subject = subjectOf(step);
+    const verb = verbOf(step), subject = subjectOf(step) || (step.ids?.length > 1 ? t('ai.log.many', { n: step.ids.length }) : '');
     const why = () => reasonsOf(step).map(reason => reason.text).filter(Boolean).join(' ');
-    if (step.outcome === 'fail' && step.name !== 'run_subagent') out.push({ kind: step.old ? 'old' : 'fail', title: t('ai.doubt.failed', { verb, subject }).trim(), text: why() });
+    const tags = new Set((step.ids || []).map(tagOf)), [tag] = tags;
+    if (step.outcome === 'fail' && verb === t('ai.op.trace_upstream') && tags.size === 1 && tag && !step.old) {
+      // 先说还不知道什么，再说为什么。
+      out.push({ kind: 'fail', title: t('ai.doubt.miss', { tag }), text: `${t('ai.doubt.missWhat', { n: step.ids.length })}${verb}${t('ai.prose.colon')}${why()}`, action: { retry: step, tag } });
+    } else if (step.outcome === 'fail' && step.name !== 'run_subagent') out.push({ kind: step.old ? 'old' : 'fail', title: t('ai.doubt.failed', { verb, subject }).trim(), text: why(), ...(!step.old && !isEdit(step) && { action: { retry: step } }) });
     else if (step.outcome === 'block') out.push({ kind: 'block', title: t('ai.doubt.blocked', { verb, subject }).trim(), text: why() });
     else if (step.outcome === 'dup' && isEdit(step)) out.push({ kind: 'block', title: t('ai.doubt.blocked', { verb, subject }).trim(), text: why() });
     else if (step.outcome === 'part') out.push({ kind: 'doubt', title: t('ai.doubt.part'), text: [verb, subject, resultOf(step).text].filter(Boolean).join(' ') });
@@ -172,6 +199,21 @@ export function doubtsOf(steps, subagents = [], { receipt = false } = {}) {
   for (const sub of subagents) {
     if (sub.ok === false && sub.fixedBy === undefined) out.push({ kind: 'fail', title: t('ai.doubt.track', { title: sub.title }), text: plainError(sub.error || sub.summary, sub.status) });
   }
-  const order = { fail: 0, old: 1, block: 2, doubt: 3 };
-  return out.sort((a, b) => order[a.kind] - order[b.kind]);
+  const order = { fail: 0, old: 1, block: 2, doubt: 5 }, rank = item => item.order ?? order[item.kind];
+  return out.sort((a, b) => rank(a) - rank(b)).map(({ order: _, ...item }) => item);
+}
+
+/**
+ * 执行中写在那一行下面的两句：刚查到什么；有没成的，哪一步、为什么。→ { found, failed: { n, what, why } }，没有的为空。
+ */
+export function progressOf(steps) {
+  const done = steps.filter(step => step.kind === 'tool' && step.outcome !== 'run' && step.name !== 'ask_user'), last = done.findLast(step => ['ok', 'edit', 'part', 'some'].includes(step.outcome));
+  const failed = done.filter(step => step.outcome === 'fail'), bad = failed.at(-1);
+  return { found: last ? [[verbOf(last), subjectOf(last)].filter(Boolean).join(' '), resultOf(last).text].filter(Boolean).join(t('ai.prose.pause')) : '',
+    failed: bad ? { n: failed.length, what: [verbOf(bad), subjectOf(bad)].filter(Boolean).join(' '), why: reasonsOf(bad).map(reason => reason.text).filter(Boolean).join(' ') } : null };
+}
+/** 做完以后跟在那一行后面的半句：没成但后面补上了的几步；搜索没有结果的几次。影响结论的不在这里，写在结论下面。 */
+export function settledWords(steps) {
+  const fixed = steps.filter(step => step.outcome === 'fail' && step.fixedBy !== undefined).length, empty = steps.filter(step => step.outcome === 'none' && step.fixedBy === undefined && ['search_source', 'find_symbols'].includes(step.op || step.name)).length;
+  return [fixed && t('ai.log.fixed', { n: fixed }), empty && t('ai.log.empty', { n: empty })].filter(Boolean);
 }

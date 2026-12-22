@@ -42,7 +42,7 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
   await push(start('c', 'read_function', 2, { ids: all }), start('d', 'trace_upstream', 2, { ids: [X] }));
   // 展开一步的详情，之后别的步骤更新时它和焦点都留着。
   await ev("(b => { b.focus(); b.click(); })(document.querySelector('[data-call=a] .tog')); seen.clear(); moved.length = 0; look()");
-  await push(end('d', 'trace_upstream', 2, 'ok', { ids: [X], reach: [TASK], count: 2, total: 1 }), end('c', 'read_function', 2, 'ok', { ids: all, count: 3 }), { type: 'chains', chains: [chain] });
+  await push(end('d', 'trace_upstream', 2, 'ok', { ids: [X], reach: [TASK], count: 2, total: 1, callers: 1 }), end('c', 'read_function', 2, 'ok', { ids: all, count: 3 }), { type: 'chains', chains: [chain] });
   assert.deepEqual(await ev("[document.querySelectorAll('.det').length, document.activeElement === document.querySelector('[data-call=a] .tog'), document.querySelector('.det').textContent.includes('Shift_Calc'), document.querySelectorAll('.ai-log img').length]"), [1, true, true, 0]);
   await push(start('s', 'run_subagent', 3), ...VEHICLES.map((v, i) => ({ type: 'subagent_start', id: 's' + i, callId: 's', title: v, goal: '核实 ' + v, ids: [all[i]] })), { type: 'subagent_tool', id: 's1', callId: 's', name: 'trace_upstream', op: 'trace_upstream', steps: 0 });
   assert.deepEqual([await line(), await ev("[...document.querySelectorAll('.ai-subagent-card')].map(el => [el.className, el.textContent])")],
@@ -57,12 +57,12 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
   const at = await top();
   await push({ type: 'text_delta', delta: '\n\n第二段。' });
   assert.equal(await top(), at);
-  assert.deepEqual(await ev("[...document.querySelectorAll('.ai-msg-text > *')].map(el => el.className || el.tagName)"), ['lead', 'ai-caveat ax', 'P']);
+  assert.deepEqual(await ev("[...document.querySelectorAll('.ai-msg-text > *')].map(el => el.className || el.tagName)"), ['lead', 'ai-caveat ax bad', 'P']);
   assert.equal(await ev("document.querySelector('.ai-caveat').textContent"), 'x251 没有查成。 模型服务正在重新加载或太忙（503）');
   await push({ type: 'done', answer: '结论是查表方式相同，x251 没有对比到。\n\n第二段。', chains: [chain], readComplete: true, metrics: { totalTokens: 1200, tokPerSec: 30, elapsedMs: 21000 } });
   await ev('over()');
   await browser.waitFor("aiStopChat.hidden && document.querySelector('.figs')");
-  assert.equal(await line(), '查了 5 步，21 秒');
+  assert.equal(await line(), '查了 5 步，21 秒 1 次搜索没有结果');
   assert.equal(await ev("document.querySelector('.logf').textContent"), '只读 · 1.2k tokens · 30 tokens/s');
 
   // 结果能带读者去看下面那张图，收着就展开。
@@ -85,6 +85,37 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
   await settled();
   const clean = html => html.replaceAll(' style="visibility: hidden;"', '').replaceAll(' style=""', '').replace(/ class="ai-chain-card flash"/, ' class="ai-chain-card"');
   assert.equal(clean(await ev("document.querySelector('.ai-msg.assistant').innerHTML")), clean(live));
+});
+
+test('没有展开时执行中写两句：刚查到什么、哪一步没成；开始写回答就收起；没查成的能只重做那一步', async t => {
+  const page = await logPage(t);
+  if (!page) return;
+  const { browser, ev, ask, push, line } = page, now = () => ev("[...document.querySelectorAll('.nowl p')].map(p => p.textContent)");
+  await ask('改这个会影响谁');
+  await push(start('a', 'trace_upstream', 1, { ids: [X] }));
+  assert.deepEqual(await now(), []);
+  await push(end('a', 'trace_upstream', 1, 'ok', { ids: [X], reach: [TASK], count: 2, total: 1, uncertain: [{ cert: 'maybe', count: 2, via: ['s_Tab[i]'] }, { cert: 'unknown', from: MAIN, file: MAIN.split('::')[0], line: 11, via: ['s_Hook'] }] }));
+  assert.deepEqual(await now(), ['刚查到：追踪上游 Shift_Calc，到 Task_10ms，2 次调用']);
+  await push(start('b', 'read_source', 2, { file: 'common/none.h' }), end('b', 'read_source', 2, 'fail', { file: 'common/none.h', error: '文件不在工程里' }), start('c', 'trace_upstream', 3, { ids: [shiftId('x251')] }), end('c', 'trace_upstream', 3, 'fail', { ids: [shiftId('x251')], error: '30 秒内没有返回' }));
+  assert.deepEqual(await now(), ['刚查到：追踪上游 Shift_Calc，到 Task_10ms，2 次调用', '2 步没成功，最近一步：追踪上游 Shift_Calc，30 秒内没有返回']);
+  assert.equal(await line(), '第 3 步完成，整理结果');
+  await push(start('d', 'read_source', 4, { file: 'common/none.h' }), end('d', 'read_source', 4, 'ok', { file: 'common/none.h', range: [1, 3] }), { type: 'text_delta', delta: '有风险。' });
+  assert.deepEqual(await now(), [], '开始写回答就收起，不推动文字');
+  await push({ type: 'done', answer: '有风险。\n\n第二段。', metrics: { elapsedMs: 4000 } });
+  await ev('over()');
+  await browser.waitFor("aiStopChat.hidden && document.querySelector('.ai-caveat [data-doubt]') && /x251/.test(document.querySelector('.ai-caveat').textContent)");
+  assert.equal(await line(), '查了 4 步，4 秒 1 步没成功，后面已补上');
+  assert.deepEqual(await ev("[...document.querySelectorAll('.ai-caveat p')].map(p => p.textContent)"), [
+    'x251 没有查完。 它的 1 个函数影响哪些任务还不知道，结论里没有算。追踪上游：30 秒内没有返回 再查一次 x251',
+    '1 处调用没有确认。 x223Shift_Main() 在 shift.c:11 调用 s_Hook，源码里没有找到登记的是哪个函数，这一处没有算进来。',
+    '2 个只是候选。 经 s_Tab[i] 调用，运行时才定是哪一个。 看这 2 个',
+  ]);
+  await ev("document.querySelector('[data-doubt=list]').click()");
+  assert.equal(await ev("document.querySelector('#aiListWin .swh b').textContent"), '谁调用了 Shift_Calc()');
+  await ev("document.querySelector('[data-doubt=retry]').click()");
+  await browser.waitFor("window.sent?.readOnly === true");
+  assert.match(await ev('sent.prompt'), /trace_upstream vehicle\/x251\/app\/shift\.c::Shift_Calc。只重做这一步/);
+  assert.equal(await ev("document.querySelector('.ai-msg.user:nth-last-child(2) .q').textContent"), '再查一次 x251');
 });
 
 test('停止和出错：没做完的步骤标成已停止，已经查到的路径留着，重开后也是这样', async t => {

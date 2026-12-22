@@ -87,7 +87,7 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
 
   /** 结论下面的两格：没有查成的，画布改动的回执。 */
   function aside(box, message, { text, log, running: live = false }) {
-    const doubts = logs.doubtsEl(message, () => { log?.toggle(true); log?.el.scrollIntoView({ block: 'nearest' }); });
+    const doubts = logs.doubtsEl(message, () => { log?.toggle(true); log?.el.scrollIntoView({ block: 'nearest' }); }, { live });
     const prose = proses.get(box);
     if (prose && text) { prose.aside(doubts, post.changeEl(message, { running: live })); return; }
     box.querySelector(':scope > .ai-caveat')?.remove();

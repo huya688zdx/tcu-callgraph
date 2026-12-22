@@ -443,6 +443,9 @@ const logs = createLogs({
     if (to === 'fig') figures.open(el);
     reveal(el, el.querySelector('button'));
   },
+  retryStep(step, what) { if (idleNow()) void sendPrompt(t('ai.doubt.retryPrompt', { what: [step.name, ...(step.ids?.length ? step.ids : [step.query, step.file])].filter(Boolean).join(' ') }), null, { readOnly: true, show: t('ai.doubt.again', { what }) }); },
+  openCandidates: (id, el) => openList(relations.of('callers', answers.about(id), { later: true }), el),
+  topicOf: message => [talk.questionBefore(message)?.text, message.text].join('\n'),
 });
 
 /* ---------- 对话正文 ---------- */

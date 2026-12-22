@@ -698,12 +698,20 @@
   .logh > .ai-icon { flex: none; }
   .logh[aria-expanded=true] > .ai-icon { rotate: 180deg; }
   .lt { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+  /* 后半句放不下就换到看不见的第二行，不会切在字中间 */
+  .lt.more1 { flex-wrap: wrap; gap: 0; height: 24px; line-height: 24px; }
+  .lt > .aft::before { content: "；"; }
+  .lt:lang(en) > .aft::before { content: "; "; white-space: pre; }
   .lt > * { flex: none; }
   .lt > .o { display: flex; flex: 0 1 auto; gap: 6px; min-width: 0; overflow: hidden; }
   .o :is(.sym, .src, .nm) { color: inherit; }
   .sym .nm { text-decoration: none; }
   .sym:hover .nm { text-decoration: underline; text-underline-offset: 3px; }
   .logh .spin { color: var(--act); }
+
+  .nowl { margin: 0 0 4px; color: var(--ink2); font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }
+  .nowl p { margin: 0; }
+  .nowl b { font-weight: 600; }
 
   .ai-steps, .sub { margin: 0; padding: 0; list-style: none; }
   .ai-steps { margin: 2px 0 4px; }
@@ -746,7 +754,7 @@
   .logf { margin: 4px 0 0 24px; color: var(--ink3); line-height: 18px; }
 }
 @container ax (max-width: 379px) {
-  .ax.ai-log .missed, .ax.head .runst .mut { display: none; }
+  .ax.head .runst .mut { display: none; }
 }
 
 /* ---------- 结论下面的一格：没有查成、没有读全的 ---------- */
@@ -759,8 +767,10 @@
   p > span { min-width: 0; overflow-wrap: anywhere; }
   b { font-weight: 600; color: var(--ink); }
   .fail :is(.ai-icon, b) { color: var(--bad); }
-  &:has(.fail) { border-left-color: var(--bad); }
+  &.bad { border-left-color: var(--bad); }
   .block .ai-icon { color: var(--edit); }
+  :is(.sym, .src, .tx) { height: 20px; min-height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
+  .pc { font-size: 12px; }
 }
 
 /* ---------- 回答下面的调用路径和读写关系：没有外框，标题一行，下面几条关键的 ---------- */

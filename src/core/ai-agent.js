@@ -793,6 +793,7 @@ function canvasSystemPrompt(context, tr) {
     tr('scope'),
     tr('indirect'),
     tr('finish'),
+    tr('shape'),
     '',
     tr('environment'),
     ...ctxLines,
