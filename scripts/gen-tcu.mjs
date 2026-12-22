@@ -2,9 +2,10 @@
  * 生成接近真实结构的合成 TCU 工程：周期任务、模块树、少数被到处调用的库函数、共享信号，
  * 以及按车型重复相同文件名和函数名的目录。同一组参数每次生成的内容相同。
  *
- *   node scripts/gen-tcu.mjs <输出目录> [--modules 12] [--files 4] [--fns 8] [--vehicles 3] [--vehicle-files 0] [--seed 1]
+ *   node scripts/gen-tcu.mjs <输出目录> [--modules 12] [--files 4] [--fns 8] [--vehicles 3] [--vehicle-files 0] [--project-def] [--seed 1]
  *
  * --vehicle-files 让每个车型再各有这么多个源文件，分属各模块，公共代码按车型的宏和条件调用它们。
+ * --project-def 另写一份列出全部车型的机种一览表。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -101,6 +102,9 @@ for (const [vi, v] of vehicles.entries()) for (const { tag, rel, fns } of vehicl
       ...(i === 4 ? ['#if VEH_GEAR_MAX > 8', '    x += Cal_GetShiftPoint(x);', '#endif'] : []), ...(i === 5 ? [`    ${tag}_Main();`] : [])];
     return `s32 ${n}(s32 x)\n{\n${body.join('\n')}\n    g_${path.basename(rel, '.c')}_Cal = x;\n    return x;\n}\n`;
   }).join('\n'));
+}
+if (args.includes('--project-def')) {
+  write('cfg/Project.def', `[general data]\n#soft\n\n${vehicles.map((v, i) => `    ${v}      F21_${555 + i}       ${222 + i}   A${cap(String.fromCharCode(97 + i % 26))}`).join('\n')}\n`);
 }
 const files = 2 + 4 + 1 + MODULES * FILES + VEHICLES * (4 + VEHICLE_FILES);
 console.log(JSON.stringify({ out, files, functions: LIB.length + MODULES * FILES * FNS + 6 + VEHICLES * (11 + VEHICLE_FILES * FNS), vehicles }));

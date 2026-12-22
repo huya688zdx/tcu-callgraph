@@ -1,9 +1,9 @@
 /**
  * 打开工程的性能测量，结果记录在 docs/大工程加载性能验证.md。
  *
- *   node scripts/bench-loading.mjs [--modules 60] [--vehicles 6] [--vehicle-files 0] [--dir <现有工程>] [--runs 3] [--quick] [--repo <另一份代码>]
+ *   node scripts/bench-loading.mjs [--modules 60] [--vehicles 6] [--vehicle-files 0] [--project-def] [--dir <现有工程>] [--runs 3] [--quick] [--repo <另一份代码>]
  *
- * 依次测量：冷启动、未改动重开、只改时间戳、改一个源文件、改一个头文件、改一个车型的宏，再测首次出图、搜索和文件树。
+ * 依次测量：冷启动、未改动重开、只改时间戳、改一个源文件、改一个头文件、改一个车型的宏、改一行机种一览表（有 --project-def 时），再测首次出图、搜索和文件树。
  * 每次都启动新的服务进程，从起进程开始计时。--dir 的工程先复制到临时目录，不改动原文件。
  * --quick 只测冷启动、未改动重开和改一个源文件。
  * --repo 指向另一份代码（如改动前的检出），用同一份工程比较前后。
@@ -27,7 +27,7 @@ const root = path.join(work, 'src'), db = path.join(work, 'callgraph.db');
 process.once('exit', () => fs.rmSync(work, { recursive: true, force: true }));
 if (option('dir')) fs.cpSync(path.resolve(option('dir')), root, { recursive: true, filter: file => path.basename(file) !== '.git' });
 else execFileSync(process.execPath, [path.join(HERE, 'gen-tcu.mjs'), root, '--modules', option('modules', '60'), '--files', '16', '--fns', '10',
-  '--vehicles', option('vehicles', '6'), '--vehicle-files', option('vehicle-files', '0')]);
+  '--vehicles', option('vehicles', '6'), '--vehicle-files', option('vehicle-files', '0'), ...(args.includes('--project-def') ? ['--project-def'] : [])]);
 
 const listed = fs.readdirSync(root, { recursive: true }).filter(file => /\.(?:c|h|cc|cpp|hh|hpp)$/i.test(file)).sort();
 const sizeOf = file => fs.statSync(path.join(root, file)).size;
@@ -108,6 +108,9 @@ if (vehicleHeader) await measure(`改一个车型的宏 ${vehicleHeader}`, (i) =
   const file = path.join(root, vehicleHeader);
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/(#define SHIFT_LOOKUP\(x\) )\w+/, `$1Bench_Lookup${i}`));
 });
+
+const table = path.join(root, 'cfg/Project.def');
+if (fs.existsSync(table)) await measure('改一行机种一览表', i => fs.appendFileSync(table, `    Y90${i}      F21_90${i}       90${i}   ZZ\n`));
 
 const queries = await open(async (url) => {
   const timed = async (route) => {
