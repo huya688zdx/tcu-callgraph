@@ -35,7 +35,7 @@ const state = {
   expansions: [],
   /** 新添加函数的调用关系查找层数，不改动已有画布范围。 */
   addDepths: { up: 1, down: 1 },
-  /** 当前点选的框：{ kind:'file'|'dir', id } —— 右侧变量面板按它过滤 */
+  /** 右侧变量面板的范围：{ kind:'file'|'dir', id, of }。of 为带出它的函数；没有 of 才是用户点选了这个框 */
   ctxBox: null,
   /** 手动勾选要显示在图里的全局变量 id */
   vars: new Set(),

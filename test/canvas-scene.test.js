@@ -256,7 +256,7 @@ test('点选转移：每次先清空旧状态，再点已选中的对象保持�
     .filter((key) => !keep.includes(key)).every((key) => s[key] == null) && !s.directPairEdge;
   applySelection(s, { node: 'sel', group: 'a/b/y.c' });
   assert.equal(s.selected, 'sel');
-  assert.deepEqual(s.ctxBox, { kind: 'file', id: 'a/b/y.c' });
+  assert.deepEqual(s.ctxBox, { kind: 'file', id: 'a/b/y.c', of: 'sel' });
   assert.ok(rest(['selected', 'ctxBox']));
   const again = structuredClone({ ...s, view: null });
   applySelection(s, { node: 'sel', group: 'a/b/y.c' });

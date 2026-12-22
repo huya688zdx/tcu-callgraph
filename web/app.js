@@ -31,6 +31,7 @@ import { syncComparison } from './lib/compare.js';
 import { clearPairFlow } from './lib/pair-flow.js';
 import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
 import { openModal, closeModal } from './lib/modal.js';
+import { applySelection, dropObjectSelection } from './lib/selection-state.js';
 
 wireFlowchart();
 
@@ -167,16 +168,12 @@ async function loadView(rootId, opts = {}) {
   syncComparison(data.comparison);
   state.roots = data.roots ?? (data.root ? [data.root] : roots);
   state.root = data.root || state.roots[0] || null;
-  state.hoverRelation = null;
-  state.selected = data.nodes.some((node) => node.id === selected) ? selected : null;
-  state.selectedEdge = null;
-  state.selectedLabel = null;
-  state.multiSelection = null;
+  const keptNode = selected && data.nodes.find((node) => node.id === selected);
+  if (keptNode) applySelection(state, { node: selected, group: keptNode.group });
+  else dropObjectSelection(state);
   state.marquee = null;
+  state.hover = state.hoverEdges = null;
   if (!incremental && (empty || data.empty)) state.ctxBox = null;
-  state.trunkHits = null;
-  state.prevTrunkHits = null;
-  state.trunkFocusNode = null;
   const rootNode = data.nodes.find((n) => n.id === state.root);
   els.rootName.textContent = rootNode
     ? `· ${rootNode.name}${state.roots.length > 1 ? ` +${state.roots.length - 1}` : ''}`
@@ -206,8 +203,10 @@ async function loadView(rootId, opts = {}) {
     }
   }
   if (opts.selectAdded && !startedSelected && !selected && addedNodes.length === 1 && addedNodes[0].kind !== 'var') {
-    state.selected = addedNodes[0].id;
+    applySelection(state, { node: addedNodes[0].id, group: addedNodes[0].group });
+    renderVars();
   }
+  hooks.refreshHover?.();
   pulseAdded(addedNodes, addedEdges);
   renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
   renderLabelPanel();
@@ -469,10 +468,8 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   if (state.pairFlow) clearPairFlow({ paint: false });
   state.view = null;
   syncFlowchart();
-  state.hoverRelation = null;
-  state.selected = null;
-  state.selectedEdge = null;
-  state.selectedLabel = null;
+  applySelection(state, null);
+  state.hover = state.hoverEdges = null;
   state.roots = [];
   state.expansions = [];
   state.root = null;
@@ -480,7 +477,6 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   hideBar();
   state.vars.clear();
   state.hiddenVars.clear();
-  state.ctxBox = null;
   resetVars();
   navStack.length = 0;
   deleteStack.length = 0;
@@ -677,12 +673,8 @@ async function deleteSelection() {
     deleteStack.push({ ...body, varChoices, roots: v.roots.join('+'), at: Date.now() });
     if (deleteStack.length > 30) deleteStack.shift();
 
-    state.hoverRelation = null;
-    state.selected = null;
-    state.selectedEdge = null;
-    state.selectedLabel = null;
-    state.hover = null;
-    if (state.moveTarget?.kind === 'file') state.moveTarget = null;
+    dropObjectSelection(state);
+    state.hover = state.hoverEdges = null;
     await reloadKeepCam();
     if (body.nodes) recordViewEvent();
     loadStats();

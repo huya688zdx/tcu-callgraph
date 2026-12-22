@@ -18,6 +18,7 @@ import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
 import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
+import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
 import { bookmarkMetadata, reloadBookmarks } from './bookmarks.js';
@@ -92,7 +93,9 @@ async function flushReload() {
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
       pageRevision = page.revision;
-      state.selected = view.nodes.some((node) => node.id === page.selected) ? page.selected : null;
+      const picked = view.nodes.find((node) => node.id === page.selected);
+      if (picked) applySelection(state, { node: picked.id, group: picked.group });
+      else dropObjectSelection(state);
       const nextIds = new Set(view.nodes.map((node) => node.id));
       const addedNodes = view.nodes.filter((node) => !prevIds.has(node.id));
       const addedEdges = view.edges.filter((edge) => !prevEdges.has(edgeKey(edge)));
@@ -326,7 +329,8 @@ export function savePage(force = false) {
     activeBookmark: state.activeBookmark,
     selected: state.selected,
     selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null,
-    ctxBox: state.ctxBox,
+    // 有选中的函数时范围就是它的文件，不必另记来源。
+    ctxBox: state.selected && state.ctxBox ? { kind: state.ctxBox.kind, id: state.ctxBox.id } : state.ctxBox,
     cam: { ...cam },
     at: state.at,
   };
@@ -403,9 +407,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       state.up = 0; state.down = 0;
     }
     if (saved && state.view === view) {
-      state.selected = state.view.nodes.some((n) => n.id === saved.selected) ? saved.selected : null;
-      state.selectedEdge = state.view.edges.find((e) => edgeKey(e) === saved.selectedEdge) || null;
-      state.ctxBox = saved.ctxBox;
+      restoreSelection(state, saved);
       if (saved.cam) Object.assign(cam, saved.cam);
       constrainCam();
       renderVars();

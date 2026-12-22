@@ -1,5 +1,6 @@
 /** 当前焦点是什么、每个对象因此处于什么状态（无 DOM 依赖，GUI 与离线导出共用）。样式见 visual-states.js。 */
 import { edgeDirection } from './edge-flow.js';
+import { pickedBox } from './selection-state.js';
 import { NODE_STATES, FLOW_LIMIT, CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, AI_COLOR, RECENT_COLOR } from './visual-states.js';
 
 export { CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, AI_COLOR, RECENT_COLOR };
@@ -105,7 +106,7 @@ export function selectionKind(s) {
   if (s.selectedLabel) return 'label';
   if (s.selectedEdge) return 'edge';
   if (s.selected) return 'node';
-  return s.ctxBox ? 'box' : 'none';
+  return pickedBox(s) ? 'box' : 'none';
 }
 
 /**

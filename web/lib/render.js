@@ -20,6 +20,7 @@ import { edgeDirection } from './edge-flow.js';
 import { mixHex, roleColor, focusModel } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
 import { Layer } from './layer-cache.js';
+import { pickedBox } from './selection-state.js';
 import { exitPoint, offscreenHints, placeHints } from './offscreen-hints.js';
 import { NODE_STATES, EDGE_STATES, DIM, LOD, pixel, baseLineWidth, baseArrow, focusArrow, AI_COLOR, RECENT_COLOR } from './visual-states.js';
 import {
@@ -161,8 +162,9 @@ function panCanvas(dx, dy, contentBounds) {
   } else draw({ cameraOnly: true });
 }
 
+/** 平移结束后一定重绘：平移中不画屏外小签，停顿期间的补画也可能已经做完，松手时得把它们画回来。 */
 function finishPan() {
-  if (panOrigin) draw({ geometryUnchanged: true });
+  draw(panOrigin ? { geometryUnchanged: true } : { cameraOnly: true });
 }
 
 // ---------------- 动态效果层 ----------------
@@ -329,9 +331,11 @@ function drawFlow(ctx, now, c) {
 
 // ---------------- 画布尺寸 ----------------
 
+let canvasDpr = 0;
 function syncCanvasSize() {
   const { cv } = els;
   const dpr = window.devicePixelRatio || 1;
+  canvasDpr = dpr;
   const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
   if (cv.width === w && cv.height === h) return false;
   cv.width = w;
@@ -344,15 +348,16 @@ function resize() {
   draw();
 }
 
-// 工具栏内容换行也会改变画布高度，窗口尺寸可能保持不变。
-new ResizeObserver(() => { if (syncCanvasSize()) draw(); }).observe(els.cv);
+// 工具栏内容换行会改变画布高度，窗口移到另一块屏幕会改变像素比，窗口尺寸都可能保持不变。按设备像素观察两种都能收到。
+const sizeObserver = new ResizeObserver(() => { if (syncCanvasSize()) draw(); });
+try { sizeObserver.observe(els.cv, { box: 'device-pixel-content-box' }); } catch { sizeObserver.observe(els.cv); }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     cancelAnimationFrame(animationFrame);
     animationFrame = 0;
     releaseEffectCanvas();
     for (const layer of Object.values(layers)) layer.release();
-  } else if (state.view) draw({ geometryUnchanged: true });
+  } else if (state.view) draw(); // 隐藏期间只更新状态不绘制，内容可能已经换过
 });
 
 // ---------------- 主绘制 ----------------
@@ -375,8 +380,17 @@ function dropStaleSelection(v) {
     const list = moving.kind === 'edge' ? v?.edges : moving.kind === 'node' ? v?.nodes : moving.kind === 'file' ? v?.groups : v?.containers;
     const kept = moving.kind === 'edge' ? state.selectedEdge === moving.item && !state.selectedLabel
       : moving.kind === 'node' ? state.selected === moving.item.id
-      : !state.selected && !state.selectedEdge && state.ctxBox?.kind === moving.kind && state.ctxBox?.id === moving.item.id;
+      : !state.selected && !state.selectedEdge && pickedBox(state)?.kind === moving.kind && state.ctxBox.id === moving.item.id;
     if (moving.view !== v || !kept || !list?.includes(moving.item)) state.moveTarget = null;
+  }
+  // 撤销和重新载入会换成内容相同的新对象：手动连线的起点按 id 换过去，不在了就结束连线。
+  const { linkFrom } = state;
+  if (linkFrom && !v?.nodes.includes(linkFrom)) {
+    state.linkFrom = v?.nodes.find((n) => n.id === linkFrom.id) || null;
+    if (!state.linkFrom) {
+      state.linkPos = state.linkMode = null;
+      els.cv.classList.remove('linking');
+    }
   }
   const multi = state.multiSelection;
   if (multi && (multi.view !== v || (multi.kind !== 'nodes' && multi.anchor !== (state.selectedLabel || state.selectedEdge || state.selected)))) {
@@ -402,21 +416,14 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
     cv.style.clipPath = '';
     cv.style.translate = effectCanvas.style.translate = '';
   }
-  if (!cv.width || !cv.height) { releaseEffectCanvas(); return; }
   const dpr = window.devicePixelRatio || 1;
+  if (dpr !== canvasDpr) syncCanvasSize();
+  if (!cv.width || !cv.height) { releaseEffectCanvas(); return; }
   const W = cv.width / dpr;
   const H = cv.height / dpr;
   const now = performance.now();
   if (state.recent && now >= state.recent.until) state.recent = null;
   if (state.flash && now >= state.flash.until) state.flash = null;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  // 画笔状态会从上一次重绘带过来，先恢复默认，画面才只取决于当前内容。
-  ctx.globalAlpha = 1;
-  ctx.lineJoin = 'miter';
-  ctx.lineCap = 'butt';
-  ctx.setLineDash([]);
-  ctx.clearRect(0, 0, cv.width, cv.height);
-
   const v = state.view;
   const scene = v ? sceneOf(v, !cameraOnly) : null;
   if (!cameraOnly) {
@@ -426,6 +433,14 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   }
   const summary = v ? `n${v.nodes.length},e${v.edges.length},k${Math.round(cam.k * 100)}` : 'null';
   if (document.body.dataset.draw !== summary) document.body.dataset.draw = summary;
+  if (document.hidden) return; // 看不见时不画，也不重新占用刚交还的位图内存
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // 画笔状态会从上一次重绘带过来，先恢复默认，画面才只取决于当前内容。
+  ctx.globalAlpha = 1;
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+  ctx.setLineDash([]);
+  ctx.clearRect(0, 0, cv.width, cv.height);
   if (!v?.nodes.length) { drawNotice(v ? t('canvas.noFunctions') : '…'); return; }
 
   const { k } = cam;
@@ -778,7 +793,7 @@ function captureBoxImage(box, { padding = 28, maxDim = 1280, quality = 0.85 } = 
     ctx.setTransform(scale, 0, 0, scale, -area.left * scale, -area.top * scale);
     paintUnder(ctx, scene, area, scale);
     paintOver(ctx, scene, area, scale);
-    if (scale >= LOD.label) paintLabels(ctx, labelLayout(v, true), area, scale);
+    if (scale >= LOD.label) paintLabels(ctx, labelLayout(v), area, scale);
     const dataUrl = off.toDataURL('image/jpeg', quality);
     return dataUrl.startsWith('data:image/') ? { dataUrl, width: outW, height: outH } : null;
   } catch {

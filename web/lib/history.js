@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { draw, pulseAdded } from './render.js';
 import { rerouteScope } from './geometry.js';
+import { dropObjectSelection } from './selection-state.js';
 const history = { stack: [], idx: -1, limit: 60, frozen: false };
 let labelWrites = Promise.resolve();
 
@@ -103,11 +104,8 @@ function applySnapshot(str) {
   if (Number.isFinite(s.width)) v.width = s.width;
   if (Number.isFinite(s.height)) v.height = s.height;
   state.flash = null;
-  state.selected = null;
-  state.selectedEdge = null;
-  state.selectedLabel = null;
-  state.hover = null;
-  state.hoverRelation = null;
+  dropObjectSelection(state);
+  state.hover = state.hoverEdges = null;
   draw();
   hooks.renderDetail?.(null);
   persistLabelDiff(before);

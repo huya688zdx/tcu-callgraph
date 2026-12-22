@@ -37,7 +37,7 @@ export function applySelection(s, target) {
   if (!target) return s;
   if (target.node) {
     s.selected = target.node;
-    if (target.group) s.ctxBox = { kind: 'file', id: target.group };
+    if (target.group) s.ctxBox = { kind: 'file', id: target.group, of: target.node };
   } else if (target.nodes) {
     if (target.nodes.size) s.multiSelection = { kind: 'nodes', nodes: target.nodes, view: s.view };
   } else if (target.box) {
@@ -56,13 +56,35 @@ export function applySelection(s, target) {
   return s;
 }
 
+/** 用户自己点选的文件框 / 目录。随函数带出的框（of）只是右侧变量清单的范围，不算选中。 */
+export const pickedBox = (s) => (s.ctxBox && !s.ctxBox.of ? s.ctxBox : null);
+
+/**
+ * 画布上的对象换了一批（撤销、删除、换入口）：放下点选的函数、连线、标签和多选。
+ * 变量清单的范围保留，删掉的变量才能在原来的清单里重新勾上。
+ */
+export function dropObjectSelection(s) {
+  const { ctxBox } = s;
+  applySelection(s, null);
+  s.ctxBox = ctxBox;
+  return s;
+}
+
+/** 按存档恢复点选（刷新页面、退出历史回看）。存档里的函数已经不在时，它附带的框仍只作范围。 */
+export function restoreSelection(s, saved) {
+  const node = s.view.nodes.find((n) => n.id === saved.selected), edge = s.view.edges.find((e) => edgeId(e) === saved.selectedEdge);
+  applySelection(s, node ? { node: node.id } : edge ? { edge } : null);
+  s.ctxBox = saved.ctxBox && (saved.selected ? { ...saved.ctxBox, of: saved.selected } : saved.ctxBox) || null;
+  return s;
+}
+
 /** 按 Esc 时应当退出哪一层；没有可退的返回 null。 */
 export function escapeLayer(s) {
   if (s.marquee || s.dragBox || s.resizeBox || s.dragNode || s.dragSeg || s.dragEnd || s.dragLabel || s.linkFrom) return 'gesture';
   if (s.moveTarget) return 'move';
   if (s.presentation || s.aiOverlay) return 'guide';
   if (s.pairFlow) return 'pair';
-  return s.selected || s.selectedEdge || s.selectedLabel || s.multiSelection || s.ctxBox ? 'selection' : null;
+  return s.selected || s.selectedEdge || s.selectedLabel || s.multiSelection || pickedBox(s) ? 'selection' : null;
 }
 
 /** 共线处重复点击的下一步：返回 { edge, group }，group 为 null 表示只选这一条。 */

@@ -6,6 +6,7 @@ import { t } from '../i18n.js';
 import { state } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
+import { dropObjectSelection } from './selection-state.js';
 import { openModal, closeModal, confirmDialog } from './modal.js';
 import { loadStats, loadTree, resetVars, renderVars } from './panels.js';
 
@@ -158,7 +159,7 @@ export async function removeManualNodePermanently(node) {
   state.expansions = state.expansions.filter((scope) => scope.root !== id);
   state.vars.delete(id);
   state.hiddenVars.delete(id);
-  if (state.selected === id) state.selected = null;
+  if (state.selected === id) dropObjectSelection(state);
   resetVars();
   await Promise.all([loadTree(), loadStats()]);
   if (stillActive()) await hooks.reloadKeepCam?.();

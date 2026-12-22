@@ -7,6 +7,7 @@ import { focusBox } from './camera.js';
 import { traceVisiblePaths, visibleGraphKey, resolvePairDisplay } from './visible-paths.js';
 import { askAi, nodeAiDetail, publishAiSelection } from './panels.js';
 import { edgeAiDetail } from './label-panel.js';
+import { applySelection } from './selection-state.js';
 
 let panel;
 let floatBar;
@@ -360,13 +361,11 @@ export function pickPairFlow(id) {
   const view = state.view;
   if (!view?.nodes.some(n => n.id === id)) return;
   const prior = state.pairFlow;
-  state.selected = null; state.selectedEdge = null; state.selectedLabel = null;
-  state.moveTarget = null; state.multiSelection = null;
+  applySelection(state, null);
   if (prior?.ids.length === 1 && prior.ids[0] === id) { clearPairFlow(); return; }
   const ids = prior?.ids.length === 1 ? [...prior.ids, id] : [id];
   const pair = { ids, result: null, display: null, showStatic: false, selectedPathIndex: null, colors: new Map(), rwResult: null, rwLoading: false, rwError: '', view };
   state.pairFlow = pair;
-  state.hoverRelation = null;
   state.recent = null; state.flash = null;
   let signature;
   pair.refresh = current => {

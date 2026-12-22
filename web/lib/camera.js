@@ -4,6 +4,7 @@
 import { els, state, cam } from './state.js';
 import { draw } from './render.js';
 import { sceneOf } from './scene-index.js';
+import { hooks } from './hooks.js';
 
 /** 取当前内容的实际边界，包含拖出原布局范围的节点、折线和标签。fresh=false 沿用上次绘制时的结果。 */
 function contentBounds(fresh = true) {
@@ -60,7 +61,9 @@ function fit({ paint = true } = {}) {
   cam.k = fittedZoom(b);
   cam.x = cx - (b.x + b.w / 2) * cam.k;
   cam.y = cy - (b.y + b.h / 2) * cam.k;
-  if (paint) draw({ repaint: true });
+  if (!paint) return;
+  hooks.refreshHover?.();
+  draw({ repaint: true });
 }
 
 // ---------------- 视角动画 ----------------
@@ -106,6 +109,7 @@ function stepCam(now) {
     cam.k = f.k + (to.k - f.k) * e;
     camAnim.on = t < 1;
   }
+  hooks.refreshHover?.(); // 画面在静止的指针下移动，指着的对象也跟着变
   draw({ cameraOnly: true });
   if (camAnim.on) camAnim.raf = requestAnimationFrame(stepCam);
 }

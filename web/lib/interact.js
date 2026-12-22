@@ -16,7 +16,7 @@ import {
 import { draw, panCanvas, finishPan, hintAt, viewport, boxVisible } from './render.js';
 import { titlePlan } from './paint.js';
 import { sceneOf, segmentDistance } from './scene-index.js';
-import { applySelection, escapeLayer, nextTrunkPick, nextEndpointPick } from './selection-state.js';
+import { applySelection, pickedBox, escapeLayer, nextTrunkPick, nextEndpointPick } from './selection-state.js';
 import { contentBounds, focusBox, stopCamAnim, panCam, zoomCam } from './camera.js';
 import { nearestSide, routeEdges, collectSegments, collapse } from '/core/routing.js';
 import {
@@ -878,17 +878,28 @@ function handlePointerMove(e) {
 
 const sameList = (a, b) => a === b || (a?.length === b?.length && !!a && a.every((item, i) => item === b[i]));
 
+/** 按指针下的对象更新悬停状态和光标，返回高亮是否变了。 */
+function setHover(hit) {
+  const node = hit.kind === 'node' ? hit.node.id : null;
+  const edges = hit.kind === 'edge' ? hit.edges : hit.kind === 'label' ? [hit.label.edge] : null;
+  els.cv.style.cursor = cursorOf(hit);
+  if (node === state.hover && sameList(edges, state.hoverEdges)) return false;
+  state.hover = node;
+  state.hoverEdges = edges;
+  return true;
+}
+
+let pointer = null; // 指针在画布上的最近位置，离开后为 null
+
+/** 滚轮、动画或换视图让画面在静止的指针下移动后，重新判断指着什么。只改状态，由调用方重绘。 */
+hooks.refreshHover = () => {
+  if (pointer && state.view && !busy()) setHover(pick(pointer));
+};
+
 /** 悬停只改高亮、光标和提示。高亮没变就不重绘。 */
 function hoverAt(e) {
   const hit = pick(e);
-  const node = hit.kind === 'node' ? hit.node.id : null;
-  const edges = hit.kind === 'edge' ? hit.edges : hit.kind === 'label' ? [hit.label.edge] : null;
-  if (node !== state.hover || !sameList(edges, state.hoverEdges)) {
-    state.hover = node;
-    state.hoverEdges = edges;
-    draw({ cameraOnly: true });
-  }
-  els.cv.style.cursor = cursorOf(hit);
+  if (setHover(hit)) draw({ cameraOnly: true });
   const text = tooltipOf(hit);
   if (text) showTooltip(e, text);
   else hideTooltip();
@@ -938,7 +949,7 @@ function tooltipOf(hit) {
     const { kind, box } = hit.title;
     lines.push(`<b>${esc(box.label || box.id)}</b>`);
     if (moveReady(kind, box)) lines.push(minor(t('canvas.groupDragActive')));
-    else if (state.ctxBox?.kind === kind && state.ctxBox.id === box.id && canEdit()) lines.push(minor(t('canvas.groupDragInactive')));
+    else if (pickedBox(state)?.kind === kind && state.ctxBox.id === box.id && canEdit()) lines.push(minor(t('canvas.groupDragInactive')));
   } else if (hit.kind === 'handle') {
     lines.push(`<b>${esc(hit.handle.box.label || hit.handle.box.id)}</b>`, minor(t('box.resizeHint')));
   } else if (hit.kind === 'hint') {
@@ -974,6 +985,7 @@ function hideTooltip() {
 
 /** 指针离开画布后不留悬停高亮和提示。 */
 els.cv.addEventListener('pointerleave', () => {
+  pointer = null;
   hideTooltip();
   if (state.linkFrom || (state.hover == null && !state.hoverEdges)) return;
   state.hover = null;
@@ -997,8 +1009,12 @@ function flushPointerMove() {
   if (move && move.view === state.view) handlePointerMove(move.event);
 }
 
+/** 正在进行某种手势，指针移动属于手势而不是悬停。 */
+const busy = () => state.panning || state.marquee || state.dragBox || state.resizeBox || state.dragNode || state.dragSeg || state.dragEnd || state.dragLabel || state.linkFrom;
+
 els.cv.addEventListener('pointermove', (e) => {
-  if (!(state.panning || state.marquee || state.dragBox || state.resizeBox || state.dragNode || state.dragSeg || state.dragEnd || state.dragLabel || state.linkFrom)) {
+  pointer = { clientX: e.clientX, clientY: e.clientY };
+  if (!busy()) {
     handlePointerMove(e);
     return;
   }
@@ -1161,8 +1177,11 @@ els.cv.addEventListener('pointerup', (e) => {
   }
 
   if (panning) {
-    finishPan();
-    if (panMoved) return;
+    if (panMoved) {
+      hooks.refreshHover();
+      finishPan();
+      return;
+    }
     const box = hitBox(e);
     // 工程根框铺底，其内部留白仍可用于清空选择。
     if (box && !box.box.root && state.groupMode !== 'period') selectBox(box);

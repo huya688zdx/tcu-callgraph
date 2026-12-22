@@ -11,13 +11,14 @@
  */
 import { t } from '../i18n.js';
 import { api } from './api.js';
-import { currentViewScope, isBookmarkDirty, state, cam, edgeKey } from './state.js';
+import { currentViewScope, isBookmarkDirty, state, cam } from './state.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
 import { draw } from './render.js';
 import { acceptRestoredRevision, savePage } from './live.js';
 import { renderLabelPanel } from './label-panel.js';
+import { restoreSelection } from './selection-state.js';
 
 const btn = document.getElementById('timelineBtn');
 const listEl = document.getElementById('timelineList');
@@ -398,9 +399,7 @@ async function exitReview() {
     acceptRestoredRevision(page?.revision);
     if (target.cam) Object.assign(cam, target.cam);
     if (page) {
-      state.selected = view.nodes.some(node => node.id === page.selected) ? page.selected : null;
-      state.selectedEdge = view.edges.find(edge => edgeKey(edge) === page.selectedEdge) || null;
-      state.ctxBox = page.ctxBox;
+      restoreSelection(state, page);
       renderLabelPanel();
       void hooks.renderDetail(state.selected).catch(() => {});
     }
