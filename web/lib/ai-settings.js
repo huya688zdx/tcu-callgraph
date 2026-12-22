@@ -1775,7 +1775,19 @@ function showEmptyChat() {
   messagesEl.replaceChildren(emptyChatEl);
 }
 
+function updateHighlightButton(button) {
+  const active = !!state.aiOverlay?.chainKey && state.aiOverlay.chainKey === button.dataset.chainKey;
+  button.setAttribute('aria-pressed', String(active));
+  button.textContent = t(active ? 'ai.clearHighlight' : 'ai.highlight');
+  button.title = t(active ? 'ai.clearHighlightHint' : 'ai.highlightHint');
+}
+
+function syncHighlightButtons() {
+  drawer?.querySelectorAll('button[data-chain-key]').forEach(updateHighlightButton);
+}
+
 function syncPresentationHud() {
+  syncHighlightButtons();
   if (!presHudEl) return;
   const pres = state.presentation;
   const steps = Array.isArray(pres?.steps) ? pres.steps : [];
@@ -1946,12 +1958,20 @@ function renderChainCards(box, chains) {
 
     const hlBtn = document.createElement('button');
     hlBtn.type = 'button';
-    hlBtn.textContent = t('ai.highlight');
-    hlBtn.title = t('ai.highlightHint');
+    // 相同端点可能有多个调用点，身份同时包含边键和链路 ID。
+    const chainKey = JSON.stringify([chain.id, nodeIds, edgeKeys]);
+    hlBtn.dataset.chainKey = chainKey;
+    updateHighlightButton(hlBtn);
     hlBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (state.aiOverlay?.chainKey === chainKey) {
+        activatePresentation(null);
+        return;
+      }
       revealCanvas();
-      state.aiOverlay = { action: 'highlight', nodeIds, edgeKeys, label: chain.title || t('ai.pathHighlight') };
+      state.presentation = null;
+      state.aiOverlay = { action: 'highlight', chainKey, nodeIds, edgeKeys, label: chain.title || t('ai.pathHighlight') };
+      syncPresentationHud();
       draw();
     });
 
@@ -1962,7 +1982,9 @@ function renderChainCards(box, chains) {
     flowBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       revealCanvas();
+      state.presentation = null;
       state.aiOverlay = { action: 'play_flow', nodeIds, edgeKeys, label: chain.title || t('ai.flowAnimation') };
+      syncPresentationHud();
       draw();
     });
 
@@ -3158,6 +3180,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
         edgeKeys: ev.edgeKeys || [],
         label: ev.label,
       };
+      syncHighlightButtons();
       draw();
     } else if (ev.type === 'changeset' && ev.changesetId) {
       collectedChangeset = { id: ev.changesetId, ops: ev.ops || [] };
@@ -3440,6 +3463,7 @@ if (presNextBtn) presNextBtn.addEventListener('click', () => {
 });
 if (presCloseBtn) presCloseBtn.addEventListener('click', () => activatePresentation(null));
 document.addEventListener('cg:ai-overlay-cleared', () => syncPresentationHud());
+document.addEventListener('cg:ai-overlay-changed', syncHighlightButtons);
 
 const SLASH_COMMANDS = [
   { cmd: '/present', desc: 'ai.command.present', fill: '/present ' },
@@ -3773,8 +3797,14 @@ if (closeBtn) closeBtn.addEventListener('click', closeDrawer);
 if (drawer) drawer.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.key === 'Escape') {
+    if (e.isComposing || e.defaultPrevented || document.querySelector('.modal.show')) return;
     if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
     if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
+    if (state.aiOverlay || state.presentation) {
+      e.preventDefault();
+      activatePresentation(null);
+      return;
+    }
     closeDrawer();
   }
 });

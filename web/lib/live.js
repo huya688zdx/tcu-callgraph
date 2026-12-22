@@ -250,6 +250,7 @@ if (es) {
       title: typeof m.title === 'string' ? m.title : '',
       updatedAt: Date.now(),
     };
+    document.dispatchEvent(new CustomEvent('cg:ai-overlay-changed'));
     if (m.focus && state.view && state.aiOverlay.nodeIds.length) {
       const hit = new Set(state.aiOverlay.nodeIds);
       const matched = (state.view.nodes || []).filter((n) => hit.has(n.id));

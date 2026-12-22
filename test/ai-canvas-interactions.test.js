@@ -80,6 +80,33 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
     });
   });
 
+  await t.test('助手高亮可再次点击取消，也能在抽屉内按 Escape 清除', async () => {
+    const result = await browser.evaluate(`(async () => {
+      const { state } = await import('/lib/state.js');
+      const buttons = [...document.querySelectorAll('.ai-chain-actions button:first-child')];
+      const [a,b] = buttons;
+      const pressed = () => buttons.map(el => el.getAttribute('aria-pressed'));
+      const saved = state.activeBookmark;
+      a.click();
+      const on = pressed();
+      a.click();
+      const off = !state.aiOverlay;
+      a.click(); b.click();
+      const switched = pressed();
+      b.focus();
+      const esc = composing => b.dispatchEvent(new KeyboardEvent('keydown', {
+        key:'Escape', bubbles:true, cancelable:true, isComposing:composing
+      }));
+      esc(true);
+      const kept = !!state.aiOverlay;
+      esc(false);
+      return {on,off,switched,kept,cleared:!state.aiOverlay,drawer:document.getElementById('aiDrawer').classList.contains('show'),
+        unchanged: saved===state.activeBookmark, final:pressed()};
+    })()`);
+    assert.deepEqual(result, {on:['true','false','false'],off:true,switched:['false','true','false'],
+      kept:true,cleared:true,drawer:true,unchanged:true,final:['false','false','false']});
+  });
+
   await t.test('从数据流面板加入对话后，快捷问题和发出的上下文使用真实函数 ID', async () => {
     const sent = await browser.evaluate(`(async () => {
       const { api } = await import('/lib/api.js');

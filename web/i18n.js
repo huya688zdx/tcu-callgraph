@@ -363,6 +363,8 @@ const messages = [
   ["ai.investigating", "正在只读调查…", "読み取り専用で調査中…", "Investigating in read-only mode…"],
   ["ai.subtaskDone", "已完成 {n} 步只读排查", "読み取り専用の調査を {n} ステップ実行しました", "Read-only steps completed: {n}"],
   ["ai.chain", "调用链路", "呼び出し経路", "Call chain"],
+  ["ai.clearHighlight", "取消高亮", "強調を解除", "Clear highlight"],
+  ["ai.clearHighlightHint", "清除此链路的临时高亮 (Esc)", "この経路の強調を解除 (Esc)", "Clear this path highlight (Esc)"],
   ["ai.highlight", "◉ 高亮", "◉ 強調", "◉ Highlight"],
   ["ai.highlightHint", "在画布叠加高亮整条链路", "キャンバスで経路全体を強調", "Highlight the entire path on the canvas"],
   ["ai.pathHighlight", "链路高亮", "経路の強調表示", "Path highlight"],
