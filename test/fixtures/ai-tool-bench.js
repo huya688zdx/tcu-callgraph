@@ -42,3 +42,24 @@ export async function toolBench(t, files, { reply, prepare } = {}) {
   };
   return { dir, srv, post, run, setCalls: next => { calls = next; requests = []; } };
 }
+
+export const VEHICLES = ['x222', 'x223', 'x251'];
+const markers = n => Array.from({ length: n }, (_, i) => `/* MARK ${i} */`).join('\n');
+/** 三款车型各有一套同名文件和函数，公共层被三款共用。 */
+export function threeVehicles() {
+  const files = {
+    'common/signals.c': 'int g_Slip;\nint g_Unused;\nvoid Input_Update(int raw)\n{\n    g_Slip = raw;\n}\n',
+    'common/lib.c': `int Lib_Sat(int x)\n{\n    return x > 10 ? 10 : x;\n}\nint Lib_Long(int x)\n{\n${Array.from({ length: 300 }, (_, i) => `    x += ${i};`).join('\n')}\n    return x;\n}\n`,
+    'common/dispatch.c': 'static void Disp_A(void) {}\nstatic void Disp_B(void) {}\nstatic void (*const s_DispTab[2])(void) = { Disp_A, Disp_B };\nvoid Disp_Run(int i)\n{\n    s_DispTab[i]();\n}\nvoid Disp_Lonely(void) {}\n',
+    'common/fan.c': `${Array.from({ length: 8 }, (_, i) => `void Fan_Leaf${i}(void) {}`).join('\n')}\nvoid Fan_Root(void)\n{\n${Array.from({ length: 8 }, (_, i) => `    Fan_Leaf${i}();`).join('\n')}\n}\n`,
+    'common/marks.c': `${markers(60)}\nvoid Marks_Fn(void) {}\n`,
+    'build/opts.mk': Array.from({ length: 40 }, (_, i) => `OPT_${i} = -DMARK_${i}`).join('\n') + '\n',
+  };
+  VEHICLES.forEach((v, i) => {
+    files[`vehicle/${v}/app/shift.c`] = `int g_Slip;\nint Lib_Sat(int x);\nint g_Ratio;\nint Shift_Calc(int gear)\n{\n    g_Ratio = g_Slip + gear + ${i};\n    return Lib_Sat(g_Ratio);\n}\nvoid Shift_Main(void)\n{\n    Shift_Calc(${i});\n}\n`.replace('int g_Slip;', 'extern int g_Slip;');
+    files[`vehicle/${v}/os/os.c`] = 'void Shift_Main(void);\n/* 周期 10ms */\nvoid Task_10ms(void)\n{\n    Shift_Main();\n}\n';
+  });
+  return files;
+}
+export const shiftId = (vehicle, name = 'Shift_Calc') => `vehicle/${vehicle}/app/shift.c::${name}`;
+export const taskId = vehicle => `vehicle/${vehicle}/os/os.c::Task_10ms`;

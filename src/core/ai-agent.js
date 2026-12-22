@@ -7,10 +7,11 @@
 
 import { SUPPORTED_LANGS } from '../../web/lib/message-catalog.js';
 import { aiTranslator } from './ai-messages.js';
-import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
+import { evidenceForTool, sourceEvidence } from '../../web/lib/ai-source-evidence.js';
 import { MAX_CODE_ATTACHMENT_CHARS, sanitizeCodeAttachments } from '../../web/lib/ai-code-attachments.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit, IMAGE_TOKENS, MESSAGE_TOKENS, tokenWeight } from '../../web/lib/ai-tokens.js';
 import { renderToolOutput } from './ai-tool-view.js';
+import { describeCall, toolOutcome } from './ai-tool-outcome.js';
 export { estimateTokens };
 
 const VALID_TOOL_MODES = new Set(['auto', 'tools', 'prompt']);
@@ -1006,7 +1007,7 @@ function explainNetworkError(error, url, tr) {
     : ['ENOTFOUND', 'EAI_AGAIN'].includes(code) ? 'api.unknownHost'
       : /TLS|SSL|CERT|SIGNED/.test(code) ? 'api.tls'
         : TRANSIENT_CODES.has(code) || ['EHOSTUNREACH', 'ENETUNREACH'].includes(code) || error?.message === 'fetch failed' ? 'api.unreachable' : '';
-  return key ? new Error(tr(key, { host, code }), { cause: error }) : error;
+  return key ? Object.assign(new Error(tr(key, { host, code }), { cause: error }), { errorCode: 'transport' }) : error;
 }
 
 function statusHint(status, tr) {
@@ -1032,7 +1033,7 @@ async function fetchJson(url, options, fetchImpl, { timeoutMs = DEFAULT_TIMEOUT_
   let timer;
   const resetTimeout = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(new Error(tr('api.timeout', { n: Math.round(timeoutMs / 1000) }))), timeoutMs);
+    timer = setTimeout(() => controller.abort(Object.assign(new Error(tr('api.timeout', { n: Math.round(timeoutMs / 1000) })), { errorCode: 'transport' })), timeoutMs);
   };
   let onAbort;
   const aborted = new Promise((_, reject) => {
@@ -1463,7 +1464,10 @@ function summarizeToolResult(name, result, tr) {
     const preview = shortNames.length ? tr('parenthesis', { value: shortNames.slice(0, 5).join(tr('itemSep')) + (shortNames.length > 5 ? '…' : '') }) : '';
     return tr('canvasRemoved', { n: list.length || (Number(result.removed) || 0), preview });
   }
-  if (name === 'trace_upstream') return tr('traced', { n: Object.keys(result.pathBranches ?? {}).length });
+  if (name === 'trace_upstream') {
+    const traces = Array.isArray(result.traces) ? result.traces : [];
+    return tr('traced', { n: traces.reduce((n, trace) => n + (result.direction === 'down' ? 0 : trace.chains?.length || 0) + (trace.downstreamPaths?.length || 0), 0) });
+  }
   return tr('done');
 }
 
@@ -1692,6 +1696,10 @@ function abandonOnAbort(promise, signal) {
   });
 }
 
+/** 结果太长、送给模型时被截断。源码里的引号在 JSON 中带转义，不会误判。 */
+const TRUNCATED = '"truncated":true';
+const wasClipped = (output, text) => text.includes(TRUNCATED) && !JSON.stringify(output)?.includes(TRUNCATED);
+
 /** 按原顺序交回结果，同时最多运行 limit 个。返回的承诺不会拒绝。 */
 function startLimited(items, limit, run) {
   const slots = [];
@@ -1725,6 +1733,7 @@ async function runTurn({
   history = [],
   context = {},
   executeTool,
+  identify,
   readState = () => [],
   onEvent = () => {},
   fetchImpl = fetch,
@@ -1896,9 +1905,18 @@ async function runTurn({
     temperature: config.temperature ?? DEFAULT_AI_CONFIG.temperature,
     ...(maxTokens > 0 ? { max_tokens: maxTokens } : {}),
   };
+  // 读过的源码是否全部留在保存的摘录里。只有完整时，界面才能说「提到但没读源码」。
+  let keptEvidence = [], readLineCount = 0, readElsewhere = false;
+  const noteReads = (name, output) => {
+    if (name === 'run_subagent') readElsewhere = true;
+    if (!output?.ok || !['read_function', 'read_source'].includes(name)) return;
+    for (const item of output.batch ? output.items : [output]) if (typeof item.source === 'string') readLineCount += item.endLine - item.startLine + 1;
+  };
+  const readsAreComplete = () => !readElsewhere && readLineCount === keptEvidence.reduce((n, item) => n + item.endLine - item.startLine + 1, 0);
   let terminalResult;
   const finish = (...args) => terminalResult ??= finishTurn(...args);
-  async function finishTurn(answer, suggestions = [], question = null) {
+  /** endReason 说明回答不是模型自然写完的：length、filter、steps、context。 */
+  async function finishTurn(answer, suggestions = [], question = null, endReason = '') {
     signal?.throwIfAborted();
     const extra = await finalize() || {};
     signal?.throwIfAborted();
@@ -1916,12 +1934,22 @@ async function runTurn({
       thinking: allThoughts.join('\n\n'),
       toolLog,
       modeUsed: activeMode,
+      ...(endReason ? { endReason } : {}),
+      ...(readsAreComplete() ? { readComplete: true } : {}),
       ...(lastMetrics ? { metrics: lastMetrics } : {}),
     };
     onEvent({ type: question ? 'question' : 'done', ...result });
     return result;
   }
 
+  // 不少模型每一步都从同一个编号重新开始，界面要按编号找到各自的那一行。
+  const stepIds = new Set();
+  const uniqueStepId = (id) => {
+    let unique = String(id);
+    for (let n = 2; stepIds.has(unique); n++) unique = `${id}#${n}`;
+    stepIds.add(unique);
+    return unique;
+  };
   const reads = new Map();
   let readStateSeen = [];
   let step = 0;
@@ -1944,7 +1972,7 @@ async function runTurn({
         scope: tr(attachments.length ? 'attachmentScope' : 'inputScope'),
       });
       if (!toolLog.length) throw new Error(reason);
-      return await finish(`${reason}\n${tr('logPrefix')}${toolLog.map(tool => tool.summary).join(tr('stepSep'))}`);
+      return await finish(`${reason}\n${tr('logPrefix')}${toolLog.map(tool => tool.summary).join(tr('stepSep'))}`, [], null, 'context');
     }
     const metrics = createMetrics(config, inputTokens, onEvent, recordMetrics, describeInput(reqBody, inputTokens));
     const res = await requestModel(reqBody, {
@@ -2004,12 +2032,13 @@ async function runTurn({
       }
       const rawMsg = res.json?.error?.message || res.text || `HTTP ${res.status}`;
       const msg = scrubSecret(rawMsg, config.apiKey).slice(0, 260);
-      throw new Error([tr('modelError', { code: res.status, msg }), statusHint(res.status, tr)].filter(Boolean).join('\n'));
+      throw Object.assign(new Error([tr('modelError', { code: res.status, msg }), statusHint(res.status, tr)].filter(Boolean).join('\n')),
+        { errorCode: 'transport', status: res.status });
     }
 
     const choice = res.json?.choices?.[0];
     const msg = choice?.message;
-    if (!msg) throw new Error(tr('missingResponse'));
+    if (!msg) throw Object.assign(new Error(tr('missingResponse')), { errorCode: 'transport' });
     metrics.finish(res.json);
     const finishReason = choice.finish_reason;
     const promptTokens = res.json.usage?.prompt_tokens;
@@ -2071,9 +2100,9 @@ async function runTurn({
     if (finishReason === 'length' || finishReason === 'content_filter') calls = [];
     if (!calls.length) {
       if (finishReason === 'length') {
-        return await finish(text || tr('length'));
+        return await finish(text || tr('length'), [], null, 'length');
       }
-      if (finishReason === 'content_filter') return await finish(text || tr('contentFilter'));
+      if (finishReason === 'content_filter') return await finish(text || tr('contentFilter'), [], null, 'filter');
       if (!text && thinking && emptyThinkRetries < 1 && step + 1 < maxSteps) {
         emptyThinkRetries++;
         messages.push(
@@ -2130,23 +2159,28 @@ async function runTurn({
       Object.defineProperty(promptMessage, 'render', { value: () => `${promptParts.map(part =>
         `${tr('toolOutput', { name: part.name })}\n${part.text}`).join('\n\n')}\n${tr('continue')}` });
     }
-    const runCall = async (call) => {
+    const runCall = async (job) => {
+      const { call } = job, started = performance.now();
       try {
         if (!activeToolNames.has(call.name)) {
           return { ok: false, error: TOOL_NAME_SET.has(call.name) ? tr('unavailableTool', { name: call.name }) : tr('unknownTool', { name: call.name }) };
         }
-        if (!isSubagent && readOnlyQuestion && isCanvasWriteTool(call)) return { ok: false, blocked: true, error: tr('explainBlock') };
+        if (!isSubagent && readOnlyQuestion && isCanvasWriteTool(call)) return { ok: false, blocked: true, error: tr('explainBlock'), _step: { errorCode: 'noReason' } };
         if (!isSubagent && (unanchoredDeictic || (hasProblemReport && !hasEditIntent && !hasSelectionContext)) && isCanvasWriteTool(call)) {
-          return { ok: false, blocked: true, error: tr('targetBlock') };
+          return { ok: false, blocked: true, error: tr('targetBlock'), _step: { errorCode: 'noTarget' } };
         }
-        return await executeTool(call.name, call.arguments || {});
+        return await executeTool(call.name, call.arguments || {}, { callId: job.stepId, group });
       } catch (err) {
-        return { ok: false, thrown: true, error: String(err?.message || err) };
+        return { ok: false, thrown: true, error: String(err?.message || err), ...(err?._step && { _step: err._step }) };
+      } finally {
+        job.ms = Math.round(performance.now() - started);
       }
     };
-    const commitResult = (call, output, repeatOf) => {
-      const { thrown, ...visible } = output && typeof output === 'object' && !Array.isArray(output) ? output : {};
-      let cleanOutput = thrown ? visible : output;
+    const commitResult = (job, output, repeatOf) => {
+      const { call } = job;
+      // _step 只供界面说明结局，不发给模型。
+      const { thrown, _step, ...visible } = output && typeof output === 'object' && !Array.isArray(output) ? output : {};
+      let cleanOutput = thrown || _step ? visible : output;
       if (!repeatOf && output && typeof output === 'object' && !Array.isArray(output)) {
         const pushChain = (chain) => {
           if (!chain || typeof chain !== 'object') return;
@@ -2184,9 +2218,8 @@ async function runTurn({
       const access = isReadOnlyAiTool(call.name, call.arguments) ? 'read' : 'edit';
       const target = toolTarget(call.arguments);
       const evidence = repeatOf ? [] : evidenceForTool(call.name, cleanOutput);
-      toolLog.push({ name: call.name, arguments: call.arguments, access, target, ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
-      onEvent({ type: 'tool_end', callId: call.id, name: call.name, access, target,
-        ...(evidence.length ? { evidence } : {}), ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
+      if (!repeatOf) noteReads(call.name, cleanOutput);
+      if (evidence.length) keptEvidence = sourceEvidence([...keptEvidence, ...evidence]);
 
       const layoutBudget = Math.max(12000, Math.min(72000, config.contextWindow * 2));
       const maxChars = call.name === 'arrange_canvas' ? layoutBudget : Math.max(12000, Math.min(40000, Math.floor(config.contextWindow / 4)));
@@ -2196,6 +2229,11 @@ async function runTurn({
         // 原结果仍完整留在上下文时只说明重复，已被压缩的重新给出全文。
         text: repeatOf && !repeatOf.dropped
           ? JSON.stringify({ ok: cleanOutput?.ok !== false, repeated: true, note: tr('repeatedCall', { name: call.name }) }) : render(maxChars) };
+      const facts = toolOutcome(call.name, call.arguments, output, { identify, access, clipped: !repeatOf && wasClipped(cleanOutput, part.text) });
+      const entry = { callId: job.stepId, group, name: call.name, access, target, ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}),
+        ...facts, ...(repeatOf ? { repeated: true } : {}), ms: job.ms ?? 0, summary, digest };
+      toolLog.push({ ...entry, arguments: call.arguments });
+      onEvent({ type: 'tool_end', ...entry, ...(evidence.length ? { evidence } : {}) });
       if (promptMessage) {
         part.message = promptMessage;
         promptParts.push(part);
@@ -2211,6 +2249,8 @@ async function runTurn({
       return part;
     };
 
+    // 同一步模型回复里的调用同属一组，界面据此并列显示。
+    const group = step + 1;
     if (promptMessage) messages.push(promptMessage);
     for (let first = 0; first < calls.length;) {
       let last = first + 1;
@@ -2225,11 +2265,13 @@ async function runTurn({
       }
       const jobs = [], fresh = [];
       for (const call of batch) {
-        onEvent({ type: 'tool_start', callId: call.id, name: call.name, arguments: call.arguments, target: toolTarget(call.arguments) });
+        const stepId = uniqueStepId(call.id);
+        onEvent({ type: 'tool_start', callId: stepId, group, at: Date.now(), name: call.name, access: isReadOnlyAiTool(call.name, call.arguments) ? 'read' : 'edit',
+          ...describeCall(call.name, call.arguments, identify), arguments: call.arguments, target: toolTarget(call.arguments) });
         // 相同参数的查询在画布和源码未变时只执行一次。
         const key = canRunTogether(call) && activeToolNames.has(call.name) ? call.name + sortedJson(call.arguments) : '';
         const known = key && reads.get(key);
-        const job = { call, known };
+        const job = { call, stepId, known };
         if (!known) {
           fresh.push(job);
           if (key) reads.set(key, job);
@@ -2238,7 +2280,7 @@ async function runTurn({
         jobs.push(job);
       }
       signal?.throwIfAborted();
-      const outputs = startLimited(fresh, MAX_PARALLEL_TOOLS, job => runCall(job.call));
+      const outputs = startLimited(fresh, MAX_PARALLEL_TOOLS, runCall);
       fresh.forEach((job, i) => { job.output = outputs[i]; });
       for (const job of jobs) {
         const source = job.known || job;
@@ -2246,7 +2288,7 @@ async function runTurn({
         signal?.throwIfAborted();
         // 抛错多为瞬时故障，暂定结果等后台算完会变，再次请求时都重新执行。
         if (source.key && (output?.thrown || isProvisional(output))) reads.delete(source.key);
-        const part = commitResult(job.call, output, job.known ? source.part : null);
+        const part = commitResult(job, output, job.known ? source.part : null);
         if (!job.known || source.part?.dropped) source.part = part;
       }
       if (batch.some(call => !isReadOnlyAiTool(call.name, call.arguments))) reads.clear();
@@ -2295,5 +2337,5 @@ async function runTurn({
     ? tr('maxStepsDone', { n: toolLog.length, steps: toolLog.map(t => t.summary).join(tr('stepSep')) })
     : tr('maxSteps');
   const parsed = readAnswer(answer);
-  return await finish(parsed.text, parsed.suggestions);
+  return await finish(parsed.text, parsed.suggestions, null, 'steps');
 }

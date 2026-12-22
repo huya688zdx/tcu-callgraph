@@ -340,8 +340,10 @@ export function readBuildConfigFile(rootDir, { file, startLine = 1, endLine, que
   if (needle) {
     const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit) || 30)));
     const matches = [];
+    let total = 0;
     for (let i = 0; i < lines.length; i++) {
       if (!lines[i].toLowerCase().includes(needle)) continue;
+      if (++total > cap) continue;
       const from = Math.max(0, i - 1);
       const to = Math.min(lines.length, i + 2);
       matches.push({
@@ -349,9 +351,8 @@ export function readBuildConfigFile(rootDir, { file, startLine = 1, endLine, que
         text: lines[i].slice(0, 260),
         context: lines.slice(from, to).map((l, k) => `${from + k + 1}: ${l.slice(0, 220)}`).join('\n'),
       });
-      if (matches.length >= cap) break;
     }
-    return { ok: true, file: resolved.rel, totalLines: lines.length, query, matches };
+    return { ok: true, file: resolved.rel, totalLines: lines.length, query, matches, total, ...(total > cap && { truncated: true }) };
   }
   const start = Math.max(1, Math.min(lines.length || 1, Math.trunc(Number(startLine) || 1)));
   const end = Math.max(start, Math.min(lines.length, start + 199, Math.trunc(Number(endLine) || (start + 119))));
