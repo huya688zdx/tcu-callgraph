@@ -211,7 +211,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   for (const v of variables) byId.set(v.id, v);
 
   const fnWorlds = fn => nodeWorlds(space, fn);
-  const pickDefinitions = definitionPicker(space);
+  const { pick: pickDefinitions, scope: choiceScope } = definitionPicker(space);
   /** 把世界按「哪些候选同时存在」分组，每组各选出链接得到的；候选都与变体无关时恰为一组。 */
   const perWorld = (candidates, worldsOf, worlds, choose) => {
     if (space.none) return choose(candidates).map(item => ({ item, worlds }));
@@ -230,8 +230,8 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     }
     return [...groups].map(([item, mask]) => ({ item, worlds: mask }));
   };
-  // 各车型互斥的外部定义对任何产品文件都给出同一结果，按名字和世界记住。
-  const exclusiveLinks = new Map();
+  // 外部定义的链接结果按名字和世界记住：各车型互斥时对任何产品文件都一样，否则再看调用者的位置。
+  const knownLinks = new Map();
   /**
    * 一个名字在调用者可能处于的各个世界里链接到哪个定义。
    * 通常只有一个；公共代码调用各车型都有的函数时每个车型一个，没有构建配置就不替用户挑。
@@ -245,8 +245,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     const visibleStatic = f => f.isStatic && headerPaths.has(f.file) && includesHeader(fromFile, f.file);
     if (all.length === 1) return [{ id: !all[0].isStatic || visibleStatic(all[0]) ? all[0].id : `ext::${name}`, worlds,
       ...(fnWorlds(all[0]) & worlds ? {} : { foreign: true }) }];
-    const key = space.none || isTestFile(fromFile) || isHostSimFile(fromFile) ? null : `${worlds}\0${name}`;
-    if (key && exclusiveLinks.has(key)) return exclusiveLinks.get(key);
+    const product = !isTestFile(fromFile) && !isHostSimFile(fromFile), anywhere = `${worlds}\0${name}`;
+    if (product && knownLinks.has(anywhere)) return knownLinks.get(anywhere);
+    const here = `${anywhere}\0${choiceScope(fromFile)}`;
+    if (knownLinks.has(here)) return knownLinks.get(here);
     const linkable = all.filter(f => !f.isStatic || visibleStatic(f));
     const statics = new Set(linkable.filter(f => f.isStatic));
     if (!linkable.length) return [{ id: `ext::${name}`, worlds }];
@@ -266,7 +268,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       if (picked.length > 1) for (const f of picked) rivals.add(f);
       return picked;
     }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign } : {}), ...(rivals.has(item) ? { ambiguous: true } : {}) }));
-    if (key && !chosen && !all.some(f => f.isStatic)) exclusiveLinks.set(key, links);
+    if (!all.some(f => f.isStatic)) knownLinks.set(product && !chosen ? anywhere : here, links);
     return links;
   };
   const linksInProject = (name, file) => resolveCallees(name, file).some(({ id }) => !id.startsWith('ext::'));

@@ -22,7 +22,7 @@ export function worldsOfUnit(space, worlds, includes) {
 
 /** 一个程序内按名字找外部函数定义，规则与内置引擎相同；说不清是哪一份时返回几个，顺序与解析先后无关。 */
 export function exportedFunctions(space) {
-  const byName = new Map(), pick = definitionPicker(space);
+  const byName = new Map(), { pick } = definitionPicker(space);
   return {
     add: ({ id, name, file }) => {
       const list = byName.get(name) || [];

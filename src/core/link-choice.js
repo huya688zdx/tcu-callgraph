@@ -14,16 +14,21 @@ function sharedDirectoryDepth(directory, file) {
 }
 
 /**
- * 返回 (候选, 调用者文件) → 留下的候选。依次看：测试与主机仿真、车型自带、路径里共有的编号、目录远近。
+ * pick(候选, 调用者文件) 返回留下的候选。依次看：测试与主机仿真、车型自带、路径里共有的编号、目录远近。
  * 这些都说明不了时全部留下：按内容多少或路径先后挑一份只是猜，另一份就再也走不到了。
+ * scope(调用者文件) 是取舍用到的全部依据，相同时对同一组候选得到同样的结果，可以据此记住。
  */
 export function definitionPicker(space) {
-  const fileNumbers = new Map();
+  const fileNumbers = new Map(), scopes = new Map();
   const numbersOf = (file) => {
     if (!fileNumbers.has(file)) fileNumbers.set(file, pathNumbers(file));
     return fileNumbers.get(file);
   };
-  return (candidates, fromFile) => {
+  const scope = (file) => {
+    if (!scopes.has(file)) scopes.set(file, [isTestFile(file), isHostSimFile(file), path.posix.dirname(file), ...numbersOf(file)].join('\0'));
+    return scopes.get(file);
+  };
+  const pick = (candidates, fromFile) => {
     if (candidates.length === 1) return candidates;
     const prefer = (predicate) => {
       const preferred = candidates.filter(predicate);
@@ -49,4 +54,5 @@ export function definitionPicker(space) {
     best(file => sharedDirectoryDepth(fromFile.split('/').slice(0, -1), file));
     return candidates;
   };
+  return { pick, scope };
 }
