@@ -10,6 +10,7 @@ import {
   moveNodeNoOverlap,
   moveEdgeSegment,
   rerouteScope,
+  beginFollow,
   fullReroute,
   edgePoints,
   distToSegment,
@@ -304,14 +305,7 @@ function moveSeg(seg, x, y, tolerance = 0) {
   return moveEdgeSegment(state.view, seg, x, y, tolerance);
 }
 
-/**
- * 拖拽节点时的重路由缓存。
- * liveReroute 每帧都要 filter 一遍全表边、再 collectSegments 一遍其余边，
- * 但这两个集合在一帧内是不变的，所以在 pointerdown 时算一次：
- *   related  = 与该节点相连的边（每帧只重布这些）
- *   segments = 其余边的线段（作为避让约束）
- * 等价于 geometry.js 的 liveReroute(nodeId)，只是把 O(E) 的准备工作挪到了拖拽开始。
- */
+/** 拖拽节点时的布线状态，在 pointerdown 时备好：connected 是相连的节点，routes 逐帧重布相连的边（见 beginFollow）。 */
 let dragCache = null;
 let moveFrame = 0;
 let pendingMove = null;
@@ -415,7 +409,7 @@ function cancelDrag() {
   }
   if (state.dragNode) {
     cancelNodeMove(state.dragNode);
-    dragCache?.related.forEach((ed, i) => { ed.points = dragCache.paths[i].map((p) => [...p]); });
+    dragCache?.routes.restore();
   }
   resetDragState();
   state.panMoved = false;
@@ -769,11 +763,8 @@ els.cv.addEventListener('pointerdown', (e) => {
     state.dragNode = beginNodeMove(state.view, n);
     state.dragStart = { x: e.clientX, y: e.clientY, nx: n.x, ny: n.y };
     state.dragMoved = false;
-    // 拖拽期间每帧都要重布这些边：相关边与其他边线段只在这里算一次
     const related = state.view.edges.filter((ed) => ed.from === n.id || ed.to === n.id);
-    const others = state.view.edges.filter((ed) => ed.from !== n.id && ed.to !== n.id);
-    const connected = new Set(related.map((ed) => ed.from === n.id ? ed.to : ed.from));
-    dragCache = { related, connected, segments: collectSegments(others), paths: related.map((ed) => ed.points.map((p) => p.slice())) };
+    dragCache = { connected: new Set(related.map((ed) => ed.from === n.id ? ed.to : ed.from)), routes: beginFollow(state.view, related) };
     els.cv.setPointerCapture(e.pointerId);
     return;
   }
@@ -913,9 +904,7 @@ function handlePointerMove(e) {
     });
     state.dragNodeGuides = drag.guides;
     if (changed) {
-      // 从按下时的折线调整端部，避免逐帧重新选面和改走廊。
-      dragCache.related.forEach((ed, i) => { ed.points = dragCache.paths[i].map((p) => p.slice()); });
-      routeEdges(state.view.nodes, dragCache.related, { existing: dragCache.segments, preservePaths: true });
+      dragCache.routes.follow();
       syncNodeMoveBounds(drag);
     }
     draw({ geometryUnchanged: true });
@@ -1146,9 +1135,7 @@ els.cv.addEventListener('pointerup', (e) => {
 
   if (dragNode) {
     const { node, view, chain } = dragNode;
-    if (moved && originalNodeRoutes) {
-      originalNodeRoutes.related.forEach((edge, i) => { edge.points = originalNodeRoutes.paths[i]; });
-    }
+    if (moved) originalNodeRoutes?.routes.restore();
     if (view === state.view && moved && (node.x !== dragStart.nx || node.y !== dragStart.ny)) {
       fullReroute(new Set([node.id])); // 只处理相连或被新位置挡住的线
       if (chain.length) autoShrinkContainerChain(view, node.group);

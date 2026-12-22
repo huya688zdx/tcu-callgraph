@@ -65,6 +65,7 @@ export class RouteBoard {
     this.boxes = new BoxIndex(boxes);
     this.titles = new TitleIndex(titleRects(boxes));
     this.worlds = new Worlds(this.obstacles, this.boxes);
+    this.before = this.links;
     this.links = new Map();
   }
 
@@ -103,6 +104,7 @@ export class RouteBoard {
     const weight = roles ? nearFacing(a, b) ? FACING : FACE : 0, pinned = [edge.fromSide, edge.toSide];
     this.links.set(edge, link = { e: edge, a, b, ka: obstacles.number(edge.from), kb: obstacles.number(edge.to),
       style: this.routes.routes[number].style, world: this.worlds.between(a.group, b.group), kin: this.kin[number],
+      met: this.before?.get(edge)?.met, // 障碍只是挪了位置，序号不变：上次撞到过的这次多半还要避开
       off: (end, side) => weight && !pinned[end] && side !== roles[end] ? weight : 0 });
     return link;
   }
@@ -214,7 +216,7 @@ export class RouteBoard {
 
 /**
  * 节点或框挪动之后重定 edges 的折线：能留住走廊的只调整端部，撞上东西或压住异色线的就近另找一条合法的路。
- * 其余折线都不动，所以只花 edges 这么多的工夫，拖动时逐帧调用。返回另找了路的边，松手后还值得按评分择优。
+ * 其余折线都不动，所以只花 edges 这么多的工夫，拖动时逐帧调用。返回另找了路的边。
  */
 export function followMove(board, edges) {
   board.refresh();
