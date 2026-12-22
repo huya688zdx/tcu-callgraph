@@ -214,7 +214,6 @@ if (es) {
       if (m.bookmark && state.activeBookmark?.id === m.bookmark.id) {
         installBinding(bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename'), { remote: true });
       } else if (m.op === 'bookmark.delete' && state.activeBookmark?.id === m.bookmarkId) {
-        toast(t('bookmark.deletedElsewhere', { name: state.activeBookmark.name }), { duration: 6000 });
         installBinding(null, { remote: true });
       }
       reloadBookmarks();
@@ -426,7 +425,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       void renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
       renderLabelPanel();
       draw();
-      if (saved.activeBookmark && !bookmark) toast(t('bookmark.deletedElsewhere', { name: saved.activeBookmark.name }), { duration: 6000 });
+      if (saved.activeBookmark && !bookmark) notifyDeleted(saved.activeBookmark);
     }
   } catch (error) {
     if (superseded()) return { status: 'superseded' };
@@ -448,6 +447,8 @@ let toastTimer = null;
 function hideToast() {
   if (toastEl) Object.assign(toastEl.style, { opacity: '0', pointerEvents: 'none' });
 }
+const notifyDeleted = ({ name }) => toast(t('bookmark.deletedElsewhere', { name }), { duration: 6000 });
+window.addEventListener('cg:bookmark-changed', ({ detail }) => { if (detail.remote && detail.prev && !detail.bookmark) notifyDeleted(detail.prev); });
 // 提示里的操作针对的是最新画布，进入回看后就点不得了。
 document.addEventListener('cg:review-mode', () => { if (state.at) hideToast(); });
 

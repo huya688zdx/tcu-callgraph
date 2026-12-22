@@ -29,6 +29,22 @@ test('页面关着时书签被改名或删除，重新打开后绑定与书签�
   assert.equal((await ws.scopes()).油压, 'diag_read /  / file', '同名的新书签不能被当成原来那个');
 });
 
+test('书签开着时在别处被删除，画布保留并说明去向；撤销跳转带回的旧绑定也会核对', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.open('油压');
+  await ws.post('/api/bookmarks/delete', { id: ws.换挡.id });
+  await u.undo();
+  await u.br.waitFor("[...document.querySelectorAll('[role=status]')].some((el) => el.textContent.includes('书签「换挡」已被删除'))");
+  assert.equal(await u.canvas(), '- | shift_top /  / file');
+  await u.open('油压');
+  await ws.post('/api/bookmarks/delete', { id: ws.油压.id });
+  await u.br.waitFor("[...document.querySelectorAll('[role=status]')].some((el) => el.textContent.includes('书签「油压」已被删除'))");
+  assert.equal(await u.canvas(), '- | oil_top /  / file');
+});
+
 test('书签在别处改过范围时给出三个出口，每个都做到它说的事', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;
