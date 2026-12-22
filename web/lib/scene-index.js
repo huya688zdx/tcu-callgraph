@@ -107,8 +107,8 @@ function lookValues(v, view) {
       put(v, i + 10, n.typeText) | put(v, i + 11, n.note) | put(v, i + 12, n.variant) | put(v, i + 13, n.isTaskEntry) | put(v, i + 14, n.taskEntry) |
       put(v, i + 15, n.impact) | put(v, i + 16, n.impactRole) | put(v, i + 17, n.macroImpact) | put(v, i + 18, n.periodImpact) |
       put(v, i + 19, n.periodBefore) | put(v, i + 20, n.periodAfter) | put(v, i + 21, n.periods) | put(v, i + 22, n.versions) |
-      put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod);
-    i += 26;
+      put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod) | put(v, i + 26, n.place);
+    i += 27;
   }
   for (const e of view.edges) {
     changed |= put(v, i, e.from) | put(v, i + 1, e.to) | put(v, i + 2, e.kind) | put(v, i + 3, e.via) |

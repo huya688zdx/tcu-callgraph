@@ -24,7 +24,7 @@ import {
 import { boundsMeet, routeBounds } from './routing.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from '../../web/lib/period-text.js';
 import { createNamer } from '../../web/lib/short-name.js';
-import { nodeTagSvg } from '../../web/lib/node-tag.js';
+import { nodeTag, nodeTagSvg } from '../../web/lib/node-tag.js';
 
 export function layoutExportEdgeLabels(view) {
   const placed = [];
@@ -231,7 +231,7 @@ export function exportSvg(view, { title = '' } = {}) {
     );
     const badge = !v.comparison && !period && canvasPeriodBadge(n);
     if (badge) out.push(periodBadgeSvg(n, badge, esc));
-    out.push(nodeTagSvg(n, esc, estimateTextWidth));
+    if (!subtitle.includes(nodeTag(n))) out.push(nodeTagSvg(n, esc, estimateTextWidth));
     out.push('</g>');
   }
   for (const { label, rect } of labelRects) out.push(labelSvg(label, rect));

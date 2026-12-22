@@ -94,7 +94,7 @@ test('外观、标签和位置的修改各自只推进自己的版本号，没�
   assert.deepEqual(change(() => {}), [false, false, false]);
   assert.deepEqual(change(() => { view.nodes[0].x += 0.25; }), [true, false, false]);
   assert.deepEqual(change(() => { view.edges[1].points.push([1, 2]); }), [true, false, false]);
-  for (const field of ['name', 'displayName', 'change', 'color', 'note', 'typeText', 'impactRole', 'crossPeriod', 'variant', 'taskEntry', 'external', 'manual', 'file', 'line']) {
+  for (const field of ['name', 'displayName', 'change', 'color', 'note', 'typeText', 'impactRole', 'crossPeriod', 'variant', 'place', 'taskEntry', 'external', 'manual', 'file', 'line']) {
     assert.deepEqual(change(() => { view.nodes[2][field] = field + '!'; }), [false, true, false], field);
   }
   assert.deepEqual(change(() => { view.edges[2].change = 'added'; }), [false, true, false]);

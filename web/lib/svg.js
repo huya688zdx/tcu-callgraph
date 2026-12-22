@@ -10,7 +10,7 @@ import { sceneOf } from './scene-index.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
 import { fitText, textWidth } from './paint.js';
-import { nodeTagSvg } from './node-tag.js';
+import { nodeTag, nodeTagSvg } from './node-tag.js';
 
 /** 只接受 #RRGGBB：n.color 可经 /api/overlay 落库，导出的 SVG 会被浏览器直接打开 */
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -154,7 +154,7 @@ function buildSVG() {
       els.ctx.restore();
       return width;
     }));
-    out.push(nodeTagSvg(n, esc, (text, size) => textWidth(text, size, 600)));
+    if (!(period || sub).includes(nodeTag(n))) out.push(nodeTagSvg(n, esc, (text, size) => textWidth(text, size, 600)));
     out.push('</g>');
   }
 

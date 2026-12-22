@@ -425,10 +425,11 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
   ctx.textBaseline = 'middle';
   const top = y + (subtitle ? h / 2 - 8 : h / 2) - (name.lines.length - 1) * name.size * 0.51;
   name.lines.forEach((line, i) => ctx.fillText(line, cx, top + i * name.size * 1.02, w - 4));
+  const caption = subtitle ? period || nodeSubtitle(n) : '';
   if (subtitle) {
     ctx.font = period ? `600 ${Math.max(11, 7 / k)}px ${FONT}` : `10.5px ${FONT}`;
     ctx.fillStyle = period ? '#124B71' : '#888780';
-    ctx.fillText(period || nodeSubtitle(n), cx, y + h / 2 + 10, w - 18);
+    ctx.fillText(caption, cx, y + h / 2 + 10, w - 18);
   }
 
   const badge = !comparing && k >= 0.4 && canvasPeriodBadge(n);
@@ -450,8 +451,9 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
       ctx.fillText(badge.text, box.x + box.w / 2, y, box.w - 10);
     }
   }
+  // 副标题里已经写了车型时不再重复；缩小到副标题隐藏后由它补上。
   const tag = nodeTag(n);
-  if (tag && k >= 0.35) drawTag(ctx, n, tag, k);
+  if (tag && k >= 0.35 && !caption.includes(tag)) drawTag(ctx, n, tag, k);
 }
 
 // ---------------- 状态外框与标记 ----------------
