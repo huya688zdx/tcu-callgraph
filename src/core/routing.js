@@ -290,25 +290,44 @@ function escape(ctx, axis, at, from, to, { ka, kb }, jogAt = null, jogFrom = nul
   return best;
 }
 
-// 外绕候选的试排区：最多六个折点，逐条在原地去重，选中的才生成折线
+// 外绕候选的试排区：端口、引出线、至多两个折点，逐条在原地去重，选中的才生成折线
 const draft = new Float64Array(12);
+let drafted = 0;
 
-/** 与 collapse 同一规则，在试排区内原地整理，返回剩余点数。 */
-function collapseDraft(count) {
-  let n = 0;
-  for (let i = 0; i < count; i++) {
-    const x = draft[2 * i], y = draft[2 * i + 1];
-    if (n && draft[2 * n - 2] === x && draft[2 * n - 1] === y) continue;
-    if (n > 1 && ((draft[2 * n - 4] === draft[2 * n - 2] && draft[2 * n - 2] === x) ||
-        (draft[2 * n - 3] === draft[2 * n - 1] && draft[2 * n - 1] === y))) n--;
-    draft[2 * n] = x;
-    draft[2 * n + 1] = y;
-    n++;
-  }
-  return n;
+/** 往试排区末尾加一个点，与 collapse 同一规则去掉重合点和同轴的中间点。 */
+function plot(x, y) {
+  const n = 2 * drafted;
+  if (n && draft[n - 2] === x && draft[n - 1] === y) return;
+  if (n > 2 && ((draft[n - 4] === draft[n - 2] && draft[n - 2] === x) || (draft[n - 3] === draft[n - 1] && draft[n - 1] === y))) drafted--;
+  draft[2 * drafted] = x;
+  draft[2 * drafted + 1] = y;
+  drafted++;
 }
 
-const draftPoints = (n) => Array.from({ length: n }, (_, i) => [draft[2 * i], draft[2 * i + 1]]);
+/** 试排的折线是否从 sa 面出、从 sb 面进 */
+function draftLeaves(sa, sb) {
+  const n = 2 * drafted;
+  return drafted > 1 && sideStart(draft[0], draft[1], draft[2], draft[3]) === sa &&
+    sideEnd(draft[n - 4], draft[n - 3], draft[n - 2], draft[n - 1]) === sb;
+}
+
+/** 试排折线的代价：线长 + 每点 6 + 引出线每短 1px 罚 8 */
+function draftScore() {
+  const n = 2 * drafted, first = Math.abs(draft[0] - draft[2]) + Math.abs(draft[1] - draft[3]);
+  let length = first;
+  for (let i = 4; i < n; i += 2) length = length + Math.abs(draft[i] - draft[i - 2]) + Math.abs(draft[i + 1] - draft[i - 1]);
+  const deficit = drafted < 3 ? 0 : Math.max(0, STUB - Math.abs(draft[0] - draft[2]) - Math.abs(draft[1] - draft[3])) +
+    Math.max(0, STUB - Math.abs(draft[n - 2] - draft[n - 4]) - Math.abs(draft[n - 1] - draft[n - 3]));
+  return length + drafted * 6 + deficit * 8;
+}
+
+function draftBlocked(ctx, ka, kb) {
+  for (let i = 2; i < 2 * drafted; i += 2) {
+    const axis = Math.abs(draft[i - 1] - draft[i + 1]) < 0.5 ? 0 : 1;
+    if (lineBlocked(ctx, axis, draft[i - 1 - axis], draft[i - 2 + axis], draft[i + axis], ka, kb)) return true;
+  }
+  return false;
+}
 
 /**
  * 找一条避开所有节点、且不穿过两端节点本体的正交外绕路径。
@@ -325,47 +344,44 @@ function routeAroundNodes(it, sa0, sb0, ctx, { apart = false, fixedFrom = null, 
   const outer = (min, max) => [min - CLEAR - SPACING, min - CLEAR - SPACING - SPACING * 2,
     max + CLEAR + SPACING, max + CLEAR + SPACING + SPACING * 2];
   // 图外车道之外，再补几条节点包络内部的行间/列间空隙（拥挤文件框里图外车道常被挡死）
-  const mid = [(a.x + a.w / 2 + b.x + b.w / 2) / 2, (a.y + a.h / 2 + b.y + b.h / 2) / 2];
-  const lanes = [[...outer(obstacles.minX, obstacles.maxX), ...nearestGaps(obstacles.gapLines(1), mid[0], 4)],
-    [...outer(obstacles.minY, obstacles.maxY), ...nearestGaps(obstacles.gapLines(0), mid[1], 4)]];
+  const midX = (a.x + a.w / 2 + b.x + b.w / 2) / 2, midY = (a.y + a.h / 2 + b.y + b.h / 2) / 2;
+  let laneXs = null, laneYs = null;
   for (const sa of sideChoices(sa0, fixedFrom)) {
     for (const sb of sideChoices(sb0, fixedTo)) {
       const p0 = portAt(a, sa), p1 = portAt(b, sb), s0 = outside(p0, sa, STUB), s1 = outside(p1, sb, STUB);
       if (lineBlocked(ctx, AXIS[sa], p0[1 - AXIS[sa]], p0[AXIS[sa]], s0[AXIS[sa]], ka, kb)) continue;
       if (lineBlocked(ctx, AXIS[sb], p1[1 - AXIS[sb]], p1[AXIS[sb]], s1[AXIS[sb]], ka, kb)) continue;
       let best = null;
-      const consider = (...middle) => {
-        let n = 0;
-        for (const p of [p0, s0, ...middle, s1, p1]) { draft[2 * n] = p[0]; draft[2 * n + 1] = p[1]; n++; }
-        n = collapseDraft(n);
-        if (n < 2 || sideStart(draft[0], draft[1], draft[2], draft[3]) !== sa ||
-            sideEnd(draft[2 * n - 4], draft[2 * n - 3], draft[2 * n - 2], draft[2 * n - 1]) !== sb) return;
-        let length = 0;
-        for (let i = 1; i < n; i++) length = length + Math.abs(draft[2 * i] - draft[2 * i - 2]) + Math.abs(draft[2 * i + 1] - draft[2 * i - 1]);
-        const deficit = n < 3 ? 0 : Math.max(0, STUB - Math.abs(draft[0] - draft[2]) - Math.abs(draft[1] - draft[3])) +
-          Math.max(0, STUB - Math.abs(draft[2 * n - 2] - draft[2 * n - 4]) - Math.abs(draft[2 * n - 1] - draft[2 * n - 3]));
-        const score = length + n * 6 + deficit * 8;
+      // 折点 (x0, y0)、(x1, y1)；单弯时两点相同
+      const consider = (x0, y0, x1, y1) => {
+        drafted = 0;
+        plot(p0[0], p0[1]);
+        plot(s0[0], s0[1]);
+        plot(x0, y0);
+        plot(x1, y1);
+        plot(s1[0], s1[1]);
+        plot(p1[0], p1[1]);
+        if (!draftLeaves(sa, sb)) return;
+        const score = draftScore();
         // 没有异样式的线时只比长度，不更短就不必查障碍
-        if (!compete && best && score >= best.score) return;
-        for (let i = 1; i < n; i++) {
-          const axis = Math.abs(draft[2 * i - 1] - draft[2 * i + 1]) < 0.5 ? 0 : 1;
-          if (lineBlocked(ctx, axis, draft[2 * i - 1 - axis], draft[2 * i - 2 + axis], draft[2 * i + axis], ka, kb)) return;
-        }
-        const points = draftPoints(n);
+        if ((!compete && best && score >= best.score) || draftBlocked(ctx, ka, kb)) return;
+        const points = Array.from({ length: drafted }, (_, i) => [draft[2 * i], draft[2 * i + 1]]);
         if (crossesEndpoints(points, a, b)) return;
         const candidate = { points, score, conflicts: compete ? foreignOverlap(ctx, it, points) : 0,
           shared: compete ? foreignOverlap(ctx, it, points, 0) : 0 };
         if (better(candidate, best)) best = candidate;
       };
       // 两种单弯和两种中间通道优先于外侧车道，尤其是跨不同方向文件框的边。
-      consider([s0[0], s1[1]]);
-      consider([s1[0], s0[1]]);
-      consider([mid[0], s0[1]], [mid[0], s1[1]]);
-      consider([s0[0], mid[1]], [s1[0], mid[1]]);
+      consider(s0[0], s1[1], s0[0], s1[1]);
+      consider(s1[0], s0[1], s1[0], s0[1]);
+      consider(midX, s0[1], midX, s1[1]);
+      consider(s0[0], midY, s1[0], midY);
       // 车道必须在端口法向的同一侧，否则连接段会折回节点内部
       const away = (lane, tip, side, axis) => AXIS[side] !== axis || (lane - tip[axis]) * SIGN[side] >= -0.5;
-      for (const y of lanes[1]) if (away(y, s0, sa, 1) && away(y, s1, sb, 1)) consider([s0[0], y], [s1[0], y]);
-      for (const x of lanes[0]) if (away(x, s0, sa, 0) && away(x, s1, sb, 0)) consider([x, s0[1]], [x, s1[1]]);
+      laneYs ||= [...outer(obstacles.minY, obstacles.maxY), ...nearestGaps(obstacles.gapLines(0), midY, 4)];
+      laneXs ||= [...outer(obstacles.minX, obstacles.maxX), ...nearestGaps(obstacles.gapLines(1), midX, 4)];
+      for (const y of laneYs) if (away(y, s0, sa, 1) && away(y, s1, sb, 1)) consider(s0[0], y, s1[0], y);
+      for (const x of laneXs) if (away(x, s0, sa, 0) && away(x, s1, sb, 0)) consider(x, s0[1], x, s1[1]);
       // 优先保留原端口方向；只在该方向完全无安全通道时尝试其他端口侧。
       if (!ctx.optimizeFaces && best && !best.shared) return best.points;
       if (best && better(best, fallback)) fallback = best;
@@ -386,7 +402,7 @@ class SearchPages {
   constructor() {
     this.tag = 0;
     this.used = 0;
-    this.table = new Int32Array(0);
+    this.start = new Int32Array(0); // 各页在下面几个数组里的起点，tags 与 tag 相同才有效
     this.tags = new Int32Array(0);
     this.cost = new Float64Array(16 * PAGE);
     this.parent = new Int32Array(16 * PAGE);
@@ -397,8 +413,8 @@ class SearchPages {
     const pages = Math.floor(states / PAGE) + 1;
     this.tag++;
     this.used = 0;
-    if (this.table.length < pages) {
-      this.table = new Int32Array(pages * 2);
+    if (this.start.length < pages) {
+      this.start = new Int32Array(pages * 2);
       this.tags = new Int32Array(pages * 2);
     }
   }
@@ -414,17 +430,14 @@ class SearchPages {
     return true;
   }
 
-  /** 状态在各数组里的位置；首次走到的页先初始化。 */
-  at(state) {
-    const page = state >> 8;
-    if (this.tags[page] !== this.tag) {
-      const start = this.used * PAGE;
-      this.tags[page] = this.tag;
-      this.table[page] = this.used++;
-      this.cost.fill(Infinity, start, start + PAGE);
-      this.mark.fill(0, start, start + PAGE);
-    }
-    return this.table[page] * PAGE + (state & 255);
+  /** 首次走到一页时初始化，返回它的起点。 */
+  open(page) {
+    const start = this.used++ * PAGE;
+    this.tags[page] = this.tag;
+    this.start[page] = start;
+    this.cost.fill(Infinity, start, start + PAGE);
+    this.mark.fill(0, start, start + PAGE);
+    return start;
   }
 }
 
@@ -486,14 +499,14 @@ const KNOWN = 1, WALL = 2, GOAL = 4; // 网格边是否查过、是否不通；�
 
 /** 两个升序坐标表合并去重 */
 function mergeTicks(base, extra) {
-  const out = [];
+  const out = new Float64Array(base.length + extra.length);
   extra.sort((x, y) => x - y);
-  let i = 0, j = 0;
-  while (i < base.length || j < extra.length) {
+  let n = 0;
+  for (let i = 0, j = 0; i < base.length || j < extra.length;) {
     const v = (j >= extra.length || base[i] <= extra[j] ? base[i++] : extra[j++]) + 0;
-    if (!out.length || out[out.length - 1] !== v) out.push(v);
+    if (!n || out[n - 1] !== v) out[n++] = v;
   }
-  return out;
+  return out.subarray(0, n);
 }
 
 function tickAt(ticks, v) {
@@ -554,64 +567,84 @@ function routeThroughGaps(it, sources, targets, ctx, apart) {
 
   // 同一点横向到达和纵向到达的后续折弯代价不同。所有允许的中点共用一次 A* 搜索。
   pages.reset(width * height * 2);
-  frontier.size = 0;
-  const startPorts = new Map(), goalPorts = new Map(goals.map((g) => [cellAt(g.tip), g]));
   pages.reserve(starts.length + goals.length);
-  for (const cell of goalPorts.keys()) pages.mark[pages.at(cell * 2)] |= GOAL;
+  frontier.size = 0;
+  const { start: pageStart, tags } = pages, { tag } = pages;
+  const slot = (state) => (tags[state >> 8] === tag ? pageStart[state >> 8] : pages.open(state >> 8)) + (state & 255);
+  const startPorts = new Map(), goalPorts = new Map(goals.map((g) => [cellAt(g.tip), g]));
+  for (const cell of goalPorts.keys()) pages.mark[slot(cell * 2)] |= GOAL;
   for (const start of starts) {
-    const state = cellAt(start.tip) * 2 + start.axis, k = pages.at(state);
+    const state = cellAt(start.tip) * 2 + start.axis, k = slot(state);
     startPorts.set(state, start.port);
     pages.cost[k] = start.cost;
     pages.parent[k] = -1;
     frontier.push(start.cost, start.cost, state);
   }
-  let finish = -1, best = Infinity, { cost: costs, parent: parents, mark: marks } = pages;
+  // 各行各列到每个终点的距离；估价取到最近终点的曼哈顿距离
+  const count = goals.length, across = new Float64Array(count * width), down = new Float64Array(count * height);
+  goals.forEach(({ tip }, g) => {
+    for (let i = 0; i < width; i++) across[i * count + g] = Math.abs(xs[i] - tip[0]);
+    for (let i = 0; i < height; i++) down[i * count + g] = Math.abs(ys[i] - tip[1]);
+  });
+  let finish = -1, best = Infinity, costs = pages.cost, parents = pages.parent, marks = pages.mark;
   while (frontier.size) {
     const estimate = frontier.estimate[0], distance = frontier.distance[0], state = frontier.state[0];
     frontier.pop();
     if (estimate >= best) break;
-    if (pages.reserve(6)) ({ cost: costs, parent: parents, mark: marks } = pages);
-    if (distance !== costs[pages.at(state)]) continue;
-    const cell = state >> 1, facing = state & 1, col = cell % width, row = (cell - col) / width;
-    if (marks[pages.at(cell * 2)] & GOAL) {
+    if (pages.reserve(6)) {
+      costs = pages.cost;
+      parents = pages.parent;
+      marks = pages.mark;
+    }
+    if (distance !== costs[slot(state)]) continue;
+    const cell = state >> 1, facing = state & 1, row = (cell / width) | 0, col = cell - row * width, here = slot(cell * 2);
+    if (marks[here] & GOAL) {
       const goal = goalPorts.get(cell), total = distance + goal.cost + (goal.axis === facing ? 0 : STUB);
       if (total < best) { finish = state; best = total; }
     }
-    const x = xs[col], y = ys[row];
     // 依次为上、下、左、右
     for (let d = 0; d < 4; d++) {
-      const axis = d < 2 ? 1 : 0, back = d === 0 || d === 2;
-      if (axis ? (back ? row === 0 : row === height - 1) : (back ? col === 0 : col === width - 1)) continue;
-      const next = axis ? (back ? cell - width : cell + width) : (back ? cell - 1 : cell + 1);
-      const nx = axis ? x : xs[back ? col - 1 : col + 1], ny = axis ? ys[back ? row - 1 : row + 1] : y;
-      const span = axis ? Math.abs(ny - y) : Math.abs(nx - x);
-      const cost = axis === facing ? distance + span : distance + span + STUB;
-      const k = pages.at(next * 2 + axis);
+      const axis = d < 2 ? 1 : 0, back = (d & 1) === 0;
+      let next = cell, nextCol = col, nextRow = row, span = 0;
+      if (axis === 1) {
+        nextRow = back ? row - 1 : row + 1;
+        if (nextRow < 0 || nextRow === height) continue;
+        next = back ? cell - width : cell + width;
+        span = Math.abs(ys[nextRow] - ys[row]);
+      } else {
+        nextCol = back ? col - 1 : col + 1;
+        if (nextCol < 0 || nextCol === width) continue;
+        next = back ? cell - 1 : cell + 1;
+        span = Math.abs(xs[nextCol] - xs[col]);
+      }
+      const cost = axis === facing ? distance + span : distance + span + STUB, k = slot(next * 2 + axis);
       if (cost >= costs[k]) continue;
-      const side = back ? k : pages.at(cell * 2 + axis);
-      if (!(marks[side] & KNOWN)) {
-        const at = axis ? x : y, lo = axis ? Math.min(y, ny) : Math.min(x, nx), hi = axis ? Math.max(y, ny) : Math.max(x, nx);
+      const side = back ? k : here + axis; // 网格边记在坐标较小的一端
+      if ((marks[side] & KNOWN) === 0) {
+        const x = xs[col], y = ys[row], at = axis ? x : y, from = axis ? y : x, to = axis ? ys[nextRow] : xs[nextCol];
+        const lo = back ? to : from, hi = back ? from : to;
         // 不足半像素的竖直小段按所在横线判断
-        const wall = (axis && span < 0.5 ? obstacles.blocked(0, y, x, x) : obstacles.blocked(axis, at, lo, hi)) || occupied(axis, at, lo, hi);
+        const wall = (axis === 1 && span < 0.5 ? obstacles.blocked(0, y, x, x) : obstacles.blocked(axis, at, lo, hi)) || occupied(axis, at, lo, hi);
         marks[side] |= wall ? KNOWN | WALL : KNOWN;
       }
-      if (marks[side] & WALL) continue;
+      if ((marks[side] & WALL) !== 0) continue;
       parents[k] = state;
       costs[k] = cost;
       let remaining = Infinity;
-      for (let g = 0; g < goals.length; g++) {
-        const { tip } = goals[g];
-        remaining = Math.min(remaining, Math.abs(nx - tip[0]) + Math.abs(ny - tip[1]));
+      for (let g = 0; g < count; g++) {
+        const h = across[nextCol * count + g] + down[nextRow * count + g];
+        if (h < remaining) remaining = h;
       }
       frontier.push(cost + remaining, cost, next * 2 + axis);
     }
   }
   if (finish < 0) return null;
   const points = [goalPorts.get(finish >> 1).port];
-  for (let state = finish; state !== -1; state = parents[pages.at(state)]) {
-    const cell = state >> 1;
+  for (let state = finish; state !== -1;) {
+    const cell = state >> 1, previous = parents[slot(state)];
     points.push([xs[cell % width], ys[Math.floor(cell / width)]]);
-    if (parents[pages.at(state)] === -1) points.push(startPorts.get(state));
+    if (previous === -1) points.push(startPorts.get(state));
+    state = previous;
   }
   return collapse(points.reverse());
 }
@@ -636,13 +669,13 @@ function routeOuter(it, ctx) {
 /** 去掉零长度段、合并共线点，保证输出为严格正交折线 */
 export function collapse(pts) {
   const out = [];
-  for (const p of pts) {
-    const b = out.at(-1);
-    if (b && b[0] === p[0] && b[1] === p[1]) continue;
-    const a = out.at(-2);
+  for (let i = 0; i < pts.length; i++) {
+    const x = pts[i][0], y = pts[i][1], n = out.length, b = n ? out[n - 1] : null;
+    if (b && b[0] === x && b[1] === y) continue;
+    const a = n > 1 ? out[n - 2] : null;
     // 节点宽度可以有小数。即使相差不到半像素，去掉中间段也会让端口间出现斜线。
-    if (a && ((a[0] === b[0] && b[0] === p[0]) || (a[1] === b[1] && b[1] === p[1]))) out.pop();
-    out.push([...p]);
+    if (a && ((a[0] === b[0] && b[0] === x) || (a[1] === b[1] && b[1] === y))) out.pop();
+    out.push([x, y]);
   }
   return out;
 }
@@ -927,30 +960,37 @@ function allocLane(ctx, side, yLo, yHi) {
  * 等距时按「源端口、目标端口、中线、节点输入序」取先者。
  */
 function nearestColumn({ p0, p1, ka, kb }, ctx, lo, hi) {
-  const { obstacles } = ctx, mid = (p0[0] + p1[0]) / 2, sides = obstacles.outline(1);
-  const distance = (at) => Math.abs(at - mid);
-  const ends = [p0[0], p1[0], mid].map((at, i) => ({ at, order: i - 3 })).sort((u, v) => distance(u.at) - distance(v.at));
-  const usable = ({ order }) => {
-    if (order < 0) return true;
-    const i = order >> 1, n = obstacles.nodes[i], k = obstacles.numberOf[i];
-    return k !== ka && k !== kb && !(n.y + n.h < lo - CLEAR || n.y > hi + CLEAR);
+  const { obstacles } = ctx, { at: AT, order: ORDER } = obstacles.outline(1), mid = (p0[0] + p1[0]) / 2;
+  const open = (x) => !obstacles.blocked(1, x, lo, hi, ka, kb);
+  const usable = (k) => {
+    const i = ORDER[k] >> 1, n = obstacles.nodes[i], number = obstacles.numberOf[i];
+    return number !== ka && number !== kb && !(n.y + n.h < lo - CLEAR || n.y > hi + CLEAR) && open(AT[k]);
   };
-  let r = 0, z = sides.length;
+  if (open(mid)) return mid;
+  const ends = [p0[0], p1[0]], reach = ends.map((x) => Math.abs(x - mid)); // 两端到中线等距，只差取整
+  if (reach[1] < reach[0]) { ends.reverse(); reach.reverse(); }
+  let r = 0, z = AT.length;
   while (r < z) {
     const m = (r + z) >> 1;
-    if (sides[m].at < mid) r = m + 1;
+    if (AT[m] < mid) r = m + 1;
     else z = m;
   }
-  for (let l = r - 1; ends.length || l >= 0 || r < sides.length;) {
-    const d = Math.min(ends.length ? distance(ends[0].at) : Infinity, l >= 0 ? distance(sides[l].at) : Infinity,
-      r < sides.length ? distance(sides[r].at) : Infinity);
-    const batch = [];
-    while (ends.length && distance(ends[0].at) === d) batch.push(ends.shift());
-    while (l >= 0 && distance(sides[l].at) === d) batch.push(sides[l--]);
-    while (r < sides.length && distance(sides[r].at) === d) batch.push(sides[r++]);
-    if (!batch.length) return null;
-    for (const c of batch.sort((u, v) => u.order - v.order)) {
-      if (usable(c) && !obstacles.blocked(1, c.at, lo, hi, ka, kb)) return c.at;
+  let l = r - 1, e = 0;
+  while (e < 2 || l >= 0 || r < AT.length) {
+    const left = l >= 0 ? Math.abs(AT[l] - mid) : Infinity, right = r < AT.length ? Math.abs(AT[r] - mid) : Infinity;
+    if (e < 2 && reach[e] <= left && reach[e] <= right) {
+      if (open(ends[e])) return ends[e];
+      e++;
+    } else if (left === right) {
+      // 左右各可能有好几个节点贴在同一距离上，按输入次序逐个看
+      const tied = [];
+      while (l >= 0 && Math.abs(AT[l] - mid) === left) tied.push(l--);
+      while (r < AT.length && Math.abs(AT[r] - mid) === right) tied.push(r++);
+      const k = tied.sort((u, v) => ORDER[u] - ORDER[v]).find(usable);
+      if (k !== undefined) return AT[k];
+    } else {
+      const k = left < right ? l-- : r++;
+      if (usable(k)) return AT[k];
     }
   }
   return null;

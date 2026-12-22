@@ -19,6 +19,9 @@ export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' 
  * 折线点 p 在 axis 方向上的坐标就是 p[axis]，固定坐标是 p[1 - axis]。
  */
 
+/** 线段的方向，容差半像素；斜段为 -1 */
+export const drawnAxis = (p, q) => Math.abs(p[1] - q[1]) < 0.5 ? 0 : Math.abs(p[0] - q[0]) < 0.5 ? 1 : -1;
+
 /** 单段线是否穿过矩形内部（四边各留 eps）。 */
 export function segmentCrossesBody(axis, at, lo, hi, n, eps = 0.5) {
   const x0 = n.x + eps, x1 = n.x + n.w - eps, y0 = n.y + eps, y1 = n.y + n.h - eps;
@@ -165,7 +168,17 @@ export class ObstacleIndex {
   }
 
   /** 折线是否穿过任何节点的本体；贴边和落在端口上不算。 */
-  crossesBody(points) { return crossesBodies(this.rows, this.cols, points, this.nodes, () => true); }
+  crossesBody(points) {
+    for (let i = 1; i < points.length; i++) {
+      const p = points[i - 1], q = points[i], axis = drawnAxis(p, q);
+      if (axis < 0) continue;
+      const bands = axis ? this.cols : this.rows, at = p[1 - axis], lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
+      for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
+        if (segmentCrossesBody(axis, at, lo, hi, this.nodes[bands.who[k]])) return true;
+      }
+    }
+    return false;
+  }
 
   /** 相邻两排（列）节点之间空档的中线，供外绕时当备用通道。 */
   gapLines(axis) {
@@ -181,15 +194,16 @@ export class ObstacleIndex {
     return this.gaps[axis];
   }
 
-  /** 紧贴节点两侧的通道坐标，升序；order 是「节点输入序 × 2 + 侧」。 */
+  /** 紧贴节点两侧的通道坐标 at，升序；order 是「节点输入序 × 2 + 侧」。 */
   outline(axis) {
     if (!this.outlines[axis]) {
       const sides = [];
       this.nodes.forEach((n, i) => {
         const lo = axis ? n.x : n.y, size = axis ? n.w : n.h;
-        sides.push({ at: lo - CLEAR - 0.5, order: 2 * i }, { at: lo + size + CLEAR + 0.5, order: 2 * i + 1 });
+        sides.push([lo - CLEAR - 0.5, 2 * i], [lo + size + CLEAR + 0.5, 2 * i + 1]);
       });
-      this.outlines[axis] = sides.sort((u, v) => u.at - v.at || u.order - v.order);
+      sides.sort((u, v) => u[0] - v[0] || u[1] - v[1]);
+      this.outlines[axis] = { at: Float64Array.from(sides, (s) => s[0]), order: Int32Array.from(sides, (s) => s[1]) };
     }
     return this.outlines[axis];
   }
@@ -207,20 +221,6 @@ export class ObstacleIndex {
     }
     return this.grids[axis];
   }
-}
-
-function crossesBodies(rows, cols, points, rects, counts) {
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i - 1], q = points[i], axis = Math.abs(p[1] - q[1]) < 0.5 ? 0 : 1;
-    if (axis && Math.abs(p[0] - q[0]) >= 0.5) continue;
-    const bands = axis ? cols : rows, at = p[1 - axis];
-    const lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
-    for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
-      const w = bands.who[k];
-      if (counts(w) && segmentCrossesBody(axis, at, lo, hi, rects[w])) return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -276,8 +276,18 @@ export class BoxIndex {
 
   /** 两个分组之间的连线是否穿过无关的框；outer 时只看最外层的框。 */
   crossed(points, groupA, groupB, outer = false) {
+    if (!this.boxes.length) return false;
     const a = this.chain(groupA), b = this.chain(groupB);
-    return this.boxes.length > 0 && crossesBodies(this.rows, this.cols, points, this.boxes, (i) => outer ? this.outer(a, b, i) : !this.owns(a, b, i));
+    for (let i = 1; i < points.length; i++) {
+      const p = points[i - 1], q = points[i], axis = drawnAxis(p, q);
+      if (axis < 0) continue;
+      const bands = axis ? this.cols : this.rows, at = p[1 - axis], lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
+      for (let k = bands.next(at, lo, hi); k >= 0; k = bands.next(at, lo, hi, k + 1)) {
+        const w = bands.who[k];
+        if ((outer ? this.outer(a, b, w) : !this.owns(a, b, w)) && segmentCrossesBody(axis, at, lo, hi, this.boxes[w])) return true;
+      }
+    }
+    return false;
   }
 
   outerBoxes(groupA, groupB) {
@@ -331,8 +341,13 @@ const isPlain = (points) => {
 function sameTrack(A, B) {
   const n = A.length;
   if (n !== B.length) return false;
-  const same = (p, q) => p[0] === q[0] && p[1] === q[1];
-  return A.every((p, i) => same(p, B[i])) || A.every((p, i) => same(p, B[n - 1 - i]));
+  let forward = true, backward = true;
+  for (let i = 0; i < n && (forward || backward); i++) {
+    const p = A[i], q = B[i], r = B[n - 1 - i];
+    forward &&= p[0] === q[0] && p[1] === q[1];
+    backward &&= p[0] === r[0] && p[1] === r[1];
+  }
+  return forward || backward;
 }
 
 /** 两条折线内部的交点数；同一处只算一个，走向完全相同的不算 */
@@ -357,6 +372,13 @@ function micro(v) {
   if (Math.abs(Math.abs(scaled - r) - 0.5) < 1e-3) return Math.round(Number(v.toFixed(6)) * 1e6);
   return r || (v < 0 ? -0.5 : 0);
 }
+
+/** 画面上宽 2px 的线槽；同槽的线画出来是重合的 */
+export const lineOf = (at) => Math.round(Math.round(at) / 2);
+const drop = (list, item) => { list.splice(list.indexOf(item), 1); };
+
+// 计分查询的工作区，只在一次调用内有效
+const hits = [], parts = { axis: [], at: [], line: [], lo: [], hi: [] };
 
 /**
  * 已布折线的线段索引：按 2px 线槽查平行线，按方格查交点，按两端位置查重复路径。
@@ -401,7 +423,7 @@ export class RouteIndex {
   }
 
   slot(axis, at) {
-    return Math.max(0, Math.min(this.last[axis], Math.round(Math.round(at) / 2) - this.first[axis]));
+    return Math.max(0, Math.min(this.last[axis], lineOf(at) - this.first[axis]));
   }
 
   styleOf(edge) {
@@ -421,17 +443,32 @@ export class RouteIndex {
     this.use.push(use);
     this.axis.push(axis);
     this.nth.push(nth);
-    if (list) list.push(k);
-    else this.slots[axis][slot] = [k];
-    if (this.scored && use & JUNCTION && hi - lo > 1) this.eachCell(axis, at, lo, hi, (c) => { (this.cells[c] ||= []).push(k); });
+    if (list === undefined) this.slots[axis][slot] = [k];
+    else {
+      // 槽内按下界升序，求并集时一趟扫完
+      let i = list.length;
+      list.push(k);
+      for (; i > 0 && this.lo[list[i - 1]] > lo; i--) list[i] = list[i - 1];
+      list[i] = k;
+    }
+    if (this.scored && use & JUNCTION && hi - lo > 1) {
+      this.cover(axis, at, lo, hi);
+      for (let c = this.cell, n = this.count; n > 0; n--, c += this.stride) {
+        if (this.cells[c] === undefined) this.cells[c] = [k];
+        else this.cells[c].push(k);
+      }
+    }
   }
 
-  /** 线段经过的方格；格子编号的最低位区分横竖，异或 1 就是与它垂直的那一格。 */
-  eachCell(axis, at, lo, hi, visit) {
-    const col = (x) => Math.max(0, Math.min(this.cols - 1, Math.floor((x - this.left) / CELL)));
-    const row = (y) => Math.max(0, Math.min(this.rows - 1, Math.floor((y - this.top) / CELL)));
-    if (axis) for (let c = col(at), r = row(lo), end = row(hi); r <= end; r++) visit((r * this.cols + c) * 2 + 1);
-    else for (let r = row(at), c = col(lo), end = col(hi); c <= end; c++) visit((r * this.cols + c) * 2);
+  /** 线段经过的方格：首格 cell、步长 stride、格数 count。编号最低位区分横竖，异或 1 就是与它垂直的那一格。 */
+  cover(axis, at, lo, hi) {
+    const { cols, rows, left, top } = this;
+    const col = (x) => Math.max(0, Math.min(cols - 1, Math.floor((x - left) / CELL)));
+    const row = (y) => Math.max(0, Math.min(rows - 1, Math.floor((y - top) / CELL)));
+    const first = axis ? row(lo) : col(lo);
+    this.count = (axis ? row(hi) : col(hi)) - first + 1;
+    this.stride = axis ? 2 * cols : 2;
+    this.cell = axis ? (first * cols + col(at)) * 2 + 1 : (row(at) * cols + first) * 2;
   }
 
   /** 登记一条只占通道、不属于任何边的线段。 */
@@ -457,17 +494,19 @@ export class RouteIndex {
 
   /** 换掉一条边的折线。 */
   replace(owner, points) {
-    const route = this.routes[owner], drop = (list, item) => { list.splice(list.indexOf(item), 1); };
+    const route = this.routes[owner];
     for (const k of route.segments) {
       const axis = this.axis[k];
       drop(this.slots[axis][this.slot(axis, this.at[k])], k);
       if (this.scored && this.use[k] & JUNCTION && this.hi[k] - this.lo[k] > 1) {
-        this.eachCell(axis, this.at[k], this.lo[k], this.hi[k], (c) => drop(this.cells[c], k));
+        this.cover(axis, this.at[k], this.lo[k], this.hi[k]);
+        for (let c = this.cell, n = this.count; n > 0; n--, c += this.stride) drop(this.cells[c], k);
       }
     }
     if (this.scored && route.points.length && route.uses & DRAWN) drop(this.ends.get(this.endsKey(route.points, route.style)), owner);
     route.segments = [];
     route.points = points;
+    route.oriented = null;
     this.draw(owner);
   }
 
@@ -525,7 +564,7 @@ export class RouteIndex {
     while (this.routes.length > routes) this.population[this.routes.pop().style]--;
     while (this.at.length > segments) {
       const k = this.at.length - 1;
-      this.slots[this.axis[k]][this.slot(this.axis[k], this.at[k])].pop();
+      drop(this.slots[this.axis[k]][this.slot(this.axis[k], this.at[k])], k);
       this.at.pop();
       this.lo.pop();
       this.hi.pop();
@@ -600,18 +639,24 @@ export class RouteIndex {
     });
   }
 
-  /** 与线段内部相交的垂直线段，按沿线位置排序。lo/hi 已扣除两端的半像素。 */
-  crossers(axis, at, lo, hi, self) {
-    const found = [];
-    this.eachCell(axis, at, lo, hi, (c) => {
-      const list = this.cells[c ^ 1];
-      if (list === undefined) return;
+  /** 与线段内部相交的垂直线段，按沿线位置排序写入 found。lo/hi 已扣除两端的半像素。 */
+  crossers(axis, at, lo, hi, self, found) {
+    const { cells, at: AT, lo: LO, hi: HI, owner } = this;
+    found.length = 0;
+    this.cover(axis, at, lo, hi);
+    for (let c = this.cell ^ 1, n = this.count; n > 0; n--, c += this.stride) {
+      const list = cells[c];
+      if (list === undefined) continue;
       for (let i = 0; i < list.length; i++) {
-        const k = list[i];
-        if (this.at[k] > lo && this.at[k] < hi && at > this.lo[k] + 0.5 && at < this.hi[k] - 0.5 && this.owner[k] !== self) found.push(k);
+        const k = list[i], x = AT[k];
+        if (!(x > lo && x < hi && at > LO[k] + 0.5 && at < HI[k] - 0.5) || owner[k] === self) continue;
+        let j = found.length;
+        found.push(k);
+        for (; j > 0 && AT[found[j - 1]] > x; j--) found[j] = found[j - 1];
+        found[j] = k;
       }
-    });
-    return found.length > 1 ? found.sort((a, b) => this.at[a] - this.at[b]) : found;
+    }
+    return found;
   }
 
   /** 与线段同在一条直线上、有重合的其他折线 */
@@ -631,32 +676,47 @@ export class RouteIndex {
    * @param {Array} track 已并掉同向共线折点的折线
    */
   newJunctions(track, self, limit = Infinity) {
-    const { at: AT, lo: LO, hi: HI, owner, routes } = this, counted = [];
+    const { at: AT, lo: LO, hi: HI, owner, routes } = this;
+    let count = 0, counted = null;
     for (let i = 1; i < track.length; i++) {
-      const p = track[i - 1], q = track[i], dx = Math.abs(p[0] - q[0]), dy = Math.abs(p[1] - q[1]);
-      const axis = dy < 0.5 ? 0 : dx < 0.5 ? 1 : -1;
+      const p = track[i - 1], q = track[i], axis = drawnAxis(p, q);
       if (axis < 0) continue;
       const at = (p[1 - axis] + q[1 - axis]) / 2, lo = Math.min(p[axis], q[axis]) + 0.5, hi = Math.max(p[axis], q[axis]) - 0.5;
       if (lo >= hi) continue;
-      const hits = this.crossers(axis, at, lo, hi, self);
+      this.crossers(axis, at, lo, hi, self, hits);
       let shared = null;
       for (let from = 0, to; from < hits.length; from = to) {
         const mark = micro(AT[hits[from]]);
-        for (to = from + 1; to < hits.length && micro(AT[hits[to]]) === mark;) to++;
-        const here = hits.slice(from, to);
-        if (here.every((k) => sameTrack(routes[owner[k]].track, track))) continue;
+        let other = !sameTrack(routes[owner[hits[from]]].track, track);
+        for (to = from + 1; to < hits.length && (AT[hits[to]] === AT[hits[from]] || micro(AT[hits[to]]) === mark); to++) {
+          other ||= !sameTrack(routes[owner[hits[to]]].track, track);
+        }
+        if (!other) continue;
         // 与别的线共用这一段时，这里可能早就是交点
         shared ||= this.alongside(axis, at, lo - 0.5, hi + 0.5, self);
-        if (shared.some((c) => here.some((k) => AT[k] > LO[c] + 0.5 && AT[k] < HI[c] - 0.5 && AT[c] > LO[k] + 0.5 && AT[c] < HI[k] - 0.5 &&
-            !sameTrack(routes[owner[c]].track, routes[owner[k]].track)))) continue;
-        // 折线自己绕回来时，两段可能经过同一个点
-        const x = axis ? micro(at) : mark, y = axis ? mark : micro(at);
-        if (counted.some((c) => c[0] === x && c[1] === y)) continue;
-        counted.push([x, y]);
-        if (counted.length > limit) return counted.length;
+        if (shared.length && this.crossedBefore(shared, from, to)) continue;
+        // 折线自己绕回来时，两段可能经过同一个点；三段以内不会
+        if (track.length > 4 || counted) {
+          const x = axis ? micro(at) : mark, y = axis ? mark : micro(at);
+          counted ||= [];
+          if (counted.some((c) => c[0] === x && c[1] === y)) continue;
+          counted.push([x, y]);
+        }
+        if (++count > limit) return count;
       }
     }
-    return counted.length;
+    return count;
+  }
+
+  /** hits[from, to) 与 shared 里的某条线是否已经在此相交 */
+  crossedBefore(shared, from, to) {
+    const { at: AT, lo: LO, hi: HI, owner, routes } = this;
+    for (const c of shared) for (let i = from; i < to; i++) {
+      const k = hits[i];
+      if (AT[k] > LO[c] + 0.5 && AT[k] < HI[c] - 0.5 && AT[c] > LO[k] + 0.5 && AT[c] < HI[k] - 0.5 &&
+          owner[c] !== owner[k] && !sameTrack(routes[owner[c]].track, routes[owner[k]].track)) return true;
+    }
+    return false;
   }
 
   /** 与折线相交或共线的其他样式的边 */
@@ -668,33 +728,34 @@ export class RouteIndex {
       if (axis < 0) continue;
       const lo = Math.min(p[axis], q[axis]) + 0.5, hi = Math.max(p[axis], q[axis]) - 0.5;
       if (lo >= hi) continue;
-      for (const k of this.crossers(axis, (p[1 - axis] + q[1 - axis]) / 2, lo, hi, self)) {
+      for (const k of this.crossers(axis, (p[1 - axis] + q[1 - axis]) / 2, lo, hi, self, hits)) {
         if (this.style[k] !== style) found.add(this.owner[k]);
       }
     }
     return [...found];
   }
 
-  /** 距离不超过 reach 的同样式平行线段。accept(边的编号, 段序号) 的非空返回值按编号、序号升序收集。 */
+  /** 距离不超过 reach 的同样式平行线段。accept(线段, 边的编号, 段序号) 的非空返回值按编号、序号升序收集。 */
   parallels(axis, at, reach, style, self, accept) {
-    const found = [];
+    const found = [], { at: AT, use, style: styles, owner, nth } = this, slots = this.slots[axis];
     for (let s = this.slot(axis, at - reach), end = this.slot(axis, at + reach); s <= end; s++) {
-      const list = this.slots[axis][s];
+      const list = slots[s];
       if (list === undefined) continue;
-      for (const k of list) {
-        if (!(this.use[k] & RUN) || this.style[k] !== style || this.owner[k] === self || Math.abs(this.at[k] - at) > reach) continue;
-        const item = accept(this.owner[k], this.nth[k]);
-        if (item) found.push({ order: [this.owner[k], this.nth[k]], item });
+      for (let i = 0; i < list.length; i++) {
+        const k = list[i];
+        if (!(use[k] & RUN) || styles[k] !== style || owner[k] === self || Math.abs(AT[k] - at) > reach) continue;
+        const item = accept(k, owner[k], nth[k]);
+        if (item) found.push({ owner: owner[k], nth: nth[k], item });
       }
     }
-    return found.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]).map(({ item }) => item);
+    return found.sort((a, b) => a.owner - b.owner || a.nth - b.nth).map(({ item }) => item);
   }
 
   /** 折线是否与另一条走向不同的折线相交 */
   hasJunction(owner) {
     const { track } = this.routes[owner];
     return this.routes[owner].segments.some((s) => this.use[s] & JUNCTION && this.hi[s] - this.lo[s] > 1 &&
-      this.crossers(this.axis[s], this.at[s], this.lo[s] + 0.5, this.hi[s] - 0.5, owner)
+      this.crossers(this.axis[s], this.at[s], this.lo[s] + 0.5, this.hi[s] - 0.5, owner, hits)
         .some((k) => !sameTrack(this.routes[this.owner[k]].track, track)));
   }
 
@@ -704,30 +765,70 @@ export class RouteIndex {
    * member(编号) 只拿其中一部分折线作底。
    */
   spread(points, style, self, use, reaches = null, member = null) {
-    const parts = [];
+    const { axis: A, at: T, line: L, lo: B, hi: E } = parts;
+    let count = 0, total = 0;
     for (let i = 1; i < points.length; i++) {
-      const p = points[i - 1], q = points[i], dx = Math.abs(p[0] - q[0]), dy = Math.abs(p[1] - q[1]);
-      const axis = dy < 0.5 ? 0 : dx < 0.5 ? 1 : -1;
+      const p = points[i - 1], q = points[i], axis = drawnAxis(p, q);
       if (axis < 0) continue;
-      const at = (p[1 - axis] + q[1 - axis]) / 2;
-      parts.push({ axis, at, line: Math.round(Math.round(at) / 2), lo: Math.min(p[axis], q[axis]), hi: Math.max(p[axis], q[axis]) });
+      A[count] = axis;
+      T[count] = (p[1 - axis] + q[1 - axis]) / 2;
+      L[count] = lineOf(T[count]);
+      B[count] = Math.min(p[axis], q[axis]);
+      E[count] = Math.max(p[axis], q[axis]);
+      count++;
     }
-    let total = 0;
-    for (let i = 0; i < parts.length; i++) {
-      const { axis, line } = parts[i], onLine = (s) => s.axis === axis && s.line === line;
-      if (parts.findIndex(onLine) < i) continue;
-      const mine = parts.filter(onLine), spans = [];
-      for (const k of this.slots[axis][this.slot(axis, parts[i].at)] || []) {
-        if (this.style[k] !== style || !(this.use[k] & use) || this.owner[k] === self || (member && !member(this.owner[k]))) continue;
-        const lo = this.lo[k], hi = this.hi[k];
-        const touching = mine.filter((s) => lo <= s.hi + 1 && hi >= s.lo - 1);
-        if (!touching.length || Math.round(Math.round(this.at[k]) / 2) !== line) continue;
-        if (reaches && !touching.some((s) => Math.abs(this.at[k] - s.at) < 1 && lo < s.hi + 1 && hi > s.lo - 1) && !reaches(this.owner[k])) continue;
-        spans.push([lo, hi]);
+    for (let i = 0; i < count; i++) {
+      let first = true, alone = true;
+      for (let j = 0; j < count; j++) if (j !== i && A[j] === A[i] && L[j] === L[i]) {
+        alone = false;
+        first &&= j > i;
       }
-      total += covered([...spans, ...mine.map((s) => [s.lo, s.hi])]) - covered(spans);
+      if (alone) total += this.uncovered(A[i], T[i], L[i], B[i], E[i], style, self, use, reaches, member);
+      else if (first) total += this.uncoveredTogether(i, count, style, self, use, reaches, member);
     }
     return total;
+  }
+
+  /** 单独一段 [lo, hi] 里没有被同样式折线画到的长度；碰到的线与它连成一片，只需减去它们自己的并集。 */
+  uncovered(axis, at, line, lo, hi, style, self, use, reaches, member) {
+    const s = this.slot(axis, at), list = this.slots[axis][s];
+    if (list === undefined) return hi - lo;
+    const { lo: LO, hi: HI, owner, style: styles, use: uses } = this, mixed = s === 0 || s === this.last[axis];
+    let from = lo, drawn = 0, a = 0, b = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const k = list[i], x = LO[k], y = HI[k];
+      if (x > hi + 1) break;
+      if (y < lo - 1 || styles[k] !== style || owner[k] === self || (uses[k] & use) === 0) continue;
+      if ((mixed && lineOf(this.at[k]) !== line) || (member && !member(owner[k]))) continue;
+      if (reaches && !(Math.abs(this.at[k] - at) < 1 && x < hi + 1 && y > lo - 1) && !reaches(this.owner[k])) continue;
+      if (b === -Infinity) {
+        a = x;
+        b = y;
+        if (x < from) from = x;
+      } else if (x <= b + 1) b = Math.max(b, y);
+      else {
+        drawn += b - a;
+        a = x;
+        b = y;
+      }
+    }
+    if (b === -Infinity) return hi - lo;
+    return Math.max(hi, b) - from - (drawn + (b - a));
+  }
+
+  /** 折线有几段落在同一线槽时，一起与已有的线求并集。 */
+  uncoveredTogether(first, count, style, self, use, reaches, member) {
+    const { axis: A, at: T, line: L, lo: B, hi: E } = parts, mine = [], spans = [];
+    for (let j = first; j < count; j++) if (A[j] === A[first] && L[j] === L[first]) mine.push({ at: T[j], lo: B[j], hi: E[j] });
+    for (const k of this.slots[A[first]][this.slot(A[first], T[first])] || []) {
+      const lo = this.lo[k], hi = this.hi[k], o = this.owner[k];
+      if (this.style[k] !== style || o === self || !(this.use[k] & use) || lineOf(this.at[k]) !== L[first] || (member && !member(o))) continue;
+      const touching = mine.filter((s) => lo <= s.hi + 1 && hi >= s.lo - 1);
+      if (!touching.length) continue;
+      if (reaches && !touching.some((s) => Math.abs(this.at[k] - s.at) < 1 && lo < s.hi + 1 && hi > s.lo - 1) && !reaches(this.owner[k])) continue;
+      spans.push([lo, hi]);
+    }
+    return covered([...spans, ...mine.map((s) => [s.lo, s.hi])]) - covered(spans);
   }
 }
 

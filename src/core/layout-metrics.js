@@ -1,7 +1,7 @@
 // ELK 节点尺寸与连线度量工具。
 import { callEndpoints, semanticFaces, nearFacing, straightConnection, shortPortDeficit, nearestSide, edgeStyleKey,
   routeBounds, boundsMeet, routeOverlapConflicts, incompatibleOverlap, trialRouter, portAt, pathCrossesBody, collapse, STUB } from './routing.js';
-import { ObstacleIndex, BoxIndex, RouteIndex, crossingVertices, junctionCount, covered } from './route-index.js';
+import { ObstacleIndex, BoxIndex, RouteIndex, crossingVertices, junctionCount, covered, drawnAxis, lineOf } from './route-index.js';
 
 export function textWidth(s) {
   let w = 0;
@@ -374,7 +374,10 @@ const pathLength = (points) => {
   return length;
 };
 
-const samePoint = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.5;
+function samePoint(a, b) {
+  const dx = Math.abs(a[0] - b[0]), dy = Math.abs(a[1] - b[1]);
+  return dx + dy < 0.5 || (dx < 0.5 && dy < 0.5 && Math.hypot(dx, dy) < 0.5);
+}
 const segmentAxis = (a, b) => Math.abs(a[1] - b[1]) < 1e-6 ? 0 : Math.abs(a[0] - b[0]) < 1e-6 ? 1 : -1;
 
 // 短交叠也可接入同一走廊，前提是吸附后的折点接上同向的垂直分支。
@@ -389,150 +392,252 @@ function joinsBranch(q, j, p, i, axis, coord) {
   });
 }
 
-/** 只有同一种样式时的画面占线：并集长度 + 每弯 STUB。 */
-const drawnCost = (edges) => {
-  const { length, bends } = routeLengthAndCrossings(edges, true);
-  return length + STUB * bends;
-};
+// 两条线求并集的工作区：线段的线槽、下界、上界
+const LINE = new Float64Array(256), LOW = new Float64Array(256), HIGH = new Float64Array(256), PICK = new Int32Array(256);
 
-const roundedAlike = (A, B) => A.length === B.length && A.every((p, i) => Math.round(p[0]) === Math.round(B[i][0]) && Math.round(p[1]) === Math.round(B[i][1]));
-
-/** 两条同样式折线的 drawnCost，次序和取整误差也与它一致。 */
+/** drawnCost([A, B])，累加次序和取整误差都与它一致，只是不分配内存。 */
 function pairCost(A, B) {
-  const bends = Math.max(0, A.length - 2) + (roundedAlike(A, B) ? 0 : Math.max(0, B.length - 2));
-  const lines = [[], []]; // 横、竖各自的 { line, spans }，按首次出现排列
-  for (const points of [A, B]) for (let i = 1; i < points.length; i++) {
-    const p = points[i - 1], q = points[i], axis = Math.abs(p[1] - q[1]) < 0.5 ? 0 : Math.abs(p[0] - q[0]) < 0.5 ? 1 : -1;
-    if (axis < 0) continue;
-    const line = Math.round(Math.round((p[1 - axis] + q[1 - axis]) / 2) / 2), span = [Math.min(p[axis], q[axis]), Math.max(p[axis], q[axis])];
-    const known = lines[axis].find((l) => l.line === line);
-    if (known) known.spans.push(span);
-    else lines[axis].push({ line, spans: [span] });
+  if (A.length + B.length > 256) return drawnCost([A, B]);
+  let bends = Math.max(0, A.length - 2), length = 0;
+  if (!roundedAlike(A, B)) bends += Math.max(0, B.length - 2);
+  for (let axis = 0; axis < 2; axis++) {
+    let n = 0, total = 0;
+    for (let k = 0; k < 2; k++) {
+      const points = k ? B : A;
+      for (let i = 1; i < points.length; i++) {
+        const p = points[i - 1], q = points[i];
+        if (drawnAxis(p, q) !== axis) continue;
+        const u = p[axis], v = q[axis];
+        LINE[n] = lineOf((p[1 - axis] + q[1 - axis]) / 2);
+        LOW[n] = u < v ? u : v;
+        HIGH[n] = u < v ? v : u;
+        n++;
+      }
+    }
+    // 线槽按首次出现的次序处理，槽内按下界升序
+    for (let i = 0; i < n; i++) {
+      const line = LINE[i];
+      if (line !== line) continue; // 已并入前面的线槽
+      let m = 0;
+      for (let j = i; j < n; j++) if (LINE[j] === line) {
+        LINE[j] = NaN;
+        let z = m++;
+        for (; z > 0 && LOW[PICK[z - 1]] > LOW[j]; z--) PICK[z] = PICK[z - 1];
+        PICK[z] = j;
+      }
+      let lo = LOW[PICK[0]], hi = HIGH[PICK[0]];
+      for (let j = 1; j < m; j++) {
+        const a = LOW[PICK[j]], b = HIGH[PICK[j]];
+        if (a <= hi + 1) hi = Math.max(hi, b);
+        else {
+          total += hi - lo;
+          lo = a;
+          hi = b;
+        }
+      }
+      total += hi - lo;
+    }
+    length += total;
   }
-  const length = lines.map((list) => list.reduce((sum, { spans }) => covered(spans, sum), 0));
-  return length[0] + length[1] + STUB * bends;
+  return length + STUB * bends;
+}
+
+/** 几条同样式折线一起画出来的代价：画面占线 + 每弯 STUB。累加次序固定，差值里的浮点尾数才可重现。 */
+function drawnCost(paths) {
+  let bends = 0, length = 0;
+  for (let i = 0; i < paths.length; i++) {
+    if (paths[i].length > 2 && !paths.slice(0, i).some((other) => roundedAlike(other, paths[i]))) bends += paths[i].length - 2;
+  }
+  for (const axis of [0, 1]) {
+    const lines = new Map();
+    for (const points of paths) for (let i = 1; i < points.length; i++) {
+      const p = points[i - 1], q = points[i];
+      if (drawnAxis(p, q) !== axis) continue;
+      const line = lineOf((p[1 - axis] + q[1 - axis]) / 2), span = p[axis] < q[axis] ? [p[axis], q[axis]] : [q[axis], p[axis]];
+      if (lines.has(line)) lines.get(line).push(span);
+      else lines.set(line, [span]);
+    }
+    let total = 0;
+    for (const spans of lines.values()) total = covered(spans, total);
+    length += total;
+  }
+  return length + STUB * bends;
+}
+
+function roundedAlike(A, B) {
+  if (A.length !== B.length) return false;
+  for (let i = 0; i < A.length; i++) {
+    if (Math.round(A[i][0]) !== Math.round(B[i][0]) || Math.round(A[i][1]) !== Math.round(B[i][1])) return false;
+  }
+  return true;
 }
 
 /** 汇合同端点分支，消除容器壁冗余折返，并吸附同样式的平行走廊。 */
 export function mergeSharedRoutes(view, subset = view.edges, board = null) {
-  const affected = new Set(subset);
-  if (!affected.size) return;
-  board ||= new RouteBoard(view);
-  const { obstacles, boxes, routes, numbers } = board;
-  const automatic = view.edges.filter((e) => !e.custom && !e.fromSide && !e.toSide && e.from !== e.to && e.points?.length >= 2);
+  if (subset.length) new TrunkMerge(view, subset, board || new RouteBoard(view)).run();
+}
 
-  const clearsNodes = (edge, points) => {
-    const a = obstacles.get(edge.from), b = obstacles.get(edge.to);
-    return shortPortDeficit(points) <= shortPortDeficit(edge.points) && !boxes.crossed(points, a?.group, b?.group) &&
-      !obstacles.pathBlocked(points, obstacles.number(edge.from), obstacles.number(edge.to)) &&
-      !pathCrossesBody(points, a) && !pathCrossesBody(points, b);
-  };
-  /** 换成新折线后，与任何一条其他样式的线相比原来更重叠或更多交点 */
-  const addsConflict = (edge) => {
-    const self = numbers.get(edge), { style } = routes.routes[self], before = new Map();
-    const relation = (points, o) => {
-      const other = view.edges[o], candidate = { ...edge, points };
-      const pair = routeBounds(points).minX <= routes.routes[o].bounds.minX ? [candidate, other] : [other, candidate];
-      return { overlap: incompatibleOverlap(...pair), crossings: junctionCount(crossingVertices(points), routes.routes[o].track) };
-    };
-    return (points) => routes.hasForeign(style) && routes.foreignContacts(points, crossingVertices(points), style, self).some((o) => {
-      const now = relation(points, o);
-      if (!now.overlap && !now.crossings) return false;
-      if (!before.has(o)) before.set(o, relation(edge.points, o));
-      const old = before.get(o);
-      return now.overlap > old.overlap + 1e-6 || now.crossings > old.crossings;
-    });
-  };
-  /**
-   * 换线后画面占线的变化。只有这条线的两条路径附近有差别，其余折线照旧；
-   * member 限定比较范围（缺省为全部同样式的线）。
-   */
-  const drawnBy = (edge, points, member) => {
-    const self = numbers.get(edge), { style } = routes.routes[self];
-    return routes.spread(points, style, self, RouteIndex.DRAWN, null, member) +
-      (routes.repeats(points, style, self, member) ? 0 : STUB * (points.length - 2));
-  };
-  const replacementDelta = (edge, points, member) => drawnBy(edge, points, member) - drawnBy(edge, edge.points, member);
-  const groupBy = (edges, keyOf) => {
-    const groups = new Map();
-    for (const e of edges) {
-      const key = keyOf(e);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(e);
-    }
-    return groups;
-  };
-  const styleOf = (e) => routes.routes[numbers.get(e)].style, styles = groupBy(view.edges, styleOf);
-  /** 与 replacementDelta 相同，但按整组求和的次序累加；两个候选只差浮点尾数时用它定先后。 */
-  const exactDelta = (edge, points) => {
-    const after = routeBounds(points), { style, bounds } = routes.routes[numbers.get(edge)];
-    const nearby = styles.get(style).filter((e) => e !== edge && [bounds, after].some((box) => boundsMeet(routes.routes[numbers.get(e)].bounds, box, 4)));
-    return drawnCost([...nearby, { ...edge, points }]) - drawnCost([...nearby, edge]);
-  };
+const NOISE = 1e-6; // 两个代价相差不足这么多时，先后由累加的尾数决定，要按原次序重算
 
-  // 先消除 ELK 跨容器边界产生的阶梯折弯与 U 型回头弯，拉直后再做干线汇流。
-  for (const edge of automatic) {
-    if (!affected.has(edge) || edge.points.length < 3) continue;
-    const direct = straightConnection(edge, obstacles.get(edge.from), obstacles.get(edge.to));
-    if (direct && clearsNodes(edge, direct.points) && !addsConflict(edge)(direct.points)) {
-      board.move(edge, direct.points);
-      continue;
-    }
-    for (let next = edge.points; next;) {
-      if (next !== edge.points) board.move(edge, next);
-      next = straightened(edge.points, clearsNodes.bind(null, edge), addsConflict(edge));
-    }
+/** 汇流的三步：拉直多余的折弯，借同端点的邻线走公共段，把中段吸附到附近的走廊。 */
+class TrunkMerge {
+  constructor(view, subset, board) {
+    this.view = view;
+    this.board = board;
+    this.affected = new Set(subset);
+    this.automatic = view.edges.filter((e) => !e.custom && !e.fromSide && !e.toSide && e.from !== e.to && e.points?.length >= 2);
   }
 
-  for (const role of ['from', 'to']) {
-    for (const edges of groupBy(automatic, (e) => e[role] + '|' + styleOf(e)).values()) {
-      if (edges.length < 2 || !edges.some((e) => affected.has(e))) continue;
-      const members = new Set(edges.map((e) => numbers.get(e))), inGroup = (o) => members.has(o);
-      for (const edge of edges.filter((e) => affected.has(e) && e.points.length > 2).sort((a, b) => b.points.length - a.points.length)) {
-        const best = joinDonor(edge, edges, role);
+  run() {
+    for (const edge of this.automatic) if (this.affected.has(edge) && edge.points.length > 2) this.straighten(edge);
+    for (const role of ['from', 'to']) this.joinTrunks(role);
+    this.snapCorridors();
+  }
+
+  /** 之后的判断都针对这一条边 */
+  focus(edge) {
+    const { obstacles, routes, numbers } = this.board;
+    this.edge = edge;
+    this.self = numbers.get(edge);
+    this.style = routes.routes[this.self].style;
+    this.a = obstacles.get(edge.from);
+    this.b = obstacles.get(edge.to);
+    this.rest();
+  }
+
+  /** 折线换过之后，与旧折线有关的比较基准作废 */
+  rest() {
+    this.deficit = shortPortDeficit(this.edge.points);
+    this.before = null;
+    this.contacts = new Map();
+  }
+
+  move(points) {
+    this.board.move(this.edge, points);
+    this.rest();
+  }
+
+  styleOf(edge) { return this.board.routes.routes[this.board.numbers.get(edge)].style; }
+
+  /** 不缩短引出线、不穿框、不撞节点，也不与其他样式的线新增重叠或交点 */
+  allows(points) {
+    const { obstacles, boxes } = this.board, { edge, a, b } = this;
+    return shortPortDeficit(points) <= this.deficit && !boxes.crossed(points, a?.group, b?.group) &&
+      !obstacles.pathBlocked(points, obstacles.number(edge.from), obstacles.number(edge.to)) &&
+      !pathCrossesBody(points, a) && !pathCrossesBody(points, b) && !this.addsConflict(points);
+  }
+
+  addsConflict(points) {
+    const { routes } = this.board, { edge, contacts } = this;
+    if (!routes.hasForeign(this.style)) return false;
+    const relation = (path, o) => {
+      const other = this.view.edges[o], candidate = { ...edge, points: path };
+      const pair = routeBounds(path).minX <= routes.routes[o].bounds.minX ? [candidate, other] : [other, candidate];
+      return { overlap: incompatibleOverlap(...pair), crossings: junctionCount(crossingVertices(path), routes.routes[o].track) };
+    };
+    return routes.foreignContacts(points, crossingVertices(points), this.style, this.self).some((o) => {
+      const now = relation(points, o);
+      if (!now.overlap && !now.crossings) return false;
+      if (!contacts.has(o)) contacts.set(o, relation(edge.points, o));
+      const old = contacts.get(o);
+      return now.overlap > old.overlap + 1e-6 || now.crossings > old.crossings;
+    });
+  }
+
+  /** 以其余折线为底，画上这条折线多出的占线和折弯；member 限定只拿其中一部分折线作底。 */
+  drawnBy(points, member = null) {
+    const { routes } = this.board, { style, self } = this;
+    return routes.spread(points, style, self, RouteIndex.DRAWN, null, member) +
+      (routes.repeats(points, style, self, member) ? 0 : STUB * (points.length - 2));
+  }
+
+  /** 换线后画面占线的变化，按整组求和的次序累加。只有这条线的两条路径附近有差别。 */
+  exactDelta(points) {
+    const { routes } = this.board, { edge, self } = this, { style, bounds } = routes.routes[self], after = routeBounds(points);
+    const nearby = routes.routes.filter((r, o) => r.style === style && o !== self && (boundsMeet(r.bounds, bounds, 4) || boundsMeet(r.bounds, after, 4))).map((r) => r.points);
+    return drawnCost([...nearby, points]) - drawnCost([...nearby, edge.points]);
+  }
+
+  // ---- 拉直 ----
+
+  /** 消除 ELK 跨容器边界产生的阶梯折弯与 U 型回头弯。 */
+  straighten(edge) {
+    this.focus(edge);
+    const direct = straightConnection(edge, this.a, this.b);
+    if (direct && this.allows(direct.points)) return this.move(direct.points);
+    for (let next; (next = this.straightened());) this.move(next);
+  }
+
+  /** 去掉一处折弯后的折线；没有可行的就返回 null。 */
+  straightened() {
+    const { points } = this.edge, length = pathLength(points);
+    for (let i = 0; i <= points.length - 4; i++) {
+      const a = points[i], b = points[i + 1], c = points[i + 2], d = points[i + 3];
+      const h1 = Math.abs(a[1] - b[1]) < 0.5, h2 = Math.abs(b[1] - c[1]) < 0.5, h3 = Math.abs(c[1] - d[1]) < 0.5;
+      if (h1 !== h3 || h1 === h2) continue;
+      const corners = [];
+      if (i + 3 < points.length - 1) corners.push(h1 ? [d[0], a[1]] : [a[0], d[1]]);
+      if (i > 0) corners.push(h1 ? [a[0], d[1]] : [d[0], a[1]]);
+      for (const corner of corners) {
+        const next = collapse([...points.slice(0, i + 1), corner, ...points.slice(i + 3)]);
+        if (next.length < points.length && next.length > 1 && sameEnds(next, points) && isOrthogonal(next) &&
+            pathLength(next) <= length + 0.5 && this.allows(next)) return next;
+      }
+    }
+    return null;
+  }
+
+  // ---- 借邻线走公共段 ----
+
+  joinTrunks(role) {
+    const groups = groupBy(this.automatic, (e) => e[role] + '|' + this.styleOf(e));
+    for (const edges of groups.values()) {
+      if (edges.length < 2 || !edges.some((e) => this.affected.has(e))) continue;
+      const members = new Set(edges.map((e) => this.board.numbers.get(e))), inGroup = (o) => members.has(o);
+      for (const edge of edges.filter((e) => this.affected.has(e) && e.points.length > 2).sort((a, b) => b.points.length - a.points.length)) {
+        this.focus(edge);
+        const best = this.joinDonor(edges, role === 'from');
         if (!best) continue;
         // 同目标汇流也不能拆散其他同源组已有的干线。
-        const local = replacementDelta(edge, best, inGroup);
-        if (Math.abs(local + 0.5) < 1e-6
-          ? drawnCost(edges.map((e) => e === edge ? { ...e, points: best } : e)) >= drawnCost(edges) - 0.5 : local >= -0.5) continue;
-        const delta = replacementDelta(edge, best);
-        if ((Math.abs(delta + 0.5) < 1e-6 ? exactDelta(edge, best) : delta) < -0.5) board.move(edge, best);
+        const local = this.drawnBy(best, inGroup) - this.drawnBy(edge.points, inGroup), paths = (e) => e.points;
+        if (Math.abs(local + 0.5) < NOISE
+          ? drawnCost(edges.map((e) => e === edge ? best : e.points)) >= drawnCost(edges.map(paths)) - 0.5 : local >= -0.5) continue;
+        const delta = this.drawnBy(best) - this.drawnBy(edge.points);
+        if ((Math.abs(delta + 0.5) < NOISE ? this.exactDelta(best) : delta) < -0.5) this.move(best);
       }
     }
   }
 
   /** 沿同组其他边的前半段走、再接回自己的后半段，取省得最多的一条。 */
-  function joinDonor(edge, edges, role) {
-    const forward = role === 'from', orient = (points) => forward ? points : points.slice().reverse();
-    const q = orient(edge.points), a = obstacles.get(edge.from), b = obstacles.get(edge.to);
-    const roles = semanticFaces(edge, a, b, view.layoutDirection, board.callNodes, board.directions);
+  joinDonor(edges, forward) {
+    const { edge, a, b, board } = this, orient = (points) => forward ? points : points.slice().reverse();
+    // 从共用的一端看过去的折线；换线之前可以反复用
+    const seen = (e) => {
+      const route = board.routes.routes[board.numbers.get(e)], cache = route.oriented ||= [null, null];
+      return cache[Number(forward)] ||= new OrientedRoute(orient(e.points));
+    };
+    const own = seen(edge), q = own.points;
+    const roles = semanticFaces(edge, a, b, this.view.layoutDirection, board.callNodes, board.directions);
     const keepPort = roles && nearestSide(forward ? a : b, { x: q[0][0], y: q[0][1] }) === roles[forward ? 0 : 1];
+    const estimate = new SavingEstimate(own), { length } = own;
     let best = null, gain = 0;
-    const originalLength = pathLength(edge.points);
-    const conflicts = addsConflict(edge);
-    // 只比较邻近的少量分支，避免大扇出在拖动松手时全组两两枚举。
-    const end = (e) => forward ? e.points.at(-1) : e.points[0];
-    const distance = (e) => Math.abs(end(e)[0] - end(edge)[0]) + Math.abs(end(e)[1] - end(edge)[1]);
-    const donors = edges.filter((e) => e !== edge).map((e) => ({ e, d: distance(e) })).sort((a, b) => a.d - b.d).slice(0, 20);
-    for (const { e: donor } of donors) {
-      const p = orient(donor.points);
-      if (keepPort && !samePoint(p[0], q[0])) continue;
-      // 接过去之后至少还要画完整条共用线和自己的折弯，省下的不会超过 most
-      const before = pairCost(donor.points, edge.points), most = before - pairCost(donor.points, []);
+    for (const donor of this.nearestDonors(edges, forward)) {
+      const other = seen(donor), p = other.points;
+      if ((keepPort && !samePoint(p[0], q[0])) || estimate.against(other) <= gain + 0.5) continue;
+      let before = null;
       for (let i = 1; i < p.length; i++) for (let j = 1; j < q.length; j++) {
         const ph = Math.abs(p[i][1] - p[i - 1][1]) < 0.5, qh = Math.abs(q[j][1] - q[j - 1][1]) < 0.5;
         if (ph === qh) continue;
-        const at = ph ? [q[j][0], p[i][1]] : [p[i][0], q[j][1]];
+        const x = ph ? q[j][0] : p[i][0], y = ph ? p[i][1] : q[j][1];
         // 允许延伸共用通道，但接入点必须落在原分支上。
-        if (![0, 1].every((axis) => at[axis] >= Math.min(q[j - 1][axis], q[j][axis]) - 1e-6 &&
-            at[axis] <= Math.max(q[j - 1][axis], q[j][axis]) + 1e-6)) continue;
-        const points = orient(collapse([...p.slice(0, i), at, ...q.slice(j)]));
-        // 简洁分支增加折弯时，只有实际省下足够长的公共走廊才值得接入。
-        const addedBends = Math.max(0, points.length - q.length), worth = Math.max(gain + 0.5, STUB * 2 * addedBends);
-        if (points.length !== p.length && most - STUB * (points.length - 2) < worth - 1e-6) continue;
+        if (!within(x, q[j - 1][0], q[j][0]) || !within(y, q[j - 1][1], q[j][1]) || !estimate.promising(i, j, x, y, gain)) continue;
+        const points = orient(collapse([...p.slice(0, i), [x, y], ...q.slice(j)]));
+        before ??= pairCost(donor.points, edge.points);
         const next = before - pairCost(donor.points, points);
-        if (next <= worth || pathLength(points) > originalLength + Math.max(96, next * 1.25) ||
-            !clearsNodes(edge, points) || conflicts(points)) continue;
+        // 简洁分支增加折弯时，只有实际省下足够长的公共走廊才值得接入。
+        const addedBends = Math.max(0, points.length - q.length);
+        if (next <= Math.max(gain + 0.5, STUB * 2 * addedBends) || pathLength(points) > length + Math.max(96, next * 1.25) ||
+            !this.allows(points)) continue;
         best = points;
         gain = next;
       }
@@ -540,61 +645,87 @@ export function mergeSharedRoutes(view, subset = view.edges, board = null) {
     return best;
   }
 
-  const bent = automatic.filter((e) => e.points.length >= 3), corridors = new Set(bent.map((e) => numbers.get(e)));
-  const queue = [...groupBy(bent, styleOf).values()].flat().filter((e) => affected.has(e));
-  for (let pass = 0; pass < 3; pass++) {
-    let changed = false;
-    for (const edge of queue) {
-      if (edge.points.length < 4) continue;
-      // 逐段尝试吸附到平行主干走廊，使一条边的水平段和垂直段都能分别并入对应干线。
-      for (let j = 1; j <= edge.points.length - 3; j++) {
-        const best = snapToCorridor(edge, j);
-        if (!best) continue;
-        const before = edge.points.length;
-        board.move(edge, best);
-        changed = true;
-        if (best.length < before) j = Math.max(0, j - 1);
-      }
+  /** 另一端离得最近的至多 20 条边，等距时按组内次序。只比较邻近的分支，避免大扇出全组两两枚举。 */
+  nearestDonors(edges, forward) {
+    const end = (e) => forward ? e.points[e.points.length - 1] : e.points[0], [x, y] = end(this.edge);
+    const near = [];
+    for (const e of edges) {
+      if (e === this.edge) continue;
+      const p = end(e), d = Math.abs(p[0] - x) + Math.abs(p[1] - y);
+      if (near.length === 20 && d >= near[19].d) continue;
+      if (near.length === 20) near.pop();
+      let i = near.length;
+      near.push(null);
+      for (; i > 0 && near[i - 1].d > d; i--) near[i] = near[i - 1];
+      near[i] = { e, d };
     }
-    if (!changed) break;
+    return near.map(({ e }) => e);
   }
 
-  /** 把第 j 段平移到附近某条同样式走廊上，取画面占线减少最多的一处。 */
-  function snapToCorridor(edge, j) {
-    const q = edge.points, self = numbers.get(edge), { style } = routes.routes[self], axis = segmentAxis(q[j], q[j + 1]);
-    if (axis < 0) return null;
-    const normal = 1 - axis, at = q[j][normal], conflicts = addsConflict(edge);
+  // ---- 吸附到平行走廊 ----
+
+  snapCorridors() {
+    const bent = this.automatic.filter((e) => e.points.length > 2);
+    this.corridors = new Set(bent.map((e) => this.board.numbers.get(e)));
+    const queue = [...groupBy(bent, (e) => this.styleOf(e)).values()].flat().filter((e) => this.affected.has(e));
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      for (const edge of queue) {
+        if (edge.points.length < 4) continue;
+        this.focus(edge);
+        // 逐段尝试吸附到平行主干走廊，使一条边的水平段和垂直段都能分别并入对应干线。
+        for (let j = 1; j <= edge.points.length - 3; j++) {
+          const best = this.snapSegment(j);
+          if (!best) continue;
+          if (best.length < edge.points.length) j = Math.max(0, j - 1);
+          this.move(best);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+  }
+
+  /** 第 j 段附近可吸附的走廊：有足够长的并行段，或端口折点、分支正好接得上。 */
+  corridorsNear(j, axis) {
+    const { edge, self, style, corridors, view } = this, { routes } = this.board, { at: AT, lo: LO, hi: HI } = routes;
+    const q = edge.points, normal = 1 - axis, at = q[j][normal], atPort = j === 1 || j === q.length - 3;
     const lo = Math.min(q[j][axis], q[j + 1][axis]), hi = Math.max(q[j][axis], q[j + 1][axis]);
-    // 附近可吸附的走廊：有足够长的并行段，或端口折点、分支正好接得上
-    const targets = routes.parallels(axis, at, 96, style, self, (o, i) => {
-      const donor = view.edges[o], p = donor.points;
-      if (!corridors.has(o) || p.length < 3) return null;
-      const coord = p[i][normal], distance = Math.abs(coord - at), related = donor.from === edge.from || donor.to === edge.to;
-      if (distance <= 0.5 || distance > (related ? 96 : 36)) return null;
-      const overlap = Math.min(hi, Math.max(p[i][axis], p[i + 1][axis])) - Math.max(lo, Math.min(p[i][axis], p[i + 1][axis]));
+    return routes.parallels(axis, at, 96, style, self, (k, o, i) => {
+      const coord = AT[k], distance = Math.abs(coord - at), overlap = Math.min(hi, HI[k]) - Math.max(lo, LO[k]);
+      if (distance <= 0.5 || (overlap < 16 && !atPort && Math.abs(lo - LO[k]) >= 0.5 && Math.abs(hi - HI[k]) >= 0.5) || !corridors.has(o)) return null;
+      const donor = view.edges[o], p = donor.points, related = donor.from === edge.from || donor.to === edge.to;
+      if (distance > (related ? 96 : 36) || p.length < 3) return null;
       const portBend = p.length >= 4 && ((j === 1 && i === 1 && samePoint(q[0], p[0])) ||
         (j === q.length - 3 && i === p.length - 3 && samePoint(q.at(-1), p.at(-1))));
       return overlap >= 16 || portBend || joinsBranch(q, j, p, i, axis, coord) ? { coord, related } : null;
     });
-    if (!targets.length) return null;
-    const tried = new Set(), length = pathLength(q), before = drawnBy(edge, q);
+  }
+
+  /** 把第 j 段平移到附近某条同样式走廊上，取画面占线减少最多的一处。 */
+  snapSegment(j) {
+    const q = this.edge.points, axis = segmentAxis(q[j], q[j + 1]);
+    if (axis < 0) return null;
+    // 平移最多并掉四个折点，剩下的折弯照付（除非能与另一条重复调用完全重合）；自己独占的部分已经很少时不会再有收益
+    const { routes } = this.board, floor = routes.sharesEnds(q, this.style, this.self) ? 0 : STUB * Math.max(0, q.length - 6);
+    this.before ??= this.drawnBy(q);
+    if (this.before - floor <= 0.5 - NOISE) return null;
+    const targets = this.corridorsNear(j, axis), tried = new Set(), length = pathLength(q);
     let best = null, bestDelta = Infinity, bestExact = null;
     for (const { coord, related } of targets) {
       if (tried.has(coord)) continue;
       tried.add(coord);
       const shifted = q.slice();
-      shifted[j] = [...q[j]];
-      shifted[j + 1] = [...q[j + 1]];
-      shifted[j][normal] = shifted[j + 1][normal] = coord;
+      shifted[j] = axis ? [coord, q[j][1]] : [q[j][0], coord];
+      shifted[j + 1] = axis ? [coord, q[j + 1][1]] : [q[j + 1][0], coord];
       const points = collapse(shifted);
-      if ((!related && pathLength(points) > length + 16) || points.length < 2) continue;
-      const delta = drawnBy(edge, points) - before, tied = Math.abs(delta + 0.5) < 1e-6 || Math.abs(delta - bestDelta) < 1e-6;
+      if (points.length < 2 || (!related && pathLength(points) > length + 16)) continue;
+      const delta = this.drawnBy(points) - this.before, tied = Math.abs(delta + 0.5) < NOISE || Math.abs(delta - bestDelta) < NOISE;
       if (!tied && !(delta < -0.5 && delta < bestDelta)) continue;
-      if (!samePoint(points[0], q[0]) || !samePoint(points.at(-1), q.at(-1)) ||
-          points.some((pt, k) => k > 0 && segmentAxis(points[k - 1], pt) < 0) || !clearsNodes(edge, points) || conflicts(points)) continue;
-      const exact = tied ? exactDelta(edge, points) : null;
+      if (!sameEnds(points, q) || !isOrthogonal(points) || !this.allows(points)) continue;
+      const exact = tied ? this.exactDelta(points) : null;
       if (tied) {
-        if (best) bestExact ??= exactDelta(edge, best);
+        if (best) bestExact ??= this.exactDelta(best);
         if (!(exact < -0.5 && exact < (best ? bestExact : Infinity))) continue;
       }
       best = points;
@@ -605,23 +736,118 @@ export function mergeSharedRoutes(view, subset = view.edges, board = null) {
   }
 }
 
-/** 去掉一处阶梯折弯或回头弯后的折线；没有可行的就返回 null。 */
-function straightened(points, clears, conflicts) {
-  const length = pathLength(points);
-  for (let i = 0; i <= points.length - 4; i++) {
-    const [a, b, c, d] = points.slice(i, i + 4);
-    const h1 = Math.abs(a[1] - b[1]) < 0.5, h2 = Math.abs(b[1] - c[1]) < 0.5, h3 = Math.abs(c[1] - d[1]) < 0.5;
-    if (h1 !== h3 || h1 === h2) continue;
-    const corners = [];
-    if (i + 3 < points.length - 1) corners.push(h1 ? [d[0], a[1]] : [a[0], d[1]]);
-    if (i > 0) corners.push(h1 ? [a[0], d[1]] : [d[0], a[1]]);
-    for (const corner of corners) {
-      const next = collapse([...points.slice(0, i + 1), corner, ...points.slice(i + 3)]);
-      if (next.length >= points.length || next.length < 2) continue;
-      if (!samePoint(next[0], points[0]) || !samePoint(next.at(-1), points.at(-1))) continue;
-      if (next.some((p, k) => k > 0 && segmentAxis(next[k - 1], p) < 0)) continue;
-      if (pathLength(next) <= length + 0.5 && clears(next) && !conflicts(next)) return next;
-    }
+function groupBy(edges, keyOf) {
+  const groups = new Map();
+  for (const e of edges) {
+    const key = keyOf(e);
+    if (groups.has(key)) groups.get(key).push(e);
+    else groups.set(key, [e]);
   }
-  return null;
+  return groups;
+}
+
+const within = (v, a, b) => v >= Math.min(a, b) - 1e-6 && v <= Math.max(a, b) + 1e-6;
+const sameEnds = (A, B) => samePoint(A[0], B[0]) && samePoint(A.at(-1), B.at(-1));
+const isOrthogonal = (points) => points.every((p, i) => !i || segmentAxis(points[i - 1], p) >= 0);
+
+/** 从一端看过去的折线：各段的方向、线槽和范围，以及从每个折点走到底还有多长 */
+class OrientedRoute {
+  constructor(points) {
+    this.points = points;
+    this.runs = straightRuns(points);
+    this.after = new Array(points.length).fill(0);
+    for (let k = points.length - 2; k >= 0; k--) {
+      this.after[k] = this.after[k + 1] + Math.abs(points[k + 1][0] - points[k][0]) + Math.abs(points[k + 1][1] - points[k][1]);
+    }
+    this.length = pathLength(points);
+  }
+}
+
+/**
+ * 估计一条折线改走邻线前半段后最多省多少，只用几次加减，偏大不偏小；
+ * 估计都不够的接入点不必真去拼折线求并集。折线自身有共线的段时估计不成立，一律放行。
+ */
+class SavingEstimate {
+  constructor(own) {
+    this.own = own;
+    this.shared = new Array(own.points.length).fill(0); // 各段与邻线重合的长度
+    this.fresh = new Array(own.points.length).fill(0); // 从第 j 个折点走到底，邻线没有画到的长度
+  }
+
+  /** 换成与 p 汇合，返回最多省多少：邻线没有画到的部分加上全部折弯 */
+  against(donor) {
+    const { shared, fresh } = this, { points: q, runs, after } = this.own, { points: p, runs: other } = donor;
+    this.donor = donor;
+    if (!runs || !other) return this.most = Infinity;
+    // 终点也相同时，汇合后可能与邻线整条重合，那时折弯只计一次
+    const s = q[q.length - 1], t = p[p.length - 1];
+    this.repeat = Math.round(s[0]) === Math.round(t[0]) && Math.round(s[1]) === Math.round(t[1]);
+    // 共线的多余折点会被并掉；它们之间的缝也让重合长度略有出入
+    this.spare = runs.spare + other.spare;
+    for (let k = runs.length - 1; k >= 0; k--) {
+      const s = runs[k];
+      shared[k] = 0;
+      for (const t of other) if (t.axis === s.axis && t.line === s.line) {
+        // 隔着不足 1px 的缝也算连着，缝要一起画上
+        const overlap = Math.min(s.hi, t.hi) - Math.max(s.lo, t.lo);
+        if (overlap >= -1) shared[k] += overlap;
+      }
+      fresh[k] = fresh[k + 1] + (after[k] - after[k + 1]) - shared[k];
+    }
+    return this.most = fresh[0] + STUB * (q.length - 2) + 2 * this.spare + NOISE;
+  }
+
+  /** 沿 p 走到第 i 段、在 (x, y) 处接回第 j 段：新增部分照画、折弯照付之后还可能省够 */
+  promising(i, j, x, y, gain) {
+    if (this.most === Infinity) return true;
+    const { shared, fresh } = this, { points: q, runs, after, length } = this.own, { points: p, runs: other, after: ahead } = this.donor;
+    const atEnd = j === q.length - 1;
+    const onBend = x === q[j][0] && y === q[j][1], onStart = x === p[i - 1][0] && y === p[i - 1][1];
+    let drawn = 0, bends = i + q.length - j - 1 - this.spare; // 还要新画的长度（至少）和折弯
+    if (onBend && !atEnd) {
+      // 接入点落在折点上，前后两段连成一条直线：邻线这一段够不着的才要新画
+      if (q[j + 1][0] === p[i - 1][0] && q[j + 1][1] === p[i - 1][1]) return true;
+      drawn = fresh[j + 1] + outreach(q[j + 1][0], q[j + 1][1], p[i - 1], p[i]);
+      bends -= 2;
+    } else if (onStart && i > 1) {
+      if (q[j][0] === p[i - 2][0] && q[j][1] === p[i - 2][1]) return true;
+      drawn = fresh[j] + outreach(q[j][0], q[j][1], p[i - 2], p[i - 1]);
+      bends -= 2;
+    } else {
+      if (onBend || onStart) bends--;
+      drawn = fresh[j] + Math.max(0, Math.abs(x - q[j][0]) + Math.abs(y - q[j][1]) - Math.max(0, shared[j - 1]));
+      // 沿邻线这一段的延长线走到接入点；末段若又回到这条直线上，延长部分可能已经画过
+      const line = other[i - 1];
+      let returns = false;
+      for (let k = j; k < runs.length; k++) returns ||= runs[k].axis === line.axis && runs[k].line === line.line;
+      if (!returns) drawn += outreach(x, y, p[i - 1], p[i]);
+    }
+    const saving = this.most - drawn - (this.repeat ? 0 : STUB * Math.max(0, bends));
+    if (saving <= Math.max(gain + 0.5, STUB * 2 * (i - j - 1 - this.spare))) return false;
+    if (onBend || onStart || this.spare) return true;
+    const walked = ahead[0] - ahead[i - 1] + Math.abs(x - p[i - 1][0]) + Math.abs(y - p[i - 1][1]) + Math.abs(x - q[j][0]) + Math.abs(y - q[j][1]) + after[j];
+    return walked <= length + Math.max(96, saving * 1.25) + NOISE;
+  }
+}
+
+/** 点 (x, y) 与线段 ab 在同一直线上时，它超出线段的距离 */
+const outreach = (x, y, a, b) => Math.max(0, Math.min(a[0], b[0]) - x, x - Math.max(a[0], b[0])) +
+  Math.max(0, Math.min(a[1], b[1]) - y, y - Math.max(a[1], b[1]));
+
+/** 折线各段的方向、线槽和范围，spare 是同向相接的多余折点数；有别的两段落在同一线槽时返回 null */
+function straightRuns(points) {
+  const runs = [];
+  runs.spare = 0;
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i - 1], q = points[i], axis = drawnAxis(p, q);
+    if (axis < 0) return null;
+    const line = lineOf((p[1 - axis] + q[1 - axis]) / 2), run = { axis, line, lo: Math.min(p[axis], q[axis]), hi: Math.max(p[axis], q[axis]), sign: Math.sign(q[axis] - p[axis]) };
+    for (let k = 0; k < runs.length; k++) {
+      if (runs[k].axis !== axis || (runs[k].line !== line && k < i - 2)) continue;
+      if (k < i - 2 || runs[k].line !== line || runs[k].sign !== run.sign) return null;
+      runs.spare++;
+    }
+    runs.push(run);
+  }
+  return runs;
 }
