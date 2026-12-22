@@ -18,9 +18,9 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 /**
  * root：滚动的容器。wrap：容器外面，位置条和下方的提示放在这里。outline、ruler：目录和标尺的元素。
  * turns()：每一问 { n, text, state }，state：run | bad | edit | ''。reach(n)：把第 n 问的内容备好、展开。
- * waiting()：等读者决定的元素（最后一条回答里）。marked()：此刻标在画布上的是正文里哪个元素。popovers：弹层。
+ * fit()：高度变了，最后一条回答重新占满。waiting()：等读者决定的元素（最后一条回答里）。marked()：此刻标在画布上的是正文里哪个元素。popovers：弹层。
  */
-export function createPlaces({ root, wrap, outline, ruler, turns, reach, waiting, marked, popovers }) {
+export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, waiting, marked, popovers }) {
   let tops = [], total = 0, seen = 0; // tops：[第几问, 上沿, 高度]
   let current = 0, following = false, lastTop = 0, timer = 0, frame = 0;
   let later = null; // 面板还没显示时要去的地方，看得见以后再去
@@ -71,9 +71,15 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, waiting
   function measure() {
     clearTimeout(timer);
     timer = 0;
+    if (!root.clientHeight) return;
+    // 输入区刚变高变矮：浏览器可能已经把滚动位置压到了底，先放回原来读的地方再量。
+    if (root.clientHeight !== seen) {
+      fit();
+      const at = anchor && questionOf(anchor.n);
+      if (at) root.scrollTop = at.offsetTop + anchor.off;
+    }
     total = root.scrollHeight || 1;
     seen = root.clientHeight;
-    if (!seen) return;
     const list = turns();
     tops = [...root.querySelectorAll(':scope > .ai-msg.user')].map(el => [Number(el.dataset.turn), el.offsetTop, el.offsetHeight]);
     const live = marked(), at = live ? live.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop : null;
@@ -93,6 +99,7 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, waiting
   }
   /** 只比较数字：现在在哪一问，标题还看不看得见。 */
   function here() {
+    if (root.clientHeight !== seen) { measure(); return; }
     const y = root.scrollTop, view = ruler.firstChild;
     if (view) view.style.top = `${(y / total * 100).toFixed(2)}%`;
     let at = tops[0];

@@ -219,7 +219,7 @@ test('依据写明读过几处、有几个没读；改过源码的标出来；�
   await browser.waitFor("document.querySelector('.pop .chg1')?.hidden === false");
   assert.match(await ev("document.querySelector('.pop').textContent"), /读过的源码.*shift\.c:4–8.*没有读过它们的源码.*Task_10ms.*Shift_Main.*去读这几个/);
   await browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
-  assert.deepEqual(await ev("[document.querySelectorAll('.pop').length, document.activeElement.dataset.end]"), [0, 'sources']);
+  assert.deepEqual(await ev("[document.querySelectorAll('.pop:not([hidden])').length, document.activeElement.dataset.end]"), [0, 'sources']);
   for (const [width, lang] of [[1400, 'zh-CN'], [901, 'ja'], [390, 'en'], [320, 'ja']]) {
     await size(width, 700);
     await ev(`import('/i18n.js').then(m => m.setLang('${lang}'))`);

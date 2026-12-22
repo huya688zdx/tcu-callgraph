@@ -14,6 +14,7 @@ import {
   runAiAgent,
 } from '../src/core/ai-agent.js';
 import { launchServer } from '../scripts/lib/server.mjs';
+import { clickFollowup, clickJob, followupTexts } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
 test('runAiAgent：当前附件超过输入预算时提示缩小行范围，并在发送前停止', async () => {
@@ -164,13 +165,11 @@ test('e2e：窄窗口下 AI 助手的停止和引导按钮完整可点击', asyn
   for (const [width, height, streaming] of [[1024, 700, true], [420, 600, false], [360, 600, true], [320, 360, true]]) {
     await browser.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     const clipped = await browser.evaluate(`(() => {
-      const model = document.getElementById('aiQuickModel');
-      model.replaceChildren(new Option('organization/very-long-model-name-for-code-analysis', 'test-model'));
-      model.value = 'test-model';
+      document.getElementById('aiQuickModel').firstElementChild.textContent = 'organization/very-long-model-name-for-code-analysis';
       const stop = document.getElementById('aiStopChat');
       const send = document.getElementById('aiSendChat');
       stop.hidden = ${!streaming};
-      send.textContent = ${JSON.stringify(streaming ? '引导' : '发送')};
+      send.lastElementChild.textContent = ${JSON.stringify(streaming ? '插话' : '')};
       if (${height} === 360) {
         for (let i = 0; i < 16; i++) {
           const path = 'src/a-long-folder-name/model-context-' + i + '.c';
@@ -179,15 +178,14 @@ test('e2e：窄窗口下 AI 助手的停止和引导按钮完整可点击', asyn
         }
       }
       const drawer = document.getElementById('aiDrawer').getBoundingClientRect();
-      const ids = ['aiQuickModel', 'aiQuickReasoning', 'aiAttachShot', 'aiSendChat'];
+      const ids = ['aiQuickModel', 'aiReadMode', 'aiAccessMode', 'aiAttachShot', 'aiSendChat'];
       if (!stop.hidden) ids.push('aiStopChat');
       return ids.flatMap(id => {
         const control = document.getElementById(id);
-        const element = control.closest('.fsel')?.querySelector('.fsel-btn') ?? control;
-        const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+        const { left, top, right, bottom, width, height } = control.getBoundingClientRect();
         const hit = document.elementFromPoint(left + width / 2, top + height / 2);
         return left >= drawer.left && top >= drawer.top && right <= drawer.right && bottom <= drawer.bottom &&
-          element.contains(hit) ? [] : [{ id, top, bottom, left, right, hit: hit?.id }];
+          control.contains(hit) ? [] : [{ id, top, bottom, left, right, hit: hit?.id }];
       });
     })()`);
     cases.push({ width, height, streaming, clipped });
@@ -572,6 +570,8 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       input.files = files.files;
       input.dispatchEvent(new Event('change'));
     })()`);
+    await browser.waitFor('Boolean(document.querySelector("#aiPinnedList .ai-pinned-chip"))');
+    await browser.evaluate('aiContextToggle.click()'); // 行号范围在清单里改
     await browser.waitFor("document.querySelectorAll('.ai-att-range input').length === 2");
     await browser.evaluate(`(() => {
       const [start, end] = document.querySelectorAll('.ai-att-range input');
@@ -2183,46 +2183,40 @@ test('e2e：双击已选两点连线不误切其他共线、输入框动态建�
     assert.equal(dblResult.moveItem, dblResult.expected, '解锁编辑的目标必须是原选中连线');
   }
 
-  // 2. 测试动态建议 placeholder + Tab 补全 + 分层/视图截图缩略图预览
+  // 2. 输入框的提示不冒充建议，Tab 离开输入框；视图截图缩略图预览
   const uiResult = await browser.evaluate(`(async () => {
     document.getElementById('aiBtn').click();
     document.querySelector('[data-ai-tab="chat"]').click();
     const input = document.getElementById('aiPromptInput');
-    const tabHint = document.getElementById('aiGhostTabHint');
-    const placeholderBefore = input.placeholder;
-    const hintVisibleBefore = !tabHint.hidden;
+    const placeholder = input.placeholder;
     input.focus();
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    const tabLeaves = input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
     const filledAfterTab = input.value;
-    const hintHiddenAfter = tabHint.hidden;
 
     // 打开截图/附件菜单，截取当前画布并验证缩略图真实可见且可点击放大
     document.getElementById('aiAttachShot').click();
     const menu = document.getElementById('aiAttachMenu');
-    const menuOpen = !menu.hidden;
+    const menuOpen = Boolean(menu);
     const firstBtn = menu.querySelector('button:not(:disabled)');
     firstBtn.click();
-    const tray = document.getElementById('aiAttachments');
+    const tray = document.getElementById('aiPinnedList');
     const thumb = tray.querySelector('img.ai-att-thumb');
     const thumbSrc = thumb?.getAttribute('src') || '';
     thumb?.click();
     const lightboxOpen = !document.getElementById('aiImageLightbox').hidden;
     document.getElementById('aiLightboxClose').click();
     return {
-      placeholderBefore,
-      hintVisibleBefore,
+      placeholder,
+      tabLeaves,
       filledAfterTab,
-      hintHiddenAfter,
       menuOpen,
       trayVisible: !tray.hidden,
       hasDataUrl: thumbSrc.startsWith('data:image/'),
       lightboxOpen,
     };
   })()`);
-  assert.ok(uiResult.placeholderBefore.length > 0 && !uiResult.placeholderBefore.includes('油压控制'), '输入框应使用动态上下文建议而非固定示例文案');
-  assert.equal(uiResult.hintVisibleBefore, true);
-  assert.equal(uiResult.filledAfterTab, uiResult.placeholderBefore, '按 Tab 应补全当前建议提问');
-  assert.equal(uiResult.hintHiddenAfter, true);
+  assert.match(uiResult.placeholder, /@ 找函数.*\/ 选命令/);
+  assert.deepEqual([uiResult.tabLeaves, uiResult.filledAfterTab], [true, ''], 'Tab 离开输入框，建议的问题在上面单独一行');
   assert.equal(uiResult.menuOpen, true);
   assert.equal(uiResult.trayVisible, true, '截图后应显示可见附件预览区');
   assert.equal(uiResult.hasDataUrl, true, '缩略图应包含真实图片 DataURL');
@@ -4034,8 +4028,9 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
     api.aiChat = (body, signal) => { window.followupRequests.push(body); return send(body, signal); };
   })`);
   await br.evaluate("aiPromptInput.value = '你好'; aiSendChat.click()");
-  await br.waitFor("aiStopChat.hidden && Boolean(aiMessages.lastElementChild?.querySelector('.ai-followups'))");
-  await br.evaluate("Array.from(aiMessages.lastElementChild.querySelectorAll('.ai-followups button')).find(b => b.textContent.includes('整理画布')).click()");
+  await br.waitFor('aiStopChat.hidden && !aiFollowups.hidden');
+  const labels = await br.evaluate(followupTexts);
+  await br.evaluate(clickFollowup(labels.findIndex(label => label.includes('整理画布'))));
   await br.waitFor("window.followupRequests.length === 2 && aiStopChat.hidden");
   const request = await br.evaluate('window.followupRequests.at(-1)');
   assert.equal(request.accessMode, 'edit');
@@ -4045,7 +4040,7 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true, '整理实际执行并产生可撤销变更');
 });
 
-test('选区和追问的数据流呈示操作保留编辑授权，只读解释仍阻止写入', async t => {
+test('选区的数据流呈示操作先问一次再改画布，只读解释仍阻止写入', async t => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-flow-access-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -4083,17 +4078,15 @@ test('选区和追问的数据流呈示操作保留编辑授权，只读解释�
   for (const selection of [
     { kind: 'dataflow', targetId: 'var::shared', dir: 'both' },
     { kind: 'pair', fromId: 'logic.c::writer', toId: 'logic.c::reader' },
-  ]) for (const entry of ['追问', '选区']) for (const mode of ['read', 'edit']) {
-    await t.test(`${selection.kind} ${entry} 输入栏 ${mode}`, async () => {
+  ]) for (const mode of ['read', 'edit']) {
+    await t.test(`${selection.kind} 输入栏 ${mode}`, async () => {
       await br.evaluate('aiNewChat.click()');
       if (mode === 'edit') await br.evaluate('aiAccessMode.click()');
-      const click = index => entry === '追问'
-        ? `aiMessages.lastElementChild.querySelectorAll('.ai-followups button')[${index}].click()`
-        : `aiSelectionQuestions.children[${index}].click()`;
+      const click = clickJob;
       const prepare = async () => {
         await select(selection);
         await send("aiPromptInput.value = '检查数据流并生成追问'; aiSendChat.click()");
-        assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-followups button').length"), 3);
+        assert.deepEqual(await br.evaluate('[aiSelectionRow.hidden, aiFollowups.hidden]'), [false, true], '画布上选中了东西，那一行就说它');
       };
       await prepare();
       const editing = await send(click(1));
@@ -4229,7 +4222,7 @@ test('浏览器补充指令按提交时权限执行，只读快捷操作和书�
   assert.equal(await mode(), 'true');
 
   await br.evaluate(type('/bookmark 模式保持'));
-  await br.waitFor("aiChatStatus.textContent.includes('模式保持')");
+  await br.waitFor("aiNotice.textContent.includes('模式保持')");
   assert.equal(await mode(), 'true', '保存书签后也保留修改模式');
   assert.equal(await br.evaluate('window.accessRequests.length'), 5, '书签命令由本地直接执行');
   const saved = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());

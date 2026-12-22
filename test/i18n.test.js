@@ -154,13 +154,14 @@ test('AI 侧栏切换三语后保留候选、已附加上下文与草稿，窄�
   t.after(() => browser.close());
   await browser.waitFor('window.__cg?.view && document.getElementById("aiBtn")');
   await browser.evaluate("document.getElementById('aiBtn').click()");
-  await browser.waitFor('aiChatSelect.options.length && aiQuickModel.options.length');
+  await browser.waitFor('aiChatSelect.options.length && aiQuickModel.textContent.trim()');
   await browser.evaluate(`(() => {
     document.querySelector('[data-ai-tab="chat"]').click();
     for (const id of ['ecu.c::left', 'ecu.c::right']) {
       document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id, name: id.split('::')[1] } }));
       aiPinSelection.click();
     }
+    document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id: 'ecu.c::other', name: 'other' } }));
     aiPromptInput.value = '保留我的问题';
     aiPromptInput.dispatchEvent(new Event('input'));
     aiBaseUrl.value = 'https://draft.example/v1';
@@ -173,21 +174,21 @@ test('AI 侧栏切换三语后保留候选、已附加上下文与草稿，窄�
       const info = await browser.evaluate(`(() => {
         document.querySelector('[data-ai-tab="chat"]').click();
         return {
-          status: aiChatStatus.textContent, candidate: aiSelectionText.textContent,
+          status: aiContextToggle.ariaLabel, candidate: aiSelectionText.textContent,
           pins: document.querySelectorAll('.ai-pinned-chip').length,
           chat: aiChatSelect.selectedOptions[0].textContent,
-          text: aiPromptInput.value, url: aiBaseUrl.value, send: aiSendChat.textContent,
+          text: aiPromptInput.value, url: aiBaseUrl.value, send: aiSendChat.title,
         };
       })()`);
-      const tr = await browser.evaluate(`import('/i18n.js').then(({ t }) => [t('ai.pin.added', { n: 2 }), t('ai.thread.new'), t('ai.send')])`);
+      const tr = await browser.evaluate(`import('/i18n.js').then(({ t }) => [t('ai.attached.all', { n: 2 }), t('ai.thread.new'), t('ai.send.hint')])`);
       assert.deepEqual([info.status, info.chat, info.send], [tr[0], tr[1] + ' (0)', tr[2]]);
       assert.deepEqual([info.pins, info.text, info.url], [2, '保留我的问题', 'https://draft.example/v1']);
-      assert.match(info.candidate, /right/);
+      assert.match(info.candidate, /other/);
       for (const pane of ['chat', 'api', 'mcp', 'guide']) {
         const issues = await browser.evaluate(`(() => {
           document.querySelector('[data-ai-tab="${pane}"]').click();
           const drawer = aiDrawer.getBoundingClientRect();
-          const controls = aiDrawer.querySelectorAll('button, .ai-form label, .ai-tabs, .fsel-btn > span, .ai-chat-status, .ai-guide-card');
+          const controls = aiDrawer.querySelectorAll('button, .ai-form label, .ai-tabs, .fsel-btn > span, .notice, .offer, .ai-followups, .foot, .ai-guide-card');
           return [...controls].filter(el => {
             if (!el.offsetWidth || !el.offsetHeight) return false;
             const r = el.getBoundingClientRect();
@@ -264,7 +265,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
     assert.equal(legacy.tools, undefined);
 
     replies.push(answer('Quick ' + language));
-    await browser.evaluate("document.querySelector('[data-ai-quick=\"build\"]').click()");
+    await input('/build');
     await finished('Quick ' + language);
     assert.equal(requests.length, 1);
     const [quick] = requests.splice(0);
@@ -274,7 +275,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
     await finished('Follow-up ' + language);
     requests.splice(0);
     replies.push(answer('Summary ' + language));
-    await browser.evaluate('aiCompactChat.click()');
+    await input('/compact');
     await browser.waitFor("document.querySelector('#aiMessages')?.textContent.includes(" + JSON.stringify('Summary ' + language) + ")");
     assert.equal(requests.length, 1);
     const [compact] = requests.splice(0);

@@ -178,17 +178,24 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
 
   /** 完整编号 → { id, name, kind, tag, file, line }。还没问到的先按编号拆开；工程里没有这个函数时带 missing。 */
   function about(id) {
-    const ref = readRef(id), found = ref?.type === 'symbol' ? book.find(ref) : null, isVar = id.startsWith('var::');
-    if (ref?.type === 'symbol') book.want([id]);
+    const ref = readRef(id), asks = ref?.type === 'symbol' || (ref?.type === 'file' && id.includes('/')), found = asks ? book.find(ref) : null, isVar = id.startsWith('var::');
+    if (asks) book.want([id]);
     if (found?.one) return found.one;
     const [file, name = file] = id.replace(/^(?:var|header)::/, '').split(/::(.*)/s);
-    return { id, name, kind: isVar ? 'var' : 'fn', tag: '', file: /[/.]/.test(file) ? file : '', line: 0, missing: found === null && !isVar };
+    return { id, name, kind: isVar ? 'var' : 'fn', tag: '', file: /[/.]/.test(file) ? file : '', line: 0, missing: ref?.type === 'symbol' && found === null && !isVar };
   }
 
   return {
     /** 指着的名字要从页面上消失了。 */
     unring: () => ring(null),
     about,
+    /** 工程里叫这个名字的有几个，还没问到时是 0。 */
+    twins(name) {
+      const ref = readRef(name);
+      if (!ref) return 0;
+      book.want([ref.keys.at(-1)]);
+      return book.find({ type: 'name', keys: [ref.keys.at(-1)] })?.count || 0;
+    },
     /** 等到这些编号都问清楚。 */
     known: ids => book.want(ids.flatMap(id => readRef(id)?.keys || [])),
     onNames: listener => book.onAnswer(keys => steady(() => listener(keys))),

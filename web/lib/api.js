@@ -151,6 +151,8 @@ export const api = {
   vars: () => get('/api/vars', { timeout: ANALYSIS_TIMEOUT }),
   tree: () => get('/api/tree'),
   search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
+  /** 函数、变量、文件和目录一起找，每类最多 limit 个，附各类的总数。 */
+  aiSearch: (q, limit) => get('/api/search?' + new URLSearchParams({ q, kinds: 'fn,var,file,dir', limit })),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
   traceToTasks: (id, { offset = 0, limit = 50 } = {}) => get(`/api/trace-to-task?id=${encodeURIComponent(id)}&offset=${offset}&limit=${limit}`),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {

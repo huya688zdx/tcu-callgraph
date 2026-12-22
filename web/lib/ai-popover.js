@@ -45,14 +45,15 @@ export function createPopovers({ panel, thread }) {
       const same = open?.at === at;
       close();
       if (same) return null;
-      const el = h('div.pop' + (wide ? '.wide' : ''), { id, role: menu ? 'menu' : 'dialog', 'aria-label': label }, body);
+      const el = h('div.pop' + (wide ? '.wide' : ''), { id, role: menu ? 'menu' : 'dialog', 'aria-label': label, tabindex: -1 }, body);
       // 放在助手外层时，样式仍要从 .ax 起算。
       if (!host.closest('.ax')) el.classList.add('ax');
       host.append(el);
       at.setAttribute('aria-expanded', 'true');
       open = { el, at, above, host, onClose };
       place();
-      el.querySelector(FOCUSABLE)?.focus({ preventScroll: true });
+      // 没有能点的也要接住焦点，Esc 才关得掉它。
+      (el.querySelector(FOCUSABLE) || el).focus({ preventScroll: true });
       el.addEventListener('keydown', (event) => {
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
         if (!step || event.target.matches('input, select')) return;

@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { aiTranslator } from '../src/core/ai-messages.js';
 import { runAiAgent } from '../src/core/ai-agent.js';
+import { clickFollowup, clickJob } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { SUPPORTED_LANGS, setLang, t as translate } from '../web/i18n.js';
@@ -106,7 +107,6 @@ test('Chromium 三语解释按钮、追问与草稿把本次意图传到本地�
   const select = detail => browser.evaluate("document.dispatchEvent(new CustomEvent('cg:selection-changed', {detail:" + JSON.stringify(detail) + '}))');
   const typePrompt = text => 'aiPromptInput.value = ' + JSON.stringify(text) +
     "; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()";
-  const click = i => 'aiSelectionQuestions.children[' + i + '].click()';
   const node = { kind: 'node', id: 'remove_from_canvas' };
   const pair = { kind: 'pair', fromId: 'a', toId: 'b' };
   const flow = { kind: 'dataflow', targetId: 'a' };
@@ -125,34 +125,32 @@ test('Chromium 三语解释按钮、追问与草稿把本次意图传到本地�
       assert.equal(system.includes(aiTranslator(language)('readOnlyTurn')), readOnly, body.prompt);
     };
     for (const [selection, expected] of [
-      [node, [true, true]], [{ kind: 'node', nodeKind: 'var', id: 'v' }, [true, true]],
+      [node, [true, true, true, true, true, false]], [{ kind: 'node', nodeKind: 'var', id: 'v' }, [true, true, true]],
       [{ kind: 'edge', edgeKey: 'a-b', from: 'a', to: 'b' }, [true, true]],
       [{ kind: 'file', path: 'fixture.c' }, [true, true]], [{ kind: 'file', containerKind: 'dir', path: 'src' }, [true, true]],
       [{ ...pair, pathCount: 1 }, [true, true]], [pair, [true, false]], [flow, [true, false]],
     ]) {
-      for (const [i, flag] of expected.entries()) { await select(selection); await check(click(i), flag); }
+      for (const [i, flag] of expected.entries()) { await select(selection); await check(clickJob(i), flag); }
     }
     await select(node);
-    await check(click(0), true);
-    await check("aiMessages.lastElementChild.querySelector('.ai-followups button').click()", true);
-    await browser.evaluate('aiNewChat.click()');
-    await select(node);
-    await check('aiGhostTabHint.click(); aiSendChat.click()', true);
-    await browser.evaluate('aiNewChat.click()');
-    await select(node);
-    await check("aiGhostTabHint.click(); aiPromptInput.value = '/present'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()", false);
+    await check(clickJob(0), true);
+    await check(typePrompt('/present'), false);
     await browser.evaluate(typePrompt('hold fixture turn'));
     await browser.waitFor('window.waitingForSteer');
-    await select(node);
-    await check(click(0), true);
+    // 正在回答时不提示画布上选中的，只能在输入框里插话。
+    await check(typePrompt('/check'), true);
+    // 画布上选中了东西时那一行说它，不选时才是上一条回答建议的。
+    await select(null);
 
     for (const [i, readOnly] of [[0, true], [1, true], [2, false]]) {
       await browser.evaluate(typePrompt('show fixture followups'));
       await browser.waitFor("!aiSendChat.classList.contains('steering') && aiMessages.lastElementChild?.textContent.includes('fixture card')");
-      await check("aiMessages.lastElementChild.querySelectorAll('.ai-followups button')[" + i + "].click()", readOnly);
+      await check(clickFollowup(i), readOnly);
     }
     for (const [quick, readOnly] of [['build', true], ['git', false], ['labels', false]]) {
-      await check('document.querySelector(' + JSON.stringify('[data-ai-quick="' + quick + '"]') + ').click()', readOnly);
+      // 空白页上才有这几个入口。
+      await browser.evaluate('aiNewChat.click()');
+      await check('document.querySelector(' + JSON.stringify('[data-ai-quick="' + quick + '"]') + ").click(); document.querySelector('#aiNotice .b.edit')?.click()", readOnly);
     }
     for (const [cmd, readOnly] of [['/flow', true], ['/impact', true], ['/subagent', true], ['/check', true], ['/check fix', false], ['/impact sample and add it to the canvas', false]]) {
       await check(typePrompt(cmd), readOnly);

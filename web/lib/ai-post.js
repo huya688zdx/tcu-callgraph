@@ -55,11 +55,10 @@ const waitingSteps = message => (message.tools || []).map(stepOf).filter(step =>
  * 各项由宿主给出：
  * about(id)：名字、车型、文件和行。view：{ isLast, question, messages, busy } 都以消息为参数。
  * undo：见 ai-undo.js。figure(box, message)：路径图。mark(ids, 元素)、isMarkedNow(ids)：标在画布上。
- * after(box, message)：接在最后的一行，没有时返回 null。
  * act：{ allow, fix, choose, goOn, retry, inspect, restore, again, readThese, copy, latest }。
  * popovers：弹层。onResize()：高度变了。
  */
-export function createPost({ about, view, undo, figure, after = () => null, link: canvas, act, popovers, readSource, onResize }) {
+export function createPost({ about, view, undo, figure, link: canvas, act, popovers, readSource, onResize }) {
   const opened = new Set(); // 展开了「是哪些」的改动
   const lists = new WeakMap(); // 一串名字 → 重画，车型标记晚到时用
   const drawn = new WeakMap(); // 回答元素 → 已经画好的路径图，重排后面的内容时留着用
@@ -223,7 +222,7 @@ export function createPost({ about, view, undo, figure, after = () => null, link
       const focus = box.querySelector(':scope > .post')?.contains(document.activeElement);
       if (drawn.get(box)?.message !== message) drawn.set(box, { message, el: figure(box, message) });
       const end = endEl(box, message, answer);
-      const post = h('div.post', null, cutEl(message), waitingEl(message), answer.text ? null : changeEl(message), healthEls(message), drawn.get(box).el, optionsEl(message), stoppedEl(message, answer), errorEl(message, answer), end, after(box, message));
+      const post = h('div.post', null, cutEl(message), waitingEl(message), answer.text ? null : changeEl(message), healthEls(message), drawn.get(box).el, optionsEl(message), stoppedEl(message, answer), errorEl(message, answer), end);
       box.querySelector(':scope > .post')?.remove();
       box.append(post);
       end?.paint();
@@ -231,6 +230,8 @@ export function createPost({ about, view, undo, figure, after = () => null, link
       return post;
     },
     changeEl,
+    /** 有修改等着读者点头。 */
+    waits: message => waitingSteps(message).length > 0,
     /** 某次改动的撤销状态变了，或标在画布上的变了。 */
     refresh(root, id) {
       for (const el of root.querySelectorAll('.ai-change')) if (!id || el.dataset.changeset === id) repaint(el);

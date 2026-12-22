@@ -193,7 +193,7 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
     for (const box of root.querySelectorAll(`:scope > .ai-msg.assistant.brief[data-turn="${n}"]`)) { opened.add(place(n)); fold(box, owners.get(box)); }
   }
   const places = createPlaces({
-    root, wrap, outline, ruler, turns, marked, popovers,
+    root, wrap, outline, ruler, turns, marked, popovers, fit: size,
     waiting: () => root.lastElementChild?.querySelector(':scope > .post :is(section.box, .ai-question-opts button:not(:disabled))'),
     reach,
   });

@@ -155,6 +155,20 @@
   .unfold:hover { color: var(--act); }
 }
 
+/* ---------- 还没有消息的一页 ---------- */
+.ax .empty {
+  padding: 18px var(--pad); color: var(--ink); text-align: start;
+
+  h2 { margin: 0 0 4px; font-size: 16px; line-height: 24px; font-weight: 600; }
+  p { margin: 0 0 12px; color: var(--ink2); }
+}
+.ax {
+  .job { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 4px; border-bottom: 1px solid var(--line); white-space: normal; }
+  .job:hover { background: var(--ground); }
+  .job > .ai-icon { flex: none; color: var(--ink2); }
+  .job > .ai-icon:last-child:not(:first-child) { width: 12px; height: 12px; margin-left: auto; color: var(--edit); }
+}
+
 /* ---------- 正文后面：有外框的只有要读者决定的（等确认、选择题、出错以后），已经做完的只写一行 ---------- */
 .ax {
   .r1 { display: flex; align-items: flex-start; gap: 8px; }
@@ -210,6 +224,118 @@
   .end .acts { gap: 0; margin-left: auto; opacity: 0; }
   .end .ib { color: var(--ink3); }
   .ai-msg:hover .end .acts, .last .end .acts, .end .acts:focus-within { opacity: 1; }
+}
+
+/* ---------- 输入区：一个放决定和反馈的位置，一行「接下来」，带入的对象，输入框，底部一行 ---------- */
+.ax.dock {
+  position: relative; flex: none; padding: 6px 8px 8px; border-top: 1px solid var(--line);
+
+  .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 4px 8px 6px; font-size: 12px; line-height: 18px; }
+  .notice > .ai-icon { flex: none; color: var(--ink2); }
+  .notice > .grow { flex: 1 1 calc(100% - 60px); overflow-wrap: anywhere; }
+  .notice.low > .grow { flex-basis: 0; }
+  .notice .ib { width: 24px; height: 24px; }
+  .na { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 20px; }
+  .notice.low .na { padding: 0; }
+  .notice.edit > .ai-icon { color: var(--edit); }
+  .notice.bad > .ai-icon { color: var(--bad); }
+
+  .offer, .ai-followups { display: flex; align-items: center; gap: 14px; height: 24px; margin: -2px 6px 3px; font-size: 12px; white-space: nowrap; }
+  .offer { gap: 12px; margin-right: 2px; }
+  .sj { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; height: 24px; overflow: hidden; }
+  .sj .add { flex: none; color: var(--act); }
+  .sj:disabled .add { color: var(--ink3); }
+  .sj:hover:not(:disabled) .add { text-decoration: underline; text-underline-offset: 3px; }
+  .offer .ib { width: 24px; height: 24px; margin-left: -8px; color: var(--ink3); }
+  :is(.offer, .ai-followups) .tx { flex: none; height: 24px; }
+  .ai-followups > .tx:not(.quiet) { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+
+  .ibox { position: relative; border: 1px solid var(--line2); border-radius: var(--R); background: var(--paper); cursor: text; }
+  .ibox:focus-within { border-color: var(--act); box-shadow: 0 0 0 1px var(--act); }
+  &.editing .ibox { border-color: var(--edit-line); }
+  &.editing .ibox:focus-within { border-color: #B87A1A; box-shadow: 0 0 0 1px #B87A1A; }
+  .ibox.drop { outline: 2px dashed var(--act); }
+  textarea { display: block; box-sizing: border-box; width: 100%; height: auto; min-height: 31px; max-height: min(168px, 24cqh); padding: 7px 10px 2px; border: 0; background: none; resize: none; font-size: 14px; line-height: 22px; field-sizing: content; overflow-y: auto; scrollbar-width: thin; }
+  textarea::placeholder { overflow: hidden; color: var(--ink3); text-overflow: ellipsis; white-space: nowrap; }
+  textarea:is(:focus, :focus-visible) { outline: none; }
+
+  .foot { display: flex; align-items: center; gap: 6px; padding: 3px 4px 4px; cursor: default; }
+  .foot .ib { color: var(--ink3); }
+  .seg { display: inline-flex; flex: none; gap: 2px; }
+  .seg button { width: auto; height: 24px; padding: 0 7px; border: 0; border-radius: var(--r); background: none; color: var(--ink2); font-size: 12px; }
+  .seg button:hover:not(:disabled) { background: var(--ground); }
+  .seg button[aria-pressed=true] { background: var(--wash); color: var(--ink); }
+  .seg .e[aria-pressed=true] { background: var(--edit); color: #FFFFFF; }
+  .seg button:disabled { opacity: .55; }
+  .model { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; height: 26px; padding: 0 5px; border-radius: var(--r); color: var(--ink3); font-size: 12px; }
+  :is(.model, .use):hover { background: var(--ground); }
+  .model.bad { color: var(--bad); }
+  .use { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 26px; padding: 0 5px; border-radius: var(--r); color: var(--edit); font-size: 12px; }
+  .use > i { box-sizing: border-box; width: 20px; height: 8px; padding: 1px; border: 1px solid currentColor; border-radius: 1px; }
+  .use > i::before { content: ""; display: block; width: var(--u); height: 100%; background: currentColor; }
+  .use.hot { color: var(--bad); font-weight: 600; }
+  #aiSendChat { justify-content: center; min-width: 34px; padding: 0 8px; }
+  #aiSendChat.empty:not(.steering) { border-color: var(--wash); background: var(--wash); color: var(--ink3); }
+  #aiSendChat > span:empty { display: none; }
+
+  .chipsrow { display: flex; align-items: center; gap: 4px; padding: 5px 5px 0; overflow: hidden; }
+  .chipsrow > .all { flex: none; height: 24px; margin-left: auto; padding: 0 5px; font-size: 12px; }
+  .want { flex: none; padding: 0 4px; color: var(--ink2); font-size: 12px; }
+  .ai-pinned-chip { display: inline-flex; flex: none; box-sizing: border-box; align-items: center; min-width: 0; max-width: 100%; height: 24px; border: 1px solid var(--line2); border-radius: 4px; background: var(--ground); font-size: 12px; }
+  .ai-pinned-chip.is-pinned { border-color: var(--ink3); }
+  .ai-chip-main { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 22px; padding-left: 7px; }
+  .ai-chip-main:focus-visible { outline-offset: -1px; }
+  .ai-chip-main > .ai-icon { flex: none; color: var(--ink3); }
+  .ai-chip-rm { display: grid; flex: none; place-items: center; width: 24px; height: 22px; color: var(--ink3); }
+  .ai-chip-rm:hover { color: var(--ink); }
+  .ai-att-thumb { width: 26px; height: 16px; object-fit: cover; }
+
+  .menu2 { left: 8px; right: 8px; bottom: calc(100% - 4px); max-width: none; max-height: min(400px, 60vh); }
+  .stack2 { display: flex; flex-direction: column; overflow: hidden; }
+  .stack2 .dsc { line-height: 16px; }
+  .cmd1 { flex: none; margin-left: auto; color: var(--ink3); font: 12px/16px var(--mono); }
+  .dn { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 12px; }
+}
+.ax {
+  .ai-chip-name { display: inline-flex; min-width: 0; overflow: hidden; font-family: var(--mono); }
+  .ai-chip-name.two { align-items: center; gap: 4px; }
+  .an { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; font: 12px/18px var(--mono); }
+  mark { background: var(--spot); color: inherit; }
+  .pill { height: 24px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 12px; font-size: 12px; }
+  .pill:hover { border-color: var(--ink3); }
+  .pill[aria-pressed=true] { border-color: var(--ink2); background: var(--ink2); color: #FFFFFF; }
+  .ckb { display: grid; flex: none; place-items: center; box-sizing: border-box; width: 14px; height: 14px; border: 1px solid var(--ink3); border-radius: 3px; }
+  .ckb .ai-icon { visibility: hidden; }
+  [aria-checked=true] > .ckb { border-color: var(--act); background: var(--act); color: #FFFFFF; }
+  [aria-checked=true] > .ckb .ai-icon { visibility: visible; }
+
+  .alist > p { margin: 0; padding: 4px 8px; }
+  .ah { display: flex; gap: 8px; padding: 4px 8px 6px; font-size: 12px; }
+  .ah b { font-weight: 600; }
+  .arow { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 2px 2px 2px 8px; border-top: 1px solid var(--line); }
+  .arow input { box-sizing: border-box; width: 56px; height: 22px; padding: 0 4px; border: 1px solid var(--line2); border-radius: 3px; background: var(--paper); }
+  .arow select { max-width: 100%; height: 22px; border: 1px solid var(--line2); border-radius: 3px; background: var(--paper); }
+  .ar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 2px; border-top: 1px solid var(--line); font-size: 12px; }
+
+  .usep { box-sizing: border-box; width: 360px; max-width: 100%; padding: 7px 9px; }
+  .usep b { font-weight: 600; }
+  .usep p { margin: 8px 0; font-size: 12px; line-height: 18px; }
+  .ubar { display: flex; gap: 1px; height: 10px; margin: 8px 0; border-radius: 2px; overflow: hidden; }
+  .ubar .rest { flex: 1 1 0; }
+  .usep dl { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 8px; margin: 0; font-size: 12px; }
+  .usep dl > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+  .usep dl i { width: 9px; height: 9px; }
+  .usep dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .usep small { color: var(--ink3); font-size: 12px; }
+  .u-system { background: #8B887E; }
+  .u-history { background: var(--act); }
+  .u-code { background: #2E8B7D; }
+  .u-selection { background: #7FB0DA; }
+  .u-images { background: #B98BC9; }
+  .u-tools { background: #D2A24A; }
+  .u-question { background: #55534B; }
+  .u-free { background: var(--wash); }
+  .u-reserved { background: repeating-linear-gradient(135deg, #B9B6AB 0 2px, var(--wash) 2px 5px); }
 }
 
 /* ---------- 弹层和菜单 ---------- */
@@ -513,9 +639,18 @@
 @container ax (max-width: 379px) {
   .ax.figs .kr .pd { display: none; }
   .ax .r1 ~ :is(.more, .acts) { margin-left: 0; }
+  .ax.dock .chipsrow { flex-wrap: wrap; }
+  .ax.dock .chipsrow > .all { margin-left: 0; }
+  .ax.dock .sj .add, .ax.dock .use > i { display: none; }
+  .ax.dock .foot { gap: 4px; }
+  .ax.dock :is(.offer, .ai-followups) { gap: 10px; }
 }
 @container ax (max-width: 359px) {
   .ax.body { --pad: 12px; }
+}
+@container ax (max-width: 439px) {
+  .ax.dock .model > .ai-icon { display: none; }
+  .ax.dock .seg button { padding: 0 6px; }
 }
 @container ax (min-width: 600px) {
   .ax.body > .outline { display: block; }

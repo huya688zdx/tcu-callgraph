@@ -6,7 +6,7 @@
  */
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
-import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
+import { boundSavedCodeAttachments, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { createAnswers, questionScope } from './ai-answers.js';
 import { createCanvasLink } from './ai-canvas-link.js';
 import { DEF } from './ai-defaults.js';
@@ -14,23 +14,26 @@ import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay
 import { createPopovers } from './ai-popover.js';
 import { createPost, splitAnswer } from './ai-post.js';
 import { api, clientId } from './api.js';
-import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
+import { describeChip } from './ai-chips.js';
+import { createComposer } from './ai-composer.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
 import { createFigures } from './ai-figure.js';
-import { hydrateIcons, icon, setIconText } from './ai-icons.js';
+import { hydrateIcons } from './ai-icons.js';
 import { h } from './ai-dom.js';
 import { createLogs } from './ai-log.js';
+import { fromSaved, selectionKey, summarizeContext } from './ai-scope.js';
 import { settleSteps } from './ai-steps.js';
 import { createThread } from './ai-thread.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { createUndo } from './ai-undo.js';
+import { formatTokens, usageBody } from './ai-usage.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
-import { captureBoxImage, compositeEffects, draw } from './render.js';
-import { edgeKey, els, state } from './state.js';
+import { draw } from './render.js';
+import { edgeKey, state } from './state.js';
 
 const btn = document.getElementById('aiBtn');
 const drawer = document.getElementById('aiDrawer');
@@ -55,59 +58,11 @@ const deleteChatBtn = document.getElementById('aiDeleteChat');
 const setupBanner = document.getElementById('aiSetupBanner');
 const setupIntroEl = document.getElementById('aiSetupIntro');
 const goConfigBtn = document.getElementById('aiGoConfig');
-const bookmarkBannerEl = document.getElementById('aiBookmarkBanner');
-const bookmarkBannerTextEl = document.getElementById('aiBookmarkBannerText');
-const bookmarkNewChatBtn = document.getElementById('aiBookmarkNewChat');
-const bookmarkBindChatBtn = document.getElementById('aiBookmarkBindChat');
-const bookmarkDismissBtn = document.getElementById('aiBookmarkDismiss');
 const messagesEl = document.getElementById('aiMessages');
-const selectionBar = document.getElementById('aiSelectionBar');
-const pinnedListEl = document.getElementById('aiPinnedList');
-const relationBarEl = document.getElementById('aiRelationBar');
-const relationSelectEl = document.getElementById('aiRelationSelect');
-const chipRowEl = document.getElementById('aiChipRow');
-const candidatePill = document.getElementById('aiCandidatePill');
-const candidateMain = document.getElementById('aiCandidateMain');
-const contextToggle = document.getElementById('aiContextToggle');
-const contextCountEl = document.getElementById('aiContextCount');
-const contextDetails = document.getElementById('aiContextDetails');
-const clearContextBtn = document.getElementById('aiClearContext');
-const selectionRowEl = document.getElementById('aiSelectionRow');
-const trunkSwitchEl = document.getElementById('aiTrunkSwitch');
-const trunkBadgeEl = document.getElementById('aiTrunkBadge');
-const trunkSelectEl = document.getElementById('aiTrunkSelect');
-const trunkPrevBtn = document.getElementById('aiTrunkPrev');
-const trunkNextBtn = document.getElementById('aiTrunkNext');
-const selectionText = document.getElementById('aiSelectionText');
-const pinSelectionBtn = document.getElementById('aiPinSelection');
-const selectionQuestions = document.getElementById('aiSelectionQuestions');
-const clearSelectionBtn = document.getElementById('aiClearSelection');
-const inputShellEl = document.getElementById('aiInputShell');
-const slashMenuEl = document.getElementById('aiSlashMenu');
-const attachmentsEl = document.getElementById('aiAttachments');
-const inputEl = document.getElementById('aiPromptInput');
-const ghostTabHintEl = document.getElementById('aiGhostTabHint');
-const attachMenuEl = document.getElementById('aiAttachMenu');
-const imageFileInputEl = document.getElementById('aiImageFileInput');
-const textFileInputEl = document.getElementById('aiTextFileInput');
 const lightboxEl = document.getElementById('aiImageLightbox');
 const lightboxImgEl = document.getElementById('aiLightboxImg');
 const lightboxCaptionEl = document.getElementById('aiLightboxCaption');
 const lightboxCloseEl = document.getElementById('aiLightboxClose');
-const sendBtn = document.getElementById('aiSendChat');
-const stopBtn = document.getElementById('aiStopChat');
-const quickModelEl = document.getElementById('aiQuickModel');
-const quickReasoningEl = document.getElementById('aiQuickReasoning');
-const attachShotBtn = document.getElementById('aiAttachShot');
-const attachTextEl = document.getElementById('aiAttachText');
-const contextBadge = document.getElementById('aiContextBadge');
-const contextFillEl = document.getElementById('aiContextFill');
-const contextTextEl = document.getElementById('aiContextText');
-const contextPopover = document.getElementById('aiContextPopover');
-const speedBadge = document.getElementById('aiSpeedBadge');
-const compactBtn = document.getElementById('aiCompactChat');
-const chatStatusEl = document.getElementById('aiChatStatus');
-
 // API 配置区 DOM
 const baseUrlEl = document.getElementById('aiBaseUrl');
 const modelEl = document.getElementById('aiModel');
@@ -228,13 +183,6 @@ const EFFORT_KEYS = {
   default: 'ai.effort.default', off: 'ai.effort.off', low: 'ai.effort.low',
   medium: 'ai.effort.medium', high: 'ai.effort.high',
 };
-const QUICK_CONFIG_ACTION = '__ai_open_config__';
-const MAX_PENDING_IMAGES = 2;
-const MAX_PENDING_FILES = MAX_CODE_ATTACHMENTS;
-let currentGhostSuggestion = null;
-let readOnlyDraft = null;
-const pendingImages = []; // [{ id, dataUrl, label, width, height }]
-const pendingFiles = [];  // [{ id, name, lines, startLine, endLine }]
 let llmConfig = {
   baseUrl: 'http://127.0.0.1:11434/v1', model: '', hasApiKey: false,
   toolMode: 'auto', reasoningEffort: 'default', contextWindow: DEFAULT_CONTEXT_WINDOW,
@@ -251,7 +199,6 @@ let chatProjectId = null;
 let chatProjectName = '';
 let chatThreads = []; // [{ id, title, customTitle?, bookmarkId?, bookmarkName?, updatedAt, messages }]
 let activeChatId = '';
-let composerAccess = 'read';
 let renamingThread = null;
 let activeAbort = null;
 let pendingSteer = null;
@@ -259,14 +206,7 @@ let compacting = null;
 let asking = null; // 正在回答的那条提问
 let promptOverheads = {}; // { 语言: { read, edit } }，系统提示与工具说明的固定占用
 let liveContext = null; // 本轮请求的实际构成，由服务端随指标给出
-let canvasSelection = null; // 被动画布候选（不主动随普通发送进入模型）
-const pinnedSelections = []; // 显式附着/暂存的上下文芯片（支持单轮自动消费或 _pinned 跨轮锁定）
-const MAX_PINNED_SELECTIONS = 16;
-let selectedRelationIntent = 'auto';
-const dismissedSelectionKeys = new Set();
 let activeStreamFlush = null;
-let slashMenuState = { open: false, mode: '', items: [], activeIndex: 0, triggerStart: 0 };
-let pendingBookmarkSwitch = null;
 
 function isCanvasDragging() {
   return Boolean(
@@ -341,9 +281,9 @@ function newThreadObject(title = NEW_THREAD_TITLE, bm = state.activeBookmark) {
 
 function setActiveChat(id) {
   if (id !== activeChatId) {
-    composerAccess = 'read';
+    composer.setMode('read');
     if (restoredTurn && restoredTurn.threadId !== id) {
-      inputEl.value = '';
+      composer.input.value = '';
       restoredTurn = null;
     }
   }
@@ -473,20 +413,6 @@ function historyUsage(thread) {
   return historyCache;
 }
 
-function formatTokens(value) {
-  const n = Math.max(0, Math.round(Number(value) || 0));
-  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(2))}M`;
-  if (n >= 1000) return `${Number((n / 1000).toFixed(1))}k`;
-  return String(n);
-}
-
-function formatWindowSize(limit) {
-  const n = Math.max(1, Math.round(Number(limit) || DEFAULT_CONTEXT_WINDOW));
-  if (n >= 4096 && n % 1024 === 0) return `${n / 1024}k`;
-  if (n >= 1000 && n % 1000 === 0) return `${n / 1000}k`;
-  return formatTokens(n);
-}
-
 /** 当前这一刻的占用：生成中取服务端给出的实际构成，其余时间估算下一次提问会带上什么。 */
 function currentUsage() {
   const limits = { window: contextWindow(), reserved: reservedOutput() };
@@ -495,142 +421,19 @@ function currentUsage() {
   const history = historyUsage(thread);
   const overhead = promptOverheads[getLang()] || promptOverheads['zh-CN'] || {};
   return { ...describeUsage({
-    system: overhead[composerAccess === 'edit' ? 'edit' : 'read'] || 0,
+    system: overhead[composer.mode === 'edit' ? 'edit' : 'read'] || 0,
     history: history.tokens,
-    code: estimateFiles(pendingFiles.map(pendingFileContent)),
-    selection: estimateSelection(pinnedSelections),
-    images: estimateImages(pendingImages.length),
-    question: estimateTokens(inputEl?.value),
+    code: estimateFiles(composer.attachments.files.map(composer.attachments.contentOf)),
+    selection: estimateSelection(composer.pinned),
+    images: estimateImages(composer.attachments.images.length),
+    question: estimateTokens(composer.input.value),
   }, limits), live: false, historyKept: history.kept };
 }
 
-const USAGE_COLORS = { system: '#257de0', history: '#f47230', code: '#00b894', selection: '#f2a600', images: '#ee7fac', tools: '#008a17', question: '#6a4ce2' };
-
-function renderContextBadge() {
-  const usage = currentUsage();
-  contextFillEl.style.width = `${Math.min(100, usage.ratio * 100).toFixed(1)}%`;
-  contextTextEl.textContent = `${usage.percent}%`;
-  contextBadge.setAttribute('aria-label', t('ai.usage.label', { pct: usage.percent, used: formatTokens(usage.used), available: formatTokens(usage.available) }));
-  contextBadge.classList.toggle('warn', usage.level === 'warning');
-  contextBadge.classList.toggle('danger', usage.level === 'critical');
-  // 只有历史确实可以压缩时才突出按钮，其他情况由明细说明该减少什么。
-  compactBtn?.classList.toggle('suggest', usage.level !== 'normal' && usage.advice === 'history');
-  if (!contextPopover.hidden) renderUsageDetails(usage);
-}
-
-function renderUsageDetails(usage = currentUsage()) {
-  const thread = chatThreads.find(item => item.id === activeChatId);
-  const total = (thread?.messages || []).length;
-  const el = (tag, className, text) => {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  };
-  const numbers = { used: formatTokens(usage.used), available: formatTokens(usage.available), pct: usage.percent };
-  const stack = el('div', 'ai-ctx-stack');
-  stack.setAttribute('aria-hidden', 'true');
-  const parts = el('dl', 'ai-ctx-parts');
-  const addRow = (label, tokens, color, className = '') => {
-    const row = el('div', className), value = el('dd');
-    const mark = el('i');
-    if (color) mark.style.setProperty('--part', color);
-    value.append(formatTokens(tokens) + ' ', el('small', '', `${(tokens / usage.window * 100).toFixed(tokens / usage.window < 0.1 ? 1 : 0)}%`));
-    row.append(mark, el('dt', '', label), value);
-    parts.append(row);
-  };
-  for (const { key, tokens, share } of usage.segments) {
-    const segment = el('span');
-    segment.style.cssText = `--part:${USAGE_COLORS[key]};width:${(share * 100).toFixed(2)}%`;
-    stack.append(segment);
-    addRow(key === 'history' && usage.historyKept < total ? t('ai.usage.historyKept', { kept: usage.historyKept, total }) : t('ai.usage.' + key), tokens, USAGE_COLORS[key]);
-  }
-  const reserved = el('span', 'reserved');
-  reserved.style.width = `${(usage.reserved / usage.scale * 100).toFixed(2)}%`;
-  stack.append(el('span', 'free'), reserved);
-  if (usage.reserved) addRow(t('ai.usage.reserved'), usage.reserved, '', 'reserved');
-  addRow(t('ai.usage.free'), Math.max(0, usage.available - usage.used), '#EFEDE6');
-
-  const measured = thread?.metrics && !thread.metrics.estimated ? thread.metrics : null;
-  const note = el('p', 'ai-ctx-note', measured && !usage.live
-    ? t('ai.usage.measured', { window: formatWindowSize(usage.window), input: formatTokens(measured.promptTokens), output: formatTokens(measured.completionTokens) })
-    : t('ai.usage.estimated', { window: formatWindowSize(usage.window) }));
-  const next = el('div', 'ai-ctx-next');
-  next.hidden = usage.level === 'normal';
-  if (usage.advice) {
-    next.append(el('span', '', [usage.level === 'critical' ? t('ai.usage.full') : '', t('ai.usage.next.' + usage.advice)].filter(Boolean).join(' ')));
-    const action = usage.advice === 'history' ? ['ai.usage.compactNow', () => { hideUsageDetails(); void compactChat(); }]
-      : usage.advice === 'window' ? ['ai.usage.openSettings', () => { hideUsageDetails(); setTab('api'); contextWindowEl.focus(); }] : null;
-    if (action) {
-      const button = el('button', 'primary', t(action[0]));
-      button.type = 'button';
-      button.disabled = usage.advice === 'history' && compactBtn.disabled;
-      button.addEventListener('click', action[1]);
-      next.append(button);
-    }
-  }
-  const focused = contextPopover.contains(document.activeElement);
-  contextPopover.replaceChildren(el('h4', '', t(usage.live ? 'ai.usage.titleLive' : 'ai.usage.title', numbers)), stack, parts, note, next);
-  if (focused) (contextPopover.querySelector('button') || contextBadge).focus();
-}
-
-let usagePinned = false, usageTimer = 0;
-function showUsageDetails(pinned = false) {
-  clearTimeout(usageTimer);
-  usagePinned ||= pinned;
-  contextPopover.hidden = false;
-  contextBadge.setAttribute('aria-expanded', 'true');
-  renderUsageDetails();
-}
-function hideUsageDetails() {
-  clearTimeout(usageTimer);
-  usagePinned = false;
-  contextPopover.hidden = true;
-  contextBadge.setAttribute('aria-expanded', 'false');
-}
-// 悬停短暂停留才展开；移到明细上可以继续阅读和点击，单击或键盘打开后保持到主动关闭。
-for (const area of [contextBadge, contextPopover]) {
-  area.addEventListener('mouseenter', () => { clearTimeout(usageTimer); if (contextPopover.hidden) usageTimer = setTimeout(showUsageDetails, 180); });
-  area.addEventListener('mouseleave', () => { clearTimeout(usageTimer); if (!usagePinned) usageTimer = setTimeout(hideUsageDetails, 220); });
-  area.addEventListener('focusout', (event) => {
-    if (![contextBadge, contextPopover].some(node => node.contains(event.relatedTarget))) hideUsageDetails();
-  });
-}
-contextBadge.addEventListener('focus', () => { if (contextBadge.matches(':focus-visible')) showUsageDetails(); });
-contextBadge.addEventListener('click', () => { if (usagePinned) hideUsageDetails(); else showUsageDetails(true); });
-
-let usageFrame = 0;
-/** 输入、附加和移除都会改变占用，合并到下一帧更新一次。 */
-function refreshUsage() {
-  if (usageFrame || !drawer.classList.contains('show')) return;
-  usageFrame = requestAnimationFrame(() => { usageFrame = 0; renderContextBadge(); });
-}
-
-function renderTelemetry(thread, liveMetrics) {
-  const metrics = liveMetrics || thread.metrics || thread.messages.findLast((m) => m.metrics)?.metrics;
+/** 用量随回答过程变化：正在回答时用服务端给出的实际构成。 */
+function renderTelemetry(_thread, liveMetrics) {
   liveContext = liveMetrics && activeAbort ? liveMetrics.context || liveContext : null;
-  renderContextBadge();
-
-  const speed = Number(metrics?.tokensPerSecond ?? metrics?.tokPerSec);
-  const tokens = Number(metrics?.outputTokens ?? metrics?.completionTokens);
-  const elapsedMs = Number(metrics?.elapsedMs);
-  const parts = [];
-  if (Number.isFinite(tokens) && tokens > 0) {
-    parts.push(t('ai.context.output', { count: (metrics?.estimated ? '~' : '') + formatTokens(tokens) }));
-  }
-  if (Number.isFinite(speed) && speed > 0) {
-    parts.push(`${speed.toFixed(1)} tok/s`);
-  }
-  speedBadge.textContent = parts.join(' · ');
-  if (parts.length) {
-    const detail = [];
-    if (Number.isFinite(tokens) && tokens > 0) detail.push(t('ai.context.outputDetail', { n: tokens.toLocaleString(getLang()), source: metrics?.estimated ? t('ai.context.estimated') : t('ai.context.measured') }));
-    if (Number.isFinite(speed) && speed > 0) detail.push(t('ai.context.speed', { n: speed.toFixed(1) }));
-    if (Number.isFinite(elapsedMs) && elapsedMs >= 100) detail.push(t('ai.context.elapsed', { n: (elapsedMs / 1000).toFixed(1) }));
-    speedBadge.title = detail.join(' · ');
-  } else {
-    speedBadge.title = '';
-  }
+  composer.foot();
 }
 
 // 已显示的状态也随语言刷新，服务端或模型返回的原文直接保留。
@@ -646,78 +449,12 @@ function bindStatus(element) {
   };
 }
 
-const setChatStatus = bindStatus(chatStatusEl);
+/** 给读者的一句话，出现在输入框上方。不带参数时收起。 */
+const setChatStatus = (text = '', bad = false) => composer.notice(text || null, { bad });
 const setApiStatus = bindStatus(apiStatusEl);
 
-function computeInputSuggestion() {
-  if (activeAbort) return null;
-  const thread = chatThreads.find((item) => item.id === activeChatId);
-  const latest = thread?.messages?.at(-1);
-  if (latest?.role === 'assistant' && !latest.error && !Array.isArray(latest.questionOptions)) {
-    const dynamic = sanitizeSuggestions(latest.suggestions);
-    const first = dynamic[0] || buildFallbackFollowups(latest)[0];
-    if (first?.prompt || first?.draft) return first;
-  }
-  if (canvasSelection) {
-    const { questions } = describeSelection(canvasSelection);
-    if (questions.length) return questions[0];
-  }
-  const nodes = state.view?.nodes || [];
-  if (nodes.length) {
-    const root = nodes.find((n) => n.id === state.roots?.[0]) || nodes[0];
-    if (root?.name) return { prompt: t('ai.suggest.root', { name: root.name }), readOnly: true };
-  }
-  return { prompt: t('ai.suggest.git'), readOnly: true };
-}
-
-function syncInputSuggestion() {
-  if (!inputEl) return;
-  if (activeAbort) {
-    currentGhostSuggestion = null;
-    inputEl.placeholder = t('ai.steerPlaceholder');
-    if (ghostTabHintEl) ghostTabHintEl.hidden = true;
-    return;
-  }
-  currentGhostSuggestion = computeInputSuggestion();
-  inputEl.placeholder = currentGhostSuggestion?.prompt || currentGhostSuggestion?.draft || '';
-  if (ghostTabHintEl) {
-    ghostTabHintEl.hidden = !currentGhostSuggestion || Boolean(inputEl.value);
-  }
-}
-
-function acceptGhostSuggestion() {
-  if (!inputEl || inputEl.value || !currentGhostSuggestion) return false;
-  prefillPrompt(currentGhostSuggestion.prompt || currentGhostSuggestion.draft, currentGhostSuggestion.readOnly);
-  return true;
-}
-
-const accessBtn = document.getElementById('aiAccessMode');
-function renderAccess() {
-  const restored = restoredTurn?.threadId === activeChatId && restoredTurn?.projectId === chatProjectId ? restoredTurn : null;
-  const locked = restored?.accessMode === 'read';
-  const allowEdits = !locked && composerAccess === 'edit';
-  accessBtn.disabled = locked || !activeChatId || chatProjectId == null || chatProjectId !== state.view?.projectId;
-  accessBtn.textContent = t(allowEdits ? 'ai.access.edit' : 'ai.access.read');
-  accessBtn.setAttribute('aria-pressed', String(allowEdits));
-  accessBtn.title = t(locked ? 'ai.recovery.readDraft' : 'ai.access.hint');
-}
-accessBtn.addEventListener('click', () => {
-  composerAccess = composerAccess === 'read' ? 'edit' : 'read';
-  renderAccess();
-  refreshUsage();
-});
-
 function updateChatControls() {
-  renderAccess();
-  const streaming = Boolean(activeAbort);
-  sendBtn.disabled = Boolean(compacting);
-  sendBtn.textContent = streaming ? t('ai.steer') : t('ai.send');
-  sendBtn.title = streaming ? t('ai.steerHint') : '';
-  sendBtn.classList.toggle('steering', streaming);
-  syncInputSuggestion();
-  compactBtn.disabled = Boolean(streaming || compacting) || !activeThread().messages.length;
-  stopBtn.hidden = !streaming;
-  for (const chip of selectionQuestions.children) chip.disabled = Boolean(compacting);
+  composer.refresh();
 }
 
 /** 内容变高了：位置稍后重新量，读者选了「跟着看」才滚到底。 */
@@ -798,9 +535,8 @@ const post = createPost({
   about: answers.about, popovers, undo, link: marks, readSource: body => api.aiSource({ ...body, language: getLang() }), onResize: () => talk.places.changed(),
   view: { isLast: message => activeThread().messages.at(-1) === message, messages: () => activeThread().messages, busy: () => Boolean(activeAbort || compacting) },
   figure: (box, message) => figures.render(box, message, { scope: questionScope(talk.questionBefore(message)), turn: Number(box.dataset.turn) || 0 }),
-  after: (box, message) => followupsEl(message, activeThread()),
   act: {
-    allow: message => allowOnce(message), fix: issue => void sendPrompt(issue.fixPrompt), choose: chooseOption,
+    allow: message => allowOnce(message), fix: issue => composer.needEdit(issue.title || t('ai.fix'), () => void sendPrompt(issue.fixPrompt, null, { accessMode: 'edit', show: issue.title })), choose: chooseOption,
     goOn: () => { if (idleNow()) void sendPrompt(t('ai.stop.goOnPrompt'), null, { readOnly: true, original: {}, show: t('ai.stop.goOn') }); },
     canRetry: message => canRetry(message, interruptedInputs.get(message)), retry: retryTurn, inspect: inspectTurn, restore: restoreTurn, again: askAgain,
     readThese: (items) => { if (idleNow()) void sendPrompt(t('ai.end.readPrompt', { names: items.map(item => item.id).join(t('ai.prose.comma')) }), null, { readOnly: true, show: t('ai.end.readShow', { n: items.length }) }); },
@@ -866,13 +602,7 @@ function chooseOption(message, index) {
   void sendPrompt(label);
 }
 
-function prefillPrompt(draft, readOnly = false) {
-  readOnlyDraft = readOnly ? draft : null;
-  inputEl.value = draft;
-  inputEl.focus();
-  inputEl.setSelectionRange(draft.length, draft.length);
-  syncInputSuggestion();
-}
+const prefillPrompt = (draft, readOnly = false) => composer.fill(draft, { readOnly });
 
 function sanitizeSuggestions(raw) {
   if (!Array.isArray(raw)) return [];
@@ -903,15 +633,6 @@ function buildFallbackFollowups(message) {
   const action = successfulTools.findLast(tool => FOLLOWUPS.has(tool.name) &&
     (tool.name !== 'get_git_changes' || !addedToCanvas));
   if (action) return FOLLOWUPS.get(action.name).map(translateFollowup);
-  if (canvasSelection) {
-    const { questions } = describeSelection(canvasSelection);
-    if (questions?.length) {
-      return [
-        ...questions.slice(0, 2),
-        { label: t('ai.follow.indirect'), prompt: t('ai.inspectSelection'), readOnly: true },
-      ];
-    }
-  }
   if (state.view?.nodes?.length) {
     return [
       translateFollowup(LABELS_FOLLOWUP),
@@ -933,195 +654,16 @@ function allowOnce(message) {
   void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', show: original.show, original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history } });
 }
 
-function followupsEl(message, thread) {
-  if (thread.messages.at(-1) !== message || message.error || message.stopped) return null;
-  const tools = message.tools || [];
-  if (Array.isArray(message.questionOptions) || tools.some(tool => tool.name === 'ask_user')) return null;
-  const dynamicOptions = sanitizeSuggestions(message.suggestions);
-  let options = dynamicOptions;
-  const isDynamic = dynamicOptions.length > 0;
-  if (!isDynamic) {
-    if (message.completed === false) return null;
-    options = buildFallbackFollowups(message);
-  }
-  if (!options.length) return null;
-
-  const chips = document.createElement('div');
-  chips.className = 'ai-followups';
-  chips.setAttribute('role', 'group');
-  chips.setAttribute('aria-label', isDynamic ? t('ai.followupDynamic') : t('ai.followupGroup'));
-  for (const option of options) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ai-followup-chip';
-    if (isDynamic) button.dataset.aiDynamic = 'true';
-    button.textContent = option.label;
-    button.title = option.prompt || option.draft || option.label;
-    button.addEventListener('click', () => {
-      if (compacting || activeChatId !== thread.id || thread.messages.at(-1) !== message) return;
-      if (chatProjectId !== (state.view?.projectId ?? chatProjectId)) return;
-      if (option.draft) {
-        prefillPrompt(option.draft);
-        if (option.draft.startsWith(BOOKMARK_COMMAND)) setChatStatus(() => t('ai.bookmarkEnter'));
-      } else {
-        void sendPrompt(option.prompt, undefined, {
-          ...(!isDynamic && option.edit ? { accessMode: 'edit' } : {}),
-          readOnly: option.readOnly === true || (!isDynamic && !option.edit), show: option.label,
-        });
-      }
-    });
-    chips.appendChild(button);
-  }
-  return chips;
+/** 上一条回答之后可以接着问的：模型给的，或按它做过的事配好的。有事等着读者决定时没有。 */
+function followups() {
+  const message = activeThread().messages.at(-1), tools = message?.tools || [];
+  if (message?.role !== 'assistant' || message.error || message.stopped || message.isSummary || message.completed === false || !(llmConfig.baseUrl && llmConfig.model)) return [];
+  if (Array.isArray(message.questionOptions) || tools.some(tool => tool.name === 'ask_user') || post.waits(message)) return [];
+  const own = sanitizeSuggestions(message.suggestions).map(option => ({ ...option, dynamic: true }));
+  return own.length ? own : buildFallbackFollowups(message).map(option => ({ ...option, readOnly: !option.draft && !option.edit }));
 }
 
-function selectionKey(selection) {
-  if (selection?.kind === 'node' && selection.id) return `node:${selection.id}`;
-  if (selection?.kind === 'edge' && selection.edgeKey) return `edge:${selection.edgeKey}`;
-  if (selection?.kind === 'file' && typeof selection.path === 'string') return `file:${selection.path}`;
-  if (selection?.kind === 'pair') {
-    const a = selection.fromId || selection.ids?.[0] || '';
-    const b = selection.toId || selection.ids?.[1] || '';
-    if (a && b) return `pair:${a}|${b}`;
-  }
-  if (selection?.kind === 'dataflow' && (selection.targetId || selection.id)) {
-    const f = selection.focused;
-    return 'df:' + JSON.stringify([selection.projectId, selection.comparisonId, selection.sessionRevision,
-      selection.targetId || selection.id, selection.dir || 'out', f?.varId, f?.mode, f?.peerId, f?.version]);
-  }
-  return '';
-}
-
-function stripUiOnlySelectionFields(item) {
-  if (!item || typeof item !== 'object') return item;
-  const { _pinned, trunkBranches, trunkActiveIndex, trunkAll, ...clean } = item;
-  return clean;
-}
-
-function expandSelectionItems(selection) {
-  if (!selection || typeof selection !== 'object') return [];
-  return [stripUiOnlySelectionFields(selection)];
-}
-
-function describeSelection(selection) {
-  if (selection.kind === 'pair') {
-    const [a, b] = selection.nodes || [];
-    const idA = selection.fromId || a?.id || selection.ids?.[0] || '';
-    const idB = selection.toId || b?.id || selection.ids?.[1] || '';
-    const nameA = selection.fromName || a?.name || idA.split('::').pop() || '';
-    const nameB = selection.toName || b?.name || idB.split('::').pop() || '';
-    const n = Number(selection.pathCount) || (selection.visiblePaths?.length || 0);
-    const rwCount = Array.isArray(selection.rwPaths) ? selection.rwPaths.length : 0;
-    const caption = n || rwCount
-      ? t('ai.selection.pair', { nameA, nameB, n, rwCount })
-      : t('ai.selection.noPath', { nameA, nameB });
-    return {
-      caption,
-      questions: (n || rwCount) ? [
-        { label: t('ai.question.pair'), prompt: t('ai.prompt.pair', { idA, idB }), readOnly: true },
-        { label: t('ai.question.paths'), prompt: t('ai.prompt.paths', { idA, idB }), readOnly: true },
-      ] : [
-        { label: t('ai.question.noPath'), prompt: t('ai.prompt.noPath', { idA, idB }), readOnly: true },
-        { label: t('ai.question.findRelation'), prompt: t('ai.prompt.findRelation', { idA, idB }), edit: true },
-      ],
-    };
-  }
-  if (selection.kind === 'dataflow') {
-    const id = selection.targetId || selection.id || '';
-    const name = selection.targetName || selection.name || id.replace(/^var::/, '').split('::').pop();
-    const dirLabel = selection.dir === 'in' ? t('ai.selection.in') : selection.dir === 'both' ? t('ai.selection.both') : t('ai.selection.out');
-    return {
-      caption: t('ai.selection.flow', { dirLabel, name }),
-      questions: [
-        { label: t('ai.question.flow'), prompt: t('ai.prompt.flowSelection', { id, dirLabel }), readOnly: true },
-        { label: t('ai.question.present'), prompt: t('ai.prompt.presentFlow', { id }), edit: true },
-      ],
-    };
-  }
-  if (selection.kind === 'node') {
-    const { id, name, file, line } = selection;
-    const variable = selection.nodeKind === 'var';
-    const location = file ? ` (${file}${line ? `:${line}` : ''})` : '';
-    return {
-      caption: t('ai.selection.caption', { kind: variable ? t('manual.kindVar') : t('manual.kindFn'), name: (name || id) + location }),
-      questions: variable ? [
-        { label: t('ai.question.variable'), prompt: t('ai.prompt.variable', { id }), readOnly: true },
-        { label: t('ai.question.readWrite'), prompt: t('ai.prompt.readWrite', { id }), readOnly: true },
-      ] : [
-        { label: t('ai.question.function'), prompt: t('ai.prompt.function', { id }), readOnly: true },
-        { label: t('ai.question.upstream'), prompt: t('ai.prompt.upstream', { id }), readOnly: true },
-      ],
-    };
-  }
-  if (selection.kind === 'edge') {
-    const { from, to, fromName, toName, labels = [], line } = selection;
-    const tag = labels.find(label => label.preset === 'task')?.text || labels[0]?.text;
-    const endpoints = `${fromName || from?.split('::').pop()} → ${toName || to?.split('::').pop()}`;
-    const edgeRef = `「${from} → ${to}」${line ? t('ai.selection.line', { line }) : ''}`;
-    return {
-      caption: t('ai.selection.edge', { tagText: tag ? ` [${tag}]` : '', endpoints }),
-      questions: [
-        { label: t('ai.question.edge'), prompt: t('ai.prompt.edge', { edgeRef }), readOnly: true },
-        { label: t('ai.question.period'), prompt: t('ai.prompt.period', { edgeRef }), readOnly: true },
-      ],
-    };
-  }
-  const directory = selection.containerKind === 'dir';
-  const kind = directory ? t('ai.directory') : t('ai.file');
-  const path = selection.path || '.';
-  return {
-    caption: t('ai.selection.caption', { kind, name: selection.path || selection.label || path }),
-    questions: [
-      { label: directory ? t('ai.question.dir') : t('ai.question.file'), prompt: t('ai.prompt.fileFunctions', { kind, path }), readOnly: true },
-      { label: t('ai.question.impact'), prompt: t('ai.prompt.fileImpact', { kind, path }), readOnly: true },
-    ],
-  };
-}
-
-function selectTrunkBranchAt(index) {
-  const branches = canvasSelection?.kind === 'edge' ? canvasSelection.trunkBranches : null;
-  if (!Array.isArray(branches) || branches.length < 2) return;
-  const wrapped = ((index % branches.length) + branches.length) % branches.length;
-  const targetDetail = branches[wrapped];
-  const trunkHits = Array.isArray(state.trunkHits) && state.trunkHits.length > 1 ? state.trunkHits : null;
-  const targetEdge = trunkHits?.find((e) => edgeKey(e) === targetDetail?.edgeKey)
-    || state.view?.edges?.find((e) => edgeKey(e) === targetDetail?.edgeKey);
-  if (targetEdge && typeof hooks.selectEdge === 'function') {
-    hooks.selectEdge(targetEdge, { trunkHits, trunkGroup: null, scrollToTrunkBranch: true });
-  }
-}
-
-// ---------------- 上下文芯片 ----------------
-const chipViews = new Map(); // selectionKey -> createChip 的返回值
-const twinLabels = new Map(); // 完整 ID 或文件路径 -> { tag, count }，null 表示名称唯一
-let chipsExpanded = false;
-const CHIP_ROWS = 2, CHIP_GAP = 4;
-
-const describedIds = item => (item.kind === 'file' ? [item.containerKind === 'dir' ? '' : item.path] : describeChip(item).ids || []).filter(Boolean);
-
-/** 名称是否与工程里的其他定义重复要问服务端。芯片先显示，标记到达后再补。 */
-async function loadTwinLabels() {
-  // 抽屉关着时每次点选画布都会更新候选，这时不必打扰服务端，打开后再查。
-  if (!drawer.classList.contains('show')) return;
-  const wanted = [...pinnedSelections, canvasSelection].filter(Boolean).flatMap(describedIds).filter(id => !twinLabels.has(id));
-  if (!wanted.length) return;
-  const projectId = state.view?.projectId;
-  for (const id of wanted) twinLabels.set(id, null);
-  const result = await api.aiDescribe([...new Set(wanted)]).catch(() => null);
-  if (!result?.ok || result.projectId !== projectId || projectId !== state.view?.projectId) {
-    for (const id of wanted) twinLabels.delete(id);
-    return;
-  }
-  for (const [id, label] of Object.entries(result.labels)) twinLabels.set(id, label);
-  if (Object.keys(result.labels).length) renderSelectionBar();
-}
-
-function chipTitle(item, chip, status) {
-  const { caption } = describeSelection(item);
-  const id = item.kind === 'node' && item.id !== chip.name ? item.id : '';
-  return [caption, id && !caption.includes(id) ? id : '', chip.sameName > 1 ? t('ai.chip.sameName', { tag: chip.tag, n: chip.sameName }) : '', status, t('ai.chip.keys')]
-    .filter(Boolean).join('\n');
-}
+/* ---------- 带入的对象在画布上的位置 ---------- */
 
 /** 悬停芯片时在画布上标出对应的内容。只画高亮，不改变选中状态。 */
 function highlightItem(item, on) {
@@ -1159,7 +701,7 @@ async function locateItem(item) {
   if (edge) { revealCanvas(); hooks.selectEdge(edge); }
   const target = ids.map(id => state.view?.nodes.find(node => node.id === id)).find(Boolean);
   // 不在画布上的按编号标出，画布上的提示条给出「加上」，不按名字去搜，那会找到别的车型。
-  if (!target) return void (ids[0] ? link.markOne(ids[0], { threadId: activeChatId, turn: 0, el: inputEl }) : missing());
+  if (!target) return void (ids[0] ? link.markOne(ids[0], { threadId: activeChatId, turn: 0, el: composer.input }) : missing());
   revealCanvas();
   focusBox(target, 110, { keepZoom: true });
   if (edge) return;
@@ -1167,272 +709,6 @@ async function locateItem(item) {
   state.flash = { box: target, until: performance.now() + 900, dur: 900 };
   draw({ geometryUnchanged: true });
   setChatStatus(() => t('ai.located', { kind: t(target.kind === 'var' ? 'manual.kindVar' : 'manual.kindFn'), name: target.name }));
-}
-
-function removePinned(key, { keepFocus = false } = {}) {
-  const at = pinnedSelections.findIndex(item => selectionKey(item) === key);
-  if (at < 0) return;
-  highlightItem(pinnedSelections[at], false);
-  pinnedSelections.splice(at, 1);
-  if (pinnedSelections.length < 2) selectedRelationIntent = 'auto';
-  renderSelectionBar();
-  if (keepFocus) (focusableChips()[Math.min(at, pinnedSelections.length - 1)] || inputEl).focus({ preventScroll: true });
-}
-
-const focusableChips = () => pinnedSelections.map(item => chipViews.get(selectionKey(item))?.main).filter(main => main && !main.closest('[hidden]'));
-
-/** 整组芯片只占一个 Tab 停靠点，左右键在芯片之间移动。 */
-function syncChipFocus() {
-  const chips = focusableChips();
-  const current = chips.find(main => main === document.activeElement) || chips.find(main => main.tabIndex === 0) || chips[0];
-  for (const main of chips) main.tabIndex = main === current ? 0 : -1;
-}
-pinnedListEl.addEventListener('keydown', (event) => {
-  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-  const chips = focusableChips(), at = chips.indexOf(document.activeElement);
-  if (!step || at < 0) return;
-  event.preventDefault();
-  chips[(at + step + chips.length) % chips.length].focus();
-  syncChipFocus();
-});
-
-function layoutChips() {
-  const views = pinnedSelections.map(item => chipViews.get(selectionKey(item)));
-  const elements = views.map(view => view.element);
-  for (const element of elements) element.hidden = false;
-  contextToggle.hidden = true;
-  clearContextBtn.hidden = elements.length < 2;
-  if (!elements.length || !chipRowEl.clientWidth) return;
-  const width = chipRowEl.clientWidth;
-  const lead = candidatePill.hidden ? 0 : candidatePill.offsetWidth;
-  const visible = fitChips(elements.map(element => element.offsetWidth), { width, gap: CHIP_GAP, rows: CHIP_ROWS, more: 48, lead });
-  if (visible >= elements.length && !chipsExpanded) return;
-  const hiddenCount = elements.length - visible;
-  if (!hiddenCount) { chipsExpanded = false; return; }
-  contextToggle.hidden = false;
-  contextToggle.setAttribute('aria-expanded', String(chipsExpanded));
-  contextCountEl.textContent = chipsExpanded ? t('ai.contextLess') : t('ai.contextCount', { n: hiddenCount });
-  contextToggle.title = chipsExpanded ? t('ai.contextToggle') : t('ai.contextMore', { n: hiddenCount });
-  contextToggle.setAttribute('aria-label', contextToggle.title);
-  clearContextBtn.hidden = !chipsExpanded;
-  chipRowEl.classList.toggle('expanded', chipsExpanded);
-  if (!chipsExpanded) for (const element of elements.slice(visible)) element.hidden = true;
-}
-contextToggle.addEventListener('click', () => {
-  chipsExpanded = !chipsExpanded;
-  layoutChips();
-  syncChipFocus();
-});
-clearContextBtn.addEventListener('click', () => {
-  pinnedSelections.length = 0;
-  selectedRelationIntent = 'auto';
-  chipsExpanded = false;
-  renderSelectionBar();
-  inputEl.focus({ preventScroll: true });
-});
-let chipRowWidth = 0;
-new ResizeObserver(() => {
-  if (chipRowEl.clientWidth === chipRowWidth) return;
-  chipRowWidth = chipRowEl.clientWidth;
-  if (pinnedSelections.length) { layoutChips(); syncChipFocus(); }
-}).observe(chipRowEl);
-
-candidateMain.addEventListener('click', () => { if (canvasSelection) void locateItem(canvasSelection); });
-candidatePill.addEventListener('mouseenter', () => { if (canvasSelection) highlightItem(canvasSelection, true); });
-candidatePill.addEventListener('mouseleave', () => { if (canvasSelection) highlightItem(canvasSelection, false); });
-
-function renderSelectionBar() {
-  const hasPinned = pinnedSelections.length > 0;
-  const hasActive = Boolean(canvasSelection);
-  const activeKey = selectionKey(canvasSelection);
-  const alreadyPinned = hasActive && pinnedSelections.some(item => selectionKey(item) === activeKey);
-  selectionBar.hidden = !hasPinned && !hasActive;
-  if (!hasPinned) chipsExpanded = false;
-  // 候选加入后直接变成附加项，不再重复显示一份。
-  candidatePill.hidden = !hasActive || alreadyPinned;
-
-  const labels = chipLabels([...pinnedSelections, ...(hasActive ? [canvasSelection] : [])], Object.fromEntries(twinLabels));
-  const keys = new Set();
-  pinnedSelections.forEach((item, index) => {
-    const key = selectionKey(item);
-    keys.add(key);
-    if (!chipViews.has(key)) {
-      const current = () => pinnedSelections.find(entry => selectionKey(entry) === key);
-      chipViews.set(key, createChip({
-        onLocate: () => { if (current()) void locateItem(current()); },
-        onHover: on => { if (current()) highlightItem(current(), on); },
-        onPin: () => { const entry = current(); if (entry) { entry._pinned = !entry._pinned; renderSelectionBar(); } },
-        onRemove: () => removePinned(key, { keepFocus: chipViews.get(key)?.element.contains(document.activeElement) }),
-      }));
-    }
-    const view = chipViews.get(key), pinned = Boolean(item._pinned), { caption } = describeSelection(item);
-    view.update({ chip: labels[index], pinned, title: chipTitle(item, labels[index], t(pinned ? 'ai.chip.pinned' : 'ai.chip.once')),
-      pinLabel: pinned ? t('ai.pin.lockedHint') : t('ai.pin.hint'), removeLabel: t('ai.pin.remove', { caption }) });
-    if (pinnedListEl.children[index] !== view.element) pinnedListEl.insertBefore(view.element, pinnedListEl.children[index] || null);
-  });
-  for (const [key, view] of chipViews) if (!keys.has(key)) { view.element.remove(); chipViews.delete(key); }
-  pinnedListEl.hidden = !hasPinned;
-  clearContextBtn.textContent = t('ai.pin.clear', { n: pinnedSelections.length });
-
-  const showRelation = pinnedSelections.length >= 2 || pinnedSelections.some(s => s?.kind === 'pair' || s?.kind === 'dataflow');
-  relationBarEl.hidden = !showRelation;
-  if (relationSelectEl.value !== selectedRelationIntent) relationSelectEl.value = selectedRelationIntent;
-
-  selectionRowEl.hidden = !hasActive;
-  contextDetails.hidden = !hasActive && !showRelation;
-  if (trunkSwitchEl) {
-    const branches = hasActive && canvasSelection.kind === 'edge' && Array.isArray(canvasSelection.trunkBranches) && canvasSelection.trunkBranches.length > 1
-      ? canvasSelection.trunkBranches
-      : null;
-    trunkSwitchEl.hidden = !branches;
-    if (branches && trunkSelectEl) {
-      const activeIdx = Number.isInteger(canvasSelection.trunkActiveIndex) && canvasSelection.trunkActiveIndex >= 0
-        ? canvasSelection.trunkActiveIndex
-        : Math.max(0, branches.findIndex((b) => b.edgeKey === canvasSelection.edgeKey));
-      if (trunkBadgeEl) trunkBadgeEl.textContent = t('ai.trunkPosition', { current: activeIdx + 1, total: branches.length });
-      trunkSelectEl.replaceChildren(...branches.map((b, idx) => {
-        const from = b.fromName || b.from?.split('::').pop() || '';
-        const to = b.toName || b.to?.split('::').pop() || '';
-        const line = b.line ? ` :${b.line}` : '';
-        return new Option(`${idx + 1}. ${from} → ${to}${line}`, String(idx), false, idx === activeIdx);
-      }));
-      trunkSelectEl.value = String(activeIdx);
-    }
-  }
-  selectionQuestions.replaceChildren();
-  if (hasActive) {
-    const { questions } = describeSelection(canvasSelection);
-    const chip = labels.at(-1);
-    candidatePill.dataset.kind = chip.icon;
-    setChipName(selectionText, chip.name);
-    const tag = document.createElement('span');
-    tag.className = 'ai-chip-tag';
-    tag.textContent = chip.tag;
-    candidateMain.replaceChildren(icon(chip.icon), selectionText, ...(chip.tag ? [tag] : []));
-    candidateMain.title = chipTitle(canvasSelection, chip, t('ai.chip.candidate', { name: chip.name })).replace('\n' + t('ai.chip.keys'), '');
-    candidateMain.setAttribute('aria-label', t('ai.chip.candidate', { name: [chip.name, chip.tag].filter(Boolean).join(' ') }));
-    if (pinSelectionBtn) {
-      pinSelectionBtn.disabled = alreadyPinned || pinnedSelections.length >= MAX_PINNED_SELECTIONS;
-      pinSelectionBtn.title = alreadyPinned
-        ? t('ai.pin.attached')
-        : pinnedSelections.length >= MAX_PINNED_SELECTIONS
-          ? t('ai.pin.limit', { n: MAX_PINNED_SELECTIONS })
-          : t('ai.pin.previewHint');
-    }
-    for (const { label, prompt, readOnly, edit } of questions) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'ai-followup-chip';
-      button.textContent = label;
-      button.title = prompt;
-      button.disabled = Boolean(compacting);
-      button.addEventListener('click', () => {
-        const stagedOk = pinSelectionSnapshot(canvasSelection, { quiet: true });
-        const frozenCtx = currentUiContext();
-        if (!stagedOk && pinnedSelections.length >= MAX_PINNED_SELECTIONS) {
-          setChatStatus(() => t('ai.pin.full', { n: MAX_PINNED_SELECTIONS }), false);
-        }
-        void sendPrompt(prompt, frozenCtx, { readOnly, ...(edit ? { accessMode: 'edit' } : {}) });
-      });
-      selectionQuestions.appendChild(button);
-    }
-  }
-  layoutChips();
-  syncChipFocus();
-  refreshUsage();
-  void loadTwinLabels();
-}
-
-function setCanvasSelection(selection, explicit = false) {
-  const key = selectionKey(selection);
-  if (explicit) dismissedSelectionKeys.delete(key);
-  const next = key && !dismissedSelectionKeys.has(key) ? selection : null;
-  if (canvasSelection === next) return;
-  canvasSelection = next;
-  renderSelectionBar();
-  syncInputSuggestion();
-}
-
-function pinSelectionSnapshot(selection, { pinned = false, quiet = false } = {}) {
-  if (!selection) return false;
-  const clean = stripUiOnlySelectionFields(selection);
-  const key = selectionKey(clean);
-  if (!key) return false;
-  if (pinnedSelections.some((x) => selectionKey(x) === key)) return true;
-  if (pinnedSelections.length >= MAX_PINNED_SELECTIONS) {
-    if (!quiet) setChatStatus(() => t('ai.pin.kept', { n: MAX_PINNED_SELECTIONS }), true);
-    return false;
-  }
-  pinnedSelections.push({ ...clean, ...(pinned ? { _pinned: true } : {}) });
-  renderSelectionBar();
-  if (!quiet) {
-    const n = pinnedSelections.length;
-    setChatStatus(() => t('ai.pin.added', { n }));
-  }
-  return true;
-}
-
-function pinCurrentSelection() {
-  pinSelectionSnapshot(canvasSelection);
-}
-
-function summarizeUiContext(uiContext) {
-  if (!uiContext || typeof uiContext !== 'object') return '';
-  const list = Array.isArray(uiContext.items) && uiContext.items.length ? uiContext.items : [uiContext];
-  const labels = list.map((item) => {
-    if (!item || typeof item !== 'object') return '';
-    if (item.kind === 'node') return t('ai.history.node', { id: item.id || item.name || '' }).trim();
-    if (item.kind === 'edge') {
-      const endpoints = item.from && item.to ? `${item.from} → ${item.to}` : (item.edgeKey || '');
-      return endpoints ? t('ai.history.edge', { endpoints }) : '';
-    }
-    if (item.kind === 'pair') {
-      const a = item.fromName || item.fromId || '';
-      const b = item.toName || item.toId || '';
-      return a && b ? t('ai.history.pair', { a, b }) : '';
-    }
-    if (item.kind === 'dataflow') {
-      const tName = item.targetName || item.targetId || '';
-      return tName ? t('ai.history.flow', { name: tName }) : '';
-    }
-    if (item.kind === 'file') return item.path ? t('ai.history.file', { path: item.path }) : '';
-    return '';
-  }).filter(Boolean);
-  if (!labels.length) return '';
-  return labels.join(t('ai.history.sep')).slice(0, 260);
-}
-
-/** 仅返回用户明确附着/暂存进芯片槽位的上下文（被动候选绝不自动发送）。 */
-function currentUiContext() {
-  const items = [];
-  const seen = new Set();
-  for (const source of pinnedSelections) {
-    for (const item of expandSelectionItems(source)) {
-      const key = selectionKey(item);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      items.push(item);
-      if (items.length >= MAX_PINNED_SELECTIONS) break;
-    }
-    if (items.length >= MAX_PINNED_SELECTIONS) break;
-  }
-  if (!items.length) return undefined;
-  return {
-    ...items[0],
-    items,
-    ...(selectedRelationIntent && selectedRelationIntent !== 'auto' ? { relationIntent: selectedRelationIntent } : {}),
-  };
-}
-
-function consumeUnpinnedStagedSelections(sentUiContext) {
-  if (!sentUiContext?.items?.length) return;
-  const sentKeys = new Set(sentUiContext.items.map(selectionKey).filter(Boolean));
-  const kept = pinnedSelections.filter((item) => item._pinned || !sentKeys.has(selectionKey(item)));
-  if (kept.length !== pinnedSelections.length) {
-    pinnedSelections.splice(0, pinnedSelections.length, ...kept);
-    if (!pinnedSelections.length) selectedRelationIntent = 'auto';
-    renderSelectionBar();
-  }
 }
 
 function buildCanvasLayoutSnapshot() {
@@ -1484,365 +760,10 @@ function closeImageLightbox() {
   if (lightboxImgEl) lightboxImgEl.removeAttribute('src');
 }
 
-function updateAttachButton() {
-  if (!attachShotBtn) return;
-  const total = pendingImages.length + pendingFiles.length;
-  attachShotBtn.setAttribute('aria-pressed', String(total > 0));
-  attachShotBtn.setAttribute('aria-label', t('ai.attachHint'));
-  if (total > 0) {
-    const parts = [];
-    if (pendingImages.length) parts.push(t('ai.imageCount', { n: pendingImages.length }));
-    if (pendingFiles.length) parts.push(t('ai.fileCount', { n: pendingFiles.length }));
-    attachTextEl.textContent = t('ai.attachedCount', { items: parts.join('+') });
-  } else {
-    attachTextEl.textContent = t('ai.attach');
-  }
-}
-
-/** 选取范围的正文。同一范围只拼接一次，占用估算每次输入都会用到。 */
-function pendingFileContent(file) {
-  if (file.saved) return file.saved;
-  const start = Math.max(1, file.startLine || 1);
-  const end = Math.max(start, Math.min(file.lines.length, file.endLine || file.lines.length));
-  if (file.range?.startLine !== start || file.range.endLine !== end) {
-    file.range = { name: file.name, startLine: start, endLine: end, totalLines: file.lines.length, content: file.lines.slice(start - 1, end).join('\n') };
-  }
-  return file.range;
-}
-
-function renderAttachments() {
-  updateAttachButton();
-  refreshUsage();
-  if (!attachmentsEl) return;
-  const hasAny = pendingImages.length > 0 || pendingFiles.length > 0;
-  attachmentsEl.hidden = !hasAny;
-  attachmentsEl.replaceChildren();
-  if (!hasAny) return;
-
-  for (const img of pendingImages) {
-    const card = document.createElement('div');
-    card.className = 'ai-att-img';
-    const thumb = document.createElement('img');
-    thumb.className = 'ai-att-thumb';
-    thumb.src = img.dataUrl;
-    thumb.alt = img.label || t('ai.screenshot');
-    thumb.title = t('ai.previewHint');
-    thumb.addEventListener('click', () => openImageLightbox(img.dataUrl, `${img.label} (${img.width}×${img.height})`));
-    const meta = document.createElement('div');
-    meta.className = 'ai-att-meta';
-    const name = document.createElement('span');
-    name.className = 'ai-att-name';
-    name.textContent = name.title = img.label || t('ai.canvasShot');
-    const sub = document.createElement('span');
-    sub.className = 'ai-att-sub';
-    sub.textContent = t('ai.thumbHint', { width: img.width, height: img.height });
-    meta.append(name, sub);
-    const rm = document.createElement('button');
-    rm.type = 'button';
-    rm.className = 'ai-att-rm';
-    rm.setAttribute('aria-label', t('ai.removeImage', { label: img.label }));
-    rm.append(icon('remove'));
-    rm.addEventListener('click', () => {
-      const idx = pendingImages.findIndex((x) => x.id === img.id);
-      if (idx >= 0) pendingImages.splice(idx, 1);
-      renderAttachments();
-    });
-    card.append(thumb, meta, rm);
-    attachmentsEl.appendChild(card);
-  }
-
-  for (const file of pendingFiles) {
-    const chip = document.createElement('div');
-    chip.className = 'ai-att-file';
-    const title = document.createElement('span');
-    title.textContent = file.name;
-    title.title = t('ai.fileLines', { name: file.name, n: file.lines.length });
-    const range = document.createElement('span');
-    range.className = 'ai-att-range';
-    const startInput = document.createElement('input');
-    startInput.type = 'number';
-    startInput.min = '1';
-    startInput.max = String(Math.max(1, file.lines.length));
-    startInput.value = String(file.startLine);
-    startInput.title = t('ai.startLine');
-    const endInput = document.createElement('input');
-    endInput.type = 'number';
-    endInput.min = '1';
-    endInput.max = String(Math.max(1, file.lines.length));
-    endInput.value = String(file.endLine);
-    endInput.title = t('ai.endLine');
-    const syncRange = () => {
-      const total = Math.max(1, file.lines.length);
-      file.startLine = Math.max(1, Math.min(total, Math.trunc(Number(startInput.value) || 1)));
-      file.endLine = Math.max(file.startLine, Math.min(total, Math.trunc(Number(endInput.value) || total)));
-      startInput.value = String(file.startLine);
-      endInput.value = String(file.endLine);
-      refreshUsage();
-    };
-    startInput.addEventListener('change', syncRange);
-    endInput.addEventListener('change', syncRange);
-    range.append('L', startInput, '-', endInput, t('ai.linesTotal', { n: file.lines.length }));
-    if (file.saved) range.textContent = `L${file.startLine}–${file.endLine}`;
-    const rm = document.createElement('button');
-    rm.type = 'button';
-    rm.className = 'ai-att-rm';
-    rm.setAttribute('aria-label', t('ai.removeFile', { name: file.name }));
-    rm.append(icon('remove'));
-    rm.addEventListener('click', () => {
-      const idx = pendingFiles.findIndex((x) => x.id === file.id);
-      if (idx >= 0) pendingFiles.splice(idx, 1);
-      renderAttachments();
-    });
-    chip.append(icon('text'), title, range, rm);
-    attachmentsEl.appendChild(chip);
-  }
-}
-
-function addImageAttachment(img) {
-  if (!img?.dataUrl) return false;
-  if (pendingImages.length >= MAX_PENDING_IMAGES) {
-    pendingImages.shift();
-  }
-  pendingImages.push({
-    id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    dataUrl: img.dataUrl,
-    label: img.label || t('ai.image'),
-    width: img.width || 0,
-    height: img.height || 0,
-  });
-  renderAttachments();
-  return true;
-}
-
-function captureViewportImage() {
-  const cv = els.cv;
-  if (!cv || !cv.width || !cv.height) return null;
-  try {
-    const maxDim = 1280;
-    const scale = Math.min(1, maxDim / Math.max(cv.width, cv.height));
-    const w = Math.max(1, Math.round(cv.width * scale));
-    const h = Math.max(1, Math.round(cv.height * scale));
-    const off = document.createElement('canvas');
-    off.width = w;
-    off.height = h;
-    const ctx = off.getContext('2d');
-    if (!ctx) return null;
-    ctx.fillStyle = '#F7F6F2';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(cv, 0, 0, w, h);
-    ctx.save();
-    ctx.scale(scale, scale);
-    compositeEffects(ctx);
-    ctx.restore();
-    const dataUrl = off.toDataURL('image/jpeg', 0.85);
-    return dataUrl.startsWith('data:image/') ? { dataUrl, width: w, height: h, label: t('ai.canvasView') } : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveSelectedCanvasBox() {
-  const v = state.view;
-  if (!v) return null;
-  const findBox = (kind, id) => {
-    if (!id) return null;
-    if (kind === 'file') {
-      const g = (v.groups || []).find((x) => x.id === id);
-      return g ? { kind: 'file', box: g, label: t('ai.selection.file', { name: g.label || g.id }) } : null;
-    }
-    const c = (v.containers || []).find((x) => x.id === id && !x.root);
-    return c ? { kind: 'dir', box: c, label: t('ai.selection.dir', { name: c.label || c.id }) } : null;
-  };
-  if (state.ctxBox?.id) {
-    const found = findBox(state.ctxBox.kind, state.ctxBox.id);
-    if (found) return found;
-  }
-  if (canvasSelection?.kind === 'file' && canvasSelection.path) {
-    const found = findBox(canvasSelection.containerKind === 'dir' ? 'dir' : 'file', canvasSelection.path);
-    if (found) return found;
-  }
-  if (state.selected) {
-    const node = (v.nodes || []).find((n) => n.id === state.selected);
-    if (node?.group) {
-      const found = findBox('file', node.group);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
-function captureScopedBoxAttachment(entry) {
-  if (!entry?.box) return false;
-  const shot = captureBoxImage(entry.box, { padding: 28, maxDim: 1280 });
-  if (!shot) {
-    setChatStatus(() => t('ai.captureFail'), true);
-    return false;
-  }
-  addImageAttachment({ ...shot, label: entry.label || entry.box.label || entry.box.id });
-  setChatStatus(() => t('ai.captured', { name: entry.label }));
-  return true;
-}
-
-function encodeImageBlob(blob, label = t('ai.externalShot')) {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxDim = 1280;
-        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-        const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-        const off = document.createElement('canvas');
-        off.width = w;
-        off.height = h;
-        const ctx = off.getContext('2d');
-        if (!ctx) { resolve(null); return; }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = off.toDataURL('image/jpeg', 0.85);
-        resolve(dataUrl.startsWith('data:image/') ? { dataUrl, width: w, height: h, label } : null);
-      } catch {
-        resolve(null);
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
-    img.src = url;
-  });
-}
-
-async function addImageFromBlob(blob, label = t('ai.clipboardShot')) {
-  const encoded = await encodeImageBlob(blob, label);
-  if (!encoded) {
-    setChatStatus(() => t('ai.imageError'), true);
-    return false;
-  }
-  addImageAttachment(encoded);
-  setChatStatus(() => t('ai.imageAdded', { w: encoded.width, h: encoded.height, label }));
-  return true;
-}
-
-async function addExternalTextFile(file) {
-  if (!file) return false;
-  if (file.size > 1_500_000) {
-    setChatStatus(() => t('ai.fileTooLarge', { name: file.name }), true);
-    return false;
-  }
-  const text = await file.text().catch(() => null);
-  if (typeof text !== 'string' || !text.trim()) {
-    setChatStatus(() => t('ai.fileEmpty', { name: file.name }), true);
-    return false;
-  }
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  if (pendingFiles.length >= MAX_PENDING_FILES) pendingFiles.shift();
-  const endLine = Math.min(lines.length, 200);
-  pendingFiles.push({
-    id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    name: file.name,
-    lines,
-    startLine: 1,
-    endLine,
-  });
-  renderAttachments();
-  setChatStatus(() => t('ai.fileAdded', { name: file.name, n: lines.length, endLine }));
-  return true;
-}
-
-function closeAttachMenu() {
-  if (!attachMenuEl) return;
-  attachMenuEl.hidden = true;
-  attachShotBtn?.setAttribute('aria-expanded', 'false');
-}
-
-function openAttachMenu() {
-  if (!attachMenuEl) return;
-  attachMenuEl.replaceChildren();
-  const addItem = (iconName, title, hint, onClick, disabled = false) => {
-    const btnEl = document.createElement('button');
-    btnEl.type = 'button';
-    btnEl.setAttribute('role', 'menuitem');
-    btnEl.disabled = disabled;
-    const span = document.createElement('span');
-    setIconText(span, iconName, title);
-    btnEl.appendChild(span);
-    if (hint) {
-      const small = document.createElement('small');
-      small.textContent = hint;
-      btnEl.appendChild(small);
-    }
-    btnEl.addEventListener('click', () => {
-      closeAttachMenu();
-      onClick();
-    });
-    attachMenuEl.appendChild(btnEl);
-  };
-  const addSep = () => {
-    const sep = document.createElement('div');
-    sep.className = 'ai-attach-sep';
-    attachMenuEl.appendChild(sep);
-  };
-  const addTitle = (text) => {
-    const el = document.createElement('div');
-    el.className = 'ai-attach-menu-title';
-    el.textContent = text;
-    attachMenuEl.appendChild(el);
-  };
-
-  addTitle(t('ai.captureMenu'));
-  const hasNodes = Boolean(state.view?.nodes?.length);
-  addItem('image', t('ai.captureCurrent'), t('ai.viewport'), () => {
-    const shot = captureViewportImage();
-    if (shot) {
-      addImageAttachment(shot);
-      setChatStatus(() => t('ai.capturedView'));
-    } else {
-      setChatStatus(() => t('ai.captureEmpty'), true);
-    }
-  }, !hasNodes);
-
-  const selectedBox = resolveSelectedCanvasBox();
-  addItem(
-    'image',
-    selectedBox ? t('ai.captureSelected') : t('ai.captureBox'),
-    selectedBox ? selectedBox.label : t('ai.selectBox'),
-    () => captureScopedBoxAttachment(selectedBox),
-    !selectedBox,
-  );
-
-  const v = state.view;
-  const pickableBoxes = [
-    ...(v?.containers || []).filter((c) => !c.root).map((c) => ({ kind: 'dir', box: c, label: t('ai.selection.dir', { name: c.label || c.id }) })),
-    ...(v?.groups || []).map((g) => ({ kind: 'file', box: g, label: t('ai.selection.file', { name: g.label || g.id }) })),
-  ].slice(0, 8);
-  if (pickableBoxes.length) {
-    addSep();
-    addTitle(t('ai.captureBoxes'));
-    for (const entry of pickableBoxes) {
-      addItem(entry.kind === 'dir' ? 'dir' : 'file', entry.box.label || entry.box.id, entry.box.id, () => {
-        captureScopedBoxAttachment(entry);
-      });
-    }
-  }
-
-  addSep();
-  addTitle(t('ai.importMenu'));
-  addItem('image', t('ai.importImage'), 'PNG / JPG / WebP', () => imageFileInputEl?.click());
-  addItem('text', t('ai.importFile'), t('ai.importRange'), () => textFileInputEl?.click());
-
-  attachMenuEl.hidden = false;
-  attachShotBtn?.setAttribute('aria-expanded', 'true');
-}
-
 const emptyChatEl = messagesEl.querySelector('.empty');
-/** 对话开始后收起快捷操作，把空间留给内容。 */
-const markChatStarted = started => panes.chat.classList.toggle('has-messages', started);
 function showEmptyChat() {
   applyI18n(emptyChatEl);
   messagesEl.replaceChildren(emptyChatEl);
-  markChatStarted(false);
 }
 
 // Keep the submitted attachments and selection available for an exact retry in this tab.
@@ -1853,8 +774,8 @@ let restoredTurn = null;
 function restoreInputs(original, source, recovery, thread, canRetry) {
   const items = source?.uiContext?.items || [];
   const keys = new Set(items.map(selectionKey));
-  if ((inputEl.value.trim() && inputEl.value.trim() !== original.text) || pendingFiles.length || pendingImages.length ||
-      pinnedSelections.some(item => !keys.has(selectionKey(item)))) {
+  const { input, attachments } = composer;
+  if ((input.value.trim() && input.value.trim() !== original.text) || attachments.size || composer.pinned.some(item => !keys.has(selectionKey(item)))) {
     setChatStatus(() => t('ai.recovery.draftBusy'), true);
     return;
   }
@@ -1862,20 +783,15 @@ function restoreInputs(original, source, recovery, thread, canRetry) {
     id: crypto.randomUUID?.() || file.name, name: file.name, lines: file.content.split('\n'),
     startLine: file.startLine, endLine: file.endLine, saved: file,
   }));
-  pendingFiles.push(...files);
-  pendingImages.push(...(source?.stagedImages || []));
-  for (const item of items) pinSelectionSnapshot(item, { quiet: true });
-  selectedRelationIntent = source?.uiContext?.relationIntent || 'auto';
-  inputEl.value = original.text;
-  composerAccess = 'read';
+  attachments.restore({ files, images: source?.stagedImages });
+  composer.bring(source?.uiContext);
+  input.value = original.text;
+  composer.setMode('read');
   restoredTurn = { threadId: thread.id, projectId: chatProjectId, draft: original.text, accessMode: canRetry ? recovery.mode : 'read',
     ...(canRetry ? { retryOf: recovery.turnId } : {}) };
-  renderSelectionBar();
-  renderAttachments();
   updateChatControls();
   if (!source && recovery.hasContext) setChatStatus(() => t('ai.recovery.partial'));
-  else if (!canRetry) setChatStatus(() => t('ai.recovery.readDraft'));
-  inputEl.focus();
+  input.focus();
 }
 
 async function readTurnStatus(id, threadId) {
@@ -1933,7 +849,7 @@ function askAgain(message) {
     return;
   }
   const { history, ...rest } = source || {};
-  void sendPrompt(original.text, source?.uiContext ?? null, { accessMode: message.mode === 'edit' && composerAccess === 'edit' ? 'edit' : 'read', show: original.show, original: rest });
+  void sendPrompt(original.text, source?.uiContext ?? null, { accessMode: message.mode === 'edit' && composer.mode === 'edit' ? 'edit' : 'read', show: original.show, original: rest });
 }
 
 /** 重画正在看的对话。keep：留在原来读的地方。 */
@@ -1946,7 +862,6 @@ function renderThreadMessages({ preserveStatus = false, keep = false } = {}) {
   updateChatControls();
   if (!preserveStatus) setChatStatus();
   undo.check(th.messages.flatMap(message => (message.changeset?.id ? [message.changeset.id] : [])));
-  markChatStarted(th.messages.length > 0);
   if (!talk.show({ keep, omitted: th.omittedMessages })) showEmptyChat();
 }
 
@@ -2009,7 +924,7 @@ async function loadProjectChats({ force = false } = {}) {
     if (gen !== chatGeneration || mutation !== chatMutation) return;
     void prepare(saved, { ahead: true });
     const projectId = res.projectId ?? currentId;
-    if (projectId !== chatProjectId) composerAccess = 'read';
+    if (projectId !== chatProjectId) composer.setMode('read');
     const previousThreads = projectId === chatProjectId ? chatThreads : [];
     chatProjectId = projectId;
     chatProjectName = res.projectName || '';
@@ -2088,43 +1003,11 @@ function applyFetchedModels(models, baseUrl = llmConfig.baseUrl || '') {
   syncQuickControls();
 }
 
-function syncQuickControls() {
-  const configured = Boolean(llmConfig.baseUrl && llmConfig.model);
-  if (quickModelEl) {
-    const current = String(llmConfig.model || '').trim();
-    const list = [];
-    if (current) list.push(current);
-    for (const id of fetchedModels) {
-      if (!list.includes(id)) list.push(id);
-    }
-    const options = [];
-    if (!current) {
-      const emptyOpt = new Option(llmConfig.baseUrl ? t('ai.chooseModel') : t('ai.noModel'), '');
-      options.push(emptyOpt);
-    }
-    for (const id of list) {
-      options.push(new Option(id, id));
-    }
-    options.push(new Option(t('ai.configureModels'), QUICK_CONFIG_ACTION));
-    quickModelEl.replaceChildren(...options);
-    quickModelEl.value = current || '';
-    quickModelEl.classList.toggle('unconfigured', !configured);
-    quickModelEl.title = configured
-      ? t('ai.modelCurrent', { name: current, mode: llmConfig.toolMode === 'prompt' ? t('ai.modelLegacy') : '' })
-      : t('ai.modelMissingHint');
-  }
-  if (quickReasoningEl) {
-    const effort = Object.hasOwn(EFFORT_KEYS, llmConfig.reasoningEffort) ? llmConfig.reasoningEffort : 'default';
-    quickReasoningEl.value = effort;
-    quickReasoningEl.title = t('ai.effortHint', { effort: t(EFFORT_KEYS[effort]) });
-  }
-}
+const syncQuickControls = () => composer.foot();
 
 async function saveQuickConfig(patch, okMessage) {
   if (quickSaving) return;
   quickSaving = true;
-  if (quickModelEl) quickModelEl.disabled = true;
-  if (quickReasoningEl) quickReasoningEl.disabled = true;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -2147,8 +1030,6 @@ async function saveQuickConfig(patch, okMessage) {
   } finally {
     clearTimeout(timeout);
     quickSaving = false;
-    if (quickModelEl) quickModelEl.disabled = false;
-    if (quickReasoningEl) quickReasoningEl.disabled = false;
   }
 }
 
@@ -2198,7 +1079,6 @@ function syncApiForm() {
   if (subagentEnabledEl) subagentEnabledEl.checked = llmConfig.subagentEnabled !== false;
   if (subagentConcurrencyEl) subagentConcurrencyEl.value = String(llmConfig.subagentMaxConcurrency ?? 2);
   if (subagentMaxStepsEl) subagentMaxStepsEl.value = String(llmConfig.subagentMaxSteps ?? 6);
-  renderContextBadge();
   const configured = Boolean(llmConfig.baseUrl && llmConfig.model);
   if (setupBanner) setupBanner.hidden = configured;
   setupIntroEl.hidden = configured;
@@ -2335,7 +1215,7 @@ async function compactChat() {
 async function saveViewBookmark(name) {
   if (!name) {
     setChatStatus(() => t('ai.nameBookmark'), true);
-    inputEl.focus();
+    composer.input.focus();
     return;
   }
   const projectId = state.view?.projectId;
@@ -2345,8 +1225,8 @@ async function saveViewBookmark(name) {
   }
   const threadId = activeChatId;
   const isCurrent = () => activeChatId === threadId && state.view?.projectId === projectId && !activeAbort && !compacting;
-  const draft = inputEl.value;
-  inputEl.value = '';
+  const draft = composer.input.value;
+  composer.input.value = '';
   setChatStatus(() => t('ai.savingBookmark'));
   try {
     const result = await api.saveBookmark({
@@ -2357,20 +1237,21 @@ async function saveViewBookmark(name) {
     if (isCurrent()) setChatStatus(() => t(result.overwritten ? 'ai.bookmarkUpdated' : 'ai.bookmarkSaved', { name }));
   } catch (err) {
     if (isCurrent()) {
-      if (!inputEl.value) inputEl.value = draft;
+      if (!composer.input.value) composer.input.value = draft;
       setChatStatus(() => t('ai.bookmarkFailed', { error: err.message || err }), true);
     }
   }
 }
 
-async function sendPrompt(rawText, uiContext = currentUiContext(), options = {}) {
+async function sendPrompt(rawText, uiContext = composer.context(), options = {}) {
+  const inputEl = composer.input;
   let readOnly = options.readOnly === true;
   if (uiContext && ('uiContext' in uiContext || 'readOnly' in uiContext)) {
     readOnly ||= uiContext.readOnly === true;
-    uiContext = uiContext.uiContext ?? currentUiContext();
+    uiContext = uiContext.uiContext ?? composer.context();
   }
   const rawInput = String(rawText ?? inputEl.value).trim();
-  if (rawText == null && rawInput === readOnlyDraft) readOnly = true;
+  if (rawText == null && rawInput === composer.readDraft) readOnly = true;
   if (!rawInput) return;
   const submittedProjectId = state.view?.projectId ?? chatProjectId;
   if (chatProjectId != null && chatProjectId !== submittedProjectId) return;
@@ -2378,11 +1259,12 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   const restored = !options.original && !options.queued && restoredTurn?.projectId === chatProjectId &&
     restoredTurn?.threadId === submittedThreadId ? restoredTurn : null;
   const restoring = rawText == null ? restored : null;
-  let accessMode = readOnly || restored?.accessMode === 'read' ? 'read' : options.accessMode ?? composerAccess;
+  let accessMode = readOnly || restored?.accessMode === 'read' ? 'read' : options.accessMode ?? composer.mode;
   if (restoring?.retryOf && restoring.accessMode === accessMode && rawInput === restoring.draft) {
     options = { ...options, retryOf: restoring.retryOf };
   }
-  closeSlashMenu();
+  composer.closeMenus();
+  popovers.close();
   if (rawInput === '/new' || rawInput === '/clear') {
     pendingSteer = null;
     inputEl.value = '';
@@ -2456,6 +1338,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     return;
   }
   if (!llmConfig.baseUrl || !llmConfig.model) {
+    // 问题留在输入框里，配置好就能发。
+    if (rawText != null && !inputEl.value) inputEl.value = options.show || rawInput;
     setTab('api');
     setApiStatus(() => t('ai.api.required'), true);
     return;
@@ -2476,15 +1360,15 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   }
   const historySnapshot = options.original?.history ?? chatHistory(turnMessages);
 
-  const stagedImages = options.original ? options.original.stagedImages || [] : pendingImages.splice(0, MAX_PENDING_IMAGES);
-  const files = options.original ? options.original.files || [] : pendingFiles.splice(0, MAX_PENDING_FILES);
+  const taken = options.original ? null : composer.attachments.take();
+  const stagedImages = taken?.images ?? options.original.stagedImages ?? [];
+  const files = taken?.files ?? options.original.files ?? [];
   const images = options.original ? options.original.images || [] : stagedImages.map(({ dataUrl, label }) => ({ dataUrl, label }));
-  const attachments = options.original ? options.original.attachments || [] : sanitizeCodeAttachments(files.map(pendingFileContent));
-  renderAttachments();
+  const attachments = options.original ? options.original.attachments || [] : sanitizeCodeAttachments(files.map(composer.attachments.contentOf));
   if (restoring || (options.retryOf && restoredTurn?.retryOf === options.retryOf)) restoredTurn = null;
-  const selectionSummary = summarizeUiContext(uiContext);
+  const selectionSummary = summarizeContext(uiContext);
   const sentItems = uiContext?.items || [];
-  const sentContext = chipLabels(sentItems, Object.fromEntries(twinLabels))
+  const sentContext = composer.labelsOf(sentItems)
     .map(({ icon: iconName, name, tag }, i) => ({ icon: iconName, name, ...(tag && { tag }), kind: sentItems[i].kind, ...(sentItems[i].path && { path: sentItems[i].path }), id: sentItems[i].edgeKey || sentItems[i].path || describeChip(sentItems[i]).ids?.join(' ↔ ') || '' }));
   const userEntry = {
     role: 'user', text: rawInput,
@@ -2501,9 +1385,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   renderChatBar();
   persistChats(myProjectId);
 
-  readOnlyDraft = null;
   if (!options.original || inputEl.value.trim() === rawInput) inputEl.value = '';
-  markChatStarted(true);
   popovers.close();
   const controller = new AbortController();
   activeAbort = controller;
@@ -2707,8 +1589,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       log.update();
       if (messagesEl.contains(ui.box)) { talk.adopt(ui.box, entry, prose); showAside(entry); talk.settle(ui.box, entry); }
       else renderThreadMessages({ keep: true });
-      if (!steering && status.canRetry && (composerAccess === 'read' || composerAccess === accessMode) && !inputEl.value && !entry.recovery.hasContext &&
-          !pendingImages.length && !pendingFiles.length && !pinnedSelections.length) {
+      if (!steering && status.canRetry && (composer.mode === 'read' || composer.mode === accessMode) && !inputEl.value && !entry.recovery.hasContext &&
+          !composer.attachments.size && !composer.pinned.length) {
         inputEl.value = rawInput;
         restoredTurn = { threadId, projectId: myProjectId, accessMode, retryOf: turnId, draft: rawInput };
       }
@@ -2847,7 +1729,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       say(t('ai.log.finished'));
       if (saved && isVisible()) {
         if (messagesEl.contains(ui.box)) { showAside(saved); talk.settle(ui.box, saved); log.update(); } else renderThreadMessages({ keep: true });
-        syncInputSuggestion();
       }
     } else if (ev.type === 'error') {
       delete userEntry.pendingTurn;
@@ -2878,7 +1759,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new Error(err.error || `HTTP ${res.status}`);
     }
-    if (isCurrent() && !options.original) consumeUnpinnedStagedSelections(uiContext);
+    if (isCurrent() && !options.original) composer.sent(uiContext);
     reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -2921,10 +1802,9 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       if (isSteerQueuedForThisTurn() && isVisible()) steer = pendingSteer;
       pendingSteer = null;
       updateChatControls();
-      refreshUsage();
     }
     // 正在回答时点不了的按钮现在可以点了。
-    if (isVisible() && !steer) { talk.refreshLast(); talk.places.refresh(); }
+    if (isVisible() && !steer) { talk.refreshLast(); talk.places.refresh(); composer.refresh(); }
     if (steer) void sendPrompt(steer.text, steer.uiContext, { ...steer.options, readOnly: steer.readOnly });
   }
 }
@@ -2951,8 +1831,8 @@ function showDrawer(showSetup = false) {
   btn.setAttribute('aria-expanded', 'true');
   if (singlePane.matches) closeBtn.focus({ preventScroll: true });
   showApiOnOpen = showSetup;
-  // 关闭期间积累的芯片在可见后才量得出宽度。
-  renderSelectionBar();
+  // 关闭期间积累的内容在可见后才量得出宽度。
+  composer.refresh();
   talk.places.changed();
   void loadProjectChats();
   if (!apiConfigLoad) {
@@ -2977,21 +1857,21 @@ function showDrawer(showSetup = false) {
   return apiConfigLoad;
 }
 
-document.addEventListener('cg:selection-changed', (event) => setCanvasSelection(event.detail));
+document.addEventListener('cg:selection-changed', (event) => composer.select(event.detail));
 document.addEventListener('cg:pair-flow-cleared', ({ detail: ids }) => {
   const selection = ids.length === 1 ? { kind: 'node', id: ids[0] } : { kind: 'pair', ids };
-  if (selectionKey(canvasSelection) === selectionKey(selection)) setCanvasSelection(null);
+  if (selectionKey(composer.candidate) === selectionKey(selection)) composer.select(null);
 });
 document.addEventListener('cg:ask-ai', async (event) => {
   const { prompt, ...selection } = event.detail || {};
-  setCanvasSelection(selection, true);
-  if (selection?.kind) pinSelectionSnapshot(selection, { quiet: true });
-  const uiContext = currentUiContext();
+  composer.select(selection, true);
+  if (selection?.kind) composer.attach(selection, { quiet: true });
+  const uiContext = composer.context();
   const projectId = state.view?.projectId;
   const threadId = activeChatId;
   const configLoad = showDrawer();
   setTab('chat');
-  inputEl.focus({ preventScroll: true });
+  composer.input.focus({ preventScroll: true });
   if (typeof prompt !== 'string' || !prompt.trim()) return;
   await configLoad;
   if (!drawer.classList.contains('show') || state.view?.projectId !== projectId || (threadId && activeChatId !== threadId)) return;
@@ -3001,273 +1881,84 @@ document.addEventListener('cg:ask-ai', async (event) => {
     await sendPrompt(prompt, { uiContext });
   }
 });
-relationSelectEl.addEventListener('change', () => { selectedRelationIntent = relationSelectEl.value || 'auto'; });
-
-function hideBookmarkBanner() {
-  pendingBookmarkSwitch = null;
-  if (bookmarkBannerEl) bookmarkBannerEl.hidden = true;
-}
 
 const seenBookmarkEvents = new WeakSet();
 function handleBookmarkChanged(e) {
   if (!e || seenBookmarkEvents.has(e)) return;
   seenBookmarkEvents.add(e);
   const bm = e.detail?.bookmark || null;
-  if (!bm?.id || !chatThreads.length) {
-    hideBookmarkBanner();
-    return;
-  }
+  if (!bm?.id || !chatThreads.length) return;
   const th = activeThread();
   if (!th.messages.length) {
     th.bookmarkId = bm.id;
     th.bookmarkName = bm.name || '';
-    hideBookmarkBanner();
     persistChats();
     return;
   }
-  if (th.bookmarkId === bm.id) {
-    hideBookmarkBanner();
-    return;
-  }
-  pendingBookmarkSwitch = bm;
-  if (bookmarkBannerEl && bookmarkBannerTextEl) {
-    bookmarkBannerTextEl.textContent = t('ai.bookmarkSwitch', { name: bm.name });
-    bookmarkBannerEl.hidden = false;
-  }
+  if (th.bookmarkId === bm.id) return;
+  const bind = (thread) => { Object.assign(thread, { bookmarkId: bm.id, bookmarkName: bm.name || '' }); renderChatBar(); persistChats(); };
+  composer.notice(() => t('ai.bookmarkSwitch', { name: bm.name }), { ic: 'bookmark', acts: [
+    { label: () => t('ai.bookmarkNewChat'), run: () => { startNewThread(); bind(activeThread()); } },
+    { label: () => t('ai.bookmarkBind'), run: () => { if (chatThreads.includes(th)) bind(th); } },
+    { label: () => t('ai.dismiss') },
+  ] });
 }
 document.addEventListener('cg:bookmark-changed', handleBookmarkChanged);
 window.addEventListener('cg:bookmark-changed', handleBookmarkChanged);
 
-if (bookmarkNewChatBtn) {
-  bookmarkNewChatBtn.addEventListener('click', () => {
-    const bm = pendingBookmarkSwitch || state.activeBookmark;
-    hideBookmarkBanner();
-    startNewThread();
-    const th = activeThread();
-    if (bm?.id) {
-      th.bookmarkId = bm.id;
-      th.bookmarkName = bm.name || '';
-      persistChats();
-    }
-  });
-}
-if (bookmarkBindChatBtn) {
-  bookmarkBindChatBtn.addEventListener('click', () => {
-    const bm = pendingBookmarkSwitch || state.activeBookmark;
-    const th = activeThread();
-    if (bm?.id) {
-      th.bookmarkId = bm.id;
-      th.bookmarkName = bm.name || '';
-      persistChats();
-    }
-    hideBookmarkBanner();
-  });
-}
-if (bookmarkDismissBtn) bookmarkDismissBtn.addEventListener('click', hideBookmarkBanner);
+/* ---------- 输入区 ---------- */
 
-
-const SLASH_COMMANDS = [
-  { cmd: '/present', desc: 'ai.command.present', fill: '/present ' },
-  { cmd: '/check', desc: 'ai.command.check', run: true, prompt: '/check' },
-  { cmd: '/flow', desc: 'ai.command.flow', fill: '/flow ' },
-  { cmd: '/impact', desc: 'ai.command.impact', fill: '/impact ' },
-  { cmd: '/subagent', desc: 'ai.command.subagent', fill: '/subagent ' },
-  { cmd: '/git', desc: 'ai.command.git', run: true, prompt: '/git' },
-  { cmd: '/labels', desc: 'ai.command.labels', run: true, prompt: '/labels' },
-  { cmd: '/find', desc: 'ai.command.find', draft: 'ai.findDraft' },
-  { cmd: '/build', desc: 'ai.command.build', run: true, prompt: '/build' },
-  { cmd: '/compact', desc: 'ai.command.compact', run: true, prompt: '/compact' },
-  { cmd: '/new', desc: 'ai.command.new', run: true, prompt: '/new' },
+/** run：选了就执行；fill：放进输入框等着补上对象。edit：会改画布，只读时先问一次。 */
+const COMMANDS = [
+  { icon: 'data', cmd: '/flow' }, { icon: 'branch', cmd: '/impact' }, { icon: 'pair', cmd: '/subagent' }, { icon: 'search', cmd: '/find', draft: 'ai.findDraft' },
+  { icon: 'check', cmd: '/check', run: true }, { icon: 'git', cmd: '/git', run: true }, { icon: 'build', cmd: '/build', run: true }, { icon: 'play', cmd: '/present', edit: true },
+  { icon: 'tag', cmd: '/labels', run: true, edit: true }, { icon: 'bookmark', cmd: '/bookmark', edit: true }, { icon: 'compact', cmd: '/compact', run: true }, { icon: 'add', cmd: '/new', run: true },
 ];
+const commandList = () => COMMANDS.map(command => ({ ...command, label: t('ai.cmd.' + command.cmd.slice(1)) }));
+function runCommand({ cmd, run, draft, edit, label }) {
+  if (!run) { composer.fill(draft ? t(draft) : `${cmd} `); return; }
+  composer.input.value = '';
+  const go = () => void sendPrompt(cmd, undefined, edit ? { accessMode: 'edit' } : {});
+  if (edit) composer.needEdit(label, go); else go();
+}
+/** 快满时的出路：新对话带上问过的函数和读过的文件，不带长文。 */
+function carryOver() {
+  popovers.close();
+  const { messages } = activeThread(), draft = composer.input.value;
+  const items = [...messages.flatMap(message => message.sentContext || []).map(fromSaved), ...messages.flatMap(message => message.evidence || []).map(({ file }) => ({ kind: 'file', path: file, label: file.split('/').pop() }))].filter(Boolean);
+  const unique = [...new Map(items.map(item => [selectionKey(item), item])).values()];
+  startNewThread();
+  for (const item of unique) if (!composer.attach(item, { quiet: true })) break;
+  if (draft) composer.fill(draft);
+  setChatStatus(() => t('ai.usage.carried', { n: composer.pinned.length }));
+}
+const openModelSettings = () => { setTab('api'); (llmConfig.baseUrl ? modelEl : baseUrlEl).focus(); };
 
-function closeSlashMenu() {
-  slashMenuState = { open: false, mode: '', items: [], activeIndex: 0, triggerStart: 0 };
-  if (slashMenuEl) {
-    slashMenuEl.hidden = true;
-    slashMenuEl.replaceChildren();
-  }
-}
-
-function renderSlashMenu() {
-  if (!slashMenuEl) return;
-  if (!slashMenuState.open || !slashMenuState.items.length) {
-    closeSlashMenu();
-    return;
-  }
-  slashMenuEl.replaceChildren();
-  slashMenuState.items.forEach((item, idx) => {
-    const btnItem = document.createElement('button');
-    btnItem.type = 'button';
-    btnItem.className = idx === slashMenuState.activeIndex ? 'ai-slash-item active' : 'ai-slash-item';
-    btnItem.setAttribute('role', 'option');
-    btnItem.setAttribute('aria-selected', String(idx === slashMenuState.activeIndex));
-    const left = document.createElement('strong');
-    left.textContent = item.label || item.cmd;
-    const right = document.createElement('small');
-    right.textContent = item.desc ? t(item.desc) : item.meta || '';
-    btnItem.append(left, right);
-    btnItem.addEventListener('mousedown', (ev) => {
-      ev.preventDefault();
-      applySlashMenuItem(item);
-    });
-    slashMenuEl.appendChild(btnItem);
-  });
-  slashMenuEl.hidden = false;
-}
-
-function applySlashMenuItem(item) {
-  if (!item || !inputEl) return;
-  if (slashMenuState.mode === 'slash') {
-    closeSlashMenu();
-    if (item.run) {
-      inputEl.value = '';
-      void sendPrompt(item.prompt);
-      return;
-    }
-    const val = item.draft ? t(item.draft) : item.fill || `${item.cmd} `;
-    inputEl.value = val;
-    inputEl.focus();
-    inputEl.setSelectionRange(val.length, val.length);
-    syncInputSuggestion();
-    return;
-  }
-  // '@' 符号插入 + 自动附着上下文
-  const val = inputEl.value;
-  const start = slashMenuState.triggerStart;
-  const cursor = inputEl.selectionStart ?? val.length;
-  const before = val.slice(0, start);
-  const after = val.slice(cursor);
-  const inserted = `${item.id} `;
-  inputEl.value = before + inserted + after;
-  const nextPos = before.length + inserted.length;
-  inputEl.focus();
-  inputEl.setSelectionRange(nextPos, nextPos);
-  if (item.node) {
-    pinSelectionSnapshot({
-      kind: 'node',
-      id: item.node.id,
-      name: item.node.name,
-      nodeKind: item.node.kind === 'var' ? 'var' : 'fn',
-      file: item.node.file || '',
-      line: item.node.line || 0,
-    }, { quiet: true });
-  }
-  closeSlashMenu();
-  syncInputSuggestion();
-}
-
-function updateAutocompletePopover() {
-  if (!inputEl || !slashMenuEl) return;
-  const val = inputEl.value;
-  const cursor = inputEl.selectionStart ?? val.length;
-  const prefix = val.slice(0, cursor);
-  if (prefix.startsWith('/') && !/\s/.test(prefix)) {
-    const q = prefix.toLowerCase();
-    const matches = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
-    if (matches.length) {
-      slashMenuState = { open: true, mode: 'slash', items: matches, activeIndex: 0, triggerStart: 0 };
-      renderSlashMenu();
-      return;
-    }
-  }
-  const atMatch = /(?:^|\s)(@[A-Za-z0-9_.:/-]*)$/.exec(prefix);
-  if (atMatch) {
-    const q = atMatch[1].slice(1).toLowerCase();
-    const triggerStart = prefix.length - atMatch[1].length;
-    const nodes = state.view?.nodes || [];
-    const items = nodes
-      .filter((n) => !q || String(n.name || '').toLowerCase().includes(q) || String(n.id || '').toLowerCase().includes(q))
-      .slice(0, 8)
-      .map((n) => ({ id: n.id, label: `@${n.name || n.id}`, meta: n.file || n.id, node: n }));
-    if (items.length) {
-      slashMenuState = { open: true, mode: 'at', items, activeIndex: 0, triggerStart };
-      renderSlashMenu();
-      return;
-    }
-  }
-  closeSlashMenu();
-}
-if (pinSelectionBtn) pinSelectionBtn.addEventListener('click', pinCurrentSelection);
-if (trunkSelectEl) {
-  trunkSelectEl.addEventListener('change', () => selectTrunkBranchAt(Number(trunkSelectEl.value)));
-}
-if (trunkPrevBtn) {
-  trunkPrevBtn.addEventListener('click', () => selectTrunkBranchAt(Number(trunkSelectEl?.value || 0) - 1));
-}
-if (trunkNextBtn) {
-  trunkNextBtn.addEventListener('click', () => selectTrunkBranchAt(Number(trunkSelectEl?.value || 0) + 1));
-}
-clearSelectionBtn.addEventListener('click', () => {
-  const key = selectionKey(canvasSelection);
-  if (!key) return;
-  dismissedSelectionKeys.add(key);
-  setCanvasSelection(null);
-  inputEl.focus({ preventScroll: true });
+const composer = createComposer({
+  panel: drawer, popovers, answers, commands: commandList,
+  host: {
+    running: () => Boolean(activeAbort), compacting: () => Boolean(compacting), configured: () => Boolean(llmConfig.baseUrl && llmConfig.model),
+    ready: () => Boolean(activeChatId) && chatProjectId != null && chatProjectId === state.view?.projectId,
+    config: () => llmConfig, models: () => fetchedModels, efforts: () => Object.entries(EFFORT_KEYS).map(([level, key]) => [level, t(key)]), effort: () => t(EFFORT_KEYS[llmConfig.reasoningEffort] || EFFORT_KEYS.default),
+    pickModel: (id) => { if (id !== llmConfig.model) void saveQuickConfig({ model: id }, () => t('ai.modelSwitched', { name: id })); },
+    pickEffort: (level) => { if (level !== (llmConfig.reasoningEffort || 'default')) void saveQuickConfig({ reasoningEffort: level }, () => t('ai.effortSwitched', { effort: t(EFFORT_KEYS[level]) })); },
+    settings: openModelSettings,
+    usage: currentUsage, compact: () => { popovers.close(); void compactChat(); }, carry: carryOver,
+    usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: Boolean(activeAbort || compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); setTab('api'); contextWindowEl.focus(); } } }); },
+    restored: () => (restoredTurn?.threadId === activeChatId && restoredTurn?.projectId === chatProjectId ? restoredTurn : null),
+    edited() { const { value } = composer.input; if (restoredTurn && (!value || (restoredTurn.retryOf && value.trim() !== restoredTurn.draft))) restoredTurn = null; },
+    lastQuestion: () => activeThread().messages.findLast(message => message.role === 'user')?.text || '',
+    followups, send: (text, { context, ...options } = {}) => sendPrompt(text, context ?? composer.context(), options), stop: stopAnswer, command: runCommand,
+    search: (text, limit) => api.aiSearch(text, limit), locate: locateItem, highlight: highlightItem,
+    openImage: image => openImageLightbox(image.dataUrl, `${image.label} (${image.width}×${image.height})`),
+    moreRoom: () => talk.places.changed(), say,
+  },
 });
-if (attachShotBtn) attachShotBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (attachMenuEl.hidden) openAttachMenu();
-  else closeAttachMenu();
-});
-document.addEventListener('click', (e) => {
-  if (attachMenuEl && !attachMenuEl.hidden && !attachMenuEl.contains(e.target) && !attachShotBtn.contains(e.target)) {
-    closeAttachMenu();
-  }
-});
+
 if (lightboxCloseEl) lightboxCloseEl.addEventListener('click', closeImageLightbox);
 if (lightboxEl) lightboxEl.addEventListener('click', (e) => {
   if (e.target === lightboxEl) closeImageLightbox();
 });
-if (ghostTabHintEl) ghostTabHintEl.addEventListener('click', () => acceptGhostSuggestion());
-if (imageFileInputEl) imageFileInputEl.addEventListener('change', async () => {
-  const files = [...(imageFileInputEl.files || [])];
-  imageFileInputEl.value = '';
-  for (const f of files.slice(0, MAX_PENDING_IMAGES)) {
-    await addImageFromBlob(f, f.name || t('ai.externalImage'));
-  }
-});
-if (textFileInputEl) textFileInputEl.addEventListener('change', async () => {
-  const files = [...(textFileInputEl.files || [])];
-  textFileInputEl.value = '';
-  for (const f of files.slice(0, MAX_PENDING_FILES)) {
-    if (f.type?.startsWith('image/')) await addImageFromBlob(f, f.name);
-    else await addExternalTextFile(f);
-  }
-});
-const handlePasteFiles = async (e) => {
-  const items = [...(e.clipboardData?.items || [])];
-  const imageItems = items.filter((item) => item.kind === 'file' && item.type.startsWith('image/'));
-  if (!imageItems.length) return;
-  e.preventDefault();
-  for (const item of imageItems.slice(0, MAX_PENDING_IMAGES)) {
-    const blob = item.getAsFile();
-    if (blob) await addImageFromBlob(blob, t('ai.pastedImage'));
-  }
-};
-if (inputEl) inputEl.addEventListener('paste', handlePasteFiles);
-if (drawer) drawer.addEventListener('paste', (e) => {
-  if (e.target === inputEl) return;
-  void handlePasteFiles(e);
-});
-if (inputShellEl) {
-  inputShellEl.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) {
-      e.preventDefault();
-      inputShellEl.classList.add('drag-over');
-    }
-  });
-  inputShellEl.addEventListener('dragleave', () => inputShellEl.classList.remove('drag-over'));
-  inputShellEl.addEventListener('drop', async (e) => {
-    inputShellEl.classList.remove('drag-over');
-    const files = [...(e.dataTransfer?.files || [])];
-    if (!files.length) return;
-    e.preventDefault();
-    for (const f of files.slice(0, MAX_PENDING_FILES)) {
-      if (f.type?.startsWith('image/')) await addImageFromBlob(f, f.name);
-      else await addExternalTextFile(f);
-    }
-  });
-}
 // 画布拖拽松手后立刻补刷被暂缓的 AI 流式 DOM 更新，保证拖动零卡顿且松手即时同步。
 window.addEventListener('pointerup', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
 window.addEventListener('pointercancel', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
@@ -3278,31 +1969,22 @@ document.addEventListener('cg:project-changed', () => {
   setAiOverlay(null);
   showEmptyChat();
   finishThreadRename(false);
-  dismissedSelectionKeys.clear();
-  twinLabels.clear();
   answers.forget();
   undo.clear();
   talk.forget();
   popovers.close();
   asking = null;
   unsavedThreads.clear();
-  hideUsageDetails();
-  pinnedSelections.length = 0;
-  pendingImages.length = 0;
-  pendingFiles.length = 0;
-  closeAttachMenu();
   closeImageLightbox();
-  renderAttachments();
-  setCanvasSelection(null);
-  renderSelectionBar();
   chatGeneration++;
-  if (restoredTurn) inputEl.value = '';
+  if (restoredTurn) composer.input.value = '';
   restoredTurn = null;
-  composerAccess = 'read';
+  composer.forget();
+  composer.setMode('read');
   chatProjectId = null;
   chatThreads = [];
   setActiveChat('');
-  renderAccess();
+  composer.foot();
   renameChatBtn.disabled = true;
   pendingSteer = null;
   compacting?.abort();
@@ -3332,7 +2014,7 @@ function startNewThread() {
   renderChatBar();
   renderThreadMessages();
   persistChats();
-  inputEl?.focus();
+  composer.input.focus();
 }
 
 if (newChatBtn) newChatBtn.addEventListener('click', startNewThread);
@@ -3390,115 +2072,29 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
   if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
-  if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
-  if (!contextPopover.hidden) { hideUsageDetails(); return; }
   if (popovers.close(true)) return;
   // 一次收一层，最后才是画布上的标记。Esc 从不收起助手：多按一下就把正在读的回答关掉了。
   if (answers.closeSource()) return;
   clearAiOverlay();
 });
 drawer.addEventListener('keydown', (e) => {
-  if (!e.altKey || e.ctrlKey || e.metaKey || e.isComposing || !['ArrowUp', 'ArrowDown'].includes(e.key) || panes.chat.hidden) return;
-  e.preventDefault();
-  talk.places.step(e.key === 'ArrowUp' ? -1 : 1);
+  if (e.isComposing || panes.chat.hidden) return;
+  if (e.ctrlKey && !e.altKey && e.key === '.') { if (activeAbort) { e.preventDefault(); stopAnswer(); composer.input.focus({ preventScroll: true }); } return; }
+  if (!e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); talk.places.step(e.key === 'ArrowUp' ? -1 : 1); } else if (e.key.toLowerCase() === 'a' && composer.candidate) { e.preventDefault(); composer.attachCandidate(); composer.input.focus({ preventScroll: true }); }
 });
 for (const tab of tabs) tab.addEventListener('click', () => setTab(tab.dataset.aiTab));
 if (goConfigBtn) goConfigBtn.addEventListener('click', () => setTab('api'));
 
-// 快捷任务按钮
+// 空白页的快捷任务
 for (const quick of document.querySelectorAll('[data-ai-quick]')) {
-  quick.addEventListener('click', () => {
-    const kind = quick.dataset.aiQuick;
-    if (kind === 'git') {
-      sendPrompt(t('ai.quickPrompt.git'));
-    } else if (kind === 'find') {
-      prefillPrompt(t('ai.findDraft'));
-    } else if (kind === 'labels') {
-      sendPrompt(t('ai.quickPrompt.labels'), undefined, { accessMode: 'edit' });
-    } else if (kind === 'build') {
-      sendPrompt(t('ai.quickPrompt.build'), { readOnly: true });
-    }
-  });
+  quick.addEventListener('click', () => runCommand(commandList().find(({ cmd }) => cmd === `/${quick.dataset.aiQuick}`)));
 }
 
-if (sendBtn) sendBtn.addEventListener('click', () => sendPrompt());
-if (stopBtn) stopBtn.addEventListener('click', () => {
+/** 停下正在写的回答；排着队的补充也不发了。 */
+function stopAnswer() {
   pendingSteer = null;
   activeAbort?.abort();
-});
-compactBtn.addEventListener('click', compactChat);
-if (quickModelEl) quickModelEl.addEventListener('change', () => {
-  const val = quickModelEl.value;
-  if (!val || val === QUICK_CONFIG_ACTION) {
-    syncQuickControls();
-    setTab('api');
-    (llmConfig.baseUrl ? modelEl : baseUrlEl)?.focus();
-    return;
-  }
-  if (val === llmConfig.model) return;
-  void saveQuickConfig({ model: val }, () => t('ai.modelSwitched', { name: val }));
-});
-if (quickReasoningEl) quickReasoningEl.addEventListener('change', () => {
-  const val = quickReasoningEl.value;
-  if (val === (llmConfig.reasoningEffort || 'default')) return;
-  void saveQuickConfig({ reasoningEffort: val }, () => t('ai.effortSwitched', { effort: t(EFFORT_KEYS[val]) }));
-});
-if (inputEl) {
-  inputEl.addEventListener('input', () => {
-    readOnlyDraft = null;
-    if (restoredTurn && (!inputEl.value || (restoredTurn.retryOf && inputEl.value.trim() !== restoredTurn.draft))) {
-      restoredTurn = null;
-      renderAccess();
-    }
-    syncInputSuggestion();
-    updateAutocompletePopover();
-    refreshUsage();
-  });
-  inputEl.addEventListener('keydown', (e) => {
-    if (slashMenuState.open && slashMenuState.items.length) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        slashMenuState.activeIndex = (slashMenuState.activeIndex + 1) % slashMenuState.items.length;
-        renderSlashMenu();
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        slashMenuState.activeIndex = (slashMenuState.activeIndex - 1 + slashMenuState.items.length) % slashMenuState.items.length;
-        renderSlashMenu();
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeSlashMenu();
-        return;
-      }
-      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
-        if (!e.isComposing) {
-          e.preventDefault();
-          applySlashMenuItem(slashMenuState.items[slashMenuState.activeIndex]);
-          return;
-        }
-      }
-    }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'a') {
-      if (canvasSelection) {
-        e.preventDefault();
-        pinCurrentSelection();
-      }
-      return;
-    }
-    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && !inputEl.value && currentGhostSuggestion) {
-      e.preventDefault();
-      acceptGhostSuggestion();
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      sendPrompt();
-    }
-  });
 }
 
 // API 配置事件
@@ -3581,7 +2177,7 @@ if (saveApiBtn) saveApiBtn.addEventListener('click', async () => {
       // 首次配置完成就回到对话，之前写好的问题还在输入框里。
       setTab('chat');
       setChatStatus(() => t('ai.api.readyChat'));
-      inputEl.focus({ preventScroll: true });
+      composer.input.focus({ preventScroll: true });
     }
   } catch (err) {
     setApiStatus(() => controller.signal.aborted ? t('ai.api.saveTimeout') : err.message || String(err), true);
@@ -3599,14 +2195,7 @@ document.addEventListener('callgraph:langchange', () => {
     // 流式回调仍持有当前消息元素，此时只更新控件，不替换消息树。
     if (activeAbort) updateChatControls();
     else renderThreadMessages({ preserveStatus: true, keep: true });
-  } else {
-    syncInputSuggestion();
   }
-  renderSelectionBar();
-  renderAttachments();
-  if (slashMenuState.open) renderSlashMenu();
-  if (attachMenuEl && !attachMenuEl.hidden) openAttachMenu();
-  if (pendingBookmarkSwitch) bookmarkBannerTextEl.textContent = t('ai.bookmarkSwitch', { name: pendingBookmarkSwitch.name });
   if (levelsEl?.childElementCount) {
     const selected = levelsEl.querySelector('input:checked')?.value;
     renderMcp();
