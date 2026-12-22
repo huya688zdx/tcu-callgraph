@@ -104,3 +104,46 @@ test('一个窗口在回看时，另一个窗口的改动照常进时间轴', as
   assert.equal(last.ctx.bookmarkName, '换挡');
   assert.equal(last.after.view.expansions.length, 1);
 });
+
+for (const [target, restored] of [['油压', '油压 r1 | oil_top /  / file'], ['换挡', '换挡 r1 | shift_top /  / file']]) {
+  test(`别的窗口恢复「${target}」的历史，本窗口没保存的画布转成草稿并得到提示，不用等下一次改动`, async (t) => {
+    const ws = await openWorkspace(t);
+    if (!ws) return;
+    const a = await ws.window(), b = await ws.window();
+    const edited = 'shift_top / diag_clear / period';
+    await b.open('换挡');
+    await b.add('diag_clear');
+    await b.group('period');
+    await a.review((await ws.events()).find((e) => e.op === 'bookmark.save' && e.ctx.bookmarkName === target).id);
+    await a.click('#reviewRestore');
+    assert.equal((await ws.drafts()).换挡, edited, '和恢复在同一个事务里存下');
+    await b.br.waitFor("document.body.innerText.includes('载入最新画布')");
+    assert.equal(await b.canvas(), `换挡 r1 * | ${edited}`);
+    await b.go();
+    assert.equal(await b.canvas(), restored);
+    await b.row(target === '换挡' ? '「换挡」没保存的改动' : '换挡', '.bm-open');
+    assert.equal(await b.canvas(), `换挡 r1 * | ${edited}`);
+  });
+}
+
+test('回看期间别的窗口恢复了同一个书签的历史，回到最新时改动留成草稿，点提示就能取回', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const a = await ws.window();
+  await a.open('换挡');
+  await a.add('diag_clear');
+  const b = await ws.window();
+  const at = (await ws.events()).find((e) => e.op === 'bookmark.save' && e.ctx.bookmarkName === '换挡').id;
+  await a.review(at);
+  await b.review(at);
+  await b.click('#reviewRestore');
+  await a.br.waitFor("document.getElementById('reviewBar').textContent.includes('已在别处恢复成历史')");
+  await a.click('#reviewExit');
+  assert.equal(await a.canvas(), '换挡 r1 | shift_top /  / file');
+  assert.match(await a.toast(), /「换挡」没保存的改动已存成草稿/);
+  await a.click("([...document.querySelectorAll('[role=status] button')].find((el) => el.textContent === '打开草稿'))");
+  assert.equal(await a.canvas(), `换挡 r1 * | ${mine}`);
+  await a.undo();
+  await a.undo();
+  assert.equal(await a.canvas(), `换挡 r1 * | ${mine}`, '撤销也能回到回看前的画布');
+});

@@ -2949,7 +2949,8 @@ export const server = http.createServer(async (req, res) => {
       }
       aiChangesets.delete(changesetId);
       for (const [op, detail] of bookmarkEvents) broadcastChange(op, 'user', { projectId: PROJECT.id, ...detail });
-      broadcastChange('restore_point', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
+      broadcastChange('restore_point', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'],
+        ...(restorePage && { revision: eventId }) });
       return json(res, { ok: true, eventId, canvasChanged: Boolean(canvas), scopeChanged: Boolean(restorePage), undoneOps: snap.ops || [] });
     }
 
@@ -7462,6 +7463,8 @@ export const server = http.createServer(async (req, res) => {
             // 在覆盖前读取同一事务中的最新工作区，含回看期间其他客户端的写入。
             const live = latestPage();
             bookmark = restoredView && store.bookmarkAt(PROJECT.id, at);
+            // 被顶掉的可能是另一个窗口的画布，它不会自己来存
+            if (restoredView && live?.unsaved) parkPage(live);
             const view = viewSnapshot(live ?? { empty: true });
             const label = '恢复前自动快照';
             checkpointId = store.appendEvent(PROJECT.id, {
@@ -7487,7 +7490,8 @@ export const server = http.createServer(async (req, res) => {
             if (restoredView) {
               restoredPage = { ...restoredView, projectId: PROJECT.id, selected: null, selectedEdge: null,
                 activeBookmark: bookmark ? { id: bookmark.id, name: bookmark.name, revision: bookmark.revision } : null,
-                reviewing: false, at: 0, ts: Date.now(), revision: eventId };
+                canvas: randomUUID(), owner: textOrNull(req.headers['x-callgraph-client'], 64),
+                unsaved: !bookmark || !sameViewScope(bookmark, restoredView), reviewing: false, at: 0, ts: Date.now(), revision: eventId };
               store.setSetting('ui.last-view.' + PROJECT.id, restoredPage);
             }
             return eventId;
@@ -7500,7 +7504,8 @@ export const server = http.createServer(async (req, res) => {
           overlay.edges = restored.edges;
           overlay.deleted = restored.deleted;
           overlay.layout = restored.layout;
-          broadcastChange('restore_point', p.actor === 'ai' ? 'ai' : 'user');
+          broadcastChange('restore_point', p.actor === 'ai' ? 'ai' : 'user',
+            { clientId: req.headers['x-callgraph-client'], ...(restoredPage && { revision: eventId }) });
           json(res, { ok: true, eventId, checkpointId, ...(restoredView ? { restoredView, bookmark } : {}) });
         })
         .catch((err) => {

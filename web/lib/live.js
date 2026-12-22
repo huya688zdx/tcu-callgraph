@@ -222,6 +222,11 @@ if (es) {
       if (m.actor === 'ai' && (state.at || reviewTransition())) markReviewUpdated();
       return;
     }
+    // 在别处恢复了历史：本窗口的画布已经不是最近画布，不等下一次存档被拒绝就说明
+    if (m.op === 'restore_point' && m.revision > pageRevision && m.clientId !== clientId) {
+      if (state.at || reviewTransition()) markReviewUpdated(false, 'live.reviewRestored');
+      else pageRefused(m.revision);
+    }
     if (m.actor !== 'ai') return;
     if (m.op === 'view.compose' && m.page) {
       if (m.page.revision <= Math.max(pageRevision, pendingCompose?.page.revision ?? 0)) return;

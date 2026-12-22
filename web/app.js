@@ -249,6 +249,16 @@ async function loadView(rootId, opts = {}) {
   return data;
 }
 
+/** 画布被恢复的历史或别处的画布换掉了：说明原来没保存的改动存在哪里，点一下就能回去。确实存下了才说。 */
+async function announceKept(left) {
+  if (!left.unsaved) return;
+  const { drafts } = await loadBookmarks().catch(() => ({ drafts: [] }));
+  if (!drafts.some((d) => d.canvas === left.canvas)) return;
+  toast(t('bookmark.keptAsDraft', { name: left.name || t('bookmark.unnamed') }), { duration: 10000, canvasOnly: true,
+    actionLabel: t('bookmark.draftOpen'), onAction: () => hooks.reopenDraft(left.canvas).catch(reportCanvasError) });
+}
+hooks.announceKept = announceKept;
+
 // 面板与交互模块通过钩子回调入口，避免循环依赖
 hooks.loadView = loadView;
 hooks.openFunctionAlone = (id) => {
@@ -288,6 +298,7 @@ hooks.restoreTimelineView = async (snapshot, revision, binding, leaving) => {
   const view = await loadView(snapshot.roots, { ...snapshot, nav: false, empty: !!snapshot.empty, binding, leaving });
   if (!view) throw new Error(t('app.viewFailed'));
   void loadStats().catch(error => console.warn(error));
+  announceKept(leaving);
 };
 hooks.renderDetail = renderDetail;
 hooks.syncComparison = syncComparison;

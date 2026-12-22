@@ -293,13 +293,13 @@ let reviewSeq = 0;
 let changingReview = false;
 let restoringSnapshot = false;
 let reviewAfterRestore = null;
-let latestUpdated = false;
+let latestUpdated = ''; // 回看期间最新画布变了，记下说明用的词条
 let reviewSessionChanged = false;
 
 export const reviewTransition = () => changingReview || restoringSnapshot;
-export function markReviewUpdated(sessionChanged = false) {
+export function markReviewUpdated(sessionChanged = false, reason = 'live.reviewLatestUpdated') {
   if (latestUpdated && (!sessionChanged || reviewSessionChanged)) return;
-  latestUpdated = true;
+  latestUpdated = reason;
   reviewSessionChanged ||= sessionChanged;
   showBar();
 }
@@ -316,7 +316,7 @@ function showBar() {
   const key = changingReview ? 'timeline.reviewLoading'
     : state.view?.reviewSnapshot ? 'timeline.reviewSnapshot' : 'timeline.reviewOverlay';
   barText.textContent = [t(key, { time, n: state.view?.nodes.length || 0 }),
-    latestUpdated && t('live.reviewLatestUpdated')].filter(Boolean).join(' · ');
+    latestUpdated && t(latestUpdated)].filter(Boolean).join(' · ');
   // 恢复动的不只是画布，点之前要说清楚会改到哪里、恢复后归谁。
   const to = state.view?.reviewBookmark;
   hintText.textContent = changingReview ? '' : [t('timeline.restoreScope'), state.view?.reviewSnapshot &&
@@ -331,7 +331,7 @@ function hideBar() {
   preReview = null;
   reviewTime = 0;
   changingReview = false;
-  latestUpdated = false;
+  latestUpdated = '';
   reviewSessionChanged = false;
   bar?.classList.remove('show');
   syncReviewControls();
@@ -405,7 +405,8 @@ async function exitReview() {
     // 换成别的画布时原来的画布留在撤销记录里，和没在回看时一样
     const owner = newer ? pageOwner(page, latest.bookmark) : {};
     const prior = 'binding' in owner ? { ...saved, binding: state.activeBookmark, canvas: state.canvas } : null;
-    const view = await hooks.loadView(target.roots, { ...target, nav: false, prior, canvas: undefined, leaving: leavingCanvas(saved), ...owner });
+    const left = leavingCanvas(saved);
+    const view = await hooks.loadView(target.roots, { ...target, nav: false, prior, canvas: undefined, leaving: left, ...owner });
     if (seq !== reviewSeq) return;
     if (!view) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(page?.revision);
@@ -419,6 +420,7 @@ async function exitReview() {
     draw();
     hideBar();
     void savePage(true).catch(() => {});
+    if (prior) hooks.announceKept(left);
   } catch (error) {
     if (seq !== reviewSeq) return;
     state.at = eventId;
