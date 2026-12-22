@@ -18,6 +18,10 @@ const NODE_GAP = 18;
 const LAYER_GAP = 36;
 // 从这个数起由 placement.js 摆放：按同一套走线得分，20 个以上的图它几乎总是更好，摆放只要几毫秒。
 const FAST_FROM = 21;
+// 函数不多时布线便宜，几种偏好各布一次按实际走线取优：估价看不出的交叉平均少一成半。再大就只布一次。
+const TAKES = [{}, { hub: 0 }, { below: 300, side: 400 }], TAKES_TO = 60;
+// 交叉处换面的收尾按线数增长很快，线太多时省去。
+const UNCROSS_TO = 400;
 const MODEL_ORDER = 'elk.layered.considerModelOrder.strategy';
 const edgeKey = (e) => `${e.from}->${e.to}:${e.line}|${e.kind}|${e.change || 'existing'}`;
 function modelOrder(nodes, edges) {
@@ -1279,16 +1283,17 @@ async function freshLayout(sized, edges, group, placed) {
     if (view) return view;
   }
   if (sized.length >= FAST_FROM) for (const loose of [1, 1.6, 2.4]) {
-    // 函数不多时布线便宜：几种偏好各布一次，按实际走线取优。估价看不出的交叉因此少将近两成。
-    const takes = sized.length <= 60 ? [{}, { below: 60 }, { area: 0.6 }] : [{}];
     let best = null, score = Infinity;
-    for (const [i, tune] of takes.entries()) {
+    for (const [i, tune] of TAKES.entries()) {
+      if (i && sized.length > TAKES_TO) break;
       const view = routeCandidate(!i && loose === 1 && placed || placeCanvas(sized, edges, { group, loose, tune }));
       if (!validLayout(view)) continue;
-      const next = takes.length > 1 ? quality(view) : 0;
+      const next = quality(view);
       if (next < score) { best = view; score = next; }
     }
-    if (best) return best;
+    if (!best) continue;
+    if (edges.length <= UNCROSS_TO) improveEdgeRoutes(best, best.edges, () => true, true);
+    return best;
   }
   return elkLayout(sized, edges, group);
 }

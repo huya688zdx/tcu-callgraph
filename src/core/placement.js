@@ -4,8 +4,8 @@
  * 每个框的内容写成一串记号：子项编号，以及并排（ROW）/ 叠放（COL）的起止。同一串记号既决定
  * 大小也决定坐标，交换或挪动子项只改几个记号，可以反复试算。步骤：
  *  1. 按调用先后给框内的子项排序：调用者在前，被调者按调用顺序；
- *  2. 自底向上为每个框保留几种宽高不同的排法，合并时按真实连线的长度和占地计价；
- *  3. 选定整图后自顶向下逐框交换、挪动子项，框外的一端使用当前真实坐标；
+ *  2. 自底向上为每个框保留几种宽高不同的排法，合并时按连线的长度和占地计价，整图取实际价格最低的一种；
+ *  3. 自顶向下逐框交换、挪动子项，框外的一端使用当前真实坐标；
  * 不看时钟，工作量按试算次数封顶；需要随机走步的地方用固定种子的数列。同样的输入得到同样的图。
  */
 import { textWidth } from './layout-metrics.js';
@@ -29,15 +29,16 @@ export const SPACE = { rootPad: 24, rootTop: 32, pad: 10, top: 32, nodeY: 18, no
 
 /** 走线、拐向、顺序和占地都折成像素，逐项相加就是一种摆法的价格。 */
 export const TUNE = {
-  below: 15, belowLeft: 500, above: 2500, left: 3000, // 被调者在正下方、左下方、正上方、左侧时的加价
-  hub: 300, // 与三个以上同文件函数相连的，每多一个，叠放在正上正下再加这么多
+  below: 150, belowLeft: 500, above: 2500, left: 3000, // 被调者在正下方、左下方、正上方、左侧时的加价
+  hub: 150, // 与三个以上同文件函数相连的，每多一个，叠放在正上正下再加这么多
+  fan: 750, // 与八个以上同文件函数相连的，至少加这么多：入口必须单独占一列
   wing: 80, // 同文件的变量叠放在函数正下方
   side: 200, // 上下相连却隔着别的函数，线要从旁边绕过去
   order: 2000, orderFar: 200, // 被调者的阅读顺序与调用顺序相反：同一文件 / 跨文件
   area: 0.3, lo: 1.2, hi: 1.5, // 占地的权重；宽高比在 lo ~ hi 之内不加价
+  head: 10, // 有线从上方进来的文件，标题下多留的高度
   // 以下只控制试算多少：子项不超过 dp 个时逐段合并，不超过 exhaustive 个时穷举交换和挪动。
-  dp: 8, exhaustive: 9, polish: 4, finish: 2, rough: 1, rounds: 2, large: 100, passes: 4, cap: 1.5e5,
-  heat: 0.6, tries: 100, base: 3e5, each: 3000,
+  dp: 6, exhaustive: 7, passes: 4, cap: 1.5e5, heat: 0.6, tries: 50, base: 3e5, each: 3000,
 };
 
 /** 小文件沿用基本间距；从第九个成员起逐步留出并行走线和标注的空间。 */
@@ -181,9 +182,9 @@ export class Placement {
     const fan = new Int32Array(m.n * 2);
     for (let f = 0; f < m.S.length; f++) if (m.owner[m.S[f]] === m.owner[m.T[f]]) { fan[m.S[f]]++; fan[m.n + m.T[f]]++; }
     // 同文件的变量放在读写它的函数旁边，不插进上下相连的调用链。
-    const { below, hub, wing } = this.tune;
+    const { below, hub, wing } = this.tune, wide = count => Math.max(count > 8 ? this.tune.fan : 0, Math.min(5, Math.max(0, count - 2)) * hub);
     this.low = Float64Array.from(m.S, (s, f) => m.owner[s] !== m.owner[m.T[f]] ? below : !m.C[f] ? below + wing
-      : below + Math.min(5 * hub, hub * Math.max(0, Math.max(fan[s], fan[m.n + m.T[f]]) - 2)));
+      : below + wide(Math.max(fan[s], fan[m.n + m.T[f]])));
     // 走线总长随画布边长增长，占地的价格据此折算，不随图的大小另调。
     this.price = this.tune.area * (0.36 * Math.max(4, links) / Math.sqrt(area * 5 || 1) + 0.003);
     this.lanes = m.boxes.map(b => b.file && b.kids.every(k => k < m.n));
@@ -347,21 +348,17 @@ export class Placement {
 
 // ---------------- 步骤 1：框内子项的先后 ----------------
 
-/** 框内连线按子项两两合并；框外的一端化为拉向四边的力：首轮假定调用者在左上、被调者在右下，之后用真实方位。 */
-function siblings(p, b, placed) {
-  const { m, X, Y, W, H } = p, k = m.boxes[b].kids.length, list = m.touch[b], id = m.n + b;
-  const pull = [0, 1, 2, 3].map(() => new Float64Array(k)), [left, right, up, down] = pull;
-  const seen = new Map(), links = [], x0 = X[id], y0 = Y[id], x1 = x0 + W[id], y1 = y0 + H[id];
+/** 框内连线按子项两两合并；框外的一端化为拉向四边的力，假定调用者在左上、被调者在右下。 */
+function siblings(p, b) {
+  const { m } = p, k = m.boxes[b].kids.length, list = m.touch[b];
+  const [left, right, up, down] = [0, 1, 2, 3].map(() => new Float64Array(k));
+  const seen = new Map(), links = [];
   for (let i = 0; i < list.length; i += 3) {
     const f = list[i], q = m.Q[f], s = list[i + 1], t = list[i + 2];
     if (s >= 0 && t >= 0) {
       const key = s * k + t, link = seen.get(key);
       if (link) link.q += q;
       else { const next = { s, t, q, low: p.low[f] }; seen.set(key, next); links.push(next); }
-    } else if (placed) {
-      const slot = s < 0 ? t : s, end = s < 0 ? m.S[f] : m.T[f], x = X[end] + W[end] / 2, y = Y[end] + H[end] / 2;
-      if (x < x0) left[slot] += q; else if (x > x1) right[slot] += q;
-      if (y < y0) up[slot] += q; else if (y > y1) down[slot] += q;
     } else if (s < 0) { left[t] += 0.4 * q; up[t] += 0.2 * q; }
     else { right[s] += 0.4 * q; down[s] += 0.2 * q; }
   }
@@ -432,11 +429,8 @@ function chunks(list, size) {
   return out;
 }
 
-/**
- * 同一文件的函数：调用树、按调用深度分列、按先后顺序折行，各出几种长宽。函数不多时先就地改进再比较。
- * 已经选过一轮时不再从头生成，只把上轮留下的几种和现状按真实方位重新计价。
- */
-function fileShapes(p, b, seq, local, again) {
+/** 同一文件的函数：调用树、按调用深度分列、按先后顺序折行，各出几种长宽。 */
+function fileShapes(p, b, seq, local) {
   const k = seq.length, shelf = new Shelf(p.price), tried = new Set(), { search } = p;
   search.begin(b, local);
   const add = (prog) => {
@@ -446,11 +440,6 @@ function fileShapes(p, b, seq, local, again) {
     const cost = search.score(prog, prog.length), w = p.outW, h = p.outH, bare = cost - p.price * w * h;
     if (shelf.wants(w, h, bare)) shelf.put(w, h, bare, { w, h, cost: bare, prog, pick: null });
   };
-  if (again) {
-    add(p.prog[b]);
-    for (const a of p.alts[b]) add(a.prog);
-    return shelf.list();
-  }
   if (local.links.length) {
     for (const prog of treeShapes(p, b, seq, local)) add(prog);
     const layers = layersOf(seq, local.links), widest = layers.reduce((w, l) => Math.max(w, l.length), 1);
@@ -464,13 +453,6 @@ function fileShapes(p, b, seq, local, again) {
     const r = Math.ceil(k / cols);
     if (r !== rows) add(laneProg(chunks(seq, r)));
     rows = r;
-  }
-  const list = shelf.list();
-  if (k < 3 || k > p.tune.exhaustive) return list;
-  const price = a => a.cost + p.price * a.w * a.h;
-  for (const a of list.sort((u, v) => price(u) - price(v)).slice(0, p.m.n > 2 * p.tune.large ? 2 : p.tune.polish)) {
-    search.improve(a.prog, 0, p.tune.finish);
-    add(Array.from(search.cur.subarray(0, search.len)));
   }
   return shelf.list();
 }
@@ -669,29 +651,20 @@ function wrapShapes(p, b, seq, local) {
   return shelf.list();
 }
 
-/** 自底向上生成各框的候选，再从整图的候选里选价格最低的一个往下落实。再次调用时沿用现有的先后顺序和真实方位。 */
-export function construct(p, again = false) {
-  const { m, tune } = p, { n, boxes } = m, order = again ? null : flowOrder(m);
+/** 自底向上生成各框的候选，再从整图的几种候选里选实际价格最低的一个往下落实。 */
+export function construct(p) {
+  const { m, tune } = p, { n, boxes } = m, order = flowOrder(m);
   const sum = new Float64Array(m.B), count = new Float64Array(m.B);
   for (let b = m.B - 1; b >= 0; b--) {
-    const { kids } = boxes[b], k = kids.length, local = siblings(p, b, again);
-    let seq;
-    if (again) seq = p.prog[b].filter(c => c >= 0);
-    else {
-      const key = new Float64Array(k);
-      for (let i = 0; i < k; i++) {
-        const id = kids[i], total = id < n ? order[id] : sum[id - n], members = id < n ? 1 : count[id - n];
-        key[i] = total / members; sum[b] += total; count[b] += members;
-      }
-      seq = sequence(k, local.links, key);
+    const { kids } = boxes[b], k = kids.length, local = siblings(p, b), key = new Float64Array(k);
+    for (let i = 0; i < k; i++) {
+      const id = kids[i], total = id < n ? order[id] : sum[id - n], members = id < n ? 1 : count[id - n];
+      key[i] = total / members; sum[b] += total; count[b] += members;
     }
-    let list;
-    if (p.lanes[b]) list = fileShapes(p, b, seq, local, again);
-    else if (k <= tune.dp) list = sliceShapes(p, b, seq, local);
-    else list = wrapShapes(p, b, seq, local);
+    const seq = sequence(k, local.links, key), shapes = p.lanes[b] ? fileShapes : k <= tune.dp ? sliceShapes : wrapShapes;
     // 与框外相连的函数的重心，供上一层估计连线长度。
     const all = p.lanes[b] ? null : optionsOf(p, b);
-    p.alts[b] = list.map((a) => {
+    p.alts[b] = shapes(p, b, seq, local).map((a) => {
       for (let i = 0; i < k; i++) {
         const own = all && all[i][a.pick[i]];
         p.cw[i] = own ? own.w : p.W[kids[i]]; p.ch[i] = own ? own.h : p.H[kids[i]];
@@ -705,9 +678,14 @@ export function construct(p, again = false) {
       return { ...a, w: Math.max(a.w + 2 * p.pad[b], p.min[b]), h: a.h + p.top[b] + p.pad[b], cx: sx / sw, cy: sy / sw };
     });
   }
-  // 整图的候选按估价从低到高。
-  p.ranked = p.alts[0].map((a, q) => [a.cost + p.price * p.canvas(a.w, a.h), q]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(r => r[1]);
-  apply(p, 0, p.ranked[0]);
+  let best = Infinity, first = 0;
+  p.alts[0].forEach((_, q) => {
+    apply(p, 0, q);
+    p.arrange();
+    const J = p.total();
+    if (J < best) { best = J; first = q; }
+  });
+  apply(p, 0, first);
   p.arrange();
 }
 
@@ -720,26 +698,7 @@ function apply(p, b, q) {
 
 export function solve(p) {
   const { tune, m } = p;
-  let best = Infinity, keep = null;
-  // 每轮按整图的实际价格挑一种形状，粗改一遍再与上轮比较。
-  const pick = () => {
-    let first = p.ranked[0], price = Infinity;
-    for (const q of p.ranked) { apply(p, 0, q); p.arrange(); const J = p.total(); if (J < price) { price = J; first = q; } }
-    apply(p, 0, first);
-    p.arrange();
-    const J = refine(p, tune.rough);
-    if (J < best - 1e-6) { best = J; keep = p.prog.slice(); return true; }
-    p.prog = keep.slice();
-    p.arrange();
-    return false;
-  };
   construct(p);
-  pick();
-  // 局部改进改变了先后顺序和各框的方位，据此再选一次各框的形状；图越大一轮越贵，收益也越小。
-  for (let round = m.n > tune.large ? m.n > 2 * tune.large ? 2 : 1 : 0; round < tune.rounds; round++) {
-    construct(p, true);
-    if (!pick()) break;
-  }
   // 子项多的框逐个试遍太贵，按总工作量分配试算次数。
   let demand = 0;
   for (let b = 0; b < m.B; b++) {
@@ -747,7 +706,23 @@ export function solve(p) {
     if (k > tune.exhaustive) demand += tune.tries * k * (m.touch[b].length / 3 + k);
   }
   const share = Math.min(1, (tune.base + tune.each * m.n) / Math.max(1, demand));
-  return refine(p, tune.passes, tune.tries * share);
+  refine(p, tune.passes, tune.tries * share);
+  return headroom(p);
+}
+
+/**
+ * 从上方进入文件第一行的线在函数上方 15px 处拐弯，正好压在标题上。这样的文件把第一行往下让一点，
+ * 并排的文件一起让，各行仍然对齐。
+ */
+function headroom(p) {
+  const { m, X, Y, W, H, RY, top, lanes, tune } = p, { n, S, T, owner } = m, rows = new Set();
+  if (m.group) for (let f = 0; f < S.length; f++) {
+    const s = S[f], t = T[f], b = owner[t], aside = X[s] - X[t] - W[t], down = Y[t] - Y[s] - H[s];
+    if (owner[s] !== b && lanes[b] && RY[t] <= top[b] + 1 && X[t] < X[s] + W[s] - 4 && down >= Math.max(0, aside)) rows.add(Math.round(Y[n + b]));
+  }
+  for (let b = 0; b < m.B; b++) if (lanes[b] && rows.has(Math.round(Y[n + b]))) top[b] += tune.head;
+  if (rows.size) p.arrange();
+  return p.total();
 }
 
 // ---------------- 步骤 3：逐框改进 ----------------
