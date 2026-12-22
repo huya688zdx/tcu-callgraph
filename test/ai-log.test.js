@@ -1,50 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
-import { shiftId, taskId, threeVehicles, toolBench, VEHICLES } from './fixtures/ai-tool-bench.js';
+import { eventPage as logPage } from './fixtures/ai-page.js';
+import { shiftId, taskId, VEHICLES } from './fixtures/ai-tool-bench.js';
 
 const X = shiftId('x223'), TASK = taskId('x223'), MAIN = shiftId('x223', 'Shift_Main'), all = VEHICLES.map(v => shiftId(v));
 const BAD = '<img src=x onerror=alert(1)>';
 const start = (callId, name, group, more = {}) => ({ type: 'tool_start', callId, name, op: name, group, at: Date.now(), access: 'read', ids: [], ...more });
 const end = (callId, name, group, outcome, more = {}) => ({ type: 'tool_end', callId, name, op: name, group, access: 'read', ok: !['fail', 'dup', 'block'].includes(outcome), outcome, ids: [], ms: 120, summary: '摘要 ' + name, digest: name + ' digest', arguments: { secret: 1 }, evidence: [], ...more });
 const chain = { id: 'up', kind: 'call', title: 'x', steps: [{ id: TASK, name: 'Task_10ms' }, { id: MAIN, name: 'Shift_Main', edgeKind: 'call' }, { id: X, name: 'Shift_Calc', edgeKind: 'call' }], edgeKeys: [`${TASK}->${MAIN}:5`, `${MAIN}->${X}:11`] };
-
-/** 真实页面和服务，模型的回复换成测试一条条送入的事件。 */
-async function logPage(t, { threads, width = 1400, height = 900 } = {}) {
-  try { resolveChromePath(); } catch (error) { t.skip(error.message); return null; }
-  const bench = await toolBench(t, threeVehicles());
-  await bench.post('/api/page', { roots: [TASK], up: 0, down: 3 });
-  if (threads) await bench.post('/api/ai/chats', { activeId: threads[0].id, threads });
-  const browser = await launchCdp({ url: bench.srv.baseUrl, width, height });
-  t.after(() => browser.close());
-  const ev = code => browser.evaluate(code);
-  const size = (w, h) => browser.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
-  await size(width, height);
-  const open = async () => {
-    await browser.waitFor('window.__cg?.view?.nodes.length > 2', { timeoutMs: 30000 });
-    await ev('aiBtn.click()');
-    await browser.waitFor("aiModel.value === 'mock'");
-    await ev("document.querySelector('[data-ai-tab=chat]').click()");
-  };
-  await open();
-  const settled = async (what = 'aiMessages') => { for (let last = '', now; (now = await ev(`${what}.innerHTML`)) !== last; last = now) await new Promise(resolve => setTimeout(resolve, 150)); };
-  const ask = async (text = '差在哪') => {
-    await ev(`import('/lib/api.js').then(({ api }) => {
-      window.push = null;
-      api.aiChat = async (_body, signal) => new Response(new ReadableStream({ start(c) {
-        window.push = events => { for (const event of events) c.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n')); };
-        window.over = () => c.close();
-        signal.addEventListener('abort', () => { try { c.error(new DOMException('aborted', 'AbortError')); } catch {} });
-      } }));
-      aiPromptInput.value = ${JSON.stringify(text)}; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click();
-    })`);
-    await browser.waitFor('Boolean(window.push)');
-  };
-  const push = async (...events) => { await ev(`push(${JSON.stringify(events)})`); await new Promise(resolve => setTimeout(resolve, 120)); };
-  const line = () => ev("(el => [...el.querySelectorAll(':scope > :not(.spin, .clk)')].map(part => part.textContent).join(' '))(document.querySelector('.ai-msg.assistant:last-child .logh .lt'))");
-  const rows = () => ev("[...document.querySelectorAll('.ai-msg.assistant:last-child .ai-steps > li')].map(li => li.matches('.why, .note') ? li.className + ': ' + li.textContent : [li.className.replace('ai-step ', ''), ...['vb', 'ob', 'rs'].map(name => li.querySelector('.' + name)?.textContent)].filter(Boolean).join(' | '))");
-  return { ...bench, browser, ev, size, open, ask, push, line, rows, settled };
-}
 
 test('执行中始终一行，高度不变；点开后每一步都在，行不替换、不移动，原因等同组都结束才写；重开和刚答完一样', async t => {
   const page = await logPage(t);
@@ -74,6 +37,7 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
   await push(end('a', 'read_function', 1, 'dup', { query: 'Shift_Calc', count: 3, candidates: all, errorCode: 'ambiguous' }));
   assert.equal((await rows()).filter(row => row.startsWith('why')).length, 0, '同一组还有没结束的，原因先不写');
   await push(end('b', 'find_symbols', 1, 'none', { query: BAD, count: 0 }));
+  await browser.waitFor("/x251/.test(document.querySelector('.ai-steps .why')?.textContent)"); // 车型标记要问过服务端才有
   assert.deepEqual((await rows()).slice(2), ['dup | 读取函数 | Shift_Calc | 重名', `none | 查找名称 | ${BAD} | 没找到`, 'why: “Shift_Calc”有 3 个同名定义：x222x223x251', 'wait']);
   await push(start('c', 'read_function', 2, { ids: all }), start('d', 'trace_upstream', 2, { ids: [X] }));
   // 展开一步的详情，之后别的步骤更新时它和焦点都留着。
@@ -160,7 +124,7 @@ test('旧对话的步骤照样能看，失败用中性的样子；窄窗和三�
   await settled();
   const shown = await rows();
   assert.deepEqual([shown[1], shown[2].split(' | ').at(-1), shown[3], shown[4].split(' | ').at(-1), shown.at(-2).split(' | ').at(-1)], ['ok | 读取函数 | x223Shift_Calc()', '失败', 'why: ' + BAD, '没有执行', '改了画布']);
-  assert.deepEqual(await ev("[document.querySelectorAll('.ai-step.lost').length, document.querySelectorAll('.ai-msg img').length, [...document.querySelectorAll('.ai-caveat p')].map(p => p.className)]"), [0, 0, ['old', 'block']]);
+  assert.deepEqual(await ev("[document.querySelectorAll('.ai-step.lost').length, document.querySelectorAll('.ai-msg img').length, [...document.querySelectorAll('.ai-caveat p')].map(p => p.className), document.querySelectorAll('.box[data-wait]').length]"), [0, 0, ['old'], 1], '只读拦下的修改在等确认的框里，不在这里重复');
   for (const [width, lang] of [[1400, 'zh-CN'], [901, 'ja'], [420, 'en'], [320, 'ja'], [320, 'zh-CN']]) {
     await size(width, 800);
     await ev(`import('/i18n.js').then(m => m.setLang('${lang}'))`);

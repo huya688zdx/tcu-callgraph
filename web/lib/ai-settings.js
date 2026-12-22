@@ -10,7 +10,9 @@ import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachment
 import { createAnswers, questionScope } from './ai-answers.js';
 import { createCanvasLink } from './ai-canvas-link.js';
 import { DEF } from './ai-defaults.js';
-import { clearAiOverlay, setAiOverlay } from './ai-overlay.js';
+import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay.js';
+import { createPopovers } from './ai-popover.js';
+import { createPost, splitAnswer } from './ai-post.js';
 import { api, clientId } from './api.js';
 import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
@@ -19,10 +21,11 @@ import { hydrateIcons, icon, setIconText } from './ai-icons.js';
 import { h } from './ai-dom.js';
 import { createLogs } from './ai-log.js';
 import { settleSteps } from './ai-steps.js';
+import { createThread } from './ai-thread.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
+import { createUndo } from './ai-undo.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
-import { refreshAfterAiUndo } from './live.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
@@ -253,10 +256,9 @@ let renamingThread = null;
 let activeAbort = null;
 let pendingSteer = null;
 let compacting = null;
-let stickToBottom = true;
+let asking = null; // 正在回答的那条提问
 let promptOverheads = {}; // { 语言: { read, edit } }，系统提示与工具说明的固定占用
 let liveContext = null; // 本轮请求的实际构成，由服务端随指标给出
-let shownFrom = { threadId: '', index: 0 }; // 长对话只渲染最近一段，更早的按需补上
 let canvasSelection = null; // 被动画布候选（不主动随普通发送进入模型）
 const pinnedSelections = []; // 显式附着/暂存的上下文芯片（支持单轮自动消费或 _pinned 跨轮锁定）
 const MAX_PINNED_SELECTIONS = 16;
@@ -340,7 +342,6 @@ function newThreadObject(title = NEW_THREAD_TITLE, bm = state.activeBookmark) {
 function setActiveChat(id) {
   if (id !== activeChatId) {
     composerAccess = 'read';
-    stickToBottom = true;
     if (restoredTurn && restoredTurn.threadId !== id) {
       inputEl.value = '';
       restoredTurn = null;
@@ -719,20 +720,14 @@ function updateChatControls() {
   for (const chip of selectionQuestions.children) chip.disabled = Boolean(compacting);
 }
 
-function isNearBottom(el) {
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-}
-
-function followChatScroll() {
-  if (stickToBottom) messagesEl.scrollTop = messagesEl.querySelector('.empty') ? 0 : messagesEl.scrollHeight;
-}
+/** 内容变高了：位置稍后重新量，读者选了「跟着看」才滚到底。 */
+const grew = () => talk.places.changed(true);
 
 /** 回答的正文和里面能点的名字、源码、路径。 */
 const answers = createAnswers({
-  thread: messagesEl, panel: drawer, messages: () => activeThread().messages, report: setChatStatus, onGrow: followChatScroll,
+  thread: messagesEl, panel: drawer, messages: () => activeThread().messages, report: setChatStatus, onGrow: grew, steady: run => talk.hold(run),
   markSymbol: (id, el) => link.markOne(id, originOf(el)), markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
-  // 正在看展开的源码：新到的文字不把它推走，收起以后也停在原处。
-  onPeek: () => { stickToBottom = false; },
+  onPeek: () => talk.places.changed(),
   onCanvasChange: () => figures.syncCanvas(),
   onWidth: () => logs.fit(),
 });
@@ -742,8 +737,6 @@ const answers = createAnswers({
 const singlePane = window.matchMedia('(max-width: 900px)');
 /** 从哪个对话、第几问、哪个控件点出来的。 */
 const originOf = el => ({ threadId: activeChatId, turn: Number(el.closest('[data-turn]')?.dataset.turn) || 0, el });
-/** 到这条消息为止是第几问。 */
-const turnOf = (messages, message) => messages.slice(0, messages.indexOf(message) + 1).filter(item => item.role === 'user').length;
 
 const link = createCanvasLink({
   single: singlePane, about: answers.about, known: answers.known, report: setChatStatus,
@@ -751,7 +744,7 @@ const link = createCanvasLink({
 });
 
 const figures = createFigures({
-  thread: messagesEl, about: answers.about, onNames: answers.onNames, link, originOf, onResize: followChatScroll,
+  thread: messagesEl, about: answers.about, onNames: answers.onNames, link, originOf, onResize: () => talk.places.changed(),
   /** 现在的工程里每个任务怎样到达这个函数，一页一页取完。 */
   async tracePaths(id) {
     const paths = [];
@@ -777,9 +770,9 @@ function say(text) {
 }
 
 /** 执行记录：始终一行，点开后每一步都在。结果一栏能带读者去看下面的图和画布改动。 */
-const madeBy = (box, step, to) => (to === 'fig' ? figures.find(box, step) : box.querySelector('.ai-msg-toolbar:has(.ai-undo-btn)'));
+const madeBy = (box, step, to) => (to === 'fig' ? figures.find(box, step) : box.querySelector('.ai-change'));
 const logs = createLogs({
-  thread: messagesEl, about: answers.about, onNames: answers.onNames, say, onResize: followChatScroll,
+  thread: messagesEl, about: answers.about, onNames: answers.onNames, say, onResize: () => talk.places.changed(),
   keyOf: box => `${activeChatId} ${box.dataset.turn}`,
   markSymbol: (id, el) => link.markOne(id, originOf(el)),
   hasMade: (box, step, to) => Boolean(madeBy(box, step, to)),
@@ -790,12 +783,54 @@ const logs = createLogs({
   },
 });
 
+/* ---------- 对话正文 ---------- */
+
+const popovers = createPopovers({ panel: drawer, thread: messagesEl });
+const undo = createUndo({ onChange: (id) => { post.refresh(messagesEl, id); talk.places.refresh(); } });
+/** 助手加进画布的、检查出问题的那几个，整组标出来。 */
+const marks = {
+  overlay: (ids, el) => (ids.length === 1 ? { action: 'highlight', kind: 'one', key: overlayKey(ids), nodeIds: ids, edgeKeys: [], origin: originOf(el) }
+    : { action: 'highlight', key: overlayKey(ids), nodeIds: ids, edgeKeys: [], origin: originOf(el) }),
+  isMarked: ids => isMarked(overlayKey(ids)),
+  mark: (ids, el) => link.toggle(marks.overlay(ids, el)),
+};
+const post = createPost({
+  about: answers.about, popovers, undo, link: marks, readSource: body => api.aiSource({ ...body, language: getLang() }), onResize: () => talk.places.changed(),
+  view: { isLast: message => activeThread().messages.at(-1) === message, messages: () => activeThread().messages, busy: () => Boolean(activeAbort || compacting) },
+  figure: (box, message) => figures.render(box, message, { scope: questionScope(talk.questionBefore(message)), turn: Number(box.dataset.turn) || 0 }),
+  after: (box, message) => followupsEl(message, activeThread()),
+  act: {
+    allow: message => allowOnce(message), fix: issue => void sendPrompt(issue.fixPrompt), choose: chooseOption,
+    goOn: () => { if (idleNow()) void sendPrompt(t('ai.stop.goOnPrompt'), null, { readOnly: true, original: {}, show: t('ai.stop.goOn') }); },
+    canRetry: message => canRetry(message, interruptedInputs.get(message)), retry: retryTurn, inspect: inspectTurn, restore: restoreTurn, again: askAgain,
+    readThese: (items) => { if (idleNow()) void sendPrompt(t('ai.end.readPrompt', { names: items.map(item => item.id).join(t('ai.prose.comma')) }), null, { readOnly: true, show: t('ai.end.readShow', { n: items.length }) }); },
+    copy: copyText,
+  },
+});
+const talk = createThread({
+  root: messagesEl, wrap: messagesEl.parentElement, outline: document.getElementById('aiOutline'), ruler: document.getElementById('aiRuler'),
+  messages: () => activeThread().messages, threadId: () => activeChatId, running: message => message === asking,
+  answers, logs, post, about: answers.about, popovers, undone: message => undo.of(message.changeset.id).state === 'undone',
+  act: { edit: message => prefillPrompt(message.text), copy: copyText, openImage: image => openImageLightbox(image.dataUrl, image.label) },
+  marked: () => { const at = state.aiOverlay?.origin; return at?.threadId === activeChatId && at.el?.isConnected && at.el !== messagesEl && messagesEl.contains(at.el) ? at.el : null; },
+});
+answers.onNames(() => { post.namesChanged(messagesEl); });
+document.addEventListener('cg:ai-overlay-changed', () => { post.refresh(messagesEl); talk.places.changed(); });
+/** 现在能不能发新的一问。 */
+const idleNow = () => !activeAbort && !compacting && chatProjectId === (state.view?.projectId ?? chatProjectId);
+
+async function copyText(text) {
+  const copied = await navigator.clipboard.writeText(text).then(() => true, () => false);
+  setChatStatus(() => t(copied ? 'ai.copied.text' : 'ai.prose.copyFailed'), !copied);
+}
+
 /** 滚到看得见的地方，焦点过去，闪一下。 */
 function reveal(el, focus = el) {
   const view = messagesEl.getBoundingClientRect(), at = el.getBoundingClientRect();
-  if (at.top < view.top + 8 || at.bottom > view.bottom - 8) messagesEl.scrollTop += at.top - view.top - Math.min(view.height / 3, 60);
+  // 上沿留出位置条的高度。
+  if (at.top < view.top + 36 || at.bottom > view.bottom - 8) messagesEl.scrollTop += at.top - view.top - Math.min(view.height / 3, 60);
   focus?.focus({ preventScroll: true });
-  const flash = el.closest('p, li, tr, .ai-chain-card') || el;
+  const flash = el.closest('p, li, tr, .ai-chain-card, .ai-change') || el;
   flash.classList.remove('flash');
   void flash.offsetWidth;
   flash.classList.add('flash');
@@ -814,7 +849,7 @@ function backToText({ origin, key, nodeIds }) {
   if (!drawer.classList.contains('show')) void showDrawer();
   setTab('chat');
   const boxes = () => [...messagesEl.querySelectorAll(`.ai-msg[data-turn="${origin.turn}"]`)];
-  while (!boxes().length && shownFrom.index && shownFrom.threadId === activeChatId) showEarlierMessages();
+  talk.reach(origin.turn);
   const box = boxes().at(-1), names = nodeIds.length === 1 ? `.sym[data-ai-sym="${CSS.escape(nodeIds[0])}"], ` : '';
   let el = origin.el?.isConnected ? origin.el : box?.querySelector(`${names}[data-overlay-key="${CSS.escape(key || '')}"]`) || box;
   // 收起来的内容里看不见，落到外面第一层看得见的。
@@ -822,49 +857,13 @@ function backToText({ origin, key, nodeIds }) {
   if (el && messagesEl.contains(el)) reveal(el);
 }
 
-function renderQuestion(text, message, thread) {
-  const card = document.createElement('div');
-  card.className = 'ai-question';
-  text.before(card);
-  card.appendChild(text);
-
-  const options = document.createElement('div');
-  options.className = 'ai-question-opts';
-  if (message.questionOptions.length) card.appendChild(options);
-
-  const pending = thread.messages.at(-1) === message;
-  for (const [index, option] of message.questionOptions.entries()) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ai-q-opt';
-    button.textContent = option.label;
-    button.disabled = !pending;
-    button.classList.toggle('chosen', index === message.questionSelected);
-    if (option.description) {
-      const description = document.createElement('small');
-      description.textContent = option.description;
-      button.appendChild(description);
-    }
-    button.addEventListener('click', () => {
-      if (activeAbort || compacting || activeChatId !== thread.id || thread.messages.at(-1) !== message) return;
-      if (chatProjectId !== (state.view?.projectId ?? chatProjectId)) return;
-      if (!llmConfig.baseUrl || !llmConfig.model) {
-        void sendPrompt(option.label);
-        return;
-      }
-      message.questionSelected = index;
-      button.classList.add('chosen');
-      void sendPrompt(option.label);
-    });
-    options.appendChild(button);
-  }
-
-  if (pending && message.allowCustom !== false) {
-    const hint = document.createElement('p');
-    hint.className = 'ai-q-hint';
-    hint.textContent = t('ai.questionCustom');
-    card.appendChild(hint);
-  }
+/** 选了一项：当作回答发出去。 */
+function chooseOption(message, index) {
+  if (!idleNow() || activeThread().messages.at(-1) !== message) return;
+  const { label } = message.questionOptions[index];
+  // 还没配置模型时只提示去配置，题目留着。
+  if (llmConfig.baseUrl && llmConfig.model) message.questionSelected = index;
+  void sendPrompt(label);
 }
 
 function prefillPrompt(draft, readOnly = false) {
@@ -926,48 +925,31 @@ function buildFallbackFollowups(message) {
   ];
 }
 
-/** 本轮因只读而没有执行的修改，可以由用户一键授权后重做。 */
-function readOnlyRetry(message, thread) {
-  if (!message.readTurn || !message.tools?.some(tool => tool.blocked && tool.access === 'edit')) return null;
-  const original = thread.messages[thread.messages.indexOf(message) - 1];
-  if (original?.role !== 'user' || !original.text) return null;
-  return () => {
-    composerAccess = 'edit';
-    const { files, images, attachments, stagedImages, uiContext, history } = sentInputs.get(original) || {};
-    void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history } });
-  };
+/** 本轮因只读而没有执行的修改，读者点头后重新执行这一问。只允许这一次，输入栏的权限不变。 */
+function allowOnce(message) {
+  const original = talk.questionBefore(message);
+  if (!original?.text || !idleNow() || activeThread().messages.at(-1) !== message) return;
+  const { files, images, attachments, stagedImages, uiContext, history } = sentInputs.get(original) || {};
+  void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', show: original.show, original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history } });
 }
 
-function renderFollowups(box, message, thread) {
-  if (thread.messages.at(-1) !== message || message.error) return;
+function followupsEl(message, thread) {
+  if (thread.messages.at(-1) !== message || message.error || message.stopped) return null;
   const tools = message.tools || [];
-  if (tools.some(tool => tool.name === 'ask_user')) return;
+  if (Array.isArray(message.questionOptions) || tools.some(tool => tool.name === 'ask_user')) return null;
   const dynamicOptions = sanitizeSuggestions(message.suggestions);
   let options = dynamicOptions;
   const isDynamic = dynamicOptions.length > 0;
   if (!isDynamic) {
-    if (message.completed === false) return;
+    if (message.completed === false) return null;
     options = buildFallbackFollowups(message);
   }
-  if (!options.length) return;
+  if (!options.length) return null;
 
   const chips = document.createElement('div');
   chips.className = 'ai-followups';
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', isDynamic ? t('ai.followupDynamic') : t('ai.followupGroup'));
-  const redo = readOnlyRetry(message, thread);
-  if (redo) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ai-followup-chip primary';
-    button.dataset.aiRedo = 'edit';
-    button.textContent = t('ai.follow.retryEdit');
-    button.addEventListener('click', () => {
-      if (activeAbort || compacting || activeChatId !== thread.id || thread.messages.at(-1) !== message) return;
-      redo();
-    });
-    chips.append(button);
-  }
   for (const option of options) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -984,14 +966,13 @@ function renderFollowups(box, message, thread) {
       } else {
         void sendPrompt(option.prompt, undefined, {
           ...(!isDynamic && option.edit ? { accessMode: 'edit' } : {}),
-          readOnly: option.readOnly === true || (!isDynamic && !option.edit),
+          readOnly: option.readOnly === true || (!isDynamic && !option.edit), show: option.label,
         });
       }
     });
     chips.appendChild(button);
   }
-  box.appendChild(chips);
-  syncInputSuggestion();
+  return chips;
 }
 
 function selectionKey(selection) {
@@ -1360,7 +1341,6 @@ function renderSelectionBar() {
   syncChipFocus();
   refreshUsage();
   void loadTwinLabels();
-  followChatScroll();
 }
 
 function setCanvasSelection(selection, explicit = false) {
@@ -1865,92 +1845,6 @@ function showEmptyChat() {
   markChatStarted(false);
 }
 
-function renderEvidence(box, evidence) {
-  if (!evidence?.length) return;
-  let list = box.querySelector('.ai-source-list');
-  if (!list) {
-    list = document.createElement('div');
-    list.className = 'ai-source-list';
-    box.querySelector('.ai-msg-text').after(list);
-  }
-  // Receipts are appended in tool order. Keep an opened source excerpt and its focus.
-  for (const item of evidence.slice(list.children.length)) {
-    const block = document.createElement('details');
-    const label = document.createElement('summary');
-    label.textContent = `${item.file}:${item.startLine}–${item.endLine}${item.traceVersion ? ' [' + item.traceVersion + ']' : ''}`;
-    label.title = t('ai.sourceRead');
-    const pre = document.createElement('pre');
-    item.source.split('\n').forEach((line, i) => {
-      const row = document.createElement('span');
-      row.dataset.line = item.startLine + i;
-      row.tabIndex = -1;
-      row.textContent = `${item.startLine + i}  ${line}`;
-      pre.append(row);
-    });
-    block.append(label, pre);
-    list.append(block);
-  }
-}
-
-/** 没有查成、没有读全的写在结论下面；一个字都没答出来时写在执行记录下面。 */
-function placeDoubts(box, prose, message, log) {
-  const el = logs.doubtsEl(message, () => { log?.toggle(true); log?.el.scrollIntoView({ block: 'nearest' }); });
-  if (prose && message.text) prose.aside(el);
-  else if (el && log) log.el.after(el);
-}
-
-/** 调用路径、读写关系和导览的入口，画在回答下面；重画时换掉旧的。 */
-function renderFigures(box, message, question) {
-  const el = figures.render(box, message, { scope: questionScope(question), turn: Number(box.dataset.turn) || 0 });
-  if (!el) return;
-  (box.querySelector('.ai-source-list') || box.querySelector('.ai-msg-text')).after(el);
-}
-
-function renderHealthCard(box, report) {
-  if (!report) return;
-  const card = document.createElement('div');
-  card.className = 'ai-health-card';
-  const head = document.createElement('div');
-  head.className = 'ai-health-head';
-  head.textContent = t('ai.health', { score: report.score ?? 100, summary: report.summary || '' });
-  card.appendChild(head);
-  if (Array.isArray(report.issues) && report.issues.length) {
-    const list = document.createElement('div');
-    list.className = 'ai-health-issues';
-    for (const issue of report.issues) {
-      const row = document.createElement('div');
-      row.className = `ai-health-issue sev-${issue.severity || 'medium'}`;
-      const rowHead = document.createElement('div');
-      rowHead.style.display = 'flex';
-      rowHead.style.justifyContent = 'space-between';
-      rowHead.style.gap = '6px';
-      const title = document.createElement('strong');
-      title.textContent = issue.title || issue.id;
-      rowHead.appendChild(title);
-      if (issue.fixPrompt) {
-        const fixBtn = document.createElement('button');
-        fixBtn.type = 'button';
-        fixBtn.textContent = t('ai.fix');
-        fixBtn.style.height = '21px';
-        fixBtn.style.fontSize = '11px';
-        fixBtn.addEventListener('click', () => void sendPrompt(issue.fixPrompt));
-        rowHead.appendChild(fixBtn);
-      }
-      row.appendChild(rowHead);
-      if (issue.detail) {
-        const det = document.createElement('div');
-        det.style.color = '#5F5E5A';
-        det.style.marginTop = '2px';
-        det.textContent = issue.detail;
-        row.appendChild(det);
-      }
-      list.appendChild(row);
-    }
-    card.appendChild(list);
-  }
-  box.appendChild(card);
-}
-
 // Keep the submitted attachments and selection available for an exact retry in this tab.
 const interruptedInputs = new WeakMap();
 const sentInputs = new WeakMap();
@@ -1995,181 +1889,65 @@ async function readTurnStatus(id, threadId) {
   return { state: 'unknown', canRetry: false };
 }
 
-function renderRecovery(box, entry, thread, original = thread.messages[thread.messages.indexOf(entry) - 1]) {
-  const recovery = entry.recovery;
-  if (!recovery || original?.role !== 'user') return;
-  const source = interruptedInputs.get(entry);
-  const retry = recovery.state === 'safe' && (!recovery.hasContext || source);
-  const row = document.createElement('div');
-  row.className = 'ai-recovery';
-  const status = document.createElement('span');
-  status.textContent = t('ai.recovery.' + recovery.state);
-  const action = document.createElement('button');
-  action.type = 'button';
-  action.dataset.recovery = retry ? 'retry' : 'inspect';
-  const retryLabel = recovery.mode === 'edit' ? 'ai.recovery.retryEdit' : 'ai.recovery.retry';
-  action.textContent = t(retry ? retryLabel : 'ai.recovery.inspect');
-  const project = chatProjectId;
-  const current = () => !activeAbort && !compacting && project === chatProjectId && activeThread() === thread;
-  action.onclick = async () => {
-    if (!current()) return;
-    action.disabled = true;
-    if (retry) {
-      const status = await readTurnStatus(recovery.turnId, thread.id);
-      if (!current()) { action.disabled = false; return; }
-      if (!status.canRetry) {
-        recovery.state = status.changeset ? 'changed' : 'unknown';
-        row.remove();
-        renderRecovery(box, entry, thread, original);
-        return;
-      }
-      await sendPrompt(original.text, source?.uiContext ?? null, {
-        accessMode: recovery.mode, retryOf: recovery.turnId, original: source || {},
-      });
-    } else {
-      await sendPrompt(t('ai.recovery.prompt'), null, { accessMode: 'read', original: {} });
-    }
-    action.disabled = false;
-  };
-  const restore = document.createElement('button');
-  restore.type = 'button';
-  restore.dataset.recovery = 'restore';
-  restore.textContent = t('ai.recovery.restore');
-  restore.onclick = async () => {
-    if (!current()) return;
-    const status = await readTurnStatus(recovery.turnId, thread.id);
-    if (current()) restoreInputs(original, source, recovery, thread, status.canRetry);
-  };
-  row.append(status, action, restore);
-  box.append(row);
+/* ---------- 停下或出错以后 ---------- */
+
+/** 服务端确认没有写过、当时带的内容也还在，才能原样重试。 */
+const canRetry = ({ recovery }, source = null) => recovery?.state === 'safe' && (!recovery.hasContext || Boolean(source));
+/** 点了以后到请求真正发出之前，对话可能已经换了。 */
+function stillHere(message) {
+  const project = chatProjectId, id = activeChatId;
+  return () => idleNow() && project === chatProjectId && id === activeChatId && activeThread().messages.at(-1) === message;
 }
-
-function renderChangesetUndo(box, changeset) {
-  if (!changeset?.id || box.querySelector('.ai-undo-btn')) return;
-  const bar = document.createElement('div');
-  bar.className = 'ai-msg-toolbar';
-  const btnUndo = document.createElement('button');
-  btnUndo.type = 'button';
-  btnUndo.className = 'ai-undo-btn';
-  setIconText(btnUndo, 'undo', `${t('ai.undo')} (${(changeset.ops || []).join(', ') || t('ai.canvasEdit')})`);
-  btnUndo.addEventListener('click', async () => {
-    btnUndo.disabled = true;
-    btnUndo.textContent = t('ai.undoing');
-    const projectId = state.view?.projectId;
-    let res;
-    try {
-      res = await api.aiUndoChangeset(changeset.id, getLang());
-      if (!res?.ok) throw new Error(res?.error || t('ai.undoFailed'));
-    } catch (err) {
-      btnUndo.disabled = false;
-      btnUndo.textContent = t('ai.undo');
-      setChatStatus(() => t('ai.undoError', { error: err.message || err }), true);
-      return;
-    }
-    try {
-      await refreshAfterAiUndo(res, projectId);
-      btnUndo.textContent = t('ai.undone');
-      setChatStatus(() => t(state.at ? 'ai.undoWhileReviewing' : 'ai.restored'));
-    } catch (err) {
-      btnUndo.textContent = t('ai.undoneRefreshPending');
-      setChatStatus(() => t('ai.undoRefreshError', { error: err.message || err }), true);
-    }
-  });
-  bar.appendChild(btnUndo);
-  box.appendChild(bar);
-}
-
-const SHOWN_MESSAGES = 30, EARLIER_STEP = 40;
-
-function buildMessage(m, th) {
-  if (m.role === 'user') {
-    const div = document.createElement('div');
-    div.className = 'ai-msg user';
-    div.dataset.turn = turnOf(th.messages, m);
-    buildUserBubbleContent(div, m.text || '', m.attachedImages || [], m.attachedFiles || [], m.sentContext || []);
-    return div;
+async function retryTurn(message, button) {
+  const { recovery } = message, original = talk.questionBefore(message), source = interruptedInputs.get(message), current = stillHere(message);
+  if (!original || !current()) return;
+  button.disabled = true;
+  const status = await readTurnStatus(recovery.turnId, activeChatId);
+  button.disabled = false;
+  if (!current()) return;
+  if (!status.canRetry) {
+    recovery.state = status.changeset ? 'changed' : 'unknown';
+    talk.refreshLast();
+    return;
   }
-  const box = document.createElement('div');
-  box.className = m.error ? 'ai-msg assistant error' : 'ai-msg assistant';
-  if (m.partial) box.classList.add('partial');
-  box.dataset.turn = turnOf(th.messages, m);
-  const txt = document.createElement('div');
-  txt.className = 'ai-msg-text ax';
-  const prose = answers.write(txt, th.messages[th.messages.indexOf(m) - 1], m);
-  prose.set(m.text);
-  if (m.textOmitted) {
-    const note = document.createElement('p');
-    note.className = 'ai-omitted';
-    note.textContent = t('ai.textOmitted', { n: m.textOmitted.toLocaleString(getLang()) });
-    txt.append(note);
+  await sendPrompt(original.text, source?.uiContext ?? null, { accessMode: recovery.mode, retryOf: recovery.turnId, show: original.show, original: source || {} });
+}
+async function inspectTurn(message, button) {
+  if (!stillHere(message)()) return;
+  button.disabled = true;
+  await sendPrompt(t('ai.recovery.prompt'), null, { accessMode: 'read', original: {}, show: t('ai.recovery.show') });
+}
+async function restoreTurn(message) {
+  const original = talk.questionBefore(message), current = stillHere(message);
+  if (!original || !current()) return;
+  const status = await readTurnStatus(message.recovery.turnId, activeChatId);
+  if (current()) restoreInputs(original, interruptedInputs.get(message), message.recovery, activeThread(), status.canRetry);
+}
+/** 同一问再答一次。当时带的选区和附件不在手边时放回输入框，由读者补上再发。 */
+function askAgain(message) {
+  const original = talk.questionBefore(message), source = sentInputs.get(original);
+  if (!original || !idleNow()) return;
+  if (!source && (original.sentContext?.length || original.selectionSummary || original.attachedFiles?.length || original.imageCount)) {
+    prefillPrompt(original.text);
+    setChatStatus(() => t('ai.end.againPartial'));
+    return;
   }
-  box.prepend(txt);
-  renderEvidence(box, m.evidence);
-  renderFigures(box, m, th.messages[th.messages.indexOf(m) - 1]);
-  if (m.healthReport) renderHealthCard(box, m.healthReport);
-  if (m.changeset) renderChangesetUndo(box, m.changeset);
-  if (m.recovery) renderRecovery(box, m, th);
-  const log = logs.show(box, m);
-  if (log) box.prepend(log.el);
-  placeDoubts(box, prose, m, log);
-  if (Array.isArray(m.questionOptions)) renderQuestion(txt, m, th);
-  else renderFollowups(box, m, th);
-  return box;
+  const { history, ...rest } = source || {};
+  void sendPrompt(original.text, source?.uiContext ?? null, { accessMode: message.mode === 'edit' && composerAccess === 'edit' ? 'edit' : 'read', show: original.show, original: rest });
 }
 
-/** 长对话的开头：还能展开的给按钮，已超出保存上限的如实说明。 */
-function buildEarlier(th) {
-  const hidden = Math.min(shownFrom.index, th.messages.length);
-  if (hidden) {
-    const row = document.createElement('div');
-    row.className = 'ai-earlier';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = t('ai.earlier', { n: hidden });
-    button.addEventListener('click', showEarlierMessages);
-    row.append(button);
-    return row;
-  }
-  if (!th.omittedMessages) return null;
-  const note = document.createElement('p');
-  note.className = 'ai-omitted';
-  note.textContent = t('ai.omittedMessages', { n: th.omittedMessages });
-  return note;
-}
-
-/** 在上方补一段更早的消息，正在看的内容保持原位。 */
-function showEarlierMessages() {
-  const th = activeThread(), from = Math.max(0, shownFrom.index - EARLIER_STEP);
-  if (!shownFrom.index || shownFrom.threadId !== th.id) return;
-  const messages = th.messages.slice(from, shownFrom.index).map(message => buildMessage(message, th));
-  shownFrom.index = from;
-  const fromBottom = messagesEl.scrollHeight - messagesEl.scrollTop;
-  messagesEl.querySelector(':scope > .ai-earlier')?.remove();
-  messagesEl.prepend(...[buildEarlier(th), ...messages].filter(Boolean));
-  answers.layout();
-  messagesEl.scrollTop = messagesEl.scrollHeight - fromBottom;
-}
-
-function renderThreadMessages({ preserveStatus = false } = {}) {
-  if (!messagesEl) return;
+/** 重画正在看的对话。keep：留在原来读的地方。 */
+function renderThreadMessages({ preserveStatus = false, keep = false } = {}) {
   answers.reset();
   answers.unring(); // 替换消息 DOM 不会触发 mouseout。
+  popovers.close();
   const th = activeThread();
   renderTelemetry(th);
   updateChatControls();
   if (!preserveStatus) setChatStatus();
-  if (!th.messages.length) {
-    showEmptyChat();
-    return;
-  }
-  const latest = Math.max(0, th.messages.length - SHOWN_MESSAGES);
-  shownFrom = { threadId: th.id, index: shownFrom.threadId === th.id ? Math.min(shownFrom.index, latest) : latest };
-  const scrollTop = messagesEl.scrollTop;
-  messagesEl.replaceChildren(...[buildEarlier(th), ...th.messages.slice(shownFrom.index).map(message => buildMessage(message, th))].filter(Boolean));
-  markChatStarted(true);
-  answers.layout();
-  if (!stickToBottom) messagesEl.scrollTop = scrollTop;
-  followChatScroll();
+  undo.check(th.messages.flatMap(message => (message.changeset?.id ? [message.changeset.id] : [])));
+  markChatStarted(th.messages.length > 0);
+  if (!talk.show({ keep, omitted: th.omittedMessages })) showEmptyChat();
 }
 
 // 页面或流关闭时，撤销记录可能在原响应结束以后才就绪。
@@ -2203,7 +1981,7 @@ async function recoverInterruptedChat(thread, projectId, gen) {
     if (entry !== next) thread.messages.splice(index + 1, 0, entry);
     // 恢复结果进入原提问后的消息，后续发送会一并保存。单独读取历史不回写其他窗口的对话。
     // 新请求正在流式输出时保留其 DOM，避免恢复旧记录打断它的回调。
-    if (thread.id === activeChatId && !activeAbort) renderThreadMessages({ preserveStatus: true });
+    if (thread.id === activeChatId && !activeAbort) renderThreadMessages({ preserveStatus: true, keep: true });
   }
 }
 
@@ -2290,7 +2068,7 @@ function setTab(name) {
   showApiOnOpen = false;
   for (const tab of tabs) tab.classList.toggle('on', tab.dataset.aiTab === name);
   for (const [key, pane] of Object.entries(panes)) if (pane) pane.hidden = key !== name;
-  if (name === 'chat') followChatScroll();
+  if (name === 'chat') talk.places.changed();
 }
 
 function syncModelPicker() {
@@ -2500,58 +2278,6 @@ function renderMcp() {
   if (saveBtn) saveBtn.disabled = envLocked;
 }
 
-function buildUserBubbleContent(div, text, attachedImages = [], attachedFiles = [], sentContext = []) {
-  div.replaceChildren();
-  if (attachedImages.length || attachedFiles.length || sentContext.length) {
-    const atts = document.createElement('div');
-    atts.className = 'ai-msg-atts';
-    for (const img of attachedImages) {
-      const el = document.createElement('img');
-      el.className = 'ai-msg-att-img';
-      el.src = img.dataUrl;
-      el.alt = img.label || t('ai.sentImage');
-      el.title = t('ai.enlarge', { name: img.label || t('ai.image') });
-      el.addEventListener('click', () => openImageLightbox(img.dataUrl, img.label));
-      atts.appendChild(el);
-    }
-    const addBadge = (iconName, label, title) => {
-      const badge = document.createElement('span');
-      badge.className = 'ai-msg-att-file';
-      badge.append(icon(iconName), label);
-      badge.title = title;
-      atts.appendChild(badge);
-    };
-    for (const f of attachedFiles) addBadge('text', f.endLine ? `${f.name} (L${f.startLine}-${f.endLine})` : f.name, f.name);
-    for (const chip of sentContext) addBadge(chip.icon, [chip.name, chip.tag].filter(Boolean).join(' · '), [t('ai.sent.context'), chip.id].filter(Boolean).join('\n'));
-    div.appendChild(atts);
-  }
-  const body = document.createElement('div');
-  body.textContent = text || '';
-  div.appendChild(body);
-}
-
-function appendUserMessage(turn, text, attachedImages = [], attachedFiles = [], sentContext = []) {
-  if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
-  markChatStarted(true);
-  const div = document.createElement('div');
-  div.className = 'ai-msg user';
-  div.dataset.turn = turn;
-  buildUserBubbleContent(div, text, attachedImages, attachedFiles, sentContext);
-  messagesEl.appendChild(div);
-}
-
-function createAssistantBox(turn) {
-  if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
-  const box = document.createElement('div');
-  box.className = 'ai-msg assistant';
-  box.dataset.turn = turn;
-  const text = h('div.ai-msg-text.ax');
-  box.append(text);
-  messagesEl.appendChild(box);
-  followChatScroll();
-  return { box, text };
-}
-
 async function ensureChatProject() {
   const currentId = state.view?.projectId ?? chatProjectId;
   if (chatProjectId === null || currentId !== chatProjectId) {
@@ -2750,13 +2476,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   }
   const historySnapshot = options.original?.history ?? chatHistory(turnMessages);
 
-  const lastMessageEl = messagesEl.lastElementChild;
-  lastMessageEl?.querySelector('.ai-followups')?.remove();
-  const questionCard = lastMessageEl?.querySelector('.ai-question');
-  if (questionCard) {
-    for (const button of questionCard.querySelectorAll('.ai-q-opt')) button.disabled = true;
-    questionCard.querySelector('.ai-q-hint')?.remove();
-  }
   const stagedImages = options.original ? options.original.stagedImages || [] : pendingImages.splice(0, MAX_PENDING_IMAGES);
   const files = options.original ? options.original.files || [] : pendingFiles.splice(0, MAX_PENDING_FILES);
   const images = options.original ? options.original.images || [] : stagedImages.map(({ dataUrl, label }) => ({ dataUrl, label }));
@@ -2766,13 +2485,14 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   const selectionSummary = summarizeUiContext(uiContext);
   const sentItems = uiContext?.items || [];
   const sentContext = chipLabels(sentItems, Object.fromEntries(twinLabels))
-    .map(({ icon: iconName, name, tag }, i) => ({ icon: iconName, name, ...(tag && { tag }), id: sentItems[i].edgeKey || sentItems[i].path || describeChip(sentItems[i]).ids?.join(' ↔ ') || '' }));
+    .map(({ icon: iconName, name, tag }, i) => ({ icon: iconName, name, ...(tag && { tag }), kind: sentItems[i].kind, ...(sentItems[i].path && { path: sentItems[i].path }), id: sentItems[i].edgeKey || sentItems[i].path || describeChip(sentItems[i]).ids?.join(' ↔ ') || '' }));
   const userEntry = {
     role: 'user', text: rawInput,
+    ...(options.show && options.show !== rawInput ? { show: options.show } : {}),
     pendingTurn: { turnId, mode: accessMode, hasContext: Boolean(images.length || attachments.length || uiContext) },
     ...(selectionSummary ? { selectionSummary } : {}),
     ...(sentContext.length ? { sentContext } : {}),
-    ...(images.length ? { attachedImages: images } : {}),
+    ...(images.length ? { attachedImages: images, imageCount: images.length } : {}),
     ...(attachments.length ? { attachedFiles: attachments } : {}),
   };
   thread.messages.push(userEntry);
@@ -2783,12 +2503,12 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
 
   readOnlyDraft = null;
   if (!options.original || inputEl.value.trim() === rawInput) inputEl.value = '';
-  stickToBottom = true;
-  const turn = turnOf(turnMessages, userEntry);
-  appendUserMessage(turn, rawInput, images, attachments, sentContext);
-  const ui = createAssistantBox(turn);
+  markChatStarted(true);
+  popovers.close();
   const controller = new AbortController();
   activeAbort = controller;
+  asking = userEntry;
+  const ui = talk.begin(userEntry);
   updateChatControls();
   setChatStatus();
   renderTelemetry(thread);
@@ -2825,18 +2545,21 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   const isVisible = () => isCurrent() && activeChatId === threadId;
   const joinThinking = (part) => [thinking, part].filter(Boolean).join('\n\n');
   const showText = (text, streaming = false) => {
-    prose ??= answers.write(ui.text, userEntry);
+    if (!prose) {
+      prose = answers.write(ui.text, userEntry);
+      talk.adopt(ui.box, null, prose);
+    }
     prose.set(text, { streaming });
   };
-  /** 结论下面写明没有查成的。工具都结束以后才开始写回答，这时已经知道，和第二段一起出现。 */
-  const showDoubts = (message) => {
-    const seen = JSON.stringify([message.tools, message.subagents]);
+  /** 结论下面写明没有查成的、画布改了什么。工具都结束以后才开始写回答，这时已经知道，和第二段一起出现。 */
+  const showAside = (message, live = false) => {
+    const seen = JSON.stringify([message.tools, message.subagents, message.changeset, live]);
     if (seen === doubted) return;
     doubted = seen;
-    placeDoubts(ui.box, prose, message, log);
+    talk.aside(ui.box, message, { text: splitAnswer(message).text, log, running: live });
   };
   const settled = () => {
-    const message = { text: streamedText(), tools: collectedTools.map(tool => ({ ...tool })), subagents: collectedSubagents.map(sub => ({ ...sub })) };
+    const message = { text: streamedText(), tools: collectedTools.map(tool => ({ ...tool })), subagents: collectedSubagents.map(sub => ({ ...sub })), changeset: collectedChangeset };
     settleSteps(message.tools, message.subagents);
     return message;
   };
@@ -2862,7 +2585,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     if (dirtyText) {
       dirtyText = false;
       showText(streamedText(), true);
-      if (stepText) showDoubts(settled());
+      if (stepText) showAside(settled(), true);
     }
     if (dirtyMetrics) {
       dirtyMetrics = false;
@@ -2870,7 +2593,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     }
     if (dirtyScroll) {
       dirtyScroll = false;
-      if (isVisible()) followChatScroll();
+      if (isVisible()) grew();
     }
   };
   let lastPaintAt = 0;
@@ -2955,7 +2678,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     const interruptedText = [received, message].filter(Boolean).join('\n\n');
     cancelPaint();
     dirtyText = false;
-    showText(interruptedText);
+    showText(received);
     ui.box.classList.toggle('error', !stopped);
     ui.box.classList.toggle('partial', !stopped && Boolean(received));
     recoveryLookup = recovering.then(status => {
@@ -2980,13 +2703,10 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       });
       interruptedInputs.set(entry, { images, attachments, uiContext, history: historySnapshot, files, stagedImages });
       if (!isVisible()) return;
-      renderFigures(ui.box, entry, userEntry);
-      if (changeset) renderChangesetUndo(ui.box, changeset);
+      if (changeset) undo.fresh(changeset.id);
       log.update();
-      showDoubts(entry);
-      renderRecovery(ui.box, entry, thread);
-      if (!messagesEl.contains(ui.box)) renderThreadMessages();
-      if (!steering && partial) setChatStatus(message, !stopped);
+      if (messagesEl.contains(ui.box)) { talk.adopt(ui.box, entry, prose); showAside(entry); talk.settle(ui.box, entry); }
+      else renderThreadMessages({ keep: true });
       if (!steering && status.canRetry && (composerAccess === 'read' || composerAccess === accessMode) && !inputEl.value && !entry.recovery.hasContext &&
           !pendingImages.length && !pendingFiles.length && !pinnedSelections.length) {
         inputEl.value = rawInput;
@@ -3046,10 +2766,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       const index = collectedTools.findIndex(item => item.outcome === 'run' && (ev.callId ? item.callId === ev.callId : item.name === tool.name));
       if (index >= 0) collectedTools[index] = tool; else collectedTools.push(tool);
       touchLog();
-      if (read?.length) {
-        evidence = sourceEvidence([...evidence, ...read]);
-        renderEvidence(ui.box, evidence);
-      }
+      if (read?.length) evidence = sourceEvidence([...evidence, ...read]);
     } else if (ev.type?.startsWith('subagent_')) {
       const { type, index, seedSymbols, chains, stepId, tool, ...facts } = ev;
       let sub = collectedSubagents.find(item => item.id === ev.id);
@@ -3067,9 +2784,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       collectedPresentation = ev.presentation;
     } else if (ev.type === 'health_report' && ev.report) {
       collectedHealthReport = ev.report;
-      renderHealthCard(ui.box, ev.report);
-      dirtyScroll = true;
-      scheduleStreamPaint();
     } else if (ev.type === 'canvas_overlay') {
       setAiOverlay(ev.action === 'clear' ? null : {
         action: ev.action || 'highlight',
@@ -3079,6 +2793,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       });
     } else if (ev.type === 'changeset' && ev.changesetId) {
       collectedChangeset = { id: ev.changesetId, ops: ev.ops || [] };
+      undo.fresh(ev.changesetId);
     } else if (ev.type === 'metrics') {
       metrics = ev;
       dirtyMetrics = true;
@@ -3122,20 +2837,17 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       // 与已显示内容一致时不动 DOM，读者选中的文字和滚动位置都保持原样。
       cancelPaint();
       showText(entry.text);
-      if (finalChangeset?.id) renderChangesetUndo(ui.box, finalChangeset);
+      if (finalChangeset?.id) undo.fresh(finalChangeset.id);
       settleSteps(collectedTools, collectedSubagents);
       const saved = commitAssistantMsg(entry);
-      if (saved) renderFigures(ui.box, saved, userEntry);
+      if (saved) talk.adopt(ui.box, saved, prose);
       finishLog();
       // 只是反问一句，没有查过什么：不写「直接回答」。
       if (entry.questionOptions?.length && !collectedTools.length) log.el.remove();
-      if (saved) showDoubts(saved);
       say(t('ai.log.finished'));
       if (saved && isVisible()) {
-        if (!messagesEl.contains(ui.box)) renderThreadMessages();
-        else if (Array.isArray(saved.questionOptions)) renderQuestion(ui.text, saved, thread);
-        else renderFollowups(ui.box, saved, thread);
-        followChatScroll();
+        if (messagesEl.contains(ui.box)) { showAside(saved); talk.settle(ui.box, saved); log.update(); } else renderThreadMessages({ keep: true });
+        syncInputSuggestion();
       }
     } else if (ev.type === 'error') {
       delete userEntry.pendingTurn;
@@ -3144,7 +2856,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       flushStreamPaint(true);
       if (ev.errorCode || ev.status) failure = { ...(ev.errorCode && { errorCode: ev.errorCode }), ...(ev.status && { errorStatus: ev.status }) };
       finishInterrupted(ev.error || t('ai.failed'));
-      if (isVisible()) followChatScroll();
     }
   };
   const canvasLayout = buildCanvasLayoutSnapshot();
@@ -3203,6 +2914,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     }
     if (recoveryLookup) await recoveryLookup;
     let steer = null;
+    if (asking === userEntry) asking = null;
     if (activeAbort === controller) {
       activeAbort = null;
       liveContext = null;
@@ -3211,7 +2923,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       updateChatControls();
       refreshUsage();
     }
-    if (isVisible()) followChatScroll();
+    // 正在回答时点不了的按钮现在可以点了。
+    if (isVisible() && !steer) { talk.refreshLast(); talk.places.refresh(); }
     if (steer) void sendPrompt(steer.text, steer.uiContext, { ...steer.options, readOnly: steer.readOnly });
   }
 }
@@ -3240,7 +2953,7 @@ function showDrawer(showSetup = false) {
   showApiOnOpen = showSetup;
   // 关闭期间积累的芯片在可见后才量得出宽度。
   renderSelectionBar();
-  followChatScroll();
+  talk.places.changed();
   void loadProjectChats();
   if (!apiConfigLoad) {
     const previousConfig = llmConfig;
@@ -3558,12 +3271,6 @@ if (inputShellEl) {
 // 画布拖拽松手后立刻补刷被暂缓的 AI 流式 DOM 更新，保证拖动零卡顿且松手即时同步。
 window.addEventListener('pointerup', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
 window.addEventListener('pointercancel', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
-messagesEl.addEventListener('scroll', () => {
-  if (!messagesEl.clientHeight) return;
-  stickToBottom = isNearBottom(messagesEl);
-  if (!stickToBottom && messagesEl.scrollTop < 60 && shownFrom.index && messagesEl.querySelector(':scope > .ai-earlier')) showEarlierMessages();
-}, { passive: true });
-
 // 切换工程时自动隔离并切换到目标工程的独立对话列表
 document.addEventListener('cg:project-changed', () => {
   state.aiHover = null;
@@ -3574,6 +3281,10 @@ document.addEventListener('cg:project-changed', () => {
   dismissedSelectionKeys.clear();
   twinLabels.clear();
   answers.forget();
+  undo.clear();
+  talk.forget();
+  popovers.close();
+  asking = null;
   unsavedThreads.clear();
   hideUsageDetails();
   pinnedSelections.length = 0;
@@ -3681,9 +3392,15 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
   if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
   if (!contextPopover.hidden) { hideUsageDetails(); return; }
+  if (popovers.close(true)) return;
   // 一次收一层，最后才是画布上的标记。Esc 从不收起助手：多按一下就把正在读的回答关掉了。
   if (answers.closeSource()) return;
   clearAiOverlay();
+});
+drawer.addEventListener('keydown', (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.isComposing || !['ArrowUp', 'ArrowDown'].includes(e.key) || panes.chat.hidden) return;
+  e.preventDefault();
+  talk.places.step(e.key === 'ArrowUp' ? -1 : 1);
 });
 for (const tab of tabs) tab.addEventListener('click', () => setTab(tab.dataset.aiTab));
 if (goConfigBtn) goConfigBtn.addEventListener('click', () => setTab('api'));
@@ -3881,7 +3598,7 @@ document.addEventListener('callgraph:langchange', () => {
     renderChatBar();
     // 流式回调仍持有当前消息元素，此时只更新控件，不替换消息树。
     if (activeAbort) updateChatControls();
-    else renderThreadMessages({ preserveStatus: true });
+    else renderThreadMessages({ preserveStatus: true, keep: true });
   } else {
     syncInputSuggestion();
   }

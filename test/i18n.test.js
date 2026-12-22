@@ -235,7 +235,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
   }] } });
   const input = text => browser.evaluate("aiPromptInput.value = " + JSON.stringify(text) +
     "; aiPromptInput.dispatchEvent(new Event('input', {bubbles:true})); aiSendChat.click()");
-  const finished = text => browser.waitFor("!aiSendChat.classList.contains('steering') && document.querySelector('.ai-msg.assistant:last-child .ai-msg-text')?.textContent.includes(" + JSON.stringify(text) + ")");
+  const finished = text => browser.waitFor("!aiSendChat.classList.contains('steering') && document.querySelector('.ai-msg.assistant:last-child')?.textContent.includes(" + JSON.stringify(text) + ")");
   for (const language of SUPPORTED_LANGS) await t.test(language, async () => {
     const tr = aiTranslator(language);
     await browser.evaluate('styleBtn.click()');
@@ -293,7 +293,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
     assert.ok((await post('/api/bookmarks/update', { id: bookmark.id, expectedRevision: bookmark.revision, down: 7 })).ok);
     const edited = await list();
     await browser.evaluate("document.querySelector('.ai-msg.error:last-child .ai-undo-btn').click()");
-    await browser.waitFor("aiChatStatus.textContent.includes(" + JSON.stringify(tr('undo.conflict')) + ")");
+    await browser.waitFor("import('/i18n.js').then(({ t }) => aiMessages.lastElementChild.querySelector('.ai-change').textContent.includes(t('ai.change.conflict')))");
     assert.deepEqual(await list(), edited);
     assert.equal(replies.length, 0);
   });

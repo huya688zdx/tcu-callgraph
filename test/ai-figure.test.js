@@ -125,6 +125,7 @@ test('旧对话：没有行号的写明没有记录，已经删掉的函数按�
   assert.ok((await read()).rows[0].includes(`${bad}()`));
   await press('s');
   assert.deepEqual((await read()).rows.filter(row => /记录/.test(row)), ['调用位置未记录', '调用位置未记录']);
+  await ev("document.querySelector('.unfold').click()"); // 较早的回答只留结论，展开才看得到图
   await ev("document.querySelectorAll('.ai-chain-title[aria-expanded=false]').forEach(el => el.click())");
   for (const [width, lang] of [[1400, 'zh-CN'], [901, 'ja'], [420, 'en'], [320, 'ja'], [320, 'zh-CN']]) {
     await size(width, 800);

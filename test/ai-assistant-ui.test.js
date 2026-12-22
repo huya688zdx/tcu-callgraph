@@ -179,7 +179,7 @@ test('芯片：候选、附加、固定三种状态，键盘可达，悬停高�
   await idle(1);
   assert.match(requests.at(-1).messages.at(-1).content, /a\/x\.c::Alpha/);
   assert.deepEqual(await browser.evaluate('chips()'), ['Alpha'], '固定的留下，其余发送后移除');
-  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ai-msg.user .ai-msg-att-file')].map(b => b.textContent)"), [real[0].name, 'Alpha', 'Gamma']);
+  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ai-msg.user .about .nm')].map(b => b.textContent)"), [real[0].name + '()', 'Alpha()', 'Gamma()']);
   const saved = (await get('/api/ai/chats')).threads[0].messages[0].sentContext;
   assert.deepEqual(saved.map(chip => chip.id), [real[0].id, 'a/x.c::Alpha', 'c/x.c::Gamma']);
 });
@@ -294,7 +294,7 @@ test('流式回答：已显示的内容和选区保持不变，过渡短句进�
   assert.ok(saved.startsWith('结论先说') && saved.endsWith('继续59。') && !saved.includes('我先查一下'));
 });
 
-test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳动；保存只上传当前对话', async t => {
+test('200 条消息的对话：远处的回答先占位，省略的条数写在开头；保存只上传当前对话', async t => {
   const page = await assistantPage(t, (_body, res) => say(res, '新的回答。'));
   if (!page) return;
   const { browser, post, get, send, open } = page;
@@ -304,20 +304,8 @@ test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳�
     { id: 'long', title: '长', updatedAt: 9, omittedMessages: 7, messages }, { id: 'other', title: '旧', updatedAt: 1, messages: messages.slice(0, 4) }] });
   await browser.send('Page.reload');
   await open();
-  const shown = () => browser.evaluate("document.querySelectorAll('#aiMessages > .ai-msg').length");
-  assert.equal(await shown(), 30);
-  assert.match(await browser.evaluate("document.querySelector('.ai-earlier').textContent"), /170/);
-  const moved = await browser.evaluate(`(() => {
-    const anchor = aiMessages.querySelector('.ai-msg');
-    aiMessages.scrollTop = 200;
-    const before = anchor.getBoundingClientRect().top;
-    document.querySelector('.ai-earlier button').click();
-    return Math.abs(anchor.getBoundingClientRect().top - before);
-  })()`);
-  assert.ok(moved < 2, `${moved}px`);
-  assert.equal(await shown(), 70);
-  for (let i = 0; i < 4; i++) await browser.evaluate("document.querySelector('.ai-earlier button')?.click()");
-  assert.equal(await shown(), 200);
+  await browser.waitFor("document.querySelectorAll('#aiMessages > .ai-msg').length === 200");
+  assert.ok(await browser.evaluate("document.querySelectorAll('.ai-msg.lazy').length") >= 70, '翻到附近才画，见 ai-thread.test.js');
   assert.match(await browser.evaluate("document.querySelector('#aiMessages > .ai-omitted').textContent"), /7/);
 
   await browser.evaluate(`(() => { window.saves = []; const original = fetch; window.fetch = (url, options) => { if (url === '/api/ai/chats' && options?.method === 'POST') saves.push(JSON.parse(options.body)); return original(url, options); }; })()`);
@@ -375,13 +363,13 @@ test('只读模式拦下的修改可一键授权重做，断线时已收到的�
   await send('请把 ' + target + ' 加入画布');
   await idle(1);
   const nodes = await browser.evaluate('__cg.view.nodes.length');
-  // 没有执行的修改直接写在回答下面，不用点开过程；点开后那一步标着没有执行。
-  assert.match(await browser.evaluate("document.querySelector('.ai-caveat .block b').textContent"), /加入画布.*没有执行/);
+  // 没有执行的修改在一个框里等确认，不用点开过程；点开后那一步标着没有执行。
+  assert.match(await browser.evaluate("document.querySelector('.box[data-wait]').textContent"), /等你确认：把 1 项加到画布.*没有执行/);
   const blocked = "(box => { box.querySelector('.logh[aria-expanded=false]')?.click(); return box.querySelectorAll('.ai-step.blocked').length; })(document.querySelector('.ai-msg.assistant:last-child'))";
   assert.equal(await browser.evaluate(blocked), 1);
   await browser.evaluate("document.querySelector('[data-ai-redo]').click()");
   await idle(2);
-  assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'true');
+  assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false', '只允许这一次，输入栏的权限不变');
   assert.equal(await browser.evaluate(blocked), 0);
   assert.equal(await browser.evaluate("document.querySelectorAll('[data-ai-redo]').length"), 0);
   await browser.waitFor(`__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)}) && __cg.view.nodes.length > ${nodes}`);
@@ -389,8 +377,6 @@ test('只读模式拦下的修改可一键授权重做，断线时已收到的�
   drop = true;
   await send('继续');
   await browser.waitFor("document.querySelector('.ai-msg.error.partial .ai-recovery')");
-  const colors = await browser.evaluate("(() => { const p = [...document.querySelectorAll('.ai-msg.error.partial .ai-msg-text > p')]; return p.map(x => [x.textContent, getComputedStyle(x).color]); })()");
-  assert.equal(colors.length, 2);
-  assert.equal(colors[0][0], '已经写了一半的回答。');
-  assert.notEqual(colors[0][1], colors[1][1]);
+  assert.equal(await browser.evaluate("document.querySelector('.ai-msg.error.partial .ai-msg-text').textContent"), '已经写了一半的回答。');
+  assert.match(await browser.evaluate("document.querySelector('.ai-msg.error.partial .box.bad').textContent"), /回答到一半断了/);
 });

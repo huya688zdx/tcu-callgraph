@@ -2641,8 +2641,8 @@ test('浏览器撤销旧画布时显示冲突并保留新标注', async t => {
   await browser.waitFor("Boolean(document.querySelector('.ai-undo-btn'))");
   await post('/api/overlay', { nodeId: target, data: { note: '保留我的新标注' } });
   await browser.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await browser.waitFor("!document.querySelector('.ai-undo-btn').disabled || document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
-  assert.match(await browser.evaluate("document.getElementById('aiChatStatus').textContent"), /撤销失败.*修改/);
+  await browser.waitFor("/撤销会丢掉那些改动/.test(document.querySelector('.ai-change').textContent)");
+  assert.equal(await browser.evaluate("document.querySelectorAll('.ai-change.off, .ai-undo-btn').length"), 0, '没有撤销，也不再给会失败的按钮');
   const session = await (await fetch(srv.baseUrl + '/api/session/export')).json();
   assert.equal(session.overlay.nodes[target].note, '保留我的新标注');
 });
@@ -2876,14 +2876,14 @@ test('浏览器成功撤销 AI 标签和范围后立即刷新，保留视口、�
       if (mode === '刷新失败') await br.evaluate("(async () => { const { api } = await import('/lib/api.js'); api.view = async () => { throw new Error('view unavailable'); }; })()");
       await br.evaluate("document.querySelector('.ai-undo-btn').click()");
       if (mode === '刷新失败') {
-        await br.waitFor("document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
-        assert.match(await br.evaluate("document.getElementById('aiChatStatus').textContent"), /撤销已完成.*刷新.*失败/);
-        assert.equal(await br.evaluate("document.querySelector('.ai-undo-btn').disabled"), true);
+        await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
+        assert.match(await br.evaluate("document.querySelector('.ai-change').textContent"), /已撤销.*撤销已完成.*刷新.*失败/);
+        assert.equal(await br.evaluate("document.querySelector('.ai-undo-btn')"), null);
         const session = await (await fetch(srv.baseUrl + '/api/session/export')).json();
         assert.ok(!Object.values(session.overlay.edges).some(e => e.labels?.some(l => l.text === 'TASK:10ms')));
         return;
       }
-      await br.waitFor("document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
+      await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
       if (mode === '历史回看') {
         assert.equal(await br.evaluate('window.__cg.at'), at);
         assert.equal(await br.evaluate('window.__cg.root'), extra);
@@ -2948,7 +2948,7 @@ test('成功撤销 AI 组图后，较早发出的组图请求不能再覆盖页�
   })()`);
   await br.waitFor("Boolean(window.releaseOldView && document.querySelector('.ai-undo-btn'))");
   await br.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await br.waitFor("document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
+  await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
   await br.evaluate("window.releaseOldView(); new Promise(resolve => setTimeout(resolve, 2400))");
   assert.equal(await br.evaluate('window.oldViewRequests'), 1);
   assert.equal(await br.evaluate('window.__cg.view.nodes.some(n=>n.id === ' + JSON.stringify(extra) + ')'), false);
@@ -3408,7 +3408,7 @@ test('浏览器在 AI 提问卡片中撤销已保存的书签', async t => {
   assert.ok((await list()).some(b => b.name === name));
   assert.ok(await br.evaluate("Boolean(document.querySelector('.ai-msg.assistant:has(.ai-question) .ai-undo-btn'))"));
   await br.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await br.waitFor("document.querySelector('.ai-undo-btn')?.textContent.includes('已撤销')");
+  await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
   assert.ok(!(await list()).some(b => b.name === name));
   assert.ok(await br.evaluate("!document.querySelector('.ai-question-opts button').disabled"));
 });
@@ -3932,7 +3932,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
     await br.waitFor('Boolean(document.querySelector(' + JSON.stringify(toolbar)+'))', 4000);
     assert.equal(await br.evaluate('document.querySelectorAll(' + JSON.stringify(toolbar)+').length'), 1);
     await br.evaluate('document.querySelector(' + JSON.stringify(toolbar)+').click()');
-    await br.waitFor('document.querySelector(' + JSON.stringify(toolbar)+')?.textContent.includes("已撤销")');
+    await br.waitFor("Boolean(document.querySelector('.ai-msg.assistant:last-child .ai-change.off'))");
     assert.equal((await list()).length, 0);
   });
   await t.test('稍后恢复仍绑定到原来的失败消息', async () => {
@@ -3952,7 +3952,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
     assert.match(await br.evaluate("document.querySelector('.ai-msg:last-child').textContent"), /后来的完整答复/);
     assert.equal(await br.evaluate("document.querySelectorAll('.ai-msg:last-child .ai-undo-btn').length"), 0);
     await br.evaluate("document.querySelector('.ai-msg.error .ai-undo-btn').click()");
-    await br.waitFor("document.querySelector('.ai-msg.error .ai-undo-btn')?.textContent.includes('已撤销')");
+    await br.waitFor("Boolean(document.querySelector('.ai-msg.error .ai-change.off'))");
     assert.equal((await list()).length, 0);
   });
 });
@@ -4011,7 +4011,7 @@ test('刷新后恢复的撤销跟随原消息，继续提问和重开会话后�
   await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
   await br.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await br.waitFor("document.querySelector('.ai-undo-btn')?.textContent.includes('已撤销')");
+  await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
   const bookmarks = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());
   assert.deepEqual(bookmarks.list, []);
 });

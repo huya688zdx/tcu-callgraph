@@ -220,6 +220,8 @@ export const api = {
   compactChat: (body, signal) => post('/api/ai/compact', body, { timeout: MODEL_TIMEOUT, signal }),
   aiTurnChangeset: (turnId, projectId) => get('/api/ai/changeset?' + new URLSearchParams({ turnId, projectId })),
   aiTurnStatus: (turnId, threadId) => post('/api/ai/turn-status', { turnId, threadId, projectId: state.view?.projectId, sessionRevision: state.view?.sessionRevision }, { timeout: 2500 }),
+  /** 每次改动现在还能不能撤销：ready | undone | conflict | expired。 */
+  aiUndoState: (ids) => post('/api/ai/undo-state', { ids }),
   aiUndoChangeset: (changesetId, language) => post('/api/ai/undo-changeset', { changesetId, language }),
   aiModels: (body, signal) => post('/api/ai/models', body, { timeout: MODEL_TIMEOUT, signal }),
   aiTest: (body) => post('/api/ai/test', body, { timeout: MODEL_TIMEOUT }),

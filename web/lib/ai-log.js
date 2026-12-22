@@ -289,7 +289,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
   /** 结论下面的一格：没有查成、没有读全的。从不收起，也不放进过程里让读者去找。 */
   function doubtsEl(message, openLog) {
     // 读者自己停下的，没查完的几路不算失败。
-    const all = doubtsOf((message.tools || []).map(stepOf), (message.subagents || []).filter(sub => !message.stopped || sub.error));
+    const all = doubtsOf((message.tools || []).map(stepOf), (message.subagents || []).filter(sub => !message.stopped || sub.error), { receipt: Boolean(message.changeset) });
     if (!all.length) return null;
     const rest = all.length - DEF.doubts;
     return h('div.ai-caveat.ax', { role: 'note', 'aria-label': t('ai.doubt.label') }, all.slice(0, DEF.doubts).map(({ kind, title, text }) =>

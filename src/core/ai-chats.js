@@ -213,6 +213,8 @@ export function sanitizeChats(raw) {
           ...(m.role === 'user' && Array.isArray(m.attachedFiles) ? { attachedFiles: m.attachedFiles } : {}),
           ...(m.role === 'user' && Array.isArray(m.sentContext) && m.sentContext.length ? { sentContext: m.sentContext.slice(0, 16).map(sanitizeContextItem) } : {}),
           // 截图不保存，只记下当时带了几张。
+          // 由按钮发出的问题：模型收到的是 text，读者看到的是这句短的。
+          ...(m.role === 'user' ? present({ show: text(m.show, 200) }) : {}),
           ...(m.role === 'user' && counted(m.imageCount) ? { imageCount: Math.min(8, m.imageCount) } : {}),
           ...(['read', 'edit'].includes(m.mode) ? { mode: m.mode } : {}),
           ...(m.role === 'assistant' && Array.isArray(m.suggestions) ? { suggestions: sanitizeSuggestions(m.suggestions) } : {}),

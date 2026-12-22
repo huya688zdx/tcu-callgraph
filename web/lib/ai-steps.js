@@ -35,6 +35,8 @@ export function stepOf(tool) {
   return tool.outcome ? { ...tool, kind: 'tool' } : oldStep(tool);
 }
 export const isEdit = step => step.access === 'edit';
+/** 只读时拦下的修改：读者点头就能做。旧记录没有写明原因，拦下的都算。 */
+export const waitsForYou = step => step.outcome === 'block' && isEdit(step) && (step.old || step.errorCode === 'readOnly');
 
 export function verbOf(step) {
   let op = step.op || step.name;
@@ -147,17 +149,19 @@ export function settleSteps(tools, subagents = []) {
   });
 }
 
-/** 结论下面写对象时名字最多这么长，全名在执行记录里。 */
+/** 过程以外的地方写到对象时名字最多这么长，全名在执行记录里。 */
 const SUBJECT = 34;
+export const subjectOf = step => shortName(step.query || (step.ids?.length === 1 ? shortId(step.ids[0]) : '') || step.file || '', SUBJECT);
 /**
  * 影响结论的问题：没有成功、没有读全、后面也没有补上的。写在结论下面，不用读者去过程里找。
  * 每条 { kind: fail | doubt | block, title, text, candidates }，失败的在前。旧对话不知道后面补上没有，用中性的样子。
+ * 等读者点头的修改有自己的框；receipt：有画布改动的回执时，没改成的写在回执里，这里都不重复。
  */
-export function doubtsOf(steps, subagents = []) {
+export function doubtsOf(steps, subagents = [], { receipt = false } = {}) {
   const out = [];
   for (const step of steps) {
-    if (step.kind !== 'tool' || step.fixedBy !== undefined) continue;
-    const verb = verbOf(step), subject = shortName(step.query || (step.ids?.length === 1 ? shortId(step.ids[0]) : '') || step.file || '', SUBJECT);
+    if (step.kind !== 'tool' || step.fixedBy !== undefined || (isEdit(step) && (receipt || waitsForYou(step)))) continue;
+    const verb = verbOf(step), subject = subjectOf(step);
     const why = () => reasonsOf(step).map(reason => reason.text).filter(Boolean).join(' ');
     if (step.outcome === 'fail' && step.name !== 'run_subagent') out.push({ kind: step.old ? 'old' : 'fail', title: t('ai.doubt.failed', { verb, subject }).trim(), text: why() });
     else if (step.outcome === 'block') out.push({ kind: 'block', title: t('ai.doubt.blocked', { verb, subject }).trim(), text: why() });

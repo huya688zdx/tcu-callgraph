@@ -1081,16 +1081,7 @@
 
   .ai-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #FFFFFF; }
   .ai-pane[hidden] { display: none; }
-  #aiPaneChat { overflow-y: auto; }
   .ai-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
-  #aiMessages {
-    display: flex; flex-direction: column; gap: 12px; min-height: 72px;
-    padding: 12px 14px 16px; background: #FFFFFF; contain: layout style;
-  }
-  #aiMessages > * { flex-shrink: 0; }
-  #aiMessages .empty {
-    margin: auto; max-width: 320px; padding: 26px 14px; text-align: center; color: #6B6961;
-  }
   .ai-empty-badge {
     width: 38px; height: 38px; margin: 0 auto 10px; border-radius: 11px;
     display: flex; align-items: center; justify-content: center;
@@ -1122,8 +1113,6 @@
   }
   .ai-followups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   #aiDrawer .ai-followup-chip { height: auto; min-height: 26px; padding: 3px 10px; white-space: normal; text-align: left; }
-  #aiDrawer .ai-followup-chip.primary { background: #185FA5; border-color: #185FA5; color: #FFFFFF; }
-  #aiDrawer .ai-followup-chip.primary:hover { background: #0C447C; color: #FFFFFF; }
   #aiDrawer .ai-followup-chip[data-ai-dynamic="true"] {
     background: #F4F8FD; border-color: #C9DEF4; color: #164775;
   }
@@ -1142,60 +1131,7 @@
     background: #FFFFFF; border: 1px solid #E5C271; color: #6E4700;
   }
   #aiDrawer #aiGoConfig:hover { background: #FEF2D1; }
-
-  .ai-msg { margin: 0; min-width: 0; max-width: 100%; box-sizing: border-box; font-size: 13px; line-height: 1.66; overflow-wrap: anywhere; }
-  .ai-msg.user {
-    align-self: flex-end; max-width: 90%;
-    background: #F3F2EC; border: 1px solid rgba(31, 31, 29, 0.07); color: #1F1F1D;
-    padding: 8px 12px; border-radius: 13px 13px 4px 13px; white-space: pre-wrap;
-    line-height: 1.58; box-shadow: 0 1px 2px rgba(31, 31, 29, 0.03);
-  }
-  .ai-msg.assistant {
-    background: transparent; padding: 2px 2px 12px;
-    border-bottom: 1px solid #F1EFE9; color: #242422;
-  }
-  .ai-msg.assistant:not(.error):last-child { border-bottom: 0; padding-bottom: 2px; }
-  .ai-msg.error {
-    background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px;
-    padding: 9px 12px; color: #991B1B; overflow-wrap: anywhere; word-break: break-word;
-  }
-  /* 已收到的部分仍按正文显示，只有最后的原因用错误色。 */
-  .ai-msg.error.partial { padding: 2px 2px 12px; border: 0; background: transparent; color: #242422; }
-  .ai-msg.error.partial > .ai-msg-text > p:last-of-type { padding: 7px 10px; border: 1px solid #FECACA; border-radius: 8px; background: #FEF2F2; color: #991B1B; }
   .ai-chat-status.err { color: #B42318; }
-  .ai-msg-text { max-width: 100%; }
-  .ai-msg.error:not(.partial) > .ai-msg-text { color: inherit; }
-  .ai-msg-text:empty { display: none; }
-  .ai-source-list { margin: 5px 0; }
-  .ai-source-list summary { cursor: pointer; color: #235483; overflow-wrap: anywhere; font: 12px/1.6 monospace; }
-  .ai-source-list pre { margin: 3px 0; padding: 6px; overflow: auto; max-height: 11rem; background: #f4f6f8; }
-  .ai-source-list pre span { display: block; width: max-content; min-width: 100%; }
-  .ai-source-list [aria-current] { background: #d9ebfa; outline: 1px solid #6797c0; }
-  .ai-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; }
-  .ai-recovery span { flex: 1 0 100%; color: #514e49; }
-
-  .ai-question {
-    border: 1px solid #D4E2F0; background: linear-gradient(180deg, #FBFDFF 0%, #F5F9FD 100%);
-    border-radius: 11px; padding: 11px 12px;
-    box-shadow: 0 2px 10px rgba(24, 95, 165, 0.06);
-  }
-  .ai-question-opts { display: grid; gap: 6px; margin-top: 9px; }
-  #aiDrawer .ai-q-opt {
-    height: auto; min-height: 32px; padding: 7px 10px; text-align: left;
-    white-space: normal; overflow-wrap: anywhere; border-radius: 8px;
-    background: #FFFFFF; border: 1px solid #DCE3EC; color: #1F2937;
-    font-size: 12.5px; font-weight: 500; transition: all .14s ease;
-  }
-  #aiDrawer .ai-q-opt:hover:not(:disabled) {
-    border-color: #7EB2E4; background: #EFF6FD; color: #0C447C;
-  }
-  .ai-q-opt small { display: block; margin-top: 2px; font-weight: 400; font-size: 11.5px; color: #6B7280; }
-  #aiDrawer .ai-q-opt:disabled { background: #FAFBFD; cursor: default; opacity: .62; }
-  #aiDrawer .ai-q-opt.chosen {
-    background: #E6F1FB; border-color: #185FA5; color: #0C447C; opacity: 1;
-    box-shadow: 0 0 0 1px rgba(24, 95, 165, 0.14);
-  }
-  .ai-q-hint { margin: 8px 0 0; font-size: 11px; color: #6E7681; }
 
   /* ---- 上下文：候选（虚线）、本轮附加（实线）、固定（底色加图钉） ---- */
   .ai-selection-bar { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }
@@ -1423,7 +1359,7 @@
     padding: 3px 24px 3px 5px; border-radius: 6px;
     background: #FFFFFF; border: 1px solid #B9CFE4; max-width: 100%; font-size: 11.5px; color: #1F3A55;
   }
-  .ai-att-file > .ai-icon, .ai-msg-att-file .ai-icon { width: 14px; height: 14px; color: #2F6B3C; }
+  .ai-att-file > .ai-icon { width: 14px; height: 14px; color: #2F6B3C; }
   .ai-att-file > span:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .ai-att-range {
     display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; color: #4A6A82;
@@ -1468,19 +1404,6 @@
   .ai-attach-menu .ai-icon { width: 14px; height: 14px; color: #5F6B7A; }
   .ai-attach-menu button small { color: #7C7970; font-size: 10.5px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ai-attach-sep { height: 1px; background: #EFECE4; margin: 3px 4px; }
-  .ai-msg-atts {
-    display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px;
-  }
-  .ai-msg-att-img {
-    width: 72px; height: 52px; object-fit: cover; border-radius: 6px;
-    border: 1px solid rgba(255,255,255,.45); cursor: zoom-in; background: #FAF9F6;
-  }
-  .ai-msg-att-file {
-    display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 1px 7px 1px 4px; border-radius: 5px;
-    border: 1px solid #DAD7CC; background: #FFFFFF; color: #3D3C38; font-size: 11px; line-height: 18px; overflow-wrap: anywhere;
-  }
-  .ai-msg-att-file .ai-icon[data-icon="fn"], .ai-msg-att-file .ai-icon[data-icon="edge"], .ai-msg-att-file .ai-icon[data-icon="pair"] { color: #185FA5; }
-  .ai-msg-att-file .ai-icon[data-icon="var"], .ai-msg-att-file .ai-icon[data-icon="flow"] { color: #8A4F04; }
   .ai-lightbox {
     position: fixed; inset: 0; z-index: 3000; background: rgba(15, 23, 42, 0.78);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -1715,34 +1638,6 @@
   #aiDrawer .ai-slash-item small { color: #78766E; font-size: 11px; overflow-wrap: anywhere; }
   #aiDrawer .ai-slash-item.active, #aiDrawer .ai-slash-item:hover { background: #EEF5FC; }
 
-  .ai-earlier { display: flex; justify-content: center; }
-  #aiDrawer .ai-earlier button { height: 26px; padding: 0 12px; border-radius: 999px; font-size: 11.5px; color: #55534D; }
-  .ai-omitted { margin: 0; text-align: center; color: #6E6C65; font-size: 11px; }
-  .ai-msg-atts:empty { display: none; }
-  #aiDrawer .ai-undo-btn { display: inline-flex; align-items: center; gap: 4px; }
-  .ai-undo-btn .ai-icon { width: 13px; height: 13px; }
-
-  .ai-health-card {
-    margin: 8px 0; padding: 8px 10px; border-radius: 10px;
-    border: 1px solid #D3E1F0; background: #F6FAFE; font-size: 12px;
-  }
-  .ai-health-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: #124B71;
-  }
-  .ai-health-issues { display: grid; gap: 5px; margin-top: 7px; }
-  .ai-health-issue {
-    padding: 6px 8px; border-radius: 7px; border: 1px solid #E5E7EB; background: #FFFFFF; font-size: 11.5px;
-  }
-  .ai-health-issue.sev-high { border-left: 3px solid #D9303E; }
-  .ai-health-issue.sev-medium { border-left: 3px solid #D97706; }
-  .ai-health-issue.sev-low { border-left: 3px solid #185FA5; }
-  .ai-msg-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  #aiDrawer .ai-undo-btn {
-    height: 24px; padding: 0 9px; font-size: 11px; border-radius: 7px;
-    border: 1px solid #E4C185; background: #FFF9EE; color: #8A4F04;
-  }
-  #aiDrawer .ai-undo-btn:hover:not(:disabled) { background: #FEF0D2; }
-
   #aiBookmarkBanner { background: #EEF6FD; border-color: #B5D4F4; color: #124B71; }
   #aiBookmarkBanner .ai-bm-banner-actions { display: inline-flex; gap: 5px; flex-shrink: 0; }
   #aiDrawer #aiBookmarkBanner button { height: 24px; padding: 0 8px; font-size: 11px; border-radius: 6px; }
@@ -1785,7 +1680,6 @@
   @container ai-drawer (max-width: 380px) {
     .ai-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #aiDrawer .ai-quick button { height: auto; min-height: 27px; padding: 4px 7px; white-space: normal; }
-    #aiMessages .empty { padding-block: 10px; }
     .ai-chat-bar { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
     .ai-project-tag { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
     .ai-chat-bar > .fsel > button { width: 100%; justify-content: space-between; }
@@ -2312,12 +2206,18 @@
         <button type="button" data-ai-quick="labels"><i data-ai-icon="tag"></i><span data-i18n="ai.quick.labels">补全 TASK / 顺序标签</span></button>
         <button type="button" data-ai-quick="build" title="一键摸底 .cproject / .mak / QAC 构建结构（输出超精炼脱敏简报，方便转述）" data-i18n-title="ai.quick.buildHint"><i data-ai-icon="build"></i><span data-i18n="ai.quick.build">构建诊断</span></button>
       </div>
-      <div class="ai-scroll" id="aiMessages">
+      <div class="ax body">
+        <nav class="outline" id="aiOutline" aria-label="提问目录" data-i18n-aria-label="ai.place.all" hidden></nav>
+        <div class="wrap">
+      <div class="thread" id="aiMessages" tabindex="0" role="log" aria-live="off" aria-label="对话" data-i18n-aria-label="ai.place.thread">
         <div class="empty">
           <div class="ai-empty-badge"><i data-ai-icon="spark"></i></div>
           <div class="ai-empty-title" data-i18n="ai.emptyTitle">TCU 调用图 AI 助手</div>
           <p class="ai-empty-desc" data-i18n-rich="ai.emptyDesc">可提问查找函数、分析 Git 改动或补全标签。点击候选旁的 <code>+</code> 将选区加入对话。</p>
           <div class="ai-empty-keys"><span data-i18n="ai.key.send">Enter 发送</span><span>·</span><span data-i18n="ai.key.newline">Shift+Enter 换行</span><span>·</span><span data-i18n="ai.key.commands">/ 指令</span><span>·</span><span data-i18n="ai.key.symbols">@ 符号</span><span>·</span><span data-i18n="ai.key.attach">Alt+A 附着当前候选</span></div>
+        </div>
+      </div>
+      <div class="ruler" id="aiRuler" aria-hidden="true"></div>
         </div>
       </div>
       <div class="ai-composer">

@@ -31,9 +31,10 @@ const covers = (part, file, line) => part.file === file && (line || part.startLi
  * thread：消息的滚动容器，panel：整个助手。
  * messages()：正在看的对话的全部消息。
  * markSymbol(id, 点的位置)、markPath(overlay, 点的位置)：标在画布上，再点一次取消。
+ * steady(做的事)：会改变高度的事放在里面做，眼前的文字留在原处。
  * report(取文字, 是否出错)：给读者的一句话。onGrow()：正文自己变高了。onPeek()：读者展开或收起了源码。onCanvasChange()：画布上的内容换了。onWidth()：正文宽度变了。
  */
-export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, onGrow, onPeek, onCanvasChange, onWidth }) {
+export function createAnswers({ thread, panel, messages, markSymbol, markPath, report, steady = run => run(), onGrow, onPeek, onCanvasChange, onWidth }) {
   const proses = new WeakMap(); // 正文元素 → createProse
   const owners = new WeakMap(); // 正文元素 → 这条回答的消息，读过的源码记在上面
 
@@ -56,7 +57,7 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
   }
   const book = createSymbolBook(keys => describe(keys));
   book.onAnswer((keys) => {
-    for (const root of thread.querySelectorAll('.ai-msg-text')) proses.get(root)?.refresh(keys);
+    steady(() => { for (const root of thread.querySelectorAll('.ai-msg-text')) proses.get(root)?.refresh(keys); });
     onGrow();
   });
   // 文件树里有全部函数名：短写法不会和没提到的函数写成一样。
@@ -190,7 +191,7 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
     about,
     /** 等到这些编号都问清楚。 */
     known: ids => book.want(ids.flatMap(id => readRef(id)?.keys || [])),
-    onNames: listener => book.onAnswer(listener),
+    onNames: listener => book.onAnswer(keys => steady(() => listener(keys))),
     /** 在 root 里写一条回答。question 是它回答的那条消息，决定同名的函数指哪一个。 */
     write(root, question, message) {
       const prose = createProse(root, { book, scope: questionScope(question), onGrow });
