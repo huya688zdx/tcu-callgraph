@@ -56,6 +56,12 @@ export function variantLens(model, active = null) {
       cache.set(node.id, result);
       return result;
     },
+    /** 各车型目录里常有同名文件，按同一规则给出标记。 */
+    distinguishFile(file, files) {
+      const base = '/' + file.split('/').pop();
+      const twins = files.filter(other => ('/' + other).endsWith(base));
+      return twins.length < 2 || !twins.includes(file) ? null : { tag: space.tag(file) || distinguishingSegment(file, twins), count: twins.length };
+    },
     /** 重名候选中恰好一个属于当前车型时选它；选不出唯一一个就返回 null，由调用方询问用户。 */
     preferActive(nodes) {
       if (space.none || !active || !space.select) return null;

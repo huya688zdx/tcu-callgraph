@@ -8,9 +8,15 @@ import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { api, clientId } from './api.js';
+import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
+import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
+import { hydrateIcons, icon, setIconText } from './ai-icons.js';
+import { createMarkdownView, renderMarkdown } from './ai-markdown.js';
+import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { refreshAfterAiUndo } from './live.js';
+import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
 import { confirmDialog, esc } from './modal.js';
 import { runSearch } from './panels.js';
@@ -19,6 +25,7 @@ import { edgeKey, els, state } from './state.js';
 
 const btn = document.getElementById('aiBtn');
 const drawer = document.getElementById('aiDrawer');
+hydrateIcons(drawer);
 const resizeHandle = document.getElementById('aiResizeHandle');
 const closeBtn = document.getElementById('aiDrawerClose');
 const tabs = [...document.querySelectorAll('[data-ai-tab]')];
@@ -37,6 +44,7 @@ const renameChatBtn = document.getElementById('aiRenameChat');
 const renameInputEl = document.getElementById('aiRenameInput');
 const deleteChatBtn = document.getElementById('aiDeleteChat');
 const setupBanner = document.getElementById('aiSetupBanner');
+const setupIntroEl = document.getElementById('aiSetupIntro');
 const goConfigBtn = document.getElementById('aiGoConfig');
 const bookmarkBannerEl = document.getElementById('aiBookmarkBanner');
 const bookmarkBannerTextEl = document.getElementById('aiBookmarkBannerText');
@@ -47,6 +55,14 @@ const messagesEl = document.getElementById('aiMessages');
 const selectionBar = document.getElementById('aiSelectionBar');
 const pinnedListEl = document.getElementById('aiPinnedList');
 const relationBarEl = document.getElementById('aiRelationBar');
+const relationSelectEl = document.getElementById('aiRelationSelect');
+const chipRowEl = document.getElementById('aiChipRow');
+const candidatePill = document.getElementById('aiCandidatePill');
+const candidateMain = document.getElementById('aiCandidateMain');
+const contextToggle = document.getElementById('aiContextToggle');
+const contextCountEl = document.getElementById('aiContextCount');
+const contextDetails = document.getElementById('aiContextDetails');
+const clearContextBtn = document.getElementById('aiClearContext');
 const selectionRowEl = document.getElementById('aiSelectionRow');
 const trunkSwitchEl = document.getElementById('aiTrunkSwitch');
 const trunkBadgeEl = document.getElementById('aiTrunkBadge');
@@ -74,9 +90,11 @@ const stopBtn = document.getElementById('aiStopChat');
 const quickModelEl = document.getElementById('aiQuickModel');
 const quickReasoningEl = document.getElementById('aiQuickReasoning');
 const attachShotBtn = document.getElementById('aiAttachShot');
+const attachTextEl = document.getElementById('aiAttachText');
 const contextBadge = document.getElementById('aiContextBadge');
 const contextFillEl = document.getElementById('aiContextFill');
 const contextTextEl = document.getElementById('aiContextText');
+const contextPopover = document.getElementById('aiContextPopover');
 const speedBadge = document.getElementById('aiSpeedBadge');
 const compactBtn = document.getElementById('aiCompactChat');
 const chatStatusEl = document.getElementById('aiChatStatus');
@@ -239,7 +257,9 @@ let activeAbort = null;
 let pendingSteer = null;
 let compacting = null;
 let stickToBottom = true;
-let displayedContext = { used: 0, promptTokens: 0, outputTokens: 0, estimated: false, hasMetrics: false };
+let promptOverheads = {}; // { 语言: { read, edit } }，系统提示与工具说明的固定占用
+let liveContext = null; // 本轮请求的实际构成，由服务端随指标给出
+let shownFrom = { threadId: '', index: 0 }; // 长对话只渲染最近一段，更早的按需补上
 let canvasSelection = null; // 被动画布候选（不主动随普通发送进入模型）
 const pinnedSelections = []; // 显式附着/暂存的上下文芯片（支持单轮自动消费或 _pinned 跨轮锁定）
 const MAX_PINNED_SELECTIONS = 16;
@@ -342,20 +362,36 @@ function activeThread() {
   return th;
 }
 
-function persistChats(projectId = chatProjectId) {
+// 上次保存失败或尚未保存的对话，下次一并上传。
+const unsavedThreads = new Set();
+const SAVED_MESSAGES = 200;
+
+function savedThread(thread) {
+  const messages = thread.messages || [];
+  const dropped = Math.max(0, messages.length - SAVED_MESSAGES);
+  return { ...thread, ...(dropped && { omittedMessages: (thread.omittedMessages || 0) + dropped }),
+    messages: messages.slice(dropped).map(({ attachedImages, ...rest }) => rest) };
+}
+
+/** 只上传改动过的对话。order 列出全部对话，服务端据此保留其余、去掉已删除的。 */
+function persistChats(projectId = chatProjectId, changed = [chatThreads.find(thread => thread.id === activeChatId)]) {
   if (projectId == null) return;
   const mutation = ++chatMutation;
-  const threads = chatThreads.slice(0, 30).map((th) => ({
-    ...th,
-    messages: (th.messages || []).slice(-80).map(({ attachedImages, ...rest }) => rest),
-  }));
+  for (const thread of changed) if (thread) unsavedThreads.add(thread.id);
+  const kept = chatThreads.slice(0, 30);
+  const pending = kept.filter(thread => unsavedThreads.has(thread.id));
+  const threads = pending.map(savedThread);
   boundSavedCodeAttachments(threads, activeChatId);
   boundSavedEvidence(threads, activeChatId);
-  const payload = { projectId, activeId: activeChatId, threads };
-  void api.saveAiChats(payload).catch(error => {
-    if (projectId === chatProjectId && mutation === chatMutation) {
-      setChatStatus(() => t('ai.thread.saveError', { error: error.message }), true);
-    }
+  unsavedThreads.clear();
+  const payload = { projectId, activeId: activeChatId, partial: true, order: kept.map(thread => thread.id), threads };
+  void api.saveAiChats(payload).then((result) => {
+    if (projectId !== chatProjectId || !result?.missing?.length) return;
+    persistChats(projectId, chatThreads.filter(thread => result.missing.includes(thread.id)));
+  }).catch((error) => {
+    if (projectId !== chatProjectId) return;
+    for (const thread of pending) unsavedThreads.add(thread.id);
+    if (mutation === chatMutation) setChatStatus(() => t('ai.thread.saveError', { error: error.message }), true);
   });
 }
 
@@ -413,31 +449,30 @@ function messageContext(message) {
 }
 
 function chatHistory(messages) {
-  const history = messages.filter(m => !m.error || m.tools?.some(t => t.ok)).slice(-16).map((m) => ({
+  const history = messages.filter(m => !m.error || m.tools?.some(t => t.ok)).slice(-historyMessageLimit(contextWindow())).map((m) => ({
     role: m.role,
     content: messageContext(m),
+    ...(m.isSummary ? { isSummary: true } : {}),
     ...(m.attachedFiles?.length ? { attachedFiles: m.attachedFiles } : {}),
   })).filter(m => m.content || m.attachedFiles?.length);
   boundSavedCodeAttachments([{ messages: history }]);
   return history;
 }
 
-function estimateTextTokens(text) {
-  let weight = 0;
-  for (const ch of String(text ?? '')) {
-    weight += ch.charCodeAt(0) <= 0x7f ? 28 : 120;
-  }
-  return Math.ceil(weight / 100);
-}
+const contextWindow = () => llmConfig.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+const reservedOutput = () => llmConfig.maxTokens ?? DEFAULT_MAX_TOKENS;
 
-function estimateContext(messages) {
-  return chatHistory(messages).reduce((total, { content, attachedFiles }) =>
-    total + estimateHistoryMessage(content, attachedFiles), 0);
-}
-
-function estimateHistoryMessage(content, files = []) {
-  return 4 + estimateTextTokens(content) + files.reduce((total, file) =>
-    total + estimateTextTokens(file.name) + estimateTextTokens(file.content), 0);
+let historyCache = { key: null, tokens: 0, kept: 0 };
+/** 随下次提问发送的历史。服务端对单条长度和总量都有上限，估算时同样计入。 */
+function historyUsage(thread) {
+  const messages = thread?.messages || [], last = messages.at(-1);
+  const key = [thread?.id, messages.length, last, last?.text?.length, contextWindow()];
+  if (historyCache.key?.every((value, i) => value === key[i])) return historyCache;
+  const limit = historyMessageChars(contextWindow());
+  const history = chatHistory(messages).map(message => ({ ...message, content: message.isSummary ? message.content : message.content.slice(0, limit) }));
+  const tokens = Math.min(estimateHistory(history), Math.floor(contextWindow() * 0.65));
+  historyCache = { key, tokens, kept: history.length };
+  return historyCache;
 }
 
 function formatTokens(value) {
@@ -454,85 +489,128 @@ function formatWindowSize(limit) {
   return formatTokens(n);
 }
 
-function resolveMetricsTokens(metrics) {
-  if (!metrics || typeof metrics !== 'object') return null;
-  const promptTokens = Number(metrics.promptTokens ?? metrics.contextTokens) || 0;
-  const outputTokens = Number(metrics.outputTokens ?? metrics.completionTokens) || 0;
-  const total = Number(metrics.totalTokens) || (promptTokens + outputTokens) || Number(metrics.contextEstTokens) || 0;
-  if (total <= 0) return null;
-  return { total, promptTokens, outputTokens, estimated: Boolean(metrics.estimated) };
+/** 当前这一刻的占用：生成中取服务端给出的实际构成，其余时间估算下一次提问会带上什么。 */
+function currentUsage() {
+  const limits = { window: contextWindow(), reserved: reservedOutput() };
+  if (liveContext) return { ...describeUsage(liveContext, limits), live: true, historyKept: liveContext.historyMessages };
+  const thread = chatThreads.find(item => item.id === activeChatId);
+  const history = historyUsage(thread);
+  const overhead = promptOverheads[getLang()] || promptOverheads['zh-CN'] || {};
+  return { ...describeUsage({
+    system: overhead[composerAccess === 'edit' ? 'edit' : 'read'] || 0,
+    history: history.tokens,
+    code: estimateFiles(pendingFiles.map(pendingFileContent)),
+    selection: estimateSelection(pinnedSelections),
+    images: estimateImages(pendingImages.length),
+    question: estimateTokens(inputEl?.value),
+  }, limits), live: false, historyKept: history.kept };
 }
 
-function computeContextState(thread, liveMetrics) {
-  const live = resolveMetricsTokens(liveMetrics);
-  if (live) {
-    return { used: live.total, promptTokens: live.promptTokens, outputTokens: live.outputTokens, estimated: live.estimated, hasMetrics: true };
-  }
-  const messages = Array.isArray(thread?.messages) ? thread.messages : [];
-  if (!messages.length) {
-    return { used: 0, promptTokens: 0, outputTokens: 0, estimated: false, hasMetrics: false };
-  }
-  let baseIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (resolveMetricsTokens(messages[i]?.metrics)) {
-      baseIdx = i;
-      break;
-    }
-  }
-  const saved = resolveMetricsTokens(baseIdx >= 0 ? messages[baseIdx].metrics : thread?.metrics);
-  if (saved) {
-    const trailing = baseIdx >= 0 ? messages.slice(baseIdx + 1) : [];
-    const extra = trailing.reduce((sum, msg) =>
-      sum + (msg.error ? 0 : estimateHistoryMessage(messageContext(msg), msg.attachedFiles)), 0);
-    return {
-      used: saved.total + extra,
-      promptTokens: saved.promptTokens,
-      outputTokens: saved.outputTokens,
-      estimated: saved.estimated || extra > 0,
-      hasMetrics: true,
-    };
-  }
-  return {
-    used: estimateContext(messages),
-    promptTokens: 0,
-    outputTokens: 0,
-    estimated: true,
-    hasMetrics: false,
-  };
-}
+const USAGE_COLORS = { system: '#257de0', history: '#f47230', code: '#00b894', selection: '#f2a600', images: '#ee7fac', tools: '#008a17', question: '#6a4ce2' };
 
 function renderContextBadge() {
-  const limit = llmConfig.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-  const { used, promptTokens, outputTokens, estimated, hasMetrics } = displayedContext;
-  const rawPct = limit > 0 ? (used / limit) * 100 : 0;
-  const pct = used > 0 ? Math.max(1, Math.round(rawPct)) : 0;
-  const barPct = Math.min(100, Math.max(0, rawPct));
-  const prefix = used > 0 && estimated ? '~' : '';
+  const usage = currentUsage();
+  contextFillEl.style.width = `${Math.min(100, usage.ratio * 100).toFixed(1)}%`;
+  contextTextEl.textContent = `${usage.percent}%`;
+  contextBadge.setAttribute('aria-label', t('ai.usage.label', { pct: usage.percent, used: formatTokens(usage.used), available: formatTokens(usage.available) }));
+  contextBadge.classList.toggle('warn', usage.level === 'warning');
+  contextBadge.classList.toggle('danger', usage.level === 'critical');
+  // 只有历史确实可以压缩时才突出按钮，其他情况由明细说明该减少什么。
+  compactBtn?.classList.toggle('suggest', usage.level !== 'normal' && usage.advice === 'history');
+  if (!contextPopover.hidden) renderUsageDetails(usage);
+}
 
-  if (contextFillEl) contextFillEl.style.width = `${barPct.toFixed(1)}%`;
-  if (contextTextEl) {
-    contextTextEl.innerHTML = `${prefix}${formatTokens(used)} / ${formatWindowSize(limit)}<span class="ai-ctx-pct"> · ${pct}%</span>`;
-  } else {
-    contextBadge.textContent = `${prefix}${formatTokens(used)} / ${formatWindowSize(limit)} · ${pct}%`;
+function renderUsageDetails(usage = currentUsage()) {
+  const thread = chatThreads.find(item => item.id === activeChatId);
+  const total = (thread?.messages || []).length;
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const numbers = { used: formatTokens(usage.used), available: formatTokens(usage.available), pct: usage.percent };
+  const stack = el('div', 'ai-ctx-stack');
+  stack.setAttribute('aria-hidden', 'true');
+  const parts = el('dl', 'ai-ctx-parts');
+  const addRow = (label, tokens, color, className = '') => {
+    const row = el('div', className), value = el('dd');
+    const mark = el('i');
+    if (color) mark.style.setProperty('--part', color);
+    value.append(formatTokens(tokens) + ' ', el('small', '', `${(tokens / usage.window * 100).toFixed(tokens / usage.window < 0.1 ? 1 : 0)}%`));
+    row.append(mark, el('dt', '', label), value);
+    parts.append(row);
+  };
+  for (const { key, tokens, share } of usage.segments) {
+    const segment = el('span');
+    segment.style.cssText = `--part:${USAGE_COLORS[key]};width:${(share * 100).toFixed(2)}%`;
+    stack.append(segment);
+    addRow(key === 'history' && usage.historyKept < total ? t('ai.usage.historyKept', { kept: usage.historyKept, total }) : t('ai.usage.' + key), tokens, USAGE_COLORS[key]);
   }
-  contextBadge.classList.toggle('warn', rawPct >= 65 && rawPct < 85);
-  contextBadge.classList.toggle('danger', rawPct >= 85);
-  compactBtn?.classList.toggle('suggest', rawPct >= 75);
+  const reserved = el('span', 'reserved');
+  reserved.style.width = `${(usage.reserved / usage.scale * 100).toFixed(2)}%`;
+  stack.append(el('span', 'free'), reserved);
+  if (usage.reserved) addRow(t('ai.usage.reserved'), usage.reserved, '', 'reserved');
+  addRow(t('ai.usage.free'), Math.max(0, usage.available - usage.used), '#EFEDE6');
 
-  const lines = [t('ai.context.usage', { used: used.toLocaleString(getLang()), limit: limit.toLocaleString(getLang()), pct })];
-  if (hasMetrics && (promptTokens > 0 || outputTokens > 0)) {
-    lines.push(t('ai.context.lastTurn', { input: promptTokens.toLocaleString(getLang()), output: outputTokens.toLocaleString(getLang()), source: estimated ? t('ai.context.estimated') : t('ai.context.measured') }));
-  } else if (used === 0) {
-    lines.push(t('ai.context.empty'));
-  } else {
-    lines.push(t('ai.context.estimateHint'));
+  const measured = thread?.metrics && !thread.metrics.estimated ? thread.metrics : null;
+  const note = el('p', 'ai-ctx-note', measured && !usage.live
+    ? t('ai.usage.measured', { window: formatWindowSize(usage.window), input: formatTokens(measured.promptTokens), output: formatTokens(measured.completionTokens) })
+    : t('ai.usage.estimated', { window: formatWindowSize(usage.window) }));
+  const next = el('div', 'ai-ctx-next');
+  next.hidden = usage.level === 'normal';
+  if (usage.advice) {
+    next.append(el('span', '', [usage.level === 'critical' ? t('ai.usage.full') : '', t('ai.usage.next.' + usage.advice)].filter(Boolean).join(' ')));
+    const action = usage.advice === 'history' ? ['ai.usage.compactNow', () => { hideUsageDetails(); void compactChat(); }]
+      : usage.advice === 'window' ? ['ai.usage.openSettings', () => { hideUsageDetails(); setTab('api'); contextWindowEl.focus(); }] : null;
+    if (action) {
+      const button = el('button', 'primary', t(action[0]));
+      button.type = 'button';
+      button.disabled = usage.advice === 'history' && compactBtn.disabled;
+      button.addEventListener('click', action[1]);
+      next.append(button);
+    }
   }
-  contextBadge.title = lines.join('\n');
+  const focused = contextPopover.contains(document.activeElement);
+  contextPopover.replaceChildren(el('h4', '', t(usage.live ? 'ai.usage.titleLive' : 'ai.usage.title', numbers)), stack, parts, note, next);
+  if (focused) (contextPopover.querySelector('button') || contextBadge).focus();
+}
+
+let usagePinned = false, usageTimer = 0;
+function showUsageDetails(pinned = false) {
+  clearTimeout(usageTimer);
+  usagePinned ||= pinned;
+  contextPopover.hidden = false;
+  contextBadge.setAttribute('aria-expanded', 'true');
+  renderUsageDetails();
+}
+function hideUsageDetails() {
+  clearTimeout(usageTimer);
+  usagePinned = false;
+  contextPopover.hidden = true;
+  contextBadge.setAttribute('aria-expanded', 'false');
+}
+// 悬停短暂停留才展开；移到明细上可以继续阅读和点击，单击或键盘打开后保持到主动关闭。
+for (const area of [contextBadge, contextPopover]) {
+  area.addEventListener('mouseenter', () => { clearTimeout(usageTimer); if (contextPopover.hidden) usageTimer = setTimeout(showUsageDetails, 180); });
+  area.addEventListener('mouseleave', () => { clearTimeout(usageTimer); if (!usagePinned) usageTimer = setTimeout(hideUsageDetails, 220); });
+  area.addEventListener('focusout', (event) => {
+    if (![contextBadge, contextPopover].some(node => node.contains(event.relatedTarget))) hideUsageDetails();
+  });
+}
+contextBadge.addEventListener('focus', () => { if (contextBadge.matches(':focus-visible')) showUsageDetails(); });
+contextBadge.addEventListener('click', () => { if (usagePinned) hideUsageDetails(); else showUsageDetails(true); });
+
+let usageFrame = 0;
+/** 输入、附加和移除都会改变占用，合并到下一帧更新一次。 */
+function refreshUsage() {
+  if (usageFrame) return;
+  usageFrame = requestAnimationFrame(() => { usageFrame = 0; renderContextBadge(); });
 }
 
 function renderTelemetry(thread, liveMetrics) {
   const metrics = liveMetrics || thread.metrics || thread.messages.findLast((m) => m.metrics)?.metrics;
-  displayedContext = computeContextState(thread, liveMetrics);
+  liveContext = liveMetrics && activeAbort ? liveMetrics.context || liveContext : null;
   renderContextBadge();
 
   const speed = Number(metrics?.tokensPerSecond ?? metrics?.tokPerSec);
@@ -540,7 +618,7 @@ function renderTelemetry(thread, liveMetrics) {
   const elapsedMs = Number(metrics?.elapsedMs);
   const parts = [];
   if (Number.isFinite(tokens) && tokens > 0) {
-    parts.push(t('ai.context.output', { count: (metrics?.estimated ? ', ' : '') + formatTokens(tokens) }));
+    parts.push(t('ai.context.output', { count: (metrics?.estimated ? '~' : '') + formatTokens(tokens) }));
   }
   if (Number.isFinite(speed) && speed > 0) {
     parts.push(`${speed.toFixed(1)} tok/s`);
@@ -628,6 +706,7 @@ function renderAccess() {
 accessBtn.addEventListener('click', () => {
   composerAccess = composerAccess === 'read' ? 'edit' : 'read';
   renderAccess();
+  refreshUsage();
 });
 
 function updateChatControls() {
@@ -705,35 +784,6 @@ function locateSymbolFromChat(rawSym) {
   }
 }
 
-function splitTableCells(line) {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
-  const cells = [];
-  let cur = '';
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\' && s[i + 1] === '|') { cur += '|'; i++; continue; }
-    if (s[i] === '|') { cells.push(cur.trim()); cur = ''; continue; }
-    cur += s[i];
-  }
-  cells.push(cur.trim());
-  return cells;
-}
-
-function parseTableAlignRow(line) {
-  if (!line || !line.includes('|')) return null;
-  const cells = splitTableCells(line);
-  if (cells.length < 2) return null;
-  const aligns = [];
-  for (const cell of cells) {
-    if (!/^:?-{2,}:?$/.test(cell)) return null;
-    if (cell.startsWith(':') && cell.endsWith(':')) aligns.push('center');
-    else if (cell.endsWith(':')) aligns.push('right');
-    else aligns.push('left');
-  }
-  return aligns;
-}
-
 function citation(text, evidence) {
   const match = /^(.*):L?(\d+)$/.exec(text);
   if (!match) return null;
@@ -744,10 +794,11 @@ function citation(text, evidence) {
   return `<button type="button" class="ai-sym-link" data-source-index="${evidence.indexOf(matches[0])}" data-source-line="${line}">${esc(text)}</button>`;
 }
 
-function formatAssistantText(text, evidence = []) {
+/** 行内格式：源码引用、可定位的符号、行内代码和粗体。 */
+function inlineFormatter(evidence = []) {
   const prose = part => part.split(/([\p{L}\p{N}_.+/-]+:L?\d+)/gu)
     .map((word, i) => i % 2 ? citation(word, evidence) || esc(word) : esc(word)).join('');
-  const inline = (line) => line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
+  return line => line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
     if (index % 2 === 0) return prose(part);
     if (part.startsWith('`')) {
       const inner = part.slice(1, -1);
@@ -761,93 +812,9 @@ function formatAssistantText(text, evidence = []) {
     }
     return `<strong>${prose(part.slice(2, -2))}</strong>`;
   }).join('');
-  const lines = String(text || '').replace(/\r\n?/g, '\n')
-    .replace(/^\s*\n+/, '').replace(/\n+\s*$/, '').replace(/\n{3,}/g, '\n\n').split('\n');
-  let block = '';
-  let html = '';
-  const closeBlock = () => {
-    if (block) {
-      html += `</${block}>`;
-      block = '';
-    }
-  };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // 围栏代码块 ```
-    if (/^\s*```/.test(line)) {
-      closeBlock();
-      const codeLines = [];
-      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) codeLines.push(lines[i]);
-      html += `<pre class="ai-md-pre"><code>${esc(codeLines.join('\n'))}</code></pre>`;
-      continue;
-    }
-
-    // GFM 表格（表头行 + 对齐分隔行 + 数据行）
-    const aligns = line.includes('|') && i + 1 < lines.length ? parseTableAlignRow(lines[i + 1]) : null;
-    if (aligns) {
-      const headers = splitTableCells(line);
-      if (headers.length >= 2) {
-        closeBlock();
-        const colCount = Math.max(headers.length, aligns.length);
-        const alignAttr = (c) => (aligns[c] && aligns[c] !== 'left' ? ` style="text-align:${aligns[c]}"` : '');
-        html += '<div class="ai-table-wrap"><table class="ai-md-table"><thead><tr>';
-        for (let c = 0; c < colCount; c++) {
-          html += `<th${alignAttr(c)}>${inline(headers[c] || '')}</th>`;
-        }
-        html += '</tr></thead><tbody>';
-        i += 2;
-        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-          const cells = splitTableCells(lines[i]);
-          html += '<tr>';
-          for (let c = 0; c < colCount; c++) {
-            html += `<td${alignAttr(c)}>${inline(cells[c] || '')}</td>`;
-          }
-          html += '</tr>';
-          i++;
-        }
-        i--;
-        html += '</tbody></table></div>';
-        continue;
-      }
-    }
-
-    // 标题 #..####
-    const heading = line.match(/^\s*#{1,4}\s+(\S.*)$/);
-    if (heading) {
-      closeBlock();
-      html += `<h4 class="ai-md-h">${inline(heading[1])}</h4>`;
-      continue;
-    }
-
-    // 引用 >
-    const quote = line.match(/^\s*>\s?(.*)$/);
-    if (quote) {
-      closeBlock();
-      const qLines = [quote[1]];
-      while (i + 1 < lines.length && /^\s*>\s?/.test(lines[i + 1])) {
-        i++;
-        qLines.push(lines[i].replace(/^\s*>\s?/, ''));
-      }
-      html += `<blockquote class="ai-md-quote">${qLines.map(inline).join('<br>')}</blockquote>`;
-      continue;
-    }
-
-    const item = line.match(/^\s*([-*+]|\d+\.)\s+(\S.*)$/);
-    const tag = item ? (/^\d/.test(item[1]) ? 'ol' : 'ul') : line.trim() ? 'p' : '';
-    if (block !== tag) {
-      closeBlock();
-      if (tag) html += `<${tag}>`;
-      block = tag;
-    } else if (tag === 'p') {
-      html += '<br>';
-    }
-    if (item) html += `<li>${inline(item[2])}</li>`;
-    else if (tag) html += inline(line);
-  }
-  closeBlock();
-  return html;
 }
+
+const formatAssistantText = (text, evidence) => renderMarkdown(text, inlineFormatter(evidence));
 
 function followThinkingScroll(details, pre) {
   if (details.open && details.dataset.streaming === 'true' && pre.dataset.stickToBottom !== 'false') {
@@ -880,7 +847,11 @@ function showThinking(box, before, thinking, seconds, streaming = false) {
     ? t('ai.thinking', { timer: timer || '…' })
     : t('ai.thought', { timer });
   const pre = details.querySelector('pre');
-  pre.textContent = thinking;
+  // 思考内容只在末尾增长，接着写即可，不必每帧重排全文。
+  const shown = pre.firstChild;
+  if (shown?.nodeType === 3 && thinking.startsWith(shown.data)) {
+    if (thinking.length > shown.length) shown.appendData(thinking.slice(shown.length));
+  } else pre.textContent = thinking;
   followThinkingScroll(details, pre);
 }
 
@@ -970,7 +941,7 @@ function buildFallbackFollowups(message) {
     const { questions } = describeSelection(canvasSelection);
     if (questions?.length) {
       return [
-        ...questions.slice(0, 2).map(option => ({ ...option, label: `🔍 ${option.label}` })),
+        ...questions.slice(0, 2),
         { label: t('ai.follow.indirect'), prompt: t('ai.inspectSelection'), readOnly: true },
       ];
     }
@@ -986,6 +957,18 @@ function buildFallbackFollowups(message) {
     { label: t('ai.follow.git'), prompt: t('ai.action.git'), readOnly: true },
     { label: t('ai.findFunctions'), draft: t('ai.findDraft') },
   ];
+}
+
+/** 本轮因只读而没有执行的修改，可以由用户一键授权后重做。 */
+function readOnlyRetry(message, thread) {
+  if (!message.readTurn || !message.tools?.some(tool => tool.blocked && tool.access === 'edit')) return null;
+  const original = thread.messages[thread.messages.indexOf(message) - 1];
+  if (original?.role !== 'user' || !original.text) return null;
+  return () => {
+    composerAccess = 'edit';
+    const { files, images, attachments, stagedImages, uiContext, history } = sentInputs.get(original) || {};
+    void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history } });
+  };
 }
 
 function renderFollowups(box, message, thread) {
@@ -1005,6 +988,19 @@ function renderFollowups(box, message, thread) {
   chips.className = 'ai-followups';
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', isDynamic ? t('ai.followupDynamic') : t('ai.followupGroup'));
+  const redo = readOnlyRetry(message, thread);
+  if (redo) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ai-followup-chip primary';
+    button.dataset.aiRedo = 'edit';
+    button.textContent = t('ai.follow.retryEdit');
+    button.addEventListener('click', () => {
+      if (activeAbort || compacting || activeChatId !== thread.id || thread.messages.at(-1) !== message) return;
+      redo();
+    });
+    chips.append(button);
+  }
   for (const option of options) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -1057,15 +1053,6 @@ function stripUiOnlySelectionFields(item) {
 function expandSelectionItems(selection) {
   if (!selection || typeof selection !== 'object') return [];
   return [stripUiOnlySelectionFields(selection)];
-}
-
-function chipGlyph(item) {
-  if (item?.kind === 'pair') return 'A↔B';
-  if (item?.kind === 'dataflow') return '⇅';
-  if (item?.kind === 'edge') return '→';
-  if (item?.kind === 'file') return '📄';
-  if (item?.nodeKind === 'var' || item?.kind === 'var') return '◇';
-  return 'ƒ';
 }
 
 function describeSelection(selection) {
@@ -1156,87 +1143,187 @@ function selectTrunkBranchAt(index) {
   }
 }
 
-const contextToggle = document.getElementById('aiContextToggle');
-const contextDetails = document.getElementById('aiContextDetails');
-contextToggle.addEventListener('click', () => {
-  contextDetails.hidden = !contextDetails.hidden;
-  contextToggle.setAttribute('aria-expanded', String(!contextDetails.hidden));
+// ---------------- 上下文芯片 ----------------
+const chipViews = new Map(); // selectionKey -> createChip 的返回值
+const twinLabels = new Map(); // 完整 ID 或文件路径 -> { tag, count }，null 表示名称唯一
+let chipsExpanded = false;
+const CHIP_ROWS = 2, CHIP_GAP = 4;
+
+const describedIds = item => (item.kind === 'file' ? [item.containerKind === 'dir' ? '' : item.path] : describeChip(item).ids || []).filter(Boolean);
+
+/** 名称是否与工程里的其他定义重复要问服务端。芯片先显示，标记到达后再补。 */
+async function loadTwinLabels() {
+  const wanted = [...pinnedSelections, canvasSelection].filter(Boolean).flatMap(describedIds).filter(id => !twinLabels.has(id));
+  if (!wanted.length) return;
+  const projectId = state.view?.projectId;
+  for (const id of wanted) twinLabels.set(id, null);
+  const result = await api.aiDescribe([...new Set(wanted)]).catch(() => null);
+  if (!result?.ok || result.projectId !== projectId || projectId !== state.view?.projectId) {
+    for (const id of wanted) twinLabels.delete(id);
+    return;
+  }
+  for (const [id, label] of Object.entries(result.labels)) twinLabels.set(id, label);
+  if (Object.keys(result.labels).length) renderSelectionBar();
+}
+
+function chipTitle(item, chip, status) {
+  const { caption } = describeSelection(item);
+  const id = item.kind === 'node' && item.id !== chip.name ? item.id : '';
+  return [caption, id && !caption.includes(id) ? id : '', chip.sameName > 1 ? t('ai.chip.sameName', { tag: chip.tag, n: chip.sameName }) : '', status, t('ai.chip.keys')]
+    .filter(Boolean).join('\n');
+}
+
+/** 悬停芯片时在画布上标出对应的内容。只画高亮，不改变选中状态。 */
+function highlightItem(item, on) {
+  if (!on) {
+    if (state.aiHover?.fromChip) state.aiHover = null;
+    if (state.flash?.fromChip) state.flash = null;
+    draw({ geometryUnchanged: true });
+    return;
+  }
+  const view = state.view;
+  if (!view) return;
+  if (item.kind === 'file') {
+    const box = (item.containerKind === 'dir' ? view.containers : view.groups)?.find(entry => entry.id === item.path);
+    if (box) state.flash = { box, until: Infinity, dur: 1, fromChip: true };
+  } else {
+    const [from, to] = describeChip(item).ids || [];
+    const edgeKeys = item.kind === 'edge' ? [item.edgeKey]
+      : item.kind === 'pair' ? (item.edges || []).map(edge => edge.edgeKey) : [];
+    state.aiHover = { nodeId: from, edgeKeys, fromChip: true };
+    const other = to && view.nodes.find(node => node.id === to);
+    if (other) state.flash = { box: other, until: Infinity, dur: 1, fromChip: true };
+  }
+  draw({ geometryUnchanged: true });
+}
+
+async function locateItem(item) {
+  const { name, ids = [] } = describeChip(item);
+  const missing = () => setChatStatus(() => t('ai.chip.notOnCanvas', { name }));
+  if (item.kind === 'file') {
+    revealCanvas();
+    if (!await locateBox(item.containerKind === 'dir' ? 'dir' : 'file', item.path)) missing();
+    return;
+  }
+  const edge = item.kind === 'edge' && state.view?.edges.find(entry => edgeKey(entry) === item.edgeKey);
+  if (edge) { revealCanvas(); hooks.selectEdge(edge); }
+  const target = ids.map(id => state.view?.nodes.find(node => node.id === id)).find(Boolean);
+  if (!target) return void (ids[0] ? locateSymbolFromChat(ids[0]) : missing());
+  if (edge) { focusBox(target, 110, { keepZoom: true }); return; }
+  locateSymbolFromChat(target.id);
+}
+
+function removePinned(key, { keepFocus = false } = {}) {
+  const at = pinnedSelections.findIndex(item => selectionKey(item) === key);
+  if (at < 0) return;
+  highlightItem(pinnedSelections[at], false);
+  pinnedSelections.splice(at, 1);
+  if (pinnedSelections.length < 2) selectedRelationIntent = 'auto';
+  renderSelectionBar();
+  if (keepFocus) (focusableChips()[Math.min(at, pinnedSelections.length - 1)] || inputEl).focus({ preventScroll: true });
+}
+
+const focusableChips = () => pinnedSelections.map(item => chipViews.get(selectionKey(item))?.main).filter(main => main && !main.closest('[hidden]'));
+
+/** 整组芯片只占一个 Tab 停靠点，左右键在芯片之间移动。 */
+function syncChipFocus() {
+  const chips = focusableChips();
+  const current = chips.find(main => main === document.activeElement) || chips.find(main => main.tabIndex === 0) || chips[0];
+  for (const main of chips) main.tabIndex = main === current ? 0 : -1;
+}
+pinnedListEl.addEventListener('keydown', (event) => {
+  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+  const chips = focusableChips(), at = chips.indexOf(document.activeElement);
+  if (!step || at < 0) return;
+  event.preventDefault();
+  chips[(at + step + chips.length) % chips.length].focus();
+  syncChipFocus();
 });
+
+function layoutChips() {
+  const views = pinnedSelections.map(item => chipViews.get(selectionKey(item)));
+  const elements = views.map(view => view.element);
+  for (const element of elements) element.hidden = false;
+  contextToggle.hidden = true;
+  clearContextBtn.hidden = elements.length < 2;
+  if (!elements.length || !chipRowEl.clientWidth) return;
+  const width = chipRowEl.clientWidth;
+  const lead = candidatePill.hidden ? 0 : candidatePill.offsetWidth;
+  const visible = fitChips(elements.map(element => element.offsetWidth), { width, gap: CHIP_GAP, rows: CHIP_ROWS, more: 48, lead });
+  if (visible >= elements.length && !chipsExpanded) return;
+  const hiddenCount = elements.length - visible;
+  if (!hiddenCount) { chipsExpanded = false; return; }
+  contextToggle.hidden = false;
+  contextToggle.setAttribute('aria-expanded', String(chipsExpanded));
+  contextCountEl.textContent = chipsExpanded ? t('ai.contextLess') : t('ai.contextCount', { n: hiddenCount });
+  contextToggle.title = chipsExpanded ? t('ai.contextToggle') : t('ai.contextMore', { n: hiddenCount });
+  contextToggle.setAttribute('aria-label', contextToggle.title);
+  clearContextBtn.hidden = !chipsExpanded;
+  chipRowEl.classList.toggle('expanded', chipsExpanded);
+  if (!chipsExpanded) for (const element of elements.slice(visible)) element.hidden = true;
+}
+contextToggle.addEventListener('click', () => {
+  chipsExpanded = !chipsExpanded;
+  layoutChips();
+  syncChipFocus();
+});
+clearContextBtn.addEventListener('click', () => {
+  pinnedSelections.length = 0;
+  selectedRelationIntent = 'auto';
+  chipsExpanded = false;
+  renderSelectionBar();
+  inputEl.focus({ preventScroll: true });
+});
+let chipRowWidth = 0;
+new ResizeObserver(() => {
+  if (chipRowEl.clientWidth === chipRowWidth) return;
+  chipRowWidth = chipRowEl.clientWidth;
+  if (pinnedSelections.length) { layoutChips(); syncChipFocus(); }
+}).observe(chipRowEl);
+
+candidateMain.addEventListener('click', () => { if (canvasSelection) void locateItem(canvasSelection); });
+candidatePill.addEventListener('mouseenter', () => { if (canvasSelection) highlightItem(canvasSelection, true); });
+candidatePill.addEventListener('mouseleave', () => { if (canvasSelection) highlightItem(canvasSelection, false); });
 
 function renderSelectionBar() {
   const hasPinned = pinnedSelections.length > 0;
   const hasActive = Boolean(canvasSelection);
+  const activeKey = selectionKey(canvasSelection);
+  const alreadyPinned = hasActive && pinnedSelections.some(item => selectionKey(item) === activeKey);
   selectionBar.hidden = !hasPinned && !hasActive;
-  document.getElementById('aiCandidatePill').hidden = !hasActive;
-  document.getElementById('aiContextCount').textContent = hasPinned ? t('ai.contextCount', { n: pinnedSelections.length }) : '';
-  if (selectionBar.hidden) {
-    contextDetails.hidden = true;
-    contextToggle.setAttribute('aria-expanded', 'false');
-  }
+  if (!hasPinned) chipsExpanded = false;
+  // 候选加入后直接变成附加项，不再重复显示一份。
+  candidatePill.hidden = !hasActive || alreadyPinned;
 
-  if (pinnedListEl) {
-    pinnedListEl.hidden = !hasPinned;
-    pinnedListEl.replaceChildren();
-    if (hasPinned) {
-      for (const item of pinnedSelections) {
-        const key = selectionKey(item);
-        const { caption } = describeSelection(item);
-        const glyph = chipGlyph(item);
-        const chip = document.createElement('span');
-        chip.className = item._pinned ? 'ai-pinned-chip is-pinned' : 'ai-pinned-chip';
-        chip.title = `${caption}${item._pinned ? t('ai.pin.lockedSuffix') : t('ai.pin.onceSuffix')}`;
-        const label = document.createElement('span');
-        label.textContent = `${glyph} ${caption}`;
-        const pinToggle = document.createElement('button');
-        pinToggle.type = 'button';
-        pinToggle.className = 'ai-pinned-pin';
-        pinToggle.setAttribute('aria-pressed', String(Boolean(item._pinned)));
-        pinToggle.setAttribute('aria-label', item._pinned ? t('ai.pin.unlock', { caption }) : t('ai.pin.lock', { caption }));
-        pinToggle.title = item._pinned ? t('ai.pin.lockedHint') : t('ai.pin.hint');
-        pinToggle.textContent = '📌';
-        pinToggle.addEventListener('click', () => {
-          item._pinned = !item._pinned;
-          renderSelectionBar();
-        });
-        const rm = document.createElement('button');
-        rm.type = 'button';
-        rm.className = 'ai-pinned-rm';
-        rm.setAttribute('aria-label', t('ai.pin.remove', { caption }));
-        rm.textContent = '×';
-        rm.addEventListener('click', () => {
-          const idx = pinnedSelections.findIndex((x) => selectionKey(x) === key);
-          if (idx >= 0) pinnedSelections.splice(idx, 1);
-          renderSelectionBar();
-        });
-        chip.append(label, pinToggle, rm);
-        pinnedListEl.appendChild(chip);
-      }
-      if (pinnedSelections.length >= 2) {
-        const clearAll = document.createElement('button');
-        clearAll.type = 'button';
-        clearAll.className = 'ai-pinned-clear';
-        clearAll.textContent = t('ai.pin.clear', { n: pinnedSelections.length });
-        clearAll.addEventListener('click', () => {
-          pinnedSelections.length = 0;
-          selectedRelationIntent = 'auto';
-          renderSelectionBar();
-        });
-        pinnedListEl.appendChild(clearAll);
-      }
+  const labels = chipLabels([...pinnedSelections, ...(hasActive ? [canvasSelection] : [])], Object.fromEntries(twinLabels));
+  const keys = new Set();
+  pinnedSelections.forEach((item, index) => {
+    const key = selectionKey(item);
+    keys.add(key);
+    if (!chipViews.has(key)) {
+      const current = () => pinnedSelections.find(entry => selectionKey(entry) === key);
+      chipViews.set(key, createChip({
+        onLocate: () => { if (current()) void locateItem(current()); },
+        onHover: on => { if (current()) highlightItem(current(), on); },
+        onPin: () => { const entry = current(); if (entry) { entry._pinned = !entry._pinned; renderSelectionBar(); } },
+        onRemove: () => removePinned(key, { keepFocus: chipViews.get(key)?.element.contains(document.activeElement) }),
+      }));
     }
-  }
+    const view = chipViews.get(key), pinned = Boolean(item._pinned), { caption } = describeSelection(item);
+    view.update({ chip: labels[index], pinned, title: chipTitle(item, labels[index], t(pinned ? 'ai.chip.pinned' : 'ai.chip.once')),
+      pinLabel: pinned ? t('ai.pin.lockedHint') : t('ai.pin.hint'), removeLabel: t('ai.pin.remove', { caption }) });
+    if (pinnedListEl.children[index] !== view.element) pinnedListEl.insertBefore(view.element, pinnedListEl.children[index] || null);
+  });
+  for (const [key, view] of chipViews) if (!keys.has(key)) { view.element.remove(); chipViews.delete(key); }
+  pinnedListEl.hidden = !hasPinned;
+  clearContextBtn.textContent = t('ai.pin.clear', { n: pinnedSelections.length });
 
-  if (relationBarEl) {
-    const showRel = pinnedSelections.length >= 2 || pinnedSelections.some(s => s?.kind === 'pair' || s?.kind === 'dataflow');
-    relationBarEl.hidden = !showRel;
-    if (showRel) {
-      for (const relBtn of relationBarEl.querySelectorAll('.ai-rel-btn')) {
-        relBtn.classList.toggle('on', relBtn.dataset.aiRel === selectedRelationIntent);
-      }
-    }
-  }
+  const showRelation = pinnedSelections.length >= 2 || pinnedSelections.some(s => s?.kind === 'pair' || s?.kind === 'dataflow');
+  relationBarEl.hidden = !showRelation;
+  if (relationSelectEl.value !== selectedRelationIntent) relationSelectEl.value = selectedRelationIntent;
 
-  if (selectionRowEl) selectionRowEl.hidden = !hasActive;
+  selectionRowEl.hidden = !hasActive;
+  contextDetails.hidden = !hasActive && !showRelation;
   if (trunkSwitchEl) {
     const branches = hasActive && canvasSelection.kind === 'edge' && Array.isArray(canvasSelection.trunkBranches) && canvasSelection.trunkBranches.length > 1
       ? canvasSelection.trunkBranches
@@ -1258,13 +1345,18 @@ function renderSelectionBar() {
   }
   selectionQuestions.replaceChildren();
   if (hasActive) {
-    const { caption, questions } = describeSelection(canvasSelection);
-    selectionText.textContent = selectionText.title = `${chipGlyph(canvasSelection)} ${caption}`;
-    const activeKey = selectionKey(canvasSelection);
-    const alreadyPinned = pinnedSelections.some((item) => selectionKey(item) === activeKey);
+    const { questions } = describeSelection(canvasSelection);
+    const chip = labels.at(-1);
+    candidatePill.dataset.kind = chip.icon;
+    setChipName(selectionText, chip.name);
+    const tag = document.createElement('span');
+    tag.className = 'ai-chip-tag';
+    tag.textContent = chip.tag;
+    candidateMain.replaceChildren(icon(chip.icon), selectionText, ...(chip.tag ? [tag] : []));
+    candidateMain.title = chipTitle(canvasSelection, chip, t('ai.chip.candidate', { name: chip.name })).replace('\n' + t('ai.chip.keys'), '');
+    candidateMain.setAttribute('aria-label', t('ai.chip.candidate', { name: [chip.name, chip.tag].filter(Boolean).join(' ') }));
     if (pinSelectionBtn) {
       pinSelectionBtn.disabled = alreadyPinned || pinnedSelections.length >= MAX_PINNED_SELECTIONS;
-      pinSelectionBtn.textContent = alreadyPinned ? '✓' : '+';
       pinSelectionBtn.title = alreadyPinned
         ? t('ai.pin.attached')
         : pinnedSelections.length >= MAX_PINNED_SELECTIONS
@@ -1272,12 +1364,13 @@ function renderSelectionBar() {
           : t('ai.pin.previewHint');
     }
     for (const { label, prompt, readOnly, edit } of questions) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'ai-followup-chip';
-      chip.textContent = label;
-      chip.disabled = Boolean(compacting);
-      chip.addEventListener('click', () => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ai-followup-chip';
+      button.textContent = label;
+      button.title = prompt;
+      button.disabled = Boolean(compacting);
+      button.addEventListener('click', () => {
         const stagedOk = pinSelectionSnapshot(canvasSelection, { quiet: true });
         const frozenCtx = currentUiContext();
         if (!stagedOk && pinnedSelections.length >= MAX_PINNED_SELECTIONS) {
@@ -1285,9 +1378,13 @@ function renderSelectionBar() {
         }
         void sendPrompt(prompt, frozenCtx, { readOnly, ...(edit ? { accessMode: 'edit' } : {}) });
       });
-      selectionQuestions.appendChild(chip);
+      selectionQuestions.appendChild(button);
     }
   }
+  layoutChips();
+  syncChipFocus();
+  refreshUsage();
+  void loadTwinLabels();
   followChatScroll();
 }
 
@@ -1436,18 +1533,31 @@ function updateAttachButton() {
   if (!attachShotBtn) return;
   const total = pendingImages.length + pendingFiles.length;
   attachShotBtn.setAttribute('aria-pressed', String(total > 0));
+  attachShotBtn.setAttribute('aria-label', t('ai.attachHint'));
   if (total > 0) {
     const parts = [];
     if (pendingImages.length) parts.push(t('ai.imageCount', { n: pendingImages.length }));
     if (pendingFiles.length) parts.push(t('ai.fileCount', { n: pendingFiles.length }));
-    attachShotBtn.textContent = t('ai.attachedCount', { items: parts.join('+') });
+    attachTextEl.textContent = t('ai.attachedCount', { items: parts.join('+') });
   } else {
-    attachShotBtn.textContent = t('ai.attach');
+    attachTextEl.textContent = t('ai.attach');
   }
+}
+
+/** 选取范围的正文。同一范围只拼接一次，占用估算每次输入都会用到。 */
+function pendingFileContent(file) {
+  if (file.saved) return file.saved;
+  const start = Math.max(1, file.startLine || 1);
+  const end = Math.max(start, Math.min(file.lines.length, file.endLine || file.lines.length));
+  if (file.range?.startLine !== start || file.range.endLine !== end) {
+    file.range = { name: file.name, startLine: start, endLine: end, totalLines: file.lines.length, content: file.lines.slice(start - 1, end).join('\n') };
+  }
+  return file.range;
 }
 
 function renderAttachments() {
   updateAttachButton();
+  refreshUsage();
   if (!attachmentsEl) return;
   const hasAny = pendingImages.length > 0 || pendingFiles.length > 0;
   attachmentsEl.hidden = !hasAny;
@@ -1476,7 +1586,7 @@ function renderAttachments() {
     rm.type = 'button';
     rm.className = 'ai-att-rm';
     rm.setAttribute('aria-label', t('ai.removeImage', { label: img.label }));
-    rm.textContent = '×';
+    rm.append(icon('remove'));
     rm.addEventListener('click', () => {
       const idx = pendingImages.findIndex((x) => x.id === img.id);
       if (idx >= 0) pendingImages.splice(idx, 1);
@@ -1490,7 +1600,7 @@ function renderAttachments() {
     const chip = document.createElement('div');
     chip.className = 'ai-att-file';
     const title = document.createElement('span');
-    title.textContent = `📄 ${file.name}`;
+    title.textContent = file.name;
     title.title = t('ai.fileLines', { name: file.name, n: file.lines.length });
     const range = document.createElement('span');
     range.className = 'ai-att-range';
@@ -1512,6 +1622,7 @@ function renderAttachments() {
       file.endLine = Math.max(file.startLine, Math.min(total, Math.trunc(Number(endInput.value) || total)));
       startInput.value = String(file.startLine);
       endInput.value = String(file.endLine);
+      refreshUsage();
     };
     startInput.addEventListener('change', syncRange);
     endInput.addEventListener('change', syncRange);
@@ -1521,13 +1632,13 @@ function renderAttachments() {
     rm.type = 'button';
     rm.className = 'ai-att-rm';
     rm.setAttribute('aria-label', t('ai.removeFile', { name: file.name }));
-    rm.textContent = '×';
+    rm.append(icon('remove'));
     rm.addEventListener('click', () => {
       const idx = pendingFiles.findIndex((x) => x.id === file.id);
       if (idx >= 0) pendingFiles.splice(idx, 1);
       renderAttachments();
     });
-    chip.append(title, range, rm);
+    chip.append(icon('text'), title, range, rm);
     attachmentsEl.appendChild(chip);
   }
 }
@@ -1694,13 +1805,13 @@ function closeAttachMenu() {
 function openAttachMenu() {
   if (!attachMenuEl) return;
   attachMenuEl.replaceChildren();
-  const addItem = (title, hint, onClick, disabled = false) => {
+  const addItem = (iconName, title, hint, onClick, disabled = false) => {
     const btnEl = document.createElement('button');
     btnEl.type = 'button';
     btnEl.setAttribute('role', 'menuitem');
     btnEl.disabled = disabled;
     const span = document.createElement('span');
-    span.textContent = title;
+    setIconText(span, iconName, title);
     btnEl.appendChild(span);
     if (hint) {
       const small = document.createElement('small');
@@ -1727,7 +1838,7 @@ function openAttachMenu() {
 
   addTitle(t('ai.captureMenu'));
   const hasNodes = Boolean(state.view?.nodes?.length);
-  addItem(t('ai.captureCurrent'), t('ai.viewport'), () => {
+  addItem('image', t('ai.captureCurrent'), t('ai.viewport'), () => {
     const shot = captureViewportImage();
     if (shot) {
       addImageAttachment(shot);
@@ -1739,6 +1850,7 @@ function openAttachMenu() {
 
   const selectedBox = resolveSelectedCanvasBox();
   addItem(
+    'image',
     selectedBox ? t('ai.captureSelected') : t('ai.captureBox'),
     selectedBox ? selectedBox.label : t('ai.selectBox'),
     () => captureScopedBoxAttachment(selectedBox),
@@ -1754,7 +1866,7 @@ function openAttachMenu() {
     addSep();
     addTitle(t('ai.captureBoxes'));
     for (const entry of pickableBoxes) {
-      addItem(entry.kind === 'dir' ? `📁 ${entry.box.label || entry.box.id}` : `📄 ${entry.box.label || entry.box.id}`, entry.box.id, () => {
+      addItem(entry.kind === 'dir' ? 'dir' : 'file', entry.box.label || entry.box.id, entry.box.id, () => {
         captureScopedBoxAttachment(entry);
       });
     }
@@ -1762,17 +1874,20 @@ function openAttachMenu() {
 
   addSep();
   addTitle(t('ai.importMenu'));
-  addItem(t('ai.importImage'), 'PNG / JPG / WebP', () => imageFileInputEl?.click());
-  addItem(t('ai.importFile'), t('ai.importRange'), () => textFileInputEl?.click());
+  addItem('image', t('ai.importImage'), 'PNG / JPG / WebP', () => imageFileInputEl?.click());
+  addItem('text', t('ai.importFile'), t('ai.importRange'), () => textFileInputEl?.click());
 
   attachMenuEl.hidden = false;
   attachShotBtn?.setAttribute('aria-expanded', 'true');
 }
 
 const emptyChatEl = messagesEl.querySelector('.empty');
+/** 对话开始后收起快捷操作，把空间留给内容。 */
+const markChatStarted = started => panes.chat.classList.toggle('has-messages', started);
 function showEmptyChat() {
   applyI18n(emptyChatEl);
   messagesEl.replaceChildren(emptyChatEl);
+  markChatStarted(false);
 }
 
 function syncPresentationHud() {
@@ -1886,11 +2001,10 @@ function renderSubagentCards(box, subagents, before = null) {
   listEl.replaceChildren();
   for (const sa of subagents) {
     const card = document.createElement('div');
-    card.className = 'ai-subagent-card';
+    card.className = 'ai-subagent-card' + (sa.running ? '' : sa.ok !== false ? ' ok' : ' err');
     const head = document.createElement('div');
     head.className = 'ai-subagent-head';
-    const icon = sa.running ? '◐' : (sa.ok !== false ? '✓' : '✕');
-    head.textContent = t('ai.subtask', { title: sa.title || sa.id, icon });
+    head.textContent = t('ai.subtask', { title: sa.title || sa.id });
     const meta = document.createElement('div');
     meta.className = 'ai-subagent-meta';
     meta.textContent = sa.running
@@ -1937,7 +2051,7 @@ function renderChainCards(box, chains) {
     head.className = 'ai-chain-head';
     const title = document.createElement('span');
     title.className = 'ai-chain-title';
-    title.textContent = `${chain.kind === 'dataflow' ? '⇅' : '⟿'} ${chain.title || t('ai.chain')}`;
+    setIconText(title, chain.kind === 'dataflow' ? 'flow' : 'edge', chain.title || t('ai.chain'));
     const actions = document.createElement('span');
     actions.className = 'ai-chain-actions';
 
@@ -1946,7 +2060,7 @@ function renderChainCards(box, chains) {
 
     const hlBtn = document.createElement('button');
     hlBtn.type = 'button';
-    hlBtn.textContent = t('ai.highlight');
+    setIconText(hlBtn, 'spark', t('ai.highlight'));
     hlBtn.title = t('ai.highlightHint');
     hlBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1957,7 +2071,7 @@ function renderChainCards(box, chains) {
 
     const flowBtn = document.createElement('button');
     flowBtn.type = 'button';
-    flowBtn.textContent = t('ai.animate');
+    setIconText(flowBtn, 'play', t('ai.animate'));
     flowBtn.title = t('ai.animateHint');
     flowBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1968,7 +2082,7 @@ function renderChainCards(box, chains) {
 
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
-    addBtn.textContent = t('ai.addChain');
+    setIconText(addBtn, 'add', t('ai.addChain'));
     addBtn.title = t('ai.addChainHint');
     addBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1985,14 +2099,14 @@ function renderChainCards(box, chains) {
       if (idx > 0) {
         const arr = document.createElement('span');
         arr.className = 'ai-chain-arrow';
-        arr.textContent = step.edgeKind === 'var' ? '──⇄──' : '──▶';
+        arr.append(icon(step.edgeKind === 'var' ? 'pair' : 'edge'));
         body.appendChild(arr);
       }
       const nodeBtn = document.createElement('button');
       nodeBtn.type = 'button';
       nodeBtn.className = 'ai-chain-node';
       const isVar = String(step.id || '').startsWith('var::');
-      nodeBtn.textContent = `${isVar ? '◇' : 'ƒ'} ${step.name || step.id}`;
+      setIconText(nodeBtn, isVar ? 'var' : 'fn', step.name || step.id);
       nodeBtn.title = `${step.id}${step.file ? ` (${step.file}${step.line ? `:${step.line}` : ''})` : ''}`;
       nodeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2084,6 +2198,7 @@ function renderHealthCard(box, report) {
 
 // Keep the submitted attachments and selection available for an exact retry in this tab.
 const interruptedInputs = new WeakMap();
+const sentInputs = new WeakMap();
 let restoredTurn = null;
 
 function restoreInputs(original, source, recovery, thread, canRetry) {
@@ -2181,7 +2296,7 @@ function renderChangesetUndo(box, changeset) {
   const btnUndo = document.createElement('button');
   btnUndo.type = 'button';
   btnUndo.className = 'ai-undo-btn';
-  btnUndo.textContent = `${t('ai.undo')} (${(changeset.ops || []).join(', ') || t('ai.canvasEdit')})`;
+  setIconText(btnUndo, 'undo', `${t('ai.undo')} (${(changeset.ops || []).join(', ') || t('ai.canvasEdit')})`);
   btnUndo.addEventListener('click', async () => {
     btnUndo.disabled = true;
     btnUndo.textContent = t('ai.undoing');
@@ -2209,6 +2324,83 @@ function renderChangesetUndo(box, changeset) {
   box.appendChild(bar);
 }
 
+const SHOWN_MESSAGES = 30, EARLIER_STEP = 40;
+
+function buildMessage(m, th) {
+  if (m.role === 'user') {
+    const div = document.createElement('div');
+    div.className = 'ai-msg user';
+    buildUserBubbleContent(div, m.text || '', m.attachedImages || [], m.attachedFiles || [], m.sentContext || []);
+    return div;
+  }
+  const box = document.createElement('div');
+  box.className = m.error ? 'ai-msg assistant error' : 'ai-msg assistant';
+  if (m.partial) box.classList.add('partial');
+  if (Array.isArray(m.tools) && m.tools.length) {
+    const { inv, steps } = ensureInvestigateContainer(box, null, true);
+    for (const tl of m.tools) {
+      finishStep(addStep(steps, tl.name), tl);
+    }
+    updateInvestigateSummary(inv, m.tools, false);
+  }
+  if (Array.isArray(m.subagents) && m.subagents.length) {
+    const { inv } = ensureInvestigateContainer(box, null, true);
+    renderSubagentCards(inv, m.subagents);
+  }
+  const txt = document.createElement('div');
+  txt.className = 'ai-msg-text';
+  txt.innerHTML = formatAssistantText(m.text, m.evidence);
+  if (m.textOmitted) {
+    const note = document.createElement('p');
+    note.className = 'ai-omitted';
+    note.textContent = t('ai.textOmitted', { n: m.textOmitted.toLocaleString(getLang()) });
+    txt.append(note);
+  }
+  box.prepend(txt);
+  renderEvidence(box, m.evidence);
+  showThinking(box, txt, m.thinking, m.thinkingSeconds);
+  if (Array.isArray(m.chains) && m.chains.length) renderChainCards(box, m.chains);
+  if (m.presentation) renderPresCard(box, m.presentation);
+  if (m.healthReport) renderHealthCard(box, m.healthReport);
+  if (m.changeset) renderChangesetUndo(box, m.changeset);
+  if (m.recovery) renderRecovery(box, m, th);
+  if (Array.isArray(m.questionOptions)) renderQuestion(txt, m, th);
+  else renderFollowups(box, m, th);
+  return box;
+}
+
+/** 长对话的开头：还能展开的给按钮，已超出保存上限的如实说明。 */
+function buildEarlier(th) {
+  const hidden = Math.min(shownFrom.index, th.messages.length);
+  if (hidden) {
+    const row = document.createElement('div');
+    row.className = 'ai-earlier';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = t('ai.earlier', { n: hidden });
+    button.addEventListener('click', showEarlierMessages);
+    row.append(button);
+    return row;
+  }
+  if (!th.omittedMessages) return null;
+  const note = document.createElement('p');
+  note.className = 'ai-omitted';
+  note.textContent = t('ai.omittedMessages', { n: th.omittedMessages });
+  return note;
+}
+
+/** 在上方补一段更早的消息，正在看的内容保持原位。 */
+function showEarlierMessages() {
+  const th = activeThread(), from = Math.max(0, shownFrom.index - EARLIER_STEP);
+  if (!shownFrom.index || shownFrom.threadId !== th.id) return;
+  const messages = th.messages.slice(from, shownFrom.index).map(message => buildMessage(message, th));
+  shownFrom.index = from;
+  const fromBottom = messagesEl.scrollHeight - messagesEl.scrollTop;
+  messagesEl.querySelector(':scope > .ai-earlier')?.remove();
+  messagesEl.prepend(...[buildEarlier(th), ...messages].filter(Boolean));
+  messagesEl.scrollTop = messagesEl.scrollHeight - fromBottom;
+}
+
 function renderThreadMessages({ preserveStatus = false } = {}) {
   if (!messagesEl) return;
   clearChainHover(state.aiHover?.nodeId); // 替换消息 DOM 不会触发旧芯片的 mouseleave。
@@ -2220,44 +2412,11 @@ function renderThreadMessages({ preserveStatus = false } = {}) {
     showEmptyChat();
     return;
   }
+  const latest = Math.max(0, th.messages.length - SHOWN_MESSAGES);
+  shownFrom = { threadId: th.id, index: shownFrom.threadId === th.id ? Math.min(shownFrom.index, latest) : latest };
   const scrollTop = messagesEl.scrollTop;
-  messagesEl.innerHTML = '';
-  for (const m of th.messages) {
-    if (m.role === 'user') {
-      const div = document.createElement('div');
-      div.className = 'ai-msg user';
-      buildUserBubbleContent(div, m.text || '', m.attachedImages || [], m.attachedFiles || []);
-      messagesEl.appendChild(div);
-    } else {
-      const box = document.createElement('div');
-      box.className = m.error ? 'ai-msg assistant error' : 'ai-msg assistant';
-      if (Array.isArray(m.tools) && m.tools.length) {
-        const { inv, steps } = ensureInvestigateContainer(box, null, true);
-        for (const tl of m.tools) {
-          finishStep(addStep(steps, tl.name), tl);
-        }
-        updateInvestigateSummary(inv, m.tools, false);
-      }
-      if (Array.isArray(m.subagents) && m.subagents.length) {
-        const { inv } = ensureInvestigateContainer(box, null, true);
-        renderSubagentCards(inv, m.subagents);
-      }
-      const txt = document.createElement('div');
-      txt.className = 'ai-msg-text';
-      txt.innerHTML = formatAssistantText(m.text, m.evidence);
-      box.prepend(txt);
-      renderEvidence(box, m.evidence);
-      showThinking(box, txt, m.thinking, m.thinkingSeconds);
-      if (Array.isArray(m.chains) && m.chains.length) renderChainCards(box, m.chains);
-      if (m.presentation) renderPresCard(box, m.presentation);
-      if (m.healthReport) renderHealthCard(box, m.healthReport);
-      if (m.changeset) renderChangesetUndo(box, m.changeset);
-      if (m.recovery) renderRecovery(box, m, th);
-      if (Array.isArray(m.questionOptions)) renderQuestion(txt, m, th);
-      else renderFollowups(box, m, th);
-      messagesEl.appendChild(box);
-    }
-  }
+  messagesEl.replaceChildren(...[buildEarlier(th), ...th.messages.slice(shownFrom.index).map(message => buildMessage(message, th))].filter(Boolean));
+  markChatStarted(true);
   if (!stickToBottom) messagesEl.scrollTop = scrollTop;
   followChatScroll();
 }
@@ -2506,6 +2665,7 @@ function syncApiForm() {
   renderContextBadge();
   const configured = Boolean(llmConfig.baseUrl && llmConfig.model);
   if (setupBanner) setupBanner.hidden = configured;
+  setupIntroEl.hidden = configured;
   syncQuickControls();
 }
 
@@ -2582,9 +2742,9 @@ function renderMcp() {
   if (saveBtn) saveBtn.disabled = envLocked;
 }
 
-function buildUserBubbleContent(div, text, attachedImages = [], attachedFiles = []) {
+function buildUserBubbleContent(div, text, attachedImages = [], attachedFiles = [], sentContext = []) {
   div.replaceChildren();
-  if (attachedImages.length || attachedFiles.length) {
+  if (attachedImages.length || attachedFiles.length || sentContext.length) {
     const atts = document.createElement('div');
     atts.className = 'ai-msg-atts';
     for (const img of attachedImages) {
@@ -2596,12 +2756,15 @@ function buildUserBubbleContent(div, text, attachedImages = [], attachedFiles = 
       el.addEventListener('click', () => openImageLightbox(img.dataUrl, img.label));
       atts.appendChild(el);
     }
-    for (const f of attachedFiles) {
+    const addBadge = (iconName, label, title) => {
       const badge = document.createElement('span');
       badge.className = 'ai-msg-att-file';
-      badge.textContent = f.endLine ? `📄 ${f.name} (L${f.startLine}-${f.endLine})` : `📄 ${f.name}`;
+      badge.append(icon(iconName), label);
+      badge.title = title;
       atts.appendChild(badge);
-    }
+    };
+    for (const f of attachedFiles) addBadge('text', f.endLine ? `${f.name} (L${f.startLine}-${f.endLine})` : f.name, f.name);
+    for (const chip of sentContext) addBadge(chip.icon, [chip.name, chip.tag].filter(Boolean).join(' · '), [t('ai.sent.context'), chip.id].filter(Boolean).join('\n'));
     div.appendChild(atts);
   }
   const body = document.createElement('div');
@@ -2609,11 +2772,12 @@ function buildUserBubbleContent(div, text, attachedImages = [], attachedFiles = 
   div.appendChild(body);
 }
 
-function appendUserMessage(text, attachedImages = [], attachedFiles = []) {
+function appendUserMessage(text, attachedImages = [], attachedFiles = [], sentContext = []) {
   if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
+  markChatStarted(true);
   const div = document.createElement('div');
   div.className = 'ai-msg user';
-  buildUserBubbleContent(div, text, attachedImages, attachedFiles);
+  buildUserBubbleContent(div, text, attachedImages, attachedFiles, sentContext);
   messagesEl.appendChild(div);
 }
 
@@ -2654,7 +2818,7 @@ function finishStep(row, tool) {
   if (tool.summary) {
     const result = document.createElement('div');
     result.className = 'ai-step-result';
-    result.textContent = `⎿ ${tool.summary}`;
+    result.textContent = tool.summary;
     result.title = tool.summary;
     row.appendChild(result);
   }
@@ -2677,7 +2841,7 @@ async function compactChat() {
   const compactMessages = messages.map(message => ({ ...message }));
   boundSavedCodeAttachments([{ messages: compactMessages }]);
   const isCurrent = () => chatProjectId === projectId && chatThreads.includes(thread) && thread.messages === messages;
-  const before = estimateContext(messages);
+  const before = historyUsage(thread).tokens;
   const controller = new AbortController();
   compacting = controller;
   updateChatControls();
@@ -2687,27 +2851,22 @@ async function compactChat() {
     if (result?.ok === false) throw new Error(result.error);
     if (!Array.isArray(result?.messages)) throw new Error(t('ai.compactInvalid'));
     if (!isCurrent()) return;
+    if (result.compacted === false) {
+      if (activeChatId === thread.id) setChatStatus(() => t('ai.compactShort'));
+      return;
+    }
     thread.messages = result.messages;
-    const after = result.afterTokens ?? estimateContext(thread.messages);
-    const compactedMetrics = {
-      promptTokens: after,
-      completionTokens: 0,
-      totalTokens: after,
-      contextEstTokens: after,
-      contextWindow: llmConfig.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-      tokPerSec: 0,
-      elapsedMs: 0,
-      estimated: true,
-    };
+    delete thread.omittedMessages;
+    const after = result.afterTokens ?? historyUsage(thread).tokens;
+    // 旧的实测用量说的是压缩前的内容，不能再用来描述当前占用。
     for (const msg of thread.messages) delete msg.metrics;
-    if (thread.messages.length) thread.messages.at(-1).metrics = compactedMetrics;
-    thread.metrics = compactedMetrics;
+    delete thread.metrics;
     thread.updatedAt = Date.now();
     renderChatBar();
     persistChats();
     if (activeChatId === thread.id) {
       renderThreadMessages();
-      setChatStatus(() => t('ai.compacted', { before: formatTokens(result.beforeTokens ?? before), after: formatTokens(after) }));
+      setChatStatus(() => t(result.byModel === false && llmConfig.model ? 'ai.compactedLocal' : 'ai.compacted', { before: formatTokens(result.beforeTokens ?? before), after: formatTokens(after) }));
     }
   } catch (err) {
     if (isCurrent() && activeChatId === thread.id) setChatStatus(() => t('ai.compactFailed', { error: err.message }), true);
@@ -2803,12 +2962,12 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     return;
   }
   let text = rawInput;
-  const slashMatch = /^\/(present|check|flow|impact|subagent|git|labels)(?:\s+([\s\S]*))?$/i.exec(rawInput);
+  const slashMatch = /^\/(present|check|flow|impact|subagent|git|labels|build)(?:\s+([\s\S]*))?$/i.exec(rawInput);
   if (slashMatch) {
     const cmd = slashMatch[1].toLowerCase();
     const rest = (slashMatch[2] || '').trim();
     // 带自定义参数的指令可以同时要求操作，保留用户写下的意图。
-    if (!rest && ['check', 'flow', 'impact', 'subagent'].includes(cmd)) { readOnly = true; accessMode = 'read'; }
+    if (!rest && ['check', 'flow', 'impact', 'subagent', 'build'].includes(cmd)) { readOnly = true; accessMode = 'read'; }
     if (cmd === 'check') {
       text = rest ? t('ai.slash.check', { rest }) : t('ai.slash.checkAll');
     } else if (cmd === 'present') {
@@ -2823,6 +2982,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       text = rest || t('ai.quickPrompt.git');
     } else if (cmd === 'labels') {
       text = rest || t('ai.quickPrompt.labels');
+    } else if (cmd === 'build') {
+      text = [t('ai.quickPrompt.build'), rest].filter(Boolean).join('\n');
     }
   }
   if (activeAbort) {
@@ -2871,29 +3032,23 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   const stagedImages = options.original ? options.original.stagedImages || [] : pendingImages.splice(0, MAX_PENDING_IMAGES);
   const files = options.original ? options.original.files || [] : pendingFiles.splice(0, MAX_PENDING_FILES);
   const images = options.original ? options.original.images || [] : stagedImages.map(({ dataUrl, label }) => ({ dataUrl, label }));
-  const attachments = options.original ? options.original.attachments || [] : sanitizeCodeAttachments(files.map((file) => {
-    if (file.saved) return file.saved;
-    const start = Math.max(1, file.startLine || 1);
-    const end = Math.max(start, Math.min(file.lines.length, file.endLine || file.lines.length));
-    return {
-      name: file.name,
-      startLine: start,
-      endLine: end,
-      totalLines: file.lines.length,
-      content: file.lines.slice(start - 1, end).join('\n'),
-    };
-  }));
+  const attachments = options.original ? options.original.attachments || [] : sanitizeCodeAttachments(files.map(pendingFileContent));
   renderAttachments();
   if (restoring || (options.retryOf && restoredTurn?.retryOf === options.retryOf)) restoredTurn = null;
   const selectionSummary = summarizeUiContext(uiContext);
+  const sentItems = uiContext?.items || [];
+  const sentContext = chipLabels(sentItems, Object.fromEntries(twinLabels))
+    .map(({ icon: iconName, name, tag }, i) => ({ icon: iconName, name, ...(tag && { tag }), id: sentItems[i].edgeKey || sentItems[i].path || describeChip(sentItems[i]).ids?.join(' ↔ ') || '' }));
   const userEntry = {
     role: 'user', text: rawInput,
     pendingTurn: { turnId, mode: accessMode, hasContext: Boolean(images.length || attachments.length || uiContext) },
     ...(selectionSummary ? { selectionSummary } : {}),
+    ...(sentContext.length ? { sentContext } : {}),
     ...(images.length ? { attachedImages: images } : {}),
     ...(attachments.length ? { attachedFiles: attachments } : {}),
   };
   thread.messages.push(userEntry);
+  sentInputs.set(userEntry, { images, attachments, uiContext, history: historySnapshot, files, stagedImages });
   thread.updatedAt = Date.now();
   renderChatBar();
   persistChats(myProjectId);
@@ -2901,7 +3056,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   readOnlyDraft = null;
   if (!options.original || inputEl.value.trim() === rawInput) inputEl.value = '';
   stickToBottom = true;
-  appendUserMessage(rawInput, images, attachments);
+  appendUserMessage(rawInput, images, attachments, sentContext);
   const ui = createAssistantBox();
   const controller = new AbortController();
   activeAbort = controller;
@@ -2915,7 +3070,11 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   let thinkingDelta = '';
   let thinkingSince = null;
   let thinkingSeconds = 0;
-  let streamedText = '';
+  let stepText = ''; // 当前步骤的正文，之前步骤的长说明在 narration 中
+  let narration = [];
+  const streamedText = () => (narration.length ? [...narration, stepText].filter(Boolean).join('\n\n') : stepText);
+  let textView = null; // 逐段更新的正文视图；null 表示下次从头渲染
+  let shownText = '';
   let metrics;
   const collectedTools = [];
   let evidence = [];
@@ -2928,17 +3087,26 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   let dirtyThinking = false;
   let dirtyMetrics = false;
   let dirtyScroll = false;
-  let paintTimer = 0;
-  let lastPaintAt = 0;
+  let paintTimer = 0, paintFrame = 0;
   const isCurrent = () => myGen === chatGeneration && chatProjectId === myProjectId &&
     thread.messages === turnMessages && chatThreads.includes(thread);
   const isVisible = () => isCurrent() && activeChatId === threadId;
   const joinThinking = (part) => [thinking, part].filter(Boolean).join('\n\n');
-  const flushStreamPaint = (force = false) => {
-    if (paintTimer) {
-      clearTimeout(paintTimer);
-      paintTimer = 0;
+  const showText = (text) => {
+    if (!textView || !text.startsWith(shownText)) {
+      textView = createMarkdownView(ui.text, inlineFormatter(evidence));
+      shownText = '';
     }
+    if (text.length > shownText.length) textView.append(text.slice(shownText.length));
+    shownText = text;
+  };
+  const cancelPaint = () => {
+    clearTimeout(paintTimer);
+    cancelAnimationFrame(paintFrame);
+    paintTimer = paintFrame = 0;
+  };
+  const flushStreamPaint = (force = false) => {
+    cancelPaint();
     if (!force && isCanvasDragging()) {
       // 画布正在平移或拖拽节点/容器时暂缓流式 DOM 重排，避免抢占主线程造成画布掉帧；松手后立刻补刷。
       paintTimer = setTimeout(() => flushStreamPaint(false), 120);
@@ -2951,7 +3119,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     }
     if (dirtyText) {
       dirtyText = false;
-      ui.text.innerHTML = formatAssistantText(streamedText, evidence);
+      showText(streamedText());
     }
     if (dirtyMetrics) {
       dirtyMetrics = false;
@@ -2961,16 +3129,18 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       dirtyScroll = false;
       if (isVisible()) followChatScroll();
     }
-    lastPaintAt = performance.now();
   };
+  let lastPaintAt = 0;
+  /** 跟着动画帧绘制，最多每秒约 30 次，再快读者也分辨不出。页面在后台时没有动画帧，由定时器兜底。 */
   const scheduleStreamPaint = () => {
     if (paintTimer) return;
-    if (isCanvasDragging()) {
-      paintTimer = setTimeout(() => flushStreamPaint(false), 120);
-      return;
-    }
-    const wait = Math.max(16, 48 - (performance.now() - lastPaintAt));
-    paintTimer = setTimeout(() => flushStreamPaint(false), wait);
+    paintTimer = setTimeout(() => flushStreamPaint(false), isCanvasDragging() ? 120 : 250);
+    const nextFrame = (now) => {
+      if (now - lastPaintAt < 30) { paintFrame = requestAnimationFrame(nextFrame); return; }
+      lastPaintAt = now;
+      flushStreamPaint(false);
+    };
+    if (!isCanvasDragging()) paintFrame = requestAnimationFrame(nextFrame);
   };
   const flushThisStream = () => flushStreamPaint(true);
   activeStreamFlush = flushThisStream;
@@ -2994,6 +3164,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       thinkingSeconds,
       tools,
       metrics,
+      ...(accessMode === 'read' ? { readTurn: true } : {}),
       ...(evidence.length ? { evidence } : {}),
       ...entry,
     });
@@ -3029,11 +3200,16 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       finishStep(row, step);
     }
     updateInvestigateSummary(ui.investigate, collectedTools);
-    const partial = Boolean(collectedTools.length || streamedText);
+    const received = streamedText();
+    const partial = Boolean(collectedTools.length || received);
     const recovering = readTurnStatus(turnId, threadId);
-    const interruptedText = [streamedText, message].filter(Boolean).join('\n\n');
-    ui.text.innerHTML = formatAssistantText(interruptedText, evidence);
+    const interruptedText = [received, message].filter(Boolean).join('\n\n');
+    cancelPaint();
+    dirtyText = false;
+    if (!received) textView = null;
+    showText(interruptedText);
     ui.box.classList.toggle('error', !stopped);
+    ui.box.classList.toggle('partial', !stopped && Boolean(received));
     recoveryLookup = recovering.then(status => {
       if (!isCurrent()) return;
       const changeset = status.changeset || collectedChangeset;
@@ -3042,6 +3218,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       const entry = commitAssistantMsg({
         text: interruptedText,
         error: !stopped,
+        ...(!stopped && received ? { partial: true } : {}),
         ...(changeset ? { changeset } : {}),
         recovery: {
           turnId, mode: accessMode,
@@ -3067,7 +3244,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
     if (ev.type === 'status') {
-      if (!streamedText) {
+      if (!streamedText()) {
+        textView = null;
         ui.text.textContent = ev.text;
         dirtyScroll = true;
         scheduleStreamPaint();
@@ -3086,16 +3264,32 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       scheduleStreamPaint();
     } else if (ev.type === 'text_delta') {
       if (thinkingSince !== null) stopThinking();
-      streamedText += ev.delta || '';
+      stepText += ev.delta || '';
       dirtyText = true;
       dirtyScroll = true;
       scheduleStreamPaint();
+    } else if (ev.type === 'narration') {
+      // 本步的长说明会随最终回复保留，下一步的正文接在它后面。
+      narration.push(ev.text || stepText);
+      stepText = '';
+      dirtyText = true;
+      scheduleStreamPaint();
     } else if (ev.type === 'fallback') {
       ui.investigate.hidden = false;
-      addStep(ui.steps, `↻ ${ev.text}`);
+      finishStep(addStep(ui.steps, ev.text), { name: ev.text });
     } else if (ev.type === 'tool_start') {
       if (thinkingSince !== null) stopThinking();
       if (ui.investigate) ui.investigate.hidden = false;
+      if (stepText.trim()) {
+        // 「我再查一下」这类过渡短句移到步骤里，正文只留下回答。
+        const note = document.createElement('div');
+        note.className = 'ai-step-note';
+        note.textContent = stepText.trim();
+        ui.steps.appendChild(note);
+        stepText = '';
+        dirtyText = true;
+        scheduleStreamPaint();
+      }
       const target = typeof ev.target === 'string' ? ev.target : '';
       pendingSteps.push({ callId: ev.callId, name: ev.name, target,
         row: addStep(ui.steps, [ev.name, target].filter(Boolean).join(' · ')) });
@@ -3112,6 +3306,12 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       if (ev.evidence?.length) {
         evidence = sourceEvidence([...evidence, ...ev.evidence]);
         renderEvidence(ui.box, evidence);
+        // 正文里的「文件:行号」此时才能链接到源码，已显示的部分重新渲染一次。
+        if (streamedText()) {
+          textView = null;
+          dirtyText = true;
+          scheduleStreamPaint();
+        }
       }
     } else if (ev.type === 'subagent_start') {
       collectedSubagents.push({ id: ev.id, title: ev.title, running: true, steps: 0, summary: '' });
@@ -3199,12 +3399,16 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
         entry.questionOptions = Array.isArray(ev.options) ? ev.options : [];
         entry.allowCustom = ev.allowCustom !== false;
       } else {
-        entry.text = ev.answer || streamedText || t('ai.done');
+        const explained = Array.isArray(ev.narration) ? ev.narration : narration;
+        entry.text = [...explained, ev.answer || stepText].filter(Boolean).join('\n\n') || t('ai.done');
         entry.completed = true;
         const suggestions = sanitizeSuggestions(ev.suggestions);
         if (suggestions.length) entry.suggestions = suggestions;
       }
-      ui.text.innerHTML = formatAssistantText(entry.text, evidence);
+      // 与已显示内容一致时不动 DOM，读者选中的文字和滚动位置都保持原样。
+      cancelPaint();
+      if (!shownText) textView = null;
+      showText(entry.text);
       if (finalChangeset?.id) renderChangesetUndo(ui.box, finalChangeset);
       const saved = commitAssistantMsg(entry);
       if (saved && isVisible()) {
@@ -3269,10 +3473,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       finishInterrupted(stopped ? t('ai.stopped') : (err.message || String(err)), stopped);
     }
   } finally {
-    if (paintTimer) {
-      clearTimeout(paintTimer);
-      paintTimer = 0;
-    }
+    cancelPaint();
     if (activeStreamFlush === flushThisStream) activeStreamFlush = null;
     clearTimeout(streamTimer);
     if (reader) {
@@ -3283,9 +3484,11 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     let steer = null;
     if (activeAbort === controller) {
       activeAbort = null;
+      liveContext = null;
       if (isSteerQueuedForThisTurn() && isVisible()) steer = pendingSteer;
       pendingSteer = null;
       updateChatControls();
+      refreshUsage();
     }
     if (isVisible()) followChatScroll();
     if (steer) void sendPrompt(steer.text, steer.uiContext, { ...steer.options, readOnly: steer.readOnly });
@@ -3321,6 +3524,7 @@ function showDrawer(showSetup = false) {
     apiConfigLoad = api.aiConfig().catch(() => null).then((result) => {
       if (llmConfig === previousConfig) {
         if (result?.config) llmConfig = result.config;
+        if (result?.overhead) promptOverheads = result.overhead;
         syncApiForm();
       }
       prefetchModelsForQuickPicker();
@@ -3361,14 +3565,7 @@ document.addEventListener('cg:ask-ai', async (event) => {
     await sendPrompt(prompt, { uiContext });
   }
 });
-if (relationBarEl) {
-  relationBarEl.addEventListener('click', (e) => {
-    const btn = e.target?.closest?.('.ai-rel-btn[data-ai-rel]');
-    if (!btn) return;
-    selectedRelationIntent = btn.dataset.aiRel || 'auto';
-    renderSelectionBar();
-  });
-}
+relationSelectEl.addEventListener('change', () => { selectedRelationIntent = relationSelectEl.value || 'auto'; });
 
 function hideBookmarkBanner() {
   pendingBookmarkSwitch = null;
@@ -3449,6 +3646,8 @@ const SLASH_COMMANDS = [
   { cmd: '/subagent', desc: 'ai.command.subagent', fill: '/subagent ' },
   { cmd: '/git', desc: 'ai.command.git', run: true, prompt: '/git' },
   { cmd: '/labels', desc: 'ai.command.labels', run: true, prompt: '/labels' },
+  { cmd: '/find', desc: 'ai.command.find', draft: 'ai.findDraft' },
+  { cmd: '/build', desc: 'ai.command.build', run: true, prompt: '/build' },
   { cmd: '/compact', desc: 'ai.command.compact', run: true, prompt: '/compact' },
   { cmd: '/new', desc: 'ai.command.new', run: true, prompt: '/new' },
 ];
@@ -3497,7 +3696,7 @@ function applySlashMenuItem(item) {
       void sendPrompt(item.prompt);
       return;
     }
-    const val = item.fill || `${item.cmd} `;
+    const val = item.draft ? t(item.draft) : item.fill || `${item.cmd} `;
     inputEl.value = val;
     inputEl.focus();
     inputEl.setSelectionRange(val.length, val.length);
@@ -3583,7 +3782,7 @@ if (attachShotBtn) attachShotBtn.addEventListener('click', (e) => {
   else closeAttachMenu();
 });
 document.addEventListener('click', (e) => {
-  if (attachMenuEl && !attachMenuEl.hidden && !attachMenuEl.contains(e.target) && e.target !== attachShotBtn) {
+  if (attachMenuEl && !attachMenuEl.hidden && !attachMenuEl.contains(e.target) && !attachShotBtn.contains(e.target)) {
     closeAttachMenu();
   }
 });
@@ -3663,7 +3862,9 @@ messagesEl.addEventListener('click', (event) => {
 window.addEventListener('pointerup', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
 window.addEventListener('pointercancel', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
 messagesEl.addEventListener('scroll', () => {
-  if (messagesEl.clientHeight) stickToBottom = isNearBottom(messagesEl);
+  if (!messagesEl.clientHeight) return;
+  stickToBottom = isNearBottom(messagesEl);
+  if (!stickToBottom && messagesEl.scrollTop < 60 && shownFrom.index && messagesEl.querySelector(':scope > .ai-earlier')) showEarlierMessages();
 }, { passive: true });
 
 // 切换工程时自动隔离并切换到目标工程的独立对话列表
@@ -3674,6 +3875,9 @@ document.addEventListener('cg:project-changed', () => {
   showEmptyChat();
   finishThreadRename(false);
   dismissedSelectionKeys.clear();
+  twinLabels.clear();
+  unsavedThreads.clear();
+  hideUsageDetails();
   pinnedSelections.length = 0;
   pendingImages.length = 0;
   pendingFiles.length = 0;
@@ -3775,6 +3979,7 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
     if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
+    if (!contextPopover.hidden) { hideUsageDetails(); return; }
     closeDrawer();
   }
 });
@@ -3828,6 +4033,7 @@ if (inputEl) {
     }
     syncInputSuggestion();
     updateAutocompletePopover();
+    refreshUsage();
   });
   inputEl.addEventListener('keydown', (e) => {
     if (slashMenuState.open && slashMenuState.items.length) {
@@ -3947,10 +4153,17 @@ if (saveApiBtn) saveApiBtn.addEventListener('click', async () => {
     if (!response.ok || !r?.ok || !r.config) {
       throw new Error(r?.error || (response.ok ? t('bookmark.failed') : `HTTP ${response.status}`));
     }
+    const firstSetup = !(llmConfig.baseUrl && llmConfig.model);
     llmConfig = r.config;
     syncApiForm();
     prefetchModelsForQuickPicker();
     setApiStatus(() => t('ai.api.saved'));
+    if (firstSetup && llmConfig.baseUrl && llmConfig.model) {
+      // 首次配置完成就回到对话，之前写好的问题还在输入框里。
+      setTab('chat');
+      setChatStatus(() => t('ai.api.readyChat'));
+      inputEl.focus({ preventScroll: true });
+    }
   } catch (err) {
     setApiStatus(() => controller.signal.aborted ? t('ai.api.saveTimeout') : err.message || String(err), true);
   } finally {

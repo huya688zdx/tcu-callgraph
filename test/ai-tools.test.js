@@ -84,6 +84,8 @@ test('查找和检索报告真实总数，没列完时说明怎样继续', async
     'many.c': 'int g_Many_Total;\n' + names.map(n => `void ${n}(void) { g_Many_Total++; } /* marker */`).join('\n'),
     'sjis.c': Buffer.concat([Buffer.from('/* '), Buffer.from([0x8a, 0xd6, 0x90, 0x94]), Buffer.from(' marker */\nvoid sjis_fn(void) {}\n')]),
   });
+  // 指定查变量会等分析完成；之后的综合查找就不受机器快慢影响。
+  assert.equal((await run([['find_symbols', { query: 'g_Many', kind: 'var' }]])).outputs[0].total, 1);
   const { outputs: [symbols, text, japanese] } = await run([
     ['find_symbols', { query: 'Many_', limit: 20 }], ['read_source', { query: 'MARKER', limit: 5 }], ['read_source', { query: '関数' }],
   ]);

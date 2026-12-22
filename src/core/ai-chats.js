@@ -138,6 +138,10 @@ export function sanitizeChats(raw) {
           ...(m.role === 'user' && typeof m.selectionSummary === 'string' && m.selectionSummary.trim()
             ? { selectionSummary: m.selectionSummary.trim().slice(0, 300) } : {}),
           ...(m.role === 'user' && Array.isArray(m.attachedFiles) ? { attachedFiles: m.attachedFiles } : {}),
+          ...(m.role === 'user' && Array.isArray(m.sentContext) && m.sentContext.length ? { sentContext: m.sentContext.slice(0, 16).map(chip => ({
+            icon: /^[a-z]{2,8}$/.test(chip?.icon) ? chip.icon : 'fn', name: String(chip?.name || '').slice(0, 200),
+            ...(chip?.tag ? { tag: String(chip.tag).slice(0, 80) } : {}), ...(chip?.id ? { id: String(chip.id).slice(0, 320) } : {}),
+          })) } : {}),
           ...(m.role === 'assistant' && Array.isArray(m.suggestions) ? { suggestions: sanitizeSuggestions(m.suggestions) } : {}),
           ...(chains.length ? { chains } : {}),
           ...(presentation ? { presentation } : {}),
@@ -186,6 +190,8 @@ export function sanitizeChats(raw) {
           } : {}),
           ...(m.isSummary ? { isSummary: true } : {}),
           ...(m.error ? { error: true } : {}),
+          ...(m.error && m.partial ? { partial: true } : {}),
+          ...(m.role === 'assistant' && m.readTurn ? { readTurn: true } : {}),
         };
       });
     threads.push({

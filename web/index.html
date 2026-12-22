@@ -1056,12 +1056,9 @@
     margin: 0; font-size: 13px; font-weight: 600; color: #1F1F1D;
     display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; letter-spacing: -.01em;
   }
-  .ai-drawer-head h2::before {
-    content: "✦"; display: inline-flex; align-items: center; justify-content: center;
-    width: 20px; height: 20px; border-radius: 6px; font-size: 11px; line-height: 1;
-    background: linear-gradient(135deg, #E6F1FB 0%, #D4E7FA 100%); color: #185FA5;
-    box-shadow: inset 0 0 0 1px rgba(24, 95, 165, 0.16);
-  }
+  /* 图标在 16px 网格上绘制，按整像素或半像素对齐显示，颜色跟随所在文字。 */
+  .ai-icon { flex: none; width: 16px; height: 16px; display: block; }
+  .ai-drawer-head h2 > .ai-icon { color: #185FA5; }
   .ai-tabs {
     display: inline-flex; align-items: center; gap: 2px; margin-left: auto;
     padding: 3px; border-radius: 9px; background: rgba(31, 31, 29, 0.055);
@@ -1098,10 +1095,10 @@
   }
   .ai-empty-badge {
     width: 38px; height: 38px; margin: 0 auto 10px; border-radius: 11px;
-    display: flex; align-items: center; justify-content: center; font-size: 17px;
-    background: linear-gradient(135deg, #EEF5FC 0%, #DFEEFA 100%); color: #185FA5;
-    box-shadow: inset 0 0 0 1px rgba(24, 95, 165, 0.14);
+    display: flex; align-items: center; justify-content: center;
+    background: #E6F1FB; color: #185FA5;
   }
+  .ai-empty-badge .ai-icon { width: 20px; height: 20px; }
   .ai-empty-title { font-size: 13.5px; font-weight: 600; color: #242422; margin-bottom: 5px; }
   .ai-empty-desc { font-size: 12px; line-height: 1.65; color: #6B6961; margin: 0; }
   .ai-empty-keys {
@@ -1113,6 +1110,10 @@
     display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 14px 4px;
     background: #FFFFFF; flex-shrink: 0;
   }
+  /* 对话开始后把空间让给内容，同样的操作可用 / 指令调出。 */
+  #aiPaneChat.has-messages .ai-quick { display: none; }
+  #aiDrawer .ai-quick button { display: inline-flex; align-items: center; gap: 5px; }
+  .ai-quick .ai-icon { width: 14px; height: 14px; color: #185FA5; }
   #aiDrawer .ai-quick button, #aiDrawer .ai-followup-chip {
     height: 27px; padding: 0 10px; font-size: 11.5px; font-weight: 500; border-radius: 999px;
     background: #FAF9F6; border: 1px solid #E5E2D9; color: #3D3C38;
@@ -1123,11 +1124,10 @@
   }
   .ai-followups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   #aiDrawer .ai-followup-chip { height: auto; min-height: 26px; padding: 3px 10px; white-space: normal; text-align: left; }
+  #aiDrawer .ai-followup-chip.primary { background: #185FA5; border-color: #185FA5; color: #FFFFFF; }
+  #aiDrawer .ai-followup-chip.primary:hover { background: #0C447C; color: #FFFFFF; }
   #aiDrawer .ai-followup-chip[data-ai-dynamic="true"] {
     background: #F4F8FD; border-color: #C9DEF4; color: #164775;
-  }
-  #aiDrawer .ai-followup-chip[data-ai-dynamic="true"]::before {
-    content: "✦ "; color: #185FA5; font-size: 10.5px;
   }
   #aiDrawer .ai-followup-chip[data-ai-dynamic="true"]:hover {
     background: #E6F1FB; border-color: #8FC0EB; color: #0C447C;
@@ -1161,6 +1161,9 @@
     background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px;
     padding: 9px 12px; color: #991B1B; overflow-wrap: anywhere; word-break: break-word;
   }
+  /* 已收到的部分仍按正文显示，只有最后的原因用错误色。 */
+  .ai-msg.error.partial { padding: 2px 2px 12px; border: 0; background: transparent; color: #242422; }
+  .ai-msg.error.partial > .ai-msg-text > p:last-of-type { padding: 7px 10px; border: 1px solid #FECACA; border-radius: 8px; background: #FEF2F2; color: #991B1B; }
   .ai-chat-status.err { color: #B42318; }
   .ai-msg-text { min-width: 0; max-width: 100%; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
   .ai-msg-text:empty, .ai-steps:empty { display: none; }
@@ -1265,9 +1268,10 @@
   }
   .ai-think summary::-webkit-details-marker { display: none; }
   .ai-think summary::before {
-    content: "▸"; font-size: 10px; color: #9A968B; transition: transform .15s ease;
+    content: ""; flex: none; width: 5px; height: 5px; margin: 0 2px; border: solid #9A968B; border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg); transition: transform .15s ease;
   }
-  .ai-think[open] summary::before { transform: rotate(90deg); }
+  .ai-think[open] summary::before { transform: rotate(135deg); }
   .ai-think summary:hover { color: #2C2C2A; }
   .ai-think pre {
     margin: 6px 0 2px; padding-top: 6px; border-top: 1px dashed #E5E2D7;
@@ -1304,83 +1308,84 @@
   }
   .ai-q-hint { margin: 8px 0 0; font-size: 11px; color: #6E7681; }
 
-  .ai-selection-bar {
-    display: flex; flex-direction: column; gap: 5px;
-    padding: 7px 12px; border-top: 1px solid #E1ECF6; background: #F7FAFD; flex-shrink: 0;
-    max-height: min(176px, 34vh); overflow-y: auto;
-  }
-  #aiSelectionBar { padding: 0 10px; gap: 0; max-height: min(210px, 36vh); }
-  .ai-context-line { display: flex; align-items: center; gap: 6px; min-height: 37px; }
-  #aiCandidatePill { flex: 0 1 auto; min-width: 0; }
-  #aiCandidatePill[hidden], #aiContextDetails[hidden] { display: none; }
-  #aiContextToggle { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 5px; flex: none;
-    background: transparent; border: 0; color: #425c75; }
-  #aiContextToggle[aria-expanded="true"] > span:last-child { transform: rotate(180deg); }
-  #aiContextDetails { display: flex; flex-direction: column; gap: 5px; padding-bottom: 7px; }
+  /* ---- 上下文：候选（虚线）、本轮附加（实线）、固定（底色加图钉） ---- */
+  .ai-selection-bar { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }
   .ai-selection-bar[hidden] { display: none; }
-  .ai-selection-bar > * { flex-shrink: 0; }
-  .ai-pinned-list {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  .ai-chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .ai-chip-row.expanded { max-height: min(136px, 24vh); overflow-y: auto; }
+  .ai-chip-row[hidden], .ai-pinned-list[hidden], .ai-pinned-chip[hidden], #aiCandidatePill[hidden] { display: none; }
+  .ai-pinned-list { display: contents; }
+  .ai-pinned-chip, .ai-selection-pill {
+    position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: min(100%, 212px); height: 24px;
+    border: 1px solid #B9CFE4; border-radius: 6px; background: #FFFFFF; color: #1F3A55;
   }
-  .ai-pinned-list[hidden] { display: none; }
-  .ai-pinned-chip {
-    display: inline-flex; align-items: center; gap: 3px; max-width: 100%;
-    padding: 1px 3px 1px 7px; border: 1px solid #B5D4F4; border-radius: 999px;
-    background: #FFFFFF; color: #0C447C; font-size: 11px; font-weight: 500;
+  .ai-pinned-chip:hover, .ai-selection-pill:hover { border-color: #6BA3E0; }
+  .ai-pinned-chip.is-pinned { background: #DCEBFA; border-color: #7BB3E8; color: #0C447C; }
+  .ai-selection-pill { border-style: dashed; border-color: #A9B8C8; background: transparent; color: #4C5F72; }
+  #aiDrawer .ai-chip-main {
+    display: inline-flex; align-items: center; gap: 4px; min-width: 0; height: 100%; padding: 0 7px 0 4px;
+    border: 0; border-radius: 5px; background: transparent; color: inherit; font-size: 11.5px; font-weight: 500; overflow: hidden;
   }
-  .ai-pinned-chip.is-pinned {
-    background: #E4F0FC; border-color: #7BB3E8;
+  #aiDrawer .ai-chip-main:focus-visible { outline: 2px solid #185FA5; outline-offset: -1px; }
+  .ai-chip-main .ai-icon { width: 14px; height: 14px; color: #185FA5; }
+  .ai-pinned-chip[data-kind="var"] .ai-icon[data-icon="var"], .ai-pinned-chip[data-kind="flow"] .ai-icon[data-icon="flow"],
+  .ai-selection-pill[data-kind="var"] .ai-icon[data-icon="var"], .ai-selection-pill[data-kind="flow"] .ai-icon[data-icon="flow"] { color: #8A4F04; }
+  .ai-pinned-chip[data-kind="file"] .ai-icon[data-icon="file"], .ai-pinned-chip[data-kind="dir"] .ai-icon[data-icon="dir"],
+  .ai-selection-pill[data-kind="file"] .ai-icon[data-icon="file"], .ai-selection-pill[data-kind="dir"] .ai-icon[data-icon="dir"] { color: #2F6B3C; }
+  .ai-chip-name { display: inline-flex; min-width: 0; white-space: pre; }
+  .ai-chip-head { min-width: 1.6em; overflow: hidden; text-overflow: ellipsis; }
+  .ai-chip-tail { flex: none; }
+  .ai-chip-tag {
+    flex: 0 1 auto; min-width: 2.2em; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 0 4px; border-radius: 3px; background: #EEF1F4; color: #47576A; font-size: 10px; font-weight: 500; line-height: 15px;
   }
-  .ai-pinned-chip > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 195px; }
-  #aiDrawer .ai-pinned-pin, #aiDrawer .ai-pinned-rm {
-    flex: none; width: 17px; height: 17px; padding: 0; border: 0; border-radius: 50%;
-    display: inline-flex; align-items: center; justify-content: center;
-    background: transparent; color: #547A9E; font-size: 11px; line-height: 1;
+  .is-pinned .ai-chip-tag { background: #FFFFFF; }
+  /* :is() 会取列表里最高的权重，这里用 :where() 才能让后面的状态规则生效。 */
+  #aiDrawer :where(.ai-pinned-pin, .ai-pinned-rm, #aiPinSelection, #aiClearSelection) {
+    flex: none; width: 19px; height: 19px; padding: 0; border: 0; border-radius: 4px;
+    display: inline-flex; align-items: center; justify-content: center; background: transparent; color: #4C6A88;
   }
-  #aiDrawer .ai-pinned-pin[aria-pressed="true"] { color: #185FA5; background: #D2E6FA; }
-  #aiDrawer .ai-pinned-pin:hover { background: #E3EFFB; color: #083463; }
-  #aiDrawer .ai-pinned-rm { font-size: 13px; }
-  #aiDrawer .ai-pinned-rm:hover { background: #CCE0F5; color: #083463; }
-  #aiDrawer .ai-pinned-clear {
-    height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10.5px;
-    border: 1px dashed #B5C8DC; background: transparent; color: #537292;
+  #aiDrawer :where(.ai-pinned-pin, .ai-pinned-rm, #aiPinSelection, #aiClearSelection) .ai-icon { width: 14px; height: 14px; }
+  .ai-chip-actions {
+    position: absolute; inset: 0 0 0 auto; display: inline-flex; align-items: center; padding: 0 2px 0 14px; border-radius: 0 5px 5px 0;
+    background: linear-gradient(90deg, transparent, #FFFFFF 11px); opacity: 0; pointer-events: none; transition: opacity .1s ease;
   }
-  #aiDrawer .ai-pinned-clear:hover { background: #E8F2FC; color: #0C447C; }
-  .ai-relation-bar {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
-    padding: 2px 0; font-size: 11px; color: #5F5E5A;
+  .is-pinned .ai-chip-actions { background: linear-gradient(90deg, transparent, #DCEBFA 11px); }
+  .ai-pinned-chip:is(:hover, .key-focus) .ai-chip-actions { opacity: 1; pointer-events: auto; }
+  #aiDrawer .is-pinned .ai-chip-main { padding-right: 21px; }
+  .is-pinned:not(:hover, .key-focus) .ai-chip-actions { opacity: 1; background: none; }
+  #aiDrawer .is-pinned:not(:hover, .key-focus) .ai-pinned-rm { display: none; }
+  /* 触屏没有悬停，按钮直接排在名称后面。 */
+  @media (hover: none) {
+    .ai-pinned-chip .ai-chip-actions, .ai-pinned-chip.is-pinned .ai-chip-actions { position: static; padding: 0 2px 0 0; background: none; opacity: 1; pointer-events: auto; }
+    #aiDrawer .ai-pinned-chip .ai-chip-main { padding-right: 3px; }
+    #aiDrawer .is-pinned:not(:hover, .key-focus) .ai-pinned-rm { display: inline-flex; }
   }
-  .ai-relation-bar[hidden] { display: none; }
-  .ai-relation-label { color: #6E6C65; font-size: 10.5px; margin-right: 2px; }
-  #aiDrawer .ai-rel-btn {
-    height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10.5px;
-    border: 1px solid #D5DEE8; background: #FFFFFF; color: #4A5568;
+  #aiDrawer .ai-pinned-pin[aria-pressed="true"] { color: #0C447C; }
+  #aiDrawer .ai-pinned-pin[aria-pressed="true"] .ai-icon { fill: currentColor; fill-opacity: .28; }
+  #aiDrawer :is(.ai-pinned-pin, #aiPinSelection):hover:not(:disabled) { background: #CCE0F5; color: #083463; }
+  #aiDrawer :is(.ai-pinned-rm, #aiClearSelection):hover { background: #F6DADA; color: #8E1F1F; }
+  #aiDrawer #aiPinSelection { color: #185FA5; }
+  #aiDrawer #aiPinSelection:disabled { opacity: .45; cursor: default; }
+  .ai-selection-pill { padding-right: 2px; }
+  .ai-selection-pill .ai-chip-main { padding-right: 3px; }
+  #aiSelectionText { display: inline-flex; min-width: 0; }
+  #aiDrawer .ai-chip-more, #aiDrawer .ai-pinned-clear {
+    display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 7px; border: 0; border-radius: 6px;
+    background: #E8EDF2; color: #33475B; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
   }
-  #aiDrawer .ai-rel-btn.on {
-    border-color: #185FA5; background: #E6F1FB; color: #0C447C; font-weight: 600;
-  }
-  .ai-selection-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; }
-  .ai-selection-row[hidden] { display: none; }
-  .ai-selection-pill {
-    display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%;
-    padding: 1px 4px 1px 8px; border: 1px dashed #B8CBE0; border-radius: 999px;
-    background: rgba(255, 255, 255, 0.72); color: #526A80;
-  }
-  .ai-cand-tag {
-    flex: none; font-size: 10px; padding: 0 4px; border-radius: 4px;
-    background: #EEF2F6; color: #5F6B7A; margin-right: 2px;
-  }
-  #aiSelectionText { min-width: 0; font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #aiDrawer #aiPinSelection, #aiDrawer #aiClearSelection {
-    flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
-    display: inline-flex; align-items: center; justify-content: center;
-    background: transparent; color: #547A9E; font-size: 14px; line-height: 1;
-  }
-  #aiDrawer #aiPinSelection { font-weight: 700; color: #185FA5; }
-  #aiDrawer #aiPinSelection:hover:not(:disabled), #aiDrawer #aiClearSelection:hover { background: #E3EFFB; color: #0C447C; }
-  #aiDrawer #aiPinSelection:disabled { color: #2F7A47; opacity: .75; cursor: default; }
-  .ai-selection-questions { display: flex; flex-wrap: wrap; gap: 5px; }
-  #aiDrawer .ai-selection-questions .ai-followup-chip { min-height: 23px; padding: 2px 9px; font-size: 11px; background: #FFFFFF; }
+  #aiDrawer .ai-pinned-clear { background: transparent; color: #5F6B7A; font-weight: 500; }
+  #aiDrawer .ai-chip-more:hover, #aiDrawer .ai-pinned-clear:hover { background: #D8E3EE; color: #0C447C; }
+  #aiDrawer .ai-chip-more[hidden], #aiDrawer .ai-pinned-clear[hidden] { display: none; }
+  .ai-chip-more .ai-icon { width: 12px; height: 12px; }
+  .ai-chip-more[aria-expanded="true"] .ai-icon { transform: rotate(180deg); }
+  .ai-selection-row, .ai-context-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 5px; }
+  .ai-selection-row[hidden], .ai-context-tools[hidden], .ai-relation-bar[hidden] { display: none; }
+  .ai-relation-bar { display: inline-flex; align-items: center; gap: 4px; color: #5F5E5A; font-size: 11px; }
+  #aiDrawer .ai-relation-bar .fsel-btn { height: 23px; min-height: 0; padding: 0 6px; border-radius: 6px; font-size: 11px; background: #F5F4EF; border-color: transparent; }
+  .ai-selection-questions { display: contents; }
+  #aiDrawer .ai-selection-questions .ai-followup-chip { min-height: 23px; padding: 2px 8px; font-size: 11px; border-radius: 6px; background: #F5F4EF; border-color: transparent; color: #3D3C38; }
+  #aiDrawer .ai-selection-questions .ai-followup-chip:hover { background: #E6F1FB; }
   .ai-trunk-switch {
     display: flex; align-items: center; gap: 4px; width: 100%;
     padding: 3px 6px; border-radius: 7px; background: #EEF5FC; border: 1px solid #C8DDF2;
@@ -1392,6 +1397,7 @@
     border-radius: 5px; border: 1px solid #BBD4EE; background: #FFFFFF; color: #0C447C;
   }
   #aiDrawer .ai-trunk-step {
+    display: inline-flex; align-items: center; justify-content: center;
     flex: none; width: 22px; height: 22px; padding: 0; border-radius: 5px;
     border: 1px solid #BBD4EE; background: #FFFFFF; color: #185FA5; font-size: 11px; line-height: 1;
   }
@@ -1422,34 +1428,52 @@
 
   .ai-composer {
     position: sticky; bottom: 0; z-index: 1;
-    border-top: 1px solid #ECEAE3; padding: 8px 12px 11px;
+    border-top: 1px solid #ECEAE3; padding: 8px 12px 7px;
     display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; background: #FAF9F6; flex-shrink: 0;
   }
   .ai-telemetry {
-    display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0;
+    position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0;
     color: #6E6C65; font-size: 11px; font-variant-numeric: tabular-nums;
   }
-  #aiContextBadge {
-    display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto;
-    padding: 2px 7px 2px 6px; border-radius: 999px;
-    background: #F1EFE8; color: #52514B; cursor: default;
+  /* 一眼看占用率，条的颜色只表示状态；各项占比在展开的说明里。 */
+  #aiDrawer #aiContextBadge {
+    display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; height: 22px; padding: 0 6px;
+    border: 0; border-radius: 6px; background: transparent; color: #52514B; font-size: 11px; font-weight: 500;
   }
-  .ai-ctx-meter {
-    width: 40px; height: 5px; border-radius: 999px; background: rgba(31, 31, 29, 0.12);
-    overflow: hidden; flex: 0 0 auto;
+  #aiDrawer #aiContextBadge:hover, #aiDrawer #aiContextBadge[aria-expanded="true"] { background: #EFECE3; color: #2C2C2A; }
+  #aiDrawer #aiContextBadge:focus-visible { outline: 2px solid #185FA5; outline-offset: 1px; }
+  .ai-ctx-meter { width: 56px; height: 6px; border-radius: 3px; background: #D5E3F1; overflow: hidden; flex: 0 0 auto; }
+  .ai-ctx-fill { display: block; height: 100%; width: 0%; border-radius: 3px; background: #2B74B9; transition: width .24s ease, background-color .2s ease; }
+  .ai-ctx-text { flex: none; font-weight: 600; }
+  .ai-ctx-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #aiDrawer #aiContextBadge.warn { background: #FDF3DF; color: #7A4A08; }
+  #aiContextBadge.warn .ai-ctx-meter { background: #F3DDB2; }
+  #aiContextBadge.warn .ai-ctx-fill { background: #C46A05; }
+  #aiDrawer #aiContextBadge.danger { background: #FDECEC; color: #9A1F1F; }
+  #aiContextBadge.danger .ai-ctx-meter { background: #F3C9C9; }
+  #aiContextBadge.danger .ai-ctx-fill { background: #C02B2B; }
+  .ai-ctx-popover {
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 22; width: min(330px, 100%); padding: 11px 12px 12px;
+    border: 1px solid #D8D5CA; border-radius: 10px; background: #FFFFFF; color: #2C2C2A; font-size: 11.5px;
+    box-shadow: 0 10px 28px rgba(24, 24, 22, 0.16);
   }
-  .ai-ctx-fill {
-    display: block; height: 100%; width: 0%; border-radius: 999px;
-    background: #2B74B9; transition: width .24s ease, background-color .2s ease;
-  }
-  .ai-ctx-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ai-ctx-pct { color: #848178; margin-left: 2px; }
-  #aiContextBadge.warn { background: #FDF3DF; color: #8A5306; }
-  #aiContextBadge.warn .ai-ctx-fill { background: #D97706; }
-  #aiContextBadge.warn .ai-ctx-pct { color: #A66509; }
-  #aiContextBadge.danger { background: #FDECEC; color: #A52222; }
-  #aiContextBadge.danger .ai-ctx-fill { background: #C83232; }
-  #aiContextBadge.danger .ai-ctx-pct { color: #B42318; }
+  .ai-ctx-popover[hidden] { display: none; }
+  .ai-ctx-popover h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; line-height: 1.45; }
+  .ai-ctx-stack { display: flex; gap: 2px; height: 10px; margin-bottom: 9px; }
+  .ai-ctx-stack > span { flex: 0 1 auto; min-width: 2px; border-radius: 2px; background: var(--part); }
+  .ai-ctx-stack > .free { flex: 1 1 0; background: #EFEDE6; }
+  .ai-ctx-stack > .reserved, .ai-ctx-parts .reserved i { background: repeating-linear-gradient(135deg, #B9B6AB 0 2px, #EFEDE6 2px 5px); }
+  .ai-ctx-parts { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 7px; margin: 0; }
+  .ai-ctx-parts > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; }
+  .ai-ctx-parts i { width: 9px; height: 9px; border-radius: 2px; background: var(--part); }
+  .ai-ctx-parts dt { overflow-wrap: anywhere; }
+  .ai-ctx-parts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .ai-ctx-parts small { color: #6E6C65; }
+  .ai-ctx-note { margin: 9px 0 0; color: #5F5E5A; line-height: 1.5; }
+  .ai-ctx-next { display: flex; align-items: center; gap: 8px; margin-top: 9px; padding-top: 9px; border-top: 1px solid #ECEAE2; line-height: 1.45; }
+  .ai-ctx-next[hidden] { display: none; }
+  .ai-ctx-next span { flex: 1; min-width: 0; }
+  #aiDrawer .ai-ctx-next button { flex: none; height: 26px; padding: 0 10px; border-radius: 7px; font-size: 11.5px; }
   #aiSpeedBadge {
     flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     padding: 2px 7px; border-radius: 999px; background: #EFECE3;
@@ -1496,15 +1520,17 @@
   }
   .ai-att-meta { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
   .ai-att-name {
-    font-size: 11px; font-weight: 500; color: #2D2C28;
+    padding-right: 4px; font-size: 11px; font-weight: 500; color: #2D2C28;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .ai-att-sub { font-size: 10px; color: #78756C; white-space: nowrap; }
   .ai-att-file {
     position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
-    padding: 4px 22px 4px 7px; border-radius: 8px;
-    background: #F3F8FD; border: 1px solid #C8DFEF; max-width: 100%; font-size: 11px; color: #1B496B;
+    padding: 3px 24px 3px 5px; border-radius: 6px;
+    background: #FFFFFF; border: 1px solid #B9CFE4; max-width: 100%; font-size: 11.5px; color: #1F3A55;
   }
+  .ai-att-file > .ai-icon, .ai-msg-att-file .ai-icon { width: 14px; height: 14px; color: #2F6B3C; }
+  .ai-att-file > span:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .ai-att-range {
     display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; color: #4A6A82;
   }
@@ -1513,11 +1539,12 @@
     border: 1px solid #BDD4E7; background: #FFFFFF; color: #1F1F1D; font-size: 10.5px; text-align: center;
   }
   .ai-att-rm {
-    position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; padding: 0;
-    border: 0; border-radius: 50%; background: rgba(31,31,29,.08); color: #55534D;
-    font-size: 12px; line-height: 17px; text-align: center; cursor: pointer;
+    position: absolute; top: 3px; right: 2px; width: 19px; height: 19px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 0; border-radius: 4px; background: transparent; color: #4C6A88; cursor: pointer;
   }
-  .ai-att-rm:hover { background: #E11D48; color: #FFFFFF; }
+  .ai-att-rm .ai-icon { width: 14px; height: 14px; }
+  .ai-att-rm:hover { background: #F6DADA; color: #8E1F1F; }
   .ai-prompt-wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 4px; }
   .ai-ghost-tab {
     margin: 0 2px 2px 0; height: 20px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 500;
@@ -1543,6 +1570,8 @@
   }
   .ai-attach-menu button:hover:not(:disabled) { background: #F1F5F9; color: #0C447C; }
   .ai-attach-menu button:disabled { opacity: .45; cursor: default; }
+  .ai-attach-menu button > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .ai-attach-menu .ai-icon { width: 14px; height: 14px; color: #5F6B7A; }
   .ai-attach-menu button small { color: #7C7970; font-size: 10.5px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ai-attach-sep { height: 1px; background: #EFECE4; margin: 3px 4px; }
   .ai-msg-atts {
@@ -1553,9 +1582,11 @@
     border: 1px solid rgba(255,255,255,.45); cursor: zoom-in; background: #FAF9F6;
   }
   .ai-msg-att-file {
-    display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 5px;
-    background: rgba(255,255,255,.18); font-size: 11px;
+    display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 1px 7px 1px 4px; border-radius: 5px;
+    border: 1px solid #DAD7CC; background: #FFFFFF; color: #3D3C38; font-size: 11px; line-height: 18px; overflow-wrap: anywhere;
   }
+  .ai-msg-att-file .ai-icon[data-icon="fn"], .ai-msg-att-file .ai-icon[data-icon="edge"], .ai-msg-att-file .ai-icon[data-icon="pair"] { color: #185FA5; }
+  .ai-msg-att-file .ai-icon[data-icon="var"], .ai-msg-att-file .ai-icon[data-icon="flow"] { color: #8A4F04; }
   .ai-lightbox {
     position: fixed; inset: 0; z-index: 3000; background: rgba(15, 23, 42, 0.78);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -1574,11 +1605,13 @@
     background: rgba(255,255,255,.14); color: #FFFFFF; cursor: pointer;
   }
   .ai-composer textarea {
-    display: block; width: 100%; min-height: 46px; max-height: 132px; resize: vertical;
-    padding: 0 2px; font: inherit; font-size: 13px; line-height: 1.55; color: #1F1F1D;
+    display: block; width: 100%; min-height: 42px; max-height: 132px; resize: vertical;
+    padding: 0 2px; font: inherit; font-size: 13px; line-height: 20px; color: #1F1F1D;
     border: 0; background: transparent; outline: none;
   }
-  .ai-composer textarea::placeholder { color: #A09D94; }
+  /* 有内容时随行数长高，占位建议固定两行，不露出半行字。 */
+  .ai-composer textarea:not(:placeholder-shown) { field-sizing: content; }
+  .ai-composer textarea::placeholder { color: #7D7A70; }
   .ai-composer-bar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
     margin-top: 6px; padding-top: 6px; border-top: 1px solid #F3F1EA;
@@ -1612,6 +1645,8 @@
     color: #55534D; border: 1px solid transparent; background: #F5F4EF;
     transition: background-color .14s ease, border-color .14s ease, color .14s ease;
   }
+  #aiDrawer #aiAttachShot { display: inline-flex; align-items: center; gap: 4px; padding-left: 6px; }
+  .ai-inline-btn .ai-icon { width: 14px; height: 14px; }
   #aiDrawer .ai-inline-btn:hover { background: #ECEAE2; border-color: #DCD9CF; color: #1F1F1D; }
   #aiDrawer .ai-inline-btn[aria-pressed="true"] {
     background: #E6F1FB; border-color: #9DC5EC; color: #0C447C; font-weight: 600;
@@ -1663,7 +1698,19 @@
   .ai-form-row { display: flex; gap: 6px; align-items: center; }
   .ai-form-row input { flex: 1; min-width: 0; }
   .ai-form-row button { height: 33px; border-radius: 8px; }
-  .ai-form-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid #F0EEE8; }
+  /* 测试和保存的结果紧挨按钮，并始终留在可见范围内。 */
+  .ai-form-actions {
+    position: sticky; bottom: -14px; z-index: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+    margin: 0 -14px -14px; padding: 9px 14px 14px; border-top: 1px solid #ECEAE3; background: #FFFFFF;
+  }
+  .ai-form-actions .ai-status { flex: 1 1 100%; min-height: 0; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+  .ai-form-actions .ai-status:empty { display: none; }
+  .ai-setup-intro { margin: 0; padding: 9px 11px; border-radius: 9px; background: #EEF5FC; color: #1F3A55; font-size: 12px; line-height: 1.6; }
+  .ai-setup-intro[hidden] { display: none; }
+  .ai-advanced { border-top: 1px solid #F0EEE8; padding-top: 9px; }
+  .ai-advanced > summary { cursor: pointer; font-size: 12px; font-weight: 500; color: #4E4D49; }
+  .ai-advanced[open] > summary { margin-bottom: 10px; }
+  .ai-advanced > .ai-form { gap: 11px; }
   .ai-form-actions button { height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 500; }
   .ai-status { font-size: 12px; min-height: 18px; color: #235326; }
   .ai-status.err { color: #B42318; }
@@ -1750,9 +1797,10 @@
     border-color: #E4E2DA; background: #FFFFFF; color: #2C2C2A; font-weight: 500;
   }
   #aiDrawer #aiNewChat:hover { background: #F4F3EE; border-color: #D3D1C7; }
-  #aiDrawer #aiRenameChat { width: 28px; padding: 0; font-size: 12.5px; }
+  #aiDrawer #aiNewChat { display: inline-flex; align-items: center; gap: 3px; padding: 0 8px 0 5px; }
+  .ai-chat-bar .ai-icon { width: 15px; height: 15px; }
+  #aiDrawer :is(#aiRenameChat, #aiDeleteChat) { display: inline-flex; align-items: center; justify-content: center; width: 28px; padding: 0; color: #66645E; }
   #aiDrawer #aiRenameChat:hover:not(:disabled) { background: #F4F3EE; color: #242422; }
-  #aiDrawer #aiDeleteChat { padding: 0 7px; color: #78766E; }
   #aiDrawer #aiDeleteChat:hover:not(:disabled) { background: #FDECEC; color: #B42318; }
   #aiDrawer .ai-chat-bar button:disabled { opacity: .38; cursor: default; }
 
@@ -1809,13 +1857,21 @@
   .ai-step.ok { border-left: 3px solid #2F7A47; }
   .ai-step.blocked { border-left: 3px solid #D97706; background: #FFFDF7; }
   .ai-step.err { border-left: 3px solid #C83232; background: #FEF8F8; }
+  .ai-step-note { padding: 4px 8px; border-left: 2px solid #D9D6CB; color: #5F5E5A; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ai-earlier { display: flex; justify-content: center; }
+  #aiDrawer .ai-earlier button { height: 26px; padding: 0 12px; border-radius: 999px; font-size: 11.5px; color: #55534D; }
+  .ai-omitted { margin: 0; text-align: center; color: #6E6C65; font-size: 11px; }
+  .ai-msg-atts:empty { display: none; }
   .ai-step-result { margin-top: 2px; color: #6E6C65; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
 
   .ai-subagent-list { display: grid; gap: 6px; margin: 6px 0 8px; }
   .ai-subagent-card {
     padding: 7px 9px; border-radius: 8px; border: 1px solid #D7E5F4; background: #F5F9FE; font-size: 11.5px;
   }
-  .ai-subagent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: #0C447C; }
+  .ai-subagent-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: #0C447C; }
+  .ai-subagent-head::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #C46A05; animation: aiStepPulse 1.2s ease-in-out infinite; }
+  .ai-subagent-card.ok .ai-subagent-head::before { background: #2F7A47; animation: none; }
+  .ai-subagent-card.err .ai-subagent-head::before { background: #C02B2B; animation: none; }
   .ai-subagent-meta { font-family: var(--font-mono); font-size: 10.5px; color: #547A9E; margin-top: 2px; }
   .ai-subagent-body { margin-top: 4px; color: #2C2C2A; line-height: 1.5; }
 
@@ -1826,7 +1882,9 @@
     display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
     padding: 6px 9px; background: #F0F6FC; border-bottom: 1px solid #E1ECF7;
   }
-  .ai-chain-title { font-size: 11.5px; font-weight: 600; color: #0C447C; }
+  .ai-chain-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 11.5px; font-weight: 600; color: #0C447C; }
+  .ai-chain-actions .ai-icon, .ai-chain-node .ai-icon, .ai-undo-btn .ai-icon { width: 13px; height: 13px; }
+  #aiDrawer :is(.ai-chain-actions button, .ai-chain-node, .ai-undo-btn) { display: inline-flex; align-items: center; gap: 4px; }
   .ai-chain-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
   #aiDrawer .ai-chain-actions button {
     height: 22px; padding: 0 7px; font-size: 11px; border-radius: 6px;
@@ -1841,7 +1899,7 @@
     border: 1px solid #CCE0F5; background: #FFFFFF; color: #0C447C;
   }
   #aiDrawer .ai-chain-node:hover { background: #DCECFB; border-color: #7DB2E4; }
-  .ai-chain-arrow { font-size: 11px; color: #78889A; font-family: var(--font-mono); }
+  .ai-chain-arrow { color: #78889A; }
 
   .ai-pres-card, .ai-health-card {
     margin: 8px 0; padding: 8px 10px; border-radius: 10px;
@@ -1898,6 +1956,11 @@
     .ai-composer-actions { grid-area: actions; justify-self: end; }
     .ai-banner, .ai-chain-head, .ai-pres-head, #aiBookmarkBanner .ai-bm-banner-actions { flex-wrap: wrap; }
     .ai-banner > span:first-child { flex: 1 1 12em; overflow-wrap: anywhere; }
+  }
+  /* 窄面板里附件按钮只留图标，名称由按钮的无障碍标签和提示给出。 */
+  @container ai-drawer (max-width: 400px) {
+    #aiDrawer #aiAttachShot[aria-pressed="false"] #aiAttachText { display: none; }
+    #aiDrawer #aiAttachShot[aria-pressed="false"] { padding-inline: 6px; }
   }
   @container ai-drawer (max-width: 380px) {
     .ai-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2421,12 +2484,12 @@
   <div id="aiDrawer" aria-label="AI 助手" data-i18n-aria-label="ai.assistantTitle">
     <div id="aiResizeHandle" class="ai-resize-handle" title="左右拖动调整 AI 助手宽度（双击恢复默认）" data-i18n-title="ai.resizeHint" aria-label="调整 AI 助手宽度" data-i18n-aria-label="ai.resize" role="separator" aria-orientation="vertical" tabindex="0"></div>
     <div class="ai-drawer-head">
-      <h2 data-i18n="ai.assistantTitle">AI 助手</h2>
+      <h2><i data-ai-icon="spark"></i><span data-i18n="ai.assistantTitle">AI 助手</span></h2>
       <div class="ai-tabs" role="tablist">
         <button type="button" class="ai-tab on" data-ai-tab="chat" data-i18n="ai.tabChat">对话助手</button>
         <button type="button" class="ai-tab" data-ai-tab="api" data-i18n="ai.tabApi">直连 API</button>
         <button type="button" class="ai-tab" data-ai-tab="mcp" data-i18n="ai.tabMcp">外部 MCP</button>
-        <button type="button" class="ai-tab" data-ai-tab="guide" id="aiGuideTab" data-i18n="ai.tabGuide">? 指南</button>
+        <button type="button" class="ai-tab" data-ai-tab="guide" id="aiGuideTab" data-i18n="ai.tabGuide">指南</button>
       </div>
       <button type="button" id="aiDrawerClose" class="ai-drawer-close" aria-label="返回画布" data-i18n-aria-label="ai.showCanvas"><span class="ai-close-x" aria-hidden="true">&times;</span><span class="ai-canvas-label" data-i18n="ai.showCanvas">返回画布</span></button>
     </div>
@@ -2436,9 +2499,9 @@
         <span class="ai-project-tag" id="aiProjectTag" title="按工程隔离保存对话" data-i18n-title="ai.projectHint" data-i18n="timeline.kindProject">工程</span>
         <select id="aiChatSelect" aria-label="切换历史对话" data-i18n-aria-label="ai.switchChat"></select>
         <input type="text" id="aiRenameInput" aria-label="对话名称" data-i18n-aria-label="ai.chatName" maxlength="80" hidden>
-        <button type="button" id="aiNewChat" title="新建对话" data-i18n-title="ai.newChatHint" data-i18n="ai.newChat">+ 新建</button>
-        <button type="button" id="aiRenameChat" title="重命名当前对话" data-i18n-title="ai.renameChat" aria-label="重命名当前对话" data-i18n-aria-label="ai.renameChat" aria-controls="aiRenameInput" disabled>✎</button>
-        <button type="button" id="aiDeleteChat" title="删除当前对话" data-i18n-title="ai.deleteChatHint" data-i18n="ai.deleteShort">删</button>
+        <button type="button" id="aiNewChat" title="新建对话" data-i18n-title="ai.newChatHint" ><i data-ai-icon="add"></i><span data-i18n="ai.newChat">新建</span></button>
+        <button type="button" id="aiRenameChat" title="重命名当前对话" data-i18n-title="ai.renameChat" aria-label="重命名当前对话" data-i18n-aria-label="ai.renameChat" aria-controls="aiRenameInput" disabled><i data-ai-icon="edit"></i></button>
+        <button type="button" id="aiDeleteChat" title="删除当前对话" data-i18n-title="ai.deleteChatHint" aria-label="删除当前对话" data-i18n-aria-label="ai.deleteChatHint"><i data-ai-icon="trash"></i></button>
       </div>
       <div id="aiSetupBanner" class="ai-banner" hidden>
         <span data-i18n="ai.setupMissing">尚未配置本地模型 API 地址或模型名</span>
@@ -2449,66 +2512,59 @@
         <span class="ai-bm-banner-actions">
           <button type="button" id="aiBookmarkNewChat" data-i18n="ai.bookmarkNewChat">新建书签对话</button>
           <button type="button" id="aiBookmarkBindChat" data-i18n="ai.bookmarkBind">绑定当前</button>
-          <button type="button" id="aiBookmarkDismiss" aria-label="忽略" data-i18n-aria-label="ai.dismiss">&times;</button>
+          <button type="button" id="aiBookmarkDismiss" aria-label="忽略" data-i18n-aria-label="ai.dismiss"><i data-ai-icon="remove"></i></button>
         </span>
       </div>
       <div class="ai-quick">
-        <button type="button" data-ai-quick="git" data-i18n="ai.quick.git">⚡ Git 改动直接上图</button>
-        <button type="button" data-ai-quick="find" data-i18n="ai.quick.find">🔍 按关键词找函数入图</button>
-        <button type="button" data-ai-quick="labels" data-i18n="ai.quick.labels">🏷 补全 TASK / 顺序标签</button>
-        <button type="button" data-ai-quick="build" title="一键摸底 .cproject / .mak / QAC 构建结构（输出超精炼脱敏简报，方便转述）" data-i18n-title="ai.quick.buildHint" data-i18n="ai.quick.build">🔧 构建诊断</button>
+        <button type="button" data-ai-quick="git"><i data-ai-icon="git"></i><span data-i18n="ai.quick.git">Git 改动直接上图</span></button>
+        <button type="button" data-ai-quick="find"><i data-ai-icon="search"></i><span data-i18n="ai.quick.find">按关键词找函数入图</span></button>
+        <button type="button" data-ai-quick="labels"><i data-ai-icon="tag"></i><span data-i18n="ai.quick.labels">补全 TASK / 顺序标签</span></button>
+        <button type="button" data-ai-quick="build" title="一键摸底 .cproject / .mak / QAC 构建结构（输出超精炼脱敏简报，方便转述）" data-i18n-title="ai.quick.buildHint"><i data-ai-icon="build"></i><span data-i18n="ai.quick.build">构建诊断</span></button>
       </div>
       <div class="ai-scroll" id="aiMessages">
         <div class="empty">
-          <div class="ai-empty-badge" aria-hidden="true">✦</div>
+          <div class="ai-empty-badge"><i data-ai-icon="spark"></i></div>
           <div class="ai-empty-title" data-i18n="ai.emptyTitle">TCU 调用图 AI 助手</div>
           <p class="ai-empty-desc" data-i18n-rich="ai.emptyDesc">可提问查找函数、分析 Git 改动或补全标签。点击候选旁的 <code>+</code> 将选区加入对话。</p>
           <div class="ai-empty-keys"><span data-i18n="ai.key.send">Enter 发送</span><span>·</span><span data-i18n="ai.key.newline">Shift+Enter 换行</span><span>·</span><span data-i18n="ai.key.commands">/ 指令</span><span>·</span><span data-i18n="ai.key.symbols">@ 符号</span><span>·</span><span data-i18n="ai.key.attach">Alt+A 附着当前候选</span></div>
         </div>
       </div>
-      <div class="ai-selection-bar" id="aiSelectionBar" role="group" aria-label="画布选区" data-i18n-aria-label="ai.selection" hidden>
-        <div class="ai-context-line">
-          <div class="ai-selection-pill" id="aiCandidatePill">
-            <span class="ai-cand-tag" data-i18n="ai.candidate">候选</span>
-            <span id="aiSelectionText"></span>
-            <button type="button" id="aiPinSelection" aria-label="将画布候选加入本轮对话上下文" data-i18n-aria-label="ai.attachCandidate" title="加入本轮对话上下文 (Alt+A)，只有加入后的芯片才随发送进入模型" data-i18n-title="ai.attachCandidateHint">+</button>
-            <button type="button" id="aiClearSelection" aria-label="移除画布候选" data-i18n-aria-label="ai.removeCandidate" title="隐藏当前画布候选" data-i18n-title="ai.hideCandidate">&times;</button>
-          </div>
-          <button type="button" id="aiContextToggle" aria-expanded="false" aria-controls="aiContextDetails" title="展开或收起上下文操作" data-i18n-title="ai.contextToggle" aria-label="展开或收起上下文操作" data-i18n-aria-label="ai.contextToggle"><span id="aiContextCount"></span><span aria-hidden="true">⌄</span></button>
-        </div>
-        <div id="aiContextDetails" hidden>
-          <div class="ai-pinned-list" id="aiPinnedList" hidden></div>
-          <div class="ai-relation-bar" id="aiRelationBar" hidden>
-            <span class="ai-relation-label" data-i18n="ai.relation">多选关系：</span>
-            <button type="button" class="ai-rel-btn on" data-ai-rel="auto" data-i18n="common.ready">自动</button>
-            <button type="button" class="ai-rel-btn" data-ai-rel="compare" data-i18n="ai.rel.compare">对比差异</button>
-            <button type="button" class="ai-rel-btn" data-ai-rel="path" data-i18n="ai.rel.path">调用通路</button>
-            <button type="button" class="ai-rel-btn" data-ai-rel="dataflow" data-i18n="ai.rel.dataflow">读写数据流</button>
-            <button type="button" class="ai-rel-btn" data-ai-rel="common_callers" data-i18n="ai.rel.common">公共调用者</button>
-          </div>
-          <div class="ai-selection-row" id="aiSelectionRow">
-            <div class="ai-trunk-switch" id="aiTrunkSwitch" hidden>
-              <span class="ai-trunk-badge" id="aiTrunkBadge"></span>
-              <select id="aiTrunkSelect" class="ai-trunk-select" aria-label="切换共线分支" data-i18n-aria-label="ai.trunkSelect"></select>
-              <button type="button" id="aiTrunkPrev" class="ai-trunk-step" title="上一条共线分支" data-i18n-title="ai.trunkPrev">◀</button>
-              <button type="button" id="aiTrunkNext" class="ai-trunk-step" title="下一条共线分支" data-i18n-title="ai.trunkNext">▶</button>
-            </div>
-            <div class="ai-selection-questions" id="aiSelectionQuestions"></div>
-          </div>
-        </div>
-      </div>
       <div class="ai-composer">
-        <div class="ai-telemetry">
-          <span id="aiContextBadge" title="当前对话上下文占用" data-i18n-title="ai.contextHint">
-            <span class="ai-ctx-meter" aria-hidden="true"><span class="ai-ctx-fill" id="aiContextFill"></span></span>
-            <span class="ai-ctx-text" id="aiContextText">0 / 32k</span>
-          </span>
-          <span id="aiSpeedBadge" title="最近一轮生成速度与输出 Token 统计" data-i18n-title="ai.speedHint"></span>
-          <button type="button" id="aiCompactChat" title="压缩早期对话以释放上下文（也支持输入 /compact）" data-i18n-title="ai.compactHint" data-i18n="ai.compact">压缩</button>
-        </div>
         <div class="ai-chat-status" id="aiChatStatus" role="status"></div>
         <div class="ai-input-shell" id="aiInputShell">
           <div class="ai-slash-menu" id="aiSlashMenu" role="listbox" hidden></div>
+          <div class="ai-selection-bar" id="aiSelectionBar" role="group" aria-label="对话上下文" data-i18n-aria-label="ai.contextGroup" hidden>
+            <div class="ai-chip-row" id="aiChipRow">
+              <span class="ai-selection-pill" id="aiCandidatePill">
+                <button type="button" class="ai-chip-main" id="aiCandidateMain"><span id="aiSelectionText"></span></button>
+                <button type="button" id="aiPinSelection" aria-label="将画布候选加入本轮对话上下文" data-i18n-aria-label="ai.attachCandidate" title="加入本轮对话上下文 (Alt+A)，只有加入后的芯片才随发送进入模型" data-i18n-title="ai.attachCandidateHint"><i data-ai-icon="add"></i></button>
+                <button type="button" id="aiClearSelection" aria-label="移除画布候选" data-i18n-aria-label="ai.removeCandidate" title="隐藏当前画布候选" data-i18n-title="ai.hideCandidate"><i data-ai-icon="remove"></i></button>
+              </span>
+              <span class="ai-pinned-list" id="aiPinnedList" role="list" aria-label="已附加的上下文" data-i18n-aria-label="ai.contextAttached" hidden></span>
+              <button type="button" class="ai-chip-more" id="aiContextToggle" aria-expanded="false" aria-controls="aiPinnedList" hidden><span id="aiContextCount"></span><i data-ai-icon="chevron"></i></button>
+              <button type="button" class="ai-pinned-clear" id="aiClearContext" hidden></button>
+            </div>
+            <div class="ai-context-tools" id="aiContextDetails">
+              <label class="ai-relation-bar" id="aiRelationBar" hidden><span data-i18n="ai.relation">关系</span>
+                <select id="aiRelationSelect" aria-label="附加项之间的关系" data-i18n-aria-label="ai.relationHint" title="附加项之间的关系" data-i18n-title="ai.relationHint">
+                  <option value="auto" data-i18n="common.ready">自动</option>
+                  <option value="compare" data-i18n="ai.rel.compare">对比差异</option>
+                  <option value="path" data-i18n="ai.rel.path">调用通路</option>
+                  <option value="dataflow" data-i18n="ai.rel.dataflow">读写数据流</option>
+                  <option value="common_callers" data-i18n="ai.rel.common">公共调用者</option>
+                </select>
+              </label>
+              <div class="ai-selection-row" id="aiSelectionRow">
+                <div class="ai-trunk-switch" id="aiTrunkSwitch" hidden>
+                  <span class="ai-trunk-badge" id="aiTrunkBadge"></span>
+                  <select id="aiTrunkSelect" class="ai-trunk-select" aria-label="切换共线分支" data-i18n-aria-label="ai.trunkSelect"></select>
+                  <button type="button" id="aiTrunkPrev" class="ai-trunk-step" title="上一条共线分支" data-i18n-title="ai.trunkPrev" aria-label="上一条共线分支" data-i18n-aria-label="ai.trunkPrev"><i data-ai-icon="prev"></i></button>
+                  <button type="button" id="aiTrunkNext" class="ai-trunk-step" title="下一条共线分支" data-i18n-title="ai.trunkNext" aria-label="下一条共线分支" data-i18n-aria-label="ai.trunkNext"><i data-ai-icon="next"></i></button>
+                </div>
+                <div class="ai-selection-questions" id="aiSelectionQuestions"></div>
+              </div>
+            </div>
+          </div>
           <div class="ai-attachments" id="aiAttachments" hidden></div>
           <div class="ai-prompt-wrap">
             <textarea id="aiPromptInput" placeholder=""></textarea>
@@ -2528,13 +2584,23 @@
                 <option value="high" data-i18n="ai.effort.high">思考：高</option>
               </select>
               <button type="button" id="aiAccessMode" class="ai-inline-btn" disabled aria-pressed="false" aria-label="切换只读或修改模式" data-i18n-aria-label="ai.access.toggle" title="点击切换只读／修改。当前会话连续发送时保持所选模式；切换会话或工程后恢复只读。" data-i18n-title="ai.access.hint" data-i18n="ai.access.read">只读</button>
-              <button type="button" id="aiAttachShot" class="ai-inline-btn" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="画布截图（整图/选中层级/文件框）、粘贴外部截图或导入外部文件片段" data-i18n-title="ai.attachHint" data-i18n="ai.attach">📎 截图/文件</button>
+              <button type="button" id="aiAttachShot" class="ai-inline-btn" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="画布截图（整图/选中层级/文件框）、粘贴外部截图或导入外部文件片段" data-i18n-title="ai.attachHint"><i data-ai-icon="clip"></i><span id="aiAttachText">截图/文件</span></button>
             </div>
             <div class="ai-composer-actions">
               <button type="button" id="aiStopChat" hidden data-i18n="ai.stop">停止</button>
               <button type="button" id="aiSendChat" class="primary" data-i18n="ai.send">发送</button>
             </div>
           </div>
+        </div>
+        <div class="ai-telemetry">
+          <button type="button" id="aiContextBadge" aria-expanded="false" aria-controls="aiContextPopover">
+            <span class="ai-ctx-meter" aria-hidden="true"><span class="ai-ctx-fill" id="aiContextFill"></span></span>
+            <span class="ai-ctx-text" id="aiContextText"></span>
+            <span class="ai-ctx-label" data-i18n="ai.usage.badge">上下文</span>
+          </button>
+          <div class="ai-ctx-popover" id="aiContextPopover" role="group" aria-label="上下文占用明细" data-i18n-aria-label="ai.usage.details" hidden></div>
+          <span id="aiSpeedBadge" title="最近一轮生成速度与输出 Token 统计" data-i18n-title="ai.speedHint"></span>
+          <button type="button" id="aiCompactChat" title="压缩早期对话以释放上下文（也支持输入 /compact）" data-i18n-title="ai.compactHint" data-i18n="ai.compact">压缩</button>
         </div>
       </div>
     </section>
@@ -2550,6 +2616,7 @@
     <section class="ai-pane" id="aiPaneApi" hidden>
       <div class="ai-scroll">
         <div class="ai-form">
+          <p class="ai-setup-intro" id="aiSetupIntro" data-i18n="ai.api.intro" hidden>先连接一个 OpenAI 兼容的模型服务。</p>
           <label><span data-i18n="ai.api.url">API 地址（支持 OpenAI 兼容及旧版接口）</span>
             <input id="aiBaseUrl" type="url" placeholder="http://127.0.0.1:11434/v1">
           </label>
@@ -2567,6 +2634,17 @@
               <button type="button" id="aiClearKey" hidden data-i18n="ai.api.clear">清除</button>
             </div>
           </label>
+          <div class="ai-form-grid-2">
+            <label><span data-i18n="ai.api.window">上下文窗口（tokens）</span>
+              <input id="aiContextWindow" type="number" min="4096" max="1048576" step="1" placeholder="32768">
+            </label>
+            <label><span data-i18n="ai.api.maxOutput">单次最大输出（0 不限制）</span>
+              <input id="aiMaxTokens" type="number" min="0" max="65536" step="1" placeholder="8192">
+            </label>
+          </div>
+          <details class="ai-advanced" id="aiAdvanced">
+            <summary data-i18n="ai.api.advanced">高级设置</summary>
+            <div class="ai-form">
           <label><span data-i18n="ai.api.toolMode">工具调用兼容模式</span>
             <select id="aiToolMode">
               <option value="auto" data-i18n="ai.api.modeAuto">自动兼容（推荐：先试标准 Tools，旧接口自动退回纯对话）</option>
@@ -2583,14 +2661,6 @@
               <option value="high" data-i18n="ai.api.effortHigh">高（深度思考）</option>
             </select>
           </label>
-          <div class="ai-form-grid-2">
-            <label><span data-i18n="ai.api.window">上下文窗口（tokens）</span>
-              <input id="aiContextWindow" type="number" min="4096" max="1048576" step="1" placeholder="32768">
-            </label>
-            <label><span data-i18n="ai.api.maxOutput">单次最大输出（0 不限制）</span>
-              <input id="aiMaxTokens" type="number" min="0" max="65536" step="1" placeholder="8192">
-            </label>
-          </div>
           <label class="build-check">
             <input id="aiSubagentEnabled" type="checkbox" checked>
             <span data-i18n="ai.api.subagent">启用并行只读子调查 (Subagent) —— 允许 AI 将复杂多模块/多路径核实任务并发拆给只读子代理</span>
@@ -2603,11 +2673,13 @@
               <input id="aiSubagentMaxSteps" type="number" min="2" max="12" step="1" value="6">
             </label>
           </div>
+            </div>
+          </details>
           <div class="ai-form-actions">
+            <div id="aiApiStatus" class="ai-status" role="status"></div>
             <button type="button" id="aiTestConn" data-i18n="ai.api.test">测试连接</button>
             <button type="button" id="aiSaveApi" class="primary" data-i18n="ai.api.save">保存配置</button>
           </div>
-          <div id="aiApiStatus" class="ai-status" role="status"></div>
         </div>
       </div>
     </section>
@@ -2630,14 +2702,14 @@
           <ul>
             <li data-i18n-rich="ai.guide.candidate">普通单击画布节点/连线/文件只更新灰色虚线<strong>「候选」</strong>预览条，不会在直接点击发送时擅自注入模型。</li>
             <li data-i18n-rich="ai.guide.attach">点击候选旁的 <code>+</code>（或按 <code>Alt+A</code>、画布右键「问 AI」、点击候选快捷问题）会将其冻结成实心芯片加入本轮上下文。</li>
-            <li data-i18n-rich="ai.guide.pin">芯片上的 <code>📌</code> 可锁定跨轮保留；未锁定芯片会在发送成功后自动清空。附加 2 项以上时，可用<strong>多选关系</strong>切换对比 / 调用通路 / 读写数据流 / 公共调用者。</li>
+            <li data-i18n-rich="ai.guide.pin">芯片上的<strong>图钉</strong>（或按 <code>P</code>）可固定，跨轮保留；未锁定芯片会在发送成功后自动清空。附加 2 项以上时，可用<strong>多选关系</strong>切换对比 / 调用通路 / 读写数据流 / 公共调用者。</li>
           </ul>
         </div>
         <div class="ai-guide-card">
           <h3 data-i18n="ai.guide.flow">2. 两点数据流（Ctrl+Click）与数据流面板联动</h3>
           <ul>
             <li data-i18n-rich="ai.guide.pair">按住 <code>Ctrl</code> 依次点击两个函数，会自动查询它们之间的可见调用线与共享变量读写链，点击 <code>+</code> 可将完整 <code>A↔B</code> 关系（含源码读写证据）整体附着给 AI。</li>
-            <li data-i18n-rich="ai.guide.panel">在右侧「数据流」面板查看某个函数或变量后，点击标题栏 <code>✨ 加入对话</code> 可将当前数据流上下文直接带入聊天框。</li>
+            <li data-i18n-rich="ai.guide.panel">在右侧「数据流」面板查看某个函数或变量后，点击标题栏<strong>加入对话</strong> 可将当前数据流上下文直接带入聊天框。</li>
           </ul>
         </div>
         <div class="ai-guide-card">
@@ -2652,8 +2724,8 @@
         <div class="ai-guide-card">
           <h3 data-i18n="ai.guide.chains">4. 链路卡、轻量高亮与安全撤销</h3>
           <ul>
-            <li data-i18n-rich="ai.guide.card">对话中的<strong>链路卡</strong>采用点击分离设计：点击单个 <code>ƒ fn</code> 芯片只定位/聚焦该节点（悬停会联动高亮画布）；点击卡片头部的 <code>◉ 高亮</code> / <code>≋ 动画</code> / <code>+ 入图</code> 才作用于整条链路。</li>
-            <li data-i18n-rich="ai.guide.undo">AI 执行画布/标签/连线修改后，消息下方会提供 <code>↶ 撤销本轮改图</code> 按钮一键回退到执行前状态。</li>
+            <li data-i18n-rich="ai.guide.card">对话中的<strong>链路卡</strong>采用点击分离设计：点击单个函数芯片只定位/聚焦该节点（悬停会联动高亮画布）；点击卡片头部的<strong>高亮</strong> / <strong>动画</strong> / <strong>入图</strong>才作用于整条链路。</li>
+            <li data-i18n-rich="ai.guide.undo">AI 执行画布/标签/连线修改后，消息下方会提供<strong>撤销本轮改图</strong>按钮一键回退到执行前状态。</li>
             <li data-i18n-rich="ai.guide.bookmark">切换书签时支持提示新建或绑定当前对话，也可输入 <code>/bookmark 名称</code> 快速存为书签。</li>
           </ul>
         </div>

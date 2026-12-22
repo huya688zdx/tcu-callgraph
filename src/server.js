@@ -2774,7 +2774,9 @@ export const server = http.createServer(async (req, res) => {
       try { p = await readJson(req, res); } catch { return; }
       const lens = variantLens(MODEL), labels = {};
       for (const id of (Array.isArray(p.ids) ? p.ids : []).slice(0, 64)) {
-        const twin = typeof id === 'string' && lens.distinguish(MODEL._index?.byId?.get(id));
+        if (typeof id !== 'string') continue;
+        const node = MODEL._index?.byId?.get(id);
+        const twin = node ? lens.distinguish(node) : lens.distinguishFile(id, (MODEL.files || []).map(file => file.rel));
         if (twin) labels[id] = twin;
       }
       return json(res, { ok: true, projectId: PROJECT.id, labels });
