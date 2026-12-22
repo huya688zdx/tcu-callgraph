@@ -395,15 +395,6 @@ const OVERLAP = 2; // 异样式共线：坐标严格相等才算横线
 const DRAWN = 4; // 画面上的线：交点、占线长度；先并掉同向共线的折点，坐标取两端平均
 const EVERY = PLACED | OVERLAP | DRAWN;
 
-export function boundsOf(points) {
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const [x, y] of points || []) {
-    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-  }
-  return { minX, maxX, minY, maxY };
-}
-
 const isPlain = (points) => {
   let previous = -1;
   for (let i = 1; i < points.length; i++) {
@@ -426,22 +417,6 @@ function sameTrack(A, B) {
     backward &&= p[0] === r[0] && p[1] === r[1];
   }
   return forward || backward;
-}
-
-/** 两条折线内部的交点数；同一处只算一个，走向完全相同的不算 */
-export function junctionCount(A, B) {
-  if (sameTrack(A, B)) return 0;
-  const spots = new Set();
-  const segment = (track, i) => {
-    const p = track[i - 1], q = track[i], axis = Math.abs(p[1] - q[1]) < 0.5 ? 0 : Math.abs(p[0] - q[0]) < 0.5 ? 1 : -1;
-    return { axis, at: (p[1 - axis] + q[1 - axis]) / 2, lo: Math.min(p[axis], q[axis]) + 0.5, hi: Math.max(p[axis], q[axis]) - 0.5 };
-  };
-  for (let i = 1; i < A.length; i++) for (let j = 1; j < B.length; j++) {
-    const s = segment(A, i), t = segment(B, j);
-    if (s.axis < 0 || t.axis < 0 || s.axis === t.axis || !(t.at > s.lo && t.at < s.hi && s.at > t.lo && s.at < t.hi)) continue;
-    spots.add(s.axis ? `${micro(s.at)},${micro(t.at)}` : `${micro(t.at)},${micro(s.at)}`);
-  }
-  return spots.size;
 }
 
 /** 坐标归并到百万分之一像素，口径与 toFixed(6) 相同 */
@@ -625,7 +600,6 @@ export class RouteIndex {
     route.spare.push(...route.segments.reverse());
     route.segments = [];
     route.points = points;
-    route.oriented = null;
     this.draw(owner);
   }
 
@@ -643,7 +617,6 @@ export class RouteIndex {
     this.trace(points, owner, style, uses);
     if (this.scored && uses & DRAWN) {
       this.routes[owner].track = isPlain(points) ? points : crossingVertices(points);
-      this.routes[owner].bounds = boundsOf(points);
       if (points.length) {
         const key = this.endsKey(points, style);
         if (this.ends.has(key)) this.ends.get(key).push(owner);

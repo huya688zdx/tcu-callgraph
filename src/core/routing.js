@@ -1084,40 +1084,6 @@ function separateStyles(it, ctx) {
 }
 
 /**
- * 在现有画面上反复试布同一条边：节点不动，routes 里的其余折线是避让约束，试完不留痕迹。
- * draft 只用简单通道和外绕，都不通时 points 为 null，由调用方决定值不值得 search。
- */
-export function trialRouter(obstacles, routes) {
-  const ctx = { obstacles, routes, self: -2, bounds: obstacles, lanes: { left: [], right: [] } };
-  return {
-    /** self 是这条边在 routes 里的编号；两端都钉在给定的面上。 */
-    draft({ from, to }, self, sa, sb) {
-      const a = obstacles.get(from), b = obstacles.get(to), e = { from, to, fromSide: sa, toSide: sb, blocked: false };
-      const it = { e, a, b, ka: obstacles.number(from), kb: obstacles.number(to), sa, sb, type: channelType(a, b, sa, sb),
-        style: routes.routes[self].style, self, p0: portAt(a, sa), p1: portAt(b, sb), points: null };
-      ctx.self = self;
-      ctx.lanes.left.length = ctx.lanes.right.length = 0;
-      if (straightConnection(e, a, b) && !obstacles.pathBlocked([it.p0, it.p1], it.ka, it.kb)) it.points = [it.p0, it.p1];
-      else {
-        const before = routes.checkpoint();
-        it.points = routeDraft(it, ctx);
-        routes.restore(before);
-      }
-      if (collides(it, ctx)) it.points = detour(it, ctx);
-      if (it.points) separateStyles(it, ctx);
-      return it;
-    },
-    search(it) {
-      ctx.self = it.self;
-      it.points = search(it, ctx);
-      if (it.points) separateStyles(it, ctx);
-      else it.e.blocked = true;
-      return it;
-    },
-  };
-}
-
-/**
  * 对一组边做正交路由。
  * @param {Array} nodes [{id,x,y,w,h}]
  * @param {Array} edges [{from,to,...}]；custom 且带 points 的边只做端点重锚定
