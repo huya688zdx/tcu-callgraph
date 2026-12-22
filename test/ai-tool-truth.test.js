@@ -2,14 +2,123 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { mergeChats } from '../src/core/ai-chats.js';
+import { renderToolOutput } from '../src/core/ai-tool-view.js';
 import { excerpt, searchSources } from '../src/core/ai-source-search.js';
 import { readBuildConfigFile } from '../src/core/build-inspect.js';
 
 const range = (n, make) => Array.from({ length: n }, (_, i) => make(i));
 const define = (name, body = '', type = 'void') => `${type} ${name}(void)\n{\n${body && `    ${body}\n`}}\n`;
 const base = id => String(id).split('::').pop();
+const gitIn = dir => (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]).toString();
+const commitAll = dir => { const git = gitIn(dir); git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'init'); };
+
+// 每个数量都已知的小工程：70 个调用者、45 个被调用者、60 个写入者和 60 个读取者。
+const large = {
+  'lib.c': 'int Lib_Sat(int x)\n{\n    return x;\n}\n',
+  'users.c': 'int Lib_Sat(int x);\n' + range(70, i => define(`User_${i}`, `Lib_Sat(${i});`)).join(''),
+  'big.c': range(45, i => define(`Leaf_${i}`)).join('') + `void Big(void)\n{\n${range(45, i => `    Leaf_${i}();\n`).join('')}}\n`,
+  'hot.c': 'int g_Hot;\n' + range(60, i => define(`HotW_${i}`, `g_Hot = ${i};`)).join('') + range(60, i => define(`HotR_${i}`, 'return g_Hot;', 'int')).join(''),
+  'sig.c': range(40, i => `int g_Sig${i};\n`).join('') + `void Sig_All(void)\n{\n${range(40, i => `    g_Sig${i} = 1;\n`).join('')}}\n`,
+  'task.c': 'void Big(void);\nvoid Task_10ms(void)\n{\n    Big();\n}\n',
+  'table.c': 'typedef void (*FP)(void);\n' + range(70, i => `static ${define(`Slot_${i}`)}`).join('') +
+    `static const FP kBig[70] = {\n${range(70, i => `    Slot_${i}`).join(',\n')}\n};\nvoid Task_20ms(int i)\n{\n    kBig[i]();\n}\n` +
+    'static FP s_cb;\nvoid Cb_Register(FP f)\n{\n    s_cb = f;\n}\nstatic void My_Callback(void)\n{\n}\nvoid Cb_Setup(void)\n{\n    Cb_Register(My_Callback);\n}\n' +
+    'void Cb_Fire(void)\n{\n    s_cb();\n}\nvoid Cb_Param(FP f)\n{\n    f();\n}\n',
+};
+
+test('查询结果没有列全时写明数量，并能用 offset 取得其余部分', async t => {
+  const { run, one, runSteps } = await toolBench(t, large, { config: { contextWindow: 131072 } });
+  await one('find_symbols', { query: 'g_Hot', kind: 'var' });
+  const { outputs: [callers, callees, big, flow, written], summaries } = await run([
+    ['trace_upstream', { functions: ['Lib_Sat'] }], ['trace_upstream', { functions: ['Big'], direction: 'down' }], ['read_function', { name: 'Big' }],
+    ['inspect_dataflow', { target: 'g_Hot' }], ['inspect_dataflow', { target: 'Sig_All' }],
+  ], { language: 'en' });
+  assert.equal(callers.traces[0].callerCount, 70);
+  assert.equal(callers.traces[0].directCallers.length, 70);
+  assert.deepEqual([callees.traces[0].calleeCount, callees.traces[0].directCallees.length], [45, 45]);
+  assert.equal(callees.traces[0].downstreamPathsTruncated, true);
+  assert.deepEqual([callees.traces[0].totalTasks, callees.traces[0].upstreamTasks], [undefined, undefined], '只查下游时不能说上游没有入口');
+  assert.deepEqual([big.calls.length, big.truncated], [45, false]);
+  assert.deepEqual([flow.writerCount, flow.readerCount, flow.writers.length, flow.readers.length], [60, 60, 60, 60]);
+  assert.equal(flow.writers.find(item => item.id === 'hot.c::HotW_3').line, 16);
+  assert.deepEqual([written.writeCount, written.writes.length, written.writes[0]], [40, 40, { id: 'var::g_Sig0', otherReaders: 0 }], '没人读的变量也要列出');
+  assert.match(summaries[0], /Direct callers: 70/);
+  assert.match(summaries[3], /writers: 60, readers: 60/);
+
+  // 窗口小时由整理模块截断，省略数加上已列出的数量仍等于总数，offset 接着取。
+  const small = await toolBench(t, { 'lib.c': large['lib.c'], 'users.c': 'int Lib_Sat(int x);\n' + range(320, i => define(`User_With_A_Rather_Long_Name_${i}`, `Lib_Sat(${i});`)).join('') });
+  const seen = [];
+  for (let offset = 0, guard = 0; guard < 20; guard++) {
+    const { traces: [trace], more } = await small.one('trace_upstream', { functions: ['Lib_Sat'], offset });
+    seen.push(...trace.directCallers.map(item => item.from));
+    offset += trace.directCallers.length;
+    assert.equal(offset + (trace.directCallersOmitted || 0), 320);
+    if (!trace.directCallersOmitted) break;
+    if (trace.directCallers.length < 100) assert.match(more, /offset/);
+  }
+  assert.equal(new Set(seen).size, 320);
+});
+
+test('一次给出的名字、连线和子调查没有处理完时逐个列出', async t => {
+  const { run, one } = await toolBench(t, large, { config: { contextWindow: 131072 } });
+  const { outputs: [read, traced, edges, sub] } = await run([
+    ['read_function', { names: range(9, i => `User_${i}`) }], ['trace_upstream', { functions: range(23, i => `User_${i}`) }],
+    ['add_call_edge', { edges: range(45, i => ({ from: 'Cb_Fire', to: `User_${i}` })), addToCanvas: false }],
+    ['run_subagent', { tasks: range(5, i => ({ title: 'T' + i, goal: 'g' })) }],
+  ], { prompt: '请补全这些连线' });
+  assert.deepEqual([read.items.length, read.notRead.map(base)], [6, ['User_6', 'User_7', 'User_8']]);
+  assert.deepEqual([traced.traces.length, traced.functions.length, traced.notTraced.map(base)], [20, 20, ['User_20', 'User_21', 'User_22']]);
+  assert.equal(edges.addedCount, 45);
+  assert.deepEqual([sub.count, sub.notRun], [3, ['T3', 'T4']]);
+
+  const { outputs: [removed, absent], summaries } = await run([
+    ['add_call_edge', { edges: [{ from: 'Cb_Fire', to: 'User_0' }, { from: 'Big', to: 'User_1' }], remove: true }],
+    ['add_call_edge', { edges: [{ from: 'Big', to: 'User_1' }], remove: true }],
+  ], { prompt: '请删除这些连线', language: 'en' });
+  assert.deepEqual([removed.removedCount, removed.edges.length, removed.notRemoved], [1, 1, [{ from: 'big.c::Big', to: 'users.c::User_1' }]]);
+  assert.equal(absent.ok, false);
+  assert.match(summaries[0], /: 1/);
+  assert.equal((await one('trace_upstream', { functions: ['User_0'] })).traces[0].callerCount, 0);
+});
+
+test('指针表和回调：没有连线的调用点照样说明，不会得出「没有调用者」', async t => {
+  const { run, one } = await toolBench(t, large, { config: { contextWindow: 131072 } });
+  await one('find_symbols', { query: 'g_Hot', kind: 'var' });
+  const { outputs: [linked, table, found, callback, fire, param, absent, noTable] } = await run([
+    ['trace_upstream', { functions: ['Slot_3'] }], ['trace_upstream', { functions: ['Slot_69'] }], ['find_symbols', { query: 'Slot_69' }],
+    ['trace_upstream', { functions: ['My_Callback'] }], ['inspect_indirect_calls', { function: 'Cb_Fire' }], ['inspect_indirect_calls', { function: 'Cb_Param' }],
+    ['inspect_indirect_calls', { function: 'Nope_Fn' }], ['inspect_indirect_calls', { table: 'kNope' }],
+  ]);
+  assert.equal(linked.traces[0].callerCount, 1);
+  assert.equal(linked.traces[0].tableCallers, undefined);
+  const [slot] = table.traces;
+  assert.deepEqual(slot.tableCallers.map(item => [base(item.from), item.table]), [['Task_20ms', 'kBig']]);
+  assert.equal(slot.totalTasks, 1);
+  assert.deepEqual(slot.chains[0].path.map(base), ['Task_20ms', 'Slot_69']);
+  assert.equal(found.matches[0].tableCallers, 1);
+  assert.match(callback.traces[0].mentions[0].text, /Cb_Register\(My_Callback\)/);
+  assert.deepEqual([fire.indirectCalls[0].resolution, fire.indirectCalls[0].through], ['unresolved', 'variable']);
+  assert.deepEqual([param.indirectCalls[0].resolution, param.indirectCalls[0].through], ['unresolved', 'parameter']);
+  assert.deepEqual([absent.ok, noTable.ok], [false, false]);
+});
+
+test('「没有找到」只在真的查过之后才说', async t => {
+  const { run } = await toolBench(t, { 'vehicle/Z144/cal.c': define('Cal_Get'), 'vehicle/Z155/cal.c': define('Cal_Get'), 'main.c': 'int tab[] = { 1, 2, };\nvoid Foo(void) {}\n',
+    'wide.c': `int a; /* ${'x'.repeat(320)} NEEDLE_AT_END */\n`, 'long.c': range(300, i => `int v${i};`).join('\n') + '\n' });
+  const { outputs: [byVehicle, noFile, noPath, exact, wide, part, tail] } = await run([
+    ['read_source', { query: 'Cal_Get', paths: ['Z144'] }], ['read_source', { file: 'mian.c', query: 'Foo' }], ['read_source', { query: 'Foo', paths: ['nowhere'] }],
+    ['read_source', { query: '2, }' }], ['read_source', { query: 'NEEDLE_AT_END' }], ['read_source', { file: 'long.c', startLine: 1, endLine: 300 }], ['read_source', { file: 'long.c', startLine: 290, endLine: 400 }],
+  ]);
+  assert.deepEqual(byVehicle.matches.map(match => match.file), ['vehicle/Z144/cal.c']);
+  assert.deepEqual([noFile.ok, noPath.ok], [false, false]);
+  assert.equal(exact.total, 1);
+  assert.match(wide.matches[0].text, /^….*NEEDLE_AT_END \*\/$/);
+  assert.match(wide.matches[0].context, /NEEDLE_AT_END/);
+  assert.deepEqual([part.endLine, part.truncated, tail.endLine, tail.truncated], [200, true, 300, false]);
+});
 
 test('读单个文件时每次都检查真实路径', { skip: process.platform === 'win32' && '需要创建符号链接的权限' }, async t => {
   const { dir, write, runSteps } = await toolBench(t, { 'later.c': define('later_fn') });
@@ -25,6 +134,64 @@ test('读单个文件时每次都检查真实路径', { skip: process.platform =
   assert.doesNotMatch(JSON.stringify(outputs.slice(2)), /SECRET_OUTSIDE;/);
   assert.equal(outputs[2].ok, false);
   void write;
+});
+
+test('改动函数很多时：摘要写真实数量，入图说明哪些没有加入', async t => {
+  const names = range(85, i => `Chg_${i}`), source = value => names.map((name, i) => define(name, `int x = ${i + value}; (void)x;`)).join('');
+  const { dir, write, run, get } = await toolBench(t, { 'chg.c': source(0) }, { prepare: commitAll, config: { contextWindow: 131072 } });
+  write({ 'chg.c': source(1000) });
+  const { outputs: [changes], summaries } = await run([['get_git_changes', {}]], { language: 'en' });
+  assert.deepEqual([changes.totals.functions, changes.changedFunctions.length + (changes.changedFunctionsOmitted || 0)], [85, 85]);
+  assert.match(summaries[0], /Changed functions: 85/);
+  const shown = async () => { const { page } = await get('/api/page?saved=1'); return new Set([...page.roots, ...page.expansions.map(item => item.root)]); };
+  const { outputs: [added], summaries: [summary] } = await run([['add_to_canvas', { fromGit: true, splitByGroup: false, includeAllBranches: true, includeTasks: false }]], { prompt: '请把改动加入画布', language: 'en' });
+  assert.deepEqual([added.addedCount, added.notAdded.length, (await shown()).size], [80, 5, 80]);
+  assert.match(summary, /Added to canvas \(80 items.*80 total.*Over the limit, not added: 5/);
+  const { outputs: [explicit] } = await run([['add_to_canvas', { functions: names, includeTasks: false, mode: 'replace' }]], { prompt: '请把函数加入画布' });
+  const onCanvas = await shown();
+  assert.deepEqual(new Set([...onCanvas, ...explicit.notAdded].map(base)), new Set(names));
+  const { outputs: [rest] } = await run([['add_to_canvas', { functions: explicit.notAdded, includeTasks: false, mode: 'add' }]], { prompt: '请把其余函数加入画布' });
+  assert.equal(rest.notAdded, undefined);
+  assert.equal((await shown()).size, 85);
+  // 自动分组时，互不相关的改动各成书签，全部有着落。
+  const { outputs: [split] } = await run([['add_to_canvas', { fromGit: true, includeTasks: false }]], { prompt: '请把改动加入画布' });
+  assert.equal(split.notAdded, undefined, JSON.stringify(split.notAdded));
+  assert.equal(split.bookmarks.length, 85);
+  void dir;
+});
+
+const twins = Object.fromEntries(['Z144', 'Z155'].flatMap(name => [[`vehicle/${name}/calib/cal.c`, define('Cal_Get')],
+  [`vehicle/${name}/app/veh.c`, `void Cal_Get(void);\nvoid Shared_Lib(void);\nvoid Veh_Main(void)\n{\n    Cal_Get();\n    Shared_Lib();\n}\n`]]));
+
+test('移除同名函数前先确认是哪一个，名字不对或移除变量时如实说明', async t => {
+  const { run, get } = await toolBench(t, { ...twins, 'common/shared.c': define('Shared_Lib', 'g_Shared = 1;').replace('void', 'int g_Shared;\nvoid') });
+  const edit = { prompt: '请修改画布' };
+  await run([['add_to_canvas', { functions: Object.keys(twins).filter(file => file.includes('calib')).map(file => file + '::Cal_Get').concat('Shared_Lib'), vars: ['g_Shared'], includeAllBranches: true, includeTasks: false }]], edit);
+  const before = (await get('/api/page?saved=1')).page;
+  const { outputs: [twice, typo] } = await run([['remove_from_canvas', { functions: ['Cal_Get'] }], ['remove_from_canvas', { functions: ['Typo_Name'] }]], edit);
+  assert.deepEqual([twice.ok, twice.needsVehicleChoice, twice.ambiguous[0].candidates.length], [false, true, 2]);
+  assert.deepEqual([typo.removedCount, typo.notFound], [0, ['Typo_Name']]);
+  assert.deepEqual((await get('/api/page?saved=1')).page.expansions, before.expansions);
+  const { outputs: [removed] } = await run([['remove_from_canvas', { functions: ['vehicle/Z144/calib/cal.c::Cal_Get', 'g_Shared', 'Nope'] }]], edit);
+  assert.deepEqual([removed.removedCount, removed.removed.sort(), removed.notFound], [2, ['var::g_Shared', 'vehicle/Z144/calib/cal.c::Cal_Get'], ['Nope']]);
+  assert.deepEqual((await get('/api/page?saved=1')).page.vars, []);
+  // 画布上只剩一个 Cal_Get，短名就不再有歧义。
+  assert.equal((await run([['remove_from_canvas', { functions: ['Cal_Get'] }]], edit)).outputs[0].removedCount, 1);
+});
+
+test('隐藏的函数在各项查询里都查得到并注明，不会说成不存在', async t => {
+  const { run, post } = await toolBench(t, { 'a.c': 'int g_V;\nstatic void s_Local(void)\n{\n}\nvoid Pub_A(void)\n{\n    s_Local();\n    g_V = 1;\n}\nvoid Task_10ms(void)\n{\n    Pub_A();\n}\nvoid Reader(void)\n{\n    int x = g_V; (void)x;\n}\n' });
+  const id = 'a.c::Pub_A';
+  assert.ok((await (await post('/api/delete', { nodes: [id] })).json()).ok);
+  const { outputs: [found, read, traced, down, flow, added] } = await run([
+    ['find_symbols', { query: 'Pub_A' }], ['read_function', { name: 'Pub_A' }], ['trace_upstream', { functions: ['s_Local'] }],
+    ['trace_upstream', { functions: ['Task_10ms'], direction: 'down' }], ['inspect_dataflow', { target: 'g_V', dir: 'in' }], ['add_to_canvas', { functions: ['Pub_A'] }],
+  ], { prompt: '请把函数加入画布' });
+  assert.deepEqual([found.total, read.ok, base(traced.traces[0].directCallers[0].from), flow.writerCount], [1, true, 'Pub_A', 1]);
+  assert.deepEqual(down.traces[0].downstreamPaths.map(list => list.map(base)), [['Task_10ms', 'Pub_A', 's_Local']]);
+  for (const output of [found, read, traced, down, flow]) assert.deepEqual(output.hiddenOnCanvas, [id]);
+  assert.equal(added.ok, false);
+  assert.match(added.error, /已在画布上隐藏.*Pub_A/);
 });
 
 test('改图可以一轮一轮往回撤；中间有用户修改时仍然拒绝', async t => {
@@ -130,6 +297,24 @@ test('构建配置：行号与内容一致，搜索写明总数，密码不外�
   assert.equal(readBuildConfigFile(dir, { file: 'deploy.sh', query: 'HIDEME' }).total, 0);
   write('.settings/language.settings.xml', '<project/>');
   assert.equal(readBuildConfigFile(dir, { file: '.settings/language.settings.xml' }).ok, true);
+});
+
+test('路径放不下时保留起点和终点，写明中间省略了几个', () => {
+  const chain = range(15, i => ({ id: `common/app/deep_module/deep_source.c::Quite_Long_Function_Name_Level_${i}` }).id);
+  const output = { ok: true, direction: 'up', traces: range(6, k => ({ id: chain.at(-1) + k, chains: range(8, i => ({ taskId: chain[0], path: [...chain.slice(0, 14), chain.at(-1) + k + i] })), callerCount: 400,
+    directCallers: range(300, i => ({ from: chain[i % 15], kind: 'direct', line: i })), directCallersOmitted: 100 })) };
+  for (const maxChars of [2500, 4000, 8000]) {
+    const text = renderToolOutput('trace_upstream', output, { maxChars, hint: '续查' });
+    assert.ok(text.length <= maxChars);
+    for (const trace of JSON.parse(text).traces || []) {
+      assert.equal(trace.directCallers.length + trace.directCallersOmitted, 400);
+      for (const list of trace.chains) {
+        const gap = list.findIndex(item => item.startsWith('…[-'));
+        assert.deepEqual([list[0], base(list.at(-1)).startsWith('Quite_Long_Function_Name_Level_14')], [chain[0], true]);
+        assert.equal(gap < 0 ? list.length : list.length - 1 + Number(/\d+/.exec(list[gap])[0]), 15);
+      }
+    }
+  }
 });
 
 test('长行摘录总包含命中的文字', async () => {

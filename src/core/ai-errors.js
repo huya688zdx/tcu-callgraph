@@ -66,7 +66,7 @@ const rows = [
   ['分组书签名称重复：{a}', 'グループのブックマーク名が重複しています：{a}', 'Duplicate group bookmark name: {a}'],
   ['分组超过 80 个函数：{a}', 'グループの関数が 80 個を超えています：{a}', 'The group has more than 80 functions: {a}'],
   ['当前画布为空，添加变量时请同时指定至少一个相关函数', 'キャンバスは空です。変数と一緒に関連する関数を 1 つ以上指定してください', 'The canvas is empty. Add at least one related function together with the variables'],
-  ['上游入口链超过 80 个函数，已直接加入前 40 个目标函数本体', '上流の経路が 80 関数を超えたため、対象関数の先頭 40 個だけを追加しました', 'The upstream chain exceeds 80 functions, so only the first 40 target functions were added'],
+  ['上游入口链超过 80 个函数，只加入了目标函数本体，没有加入上游', '上流の経路が 80 関数を超えたため、対象の関数だけを追加し、上流は追加していません', 'The upstream chain exceeds 80 functions, so only the target functions were added, without their callers'],
   // 移除与推断边
   ['当前处于比较视图（只读），退出比较后才能局部移除节点', '比較ビューは読み取り専用です。比較を終了してからノードを外してください', 'The comparison view is read-only. Leave it before removing nodes'],
   ['请提供要移除的 functions 或 excludePaths（例如 ["z144"]）', '外す対象を functions か excludePaths（例 ["z144"]）で指定してください', 'Pass functions or excludePaths to remove, for example ["z144"]'],

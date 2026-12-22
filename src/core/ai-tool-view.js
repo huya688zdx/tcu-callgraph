@@ -13,6 +13,12 @@ const sizeOf = value => JSON.stringify(value)?.length ?? 0;
 // 逐条记录里没有信息量的默认值。其他空列表表示「查过，没有」，必须保留。
 const isDefault = (key, value) => (key === 'indirect' && value === false) || (key === 'fields' && !value?.length);
 
+/** 从 offset 起取一段列表，没列完时写明还剩多少。空的续查页也保留字段，表示后面没有了。 */
+export function listPage(key, list, limit, offset = 0) {
+  const page = list.slice(offset, offset + limit), left = list.length - offset - page.length;
+  return { [key]: page, ...(left > 0 && { [key + 'Omitted']: left }) };
+}
+
 /** id 已包含文件和名称时不再重复发送。 */
 function compact(value) {
   if (Array.isArray(value)) return value.map(compact);
@@ -57,6 +63,8 @@ const VIEWS = {
     })) };
   },
   inspect_dataflow({ chains, ...output }) {
+    // 读写者已单独列全时，逐条的边只是同一内容的另一种写法。
+    if (output.writers || output.readers) return { ...output, edges: undefined, peers: undefined };
     if (output.rwPaths) return { ...output, rwPaths: output.rwPaths.map(({ nodes, ...path }) => ({ ...path,
       edges: path.edges?.map(({ variable, ...edge }) => edge) })) };
     const inEdges = new Set((output.edges || []).flatMap(edge => [edge.from, edge.to]));
@@ -86,6 +94,21 @@ const VIEWS = {
   },
 };
 
+/** 列表里的列表是一条路径，起点和终点说明它从哪里到哪里。放不下时省略中间并写明个数。 */
+function limitPath(path, cap) {
+  if (sizeOf(path) <= cap || path.length < 4) return path;
+  const head = [path[0]], tail = [path.at(-1)];
+  let used = sizeOf(head) + sizeOf(tail) + 12;
+  for (let left = 1, right = path.length - 2; left <= right;) {
+    const front = head.length <= tail.length, item = path[front ? left : right];
+    used += sizeOf(item) + 1;
+    if (used > cap) break;
+    if (front) { head.push(item); left++; } else { tail.unshift(item); right--; }
+  }
+  const omitted = path.length - head.length - tail.length;
+  return omitted ? [...head, `…[-${omitted}]`, ...tail] : path;
+}
+
 /** 每个列表、长文本至多占 cap 个字符；省略的数量写在旁边。 */
 function limitTo(value, cap, notes, key = '') {
   if (typeof value === 'string') {
@@ -100,7 +123,7 @@ function limitTo(value, cap, notes, key = '') {
     const out = [];
     let used = 2;
     for (const item of value) {
-      const next = limitTo(item, cap, notes, key);
+      const next = Array.isArray(item) ? limitPath(item, cap) : limitTo(item, cap, notes, key);
       const size = sizeOf(next) + 1;
       if (out.length && used + size > cap) break;
       out.push(next);
@@ -112,9 +135,11 @@ function limitTo(value, cap, notes, key = '') {
   const out = {};
   for (const [name, item] of Object.entries(value)) {
     if (name === 'pathBranches' || name === 'error') { out[name] = item; continue; }
+    // 工具自己也可能没有列完，两处省略的数量相加。
+    if (name.endsWith('Omitted') && out[name] !== undefined) continue;
     const next = limitTo(item, cap, notes, name);
     out[name] = next;
-    if (Array.isArray(item) && next.length < item.length) out[name + 'Omitted'] = item.length - next.length;
+    if (Array.isArray(item) && next.length < item.length) out[name + 'Omitted'] = item.length - next.length + (Number(value[name + 'Omitted']) || 0);
     // 截断的源码要给出实际保留到哪一行，续读时才能从下一行开始。
     if (name === 'source' && next !== item && Number.isInteger(value.startLine)) {
       out.keptEndLine = value.startLine + next.slice(0, next.lastIndexOf('\n…[')).split('\n').length - 1;

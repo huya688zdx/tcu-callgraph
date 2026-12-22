@@ -169,6 +169,7 @@ const buildToolDefinitions = tr => [
       properties: {
         baseRef: { type: 'string', description: tr('tool.get_git_changes.baseRef') },
         targetRef: { type: 'string', description: tr('tool.get_git_changes.targetRef') },
+        offset: { type: 'integer', minimum: 0, description: tr('tool.offset') },
       },
     },
   },
@@ -248,7 +249,7 @@ const buildToolDefinitions = tr => [
         edges: {
           type: 'array',
           minItems: 1,
-          maxItems: 40,
+          maxItems: 200,
           description: tr('tool.add_call_edge.edges'),
           items: {
             type: 'object',
@@ -358,6 +359,7 @@ const buildToolDefinitions = tr => [
         direction: { type: 'string', enum: ['up', 'down', 'both'], description: tr('tool.trace_upstream.direction') },
         depth: { type: 'integer', minimum: 1, maximum: 6, description: tr('tool.trace_upstream.depth') },
         limit: { type: 'integer', description: tr('tool.trace_upstream.limit') },
+        offset: { type: 'integer', minimum: 0, description: tr('tool.offset') },
       },
       required: ['functions'],
     },
@@ -428,6 +430,7 @@ const buildToolDefinitions = tr => [
         peer: { type: 'string', description: tr('tool.inspect_dataflow.peer') },
         dir: { type: 'string', enum: ['in', 'out', 'both'], description: tr('tool.inspect_dataflow.dir') },
         maxPaths: { type: 'integer', minimum: 1, maximum: 20, description: tr('tool.inspect_dataflow.maxPaths') },
+        offset: { type: 'integer', minimum: 0, description: tr('tool.offset') },
       },
       required: ['target'],
     },
@@ -1273,7 +1276,7 @@ function summarizeToolResult(name, result, tr) {
   if (result?.ok === false) return tr('failed', { error: result.error || tr('unknownError') });
   if (name === 'get_git_changes') {
     if (result.noChanges) return tr('gitClean');
-    return tr('gitChanged', { files: result.changedFiles?.length || 0, functions: result.changedFunctions?.length || 0 });
+    return tr('gitChanged', { files: result.totals?.files ?? result.changedFiles?.length ?? 0, functions: result.totals?.functions ?? result.changedFunctions?.length ?? 0 });
   }
   if (name === 'inspect_build_config') {
     if (result.counts) {
@@ -1283,13 +1286,13 @@ function summarizeToolResult(name, result, tr) {
     if (result.file && Array.isArray(result.configurations)) {
       return tr('buildParsed', { file: result.file, n: result.configurations.length });
     }
-    if (result.file && result.matches) return tr('fileMatched', { file: result.file, n: result.matches.length });
+    if (result.file && result.matches) return tr('fileMatched', { file: result.file, n: result.total ?? result.matches.length });
     if (result.file) return tr('fileReadBuild', { file: result.file, start: result.startLine, end: result.endLine });
     return tr('buildChecked');
   }
   if (name === 'find_symbols') {
     const summary = result.matches
-      ? tr('matches', { n: result.matches.length })
+      ? tr('matches', { n: result.total ?? result.matches.length })
       : tr('canvasStats', { roots: result.canvasRoots?.length || 0, tasks: result.tasks?.length || 0 });
     return Array.isArray(result.suggestedLabels) ? tr('suggestedLabels', { summary, n: result.suggestedLabels.length }) : summary;
   }
@@ -1299,14 +1302,17 @@ function summarizeToolResult(name, result, tr) {
   }
   if (name === 'read_source') {
     if (result.file) return tr('sourceRead', { file: result.file, start: result.startLine, end: result.endLine });
-    return tr('sourceMatch', { n: result.matches?.length || 0 });
+    return tr('sourceMatch', { n: result.total ?? result.matches?.length ?? 0 });
   }
   if (name === 'inspect_indirect_calls') {
-    return tr('indirectFound', { calls: result.indirectCalls?.length || 0, tables: result.tables?.length || 0 });
+    return tr('indirectFound', { calls: (result.indirectCalls?.length || 0) + (result.indirectCallsOmitted || 0), tables: (result.tables?.length || 0) + (result.tablesOmitted || 0) });
   }
   if (name === 'inspect_dataflow') {
     if (result.peer) return tr('flowBetween', { a: result.targetName || result.target, b: result.peerName || result.peer, n: result.rwPaths?.length || 0 });
-    return tr('flowSingle', { target: result.targetName || result.target, n: result.chains?.length || 0 });
+    const target = result.targetName || result.target;
+    if (result.writerCount !== undefined) return tr('flowVariable', { target, writers: result.writerCount, readers: result.readerCount });
+    if (result.writeCount !== undefined) return tr('flowFunction', { target, writes: result.writeCount, reads: result.readCount });
+    return tr('flowSingle', { target, n: result.chains?.length || 0 });
   }
   if (name === 'present_logic') {
     return tr('walkthrough', { title: result.presentation?.title || result.title || tr('logicTitle'), steps: result.presentation?.steps?.length || 0, chains: result.chains?.length || 0 });
@@ -1334,18 +1340,19 @@ function summarizeToolResult(name, result, tr) {
     const list = Array.isArray(result.edges) ? result.edges : [];
     const preview = list.slice(0, 3).map(e => `${String(e.from).split('::').pop()}→${String(e.to).split('::').pop()}`).join(tr('itemSep'));
     return tr(result.removed ? 'edgesRemoved' : 'edgesAdded', {
-      n: list.length || result.addedCount || 0, preview: preview ? tr('parenthesis', { value: preview + (list.length > 3 ? '…' : '') }) : '',
+      n: result.removedCount ?? (list.length || result.addedCount || 0), preview: preview ? tr('parenthesis', { value: preview + (list.length > 3 ? '…' : '') }) : '',
     });
   }
   if (name === 'add_to_canvas') {
     const names = Array.isArray(result.addedNames) ? result.addedNames.filter(Boolean) : [];
     const preview = names.length
-      ? tr('namePreview', { names: names.slice(0, 6).join(tr('itemSep')), more: names.length > 6 ? tr('totalItems', { n: names.length }) : '' })
+      ? tr('namePreview', { names: names.slice(0, 6).join(tr('itemSep')), more: names.length > 6 ? tr('totalItems', { n: Math.max(names.length, result.addedCount ?? 0) }) : '' })
       : '';
     const parts = [tr('canvasAdded', { n: result.addedCount ?? result.roots?.length ?? 0, preview })];
     if (result.bookmarks?.length) parts.push(tr('bookmarksMade', { n: result.bookmarks.length }));
     if (result.ambiguous?.length) parts.push(tr('ambiguous', { n: result.ambiguous.length }));
     if (result.notFound?.length) parts.push(tr('notFound', { n: result.notFound.length }));
+    if (result.notAdded?.length) parts.push(tr('notAddedCount', { n: result.notAdded.length + (result.notAddedOmitted || 0) }));
     return parts.join(tr('listSep'));
   }
   if (name === 'apply_labels') return tr('labelsWritten', { n: result.applied || 0 });
@@ -1360,9 +1367,14 @@ function summarizeToolResult(name, result, tr) {
     const list = Array.isArray(result.removed) ? result.removed : [];
     const shortNames = list.map(id => String(id).split('::').pop()).filter(Boolean);
     const preview = shortNames.length ? tr('parenthesis', { value: shortNames.slice(0, 5).join(tr('itemSep')) + (shortNames.length > 5 ? '…' : '') }) : '';
-    return tr('canvasRemoved', { n: list.length || (Number(result.removed) || 0), preview });
+    return tr('canvasRemoved', { n: result.removedCount ?? (list.length || Number(result.removed) || 0), preview });
   }
-  if (name === 'trace_upstream') return tr('traced', { n: Object.keys(result.pathBranches ?? {}).length });
+  if (name === 'trace_upstream') {
+    const traces = result.traces || [], sum = key => traces.reduce((total, trace) => total + (trace[key] || 0), 0);
+    if (result.direction === 'down') return tr('tracedCallees', { n: traces.length, callees: sum('calleeCount') });
+    const tasks = sum('totalTasks');
+    return tr('tracedCalls', { n: traces.length, callers: sum('callerCount'), tasks: tasks ? tr('tracedTasks', { tasks }) : '' });
+  }
   return tr('done');
 }
 
