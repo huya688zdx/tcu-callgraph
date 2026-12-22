@@ -6,7 +6,7 @@ import { api } from './api.js';
 import { openModal, closeModal, esc } from './modal.js';
 import { chooseDefinition } from './definitions.js';
 import { isDataEdge } from './edge-flow.js';
-import { activeValues, conflictsWith, dimensionText, dominantVariant, inListOrder, sameDimension, variantCaption, variantsOfFile, variantTag, vehicleLabel } from './variants.js';
+import { activeValues, conflictsWith, dimensionText, dominantVariant, inListOrder, onlySome, sameDimension, variantCaption, variantsOfFile, variantTag, variantText, vehicleLabel } from './variants.js';
 
 const pickList = document.getElementById('addFunctionsList');
 const pickApply = document.getElementById('addFunctionsApply');
@@ -74,9 +74,9 @@ function renderVariantChoices(choices) {
       return `<button type="button" data-pick-variant="${esc(value)}" data-dimension="${esc(id)}" aria-pressed="${on}"${hint ? ` title="${esc(hint)}"` : ''}>${esc(text)}</button>`;
     };
     return `<div class="scope-row" role="group" aria-label="${esc(title)}"><span class="scope-label">${esc(title)}</span>
-      ${inListOrder(values).map(({ value, functions }) => button(value, `${value} (${functions})`, vehicleLabel(value) === value ? '' : vehicleLabel(value))).join('')}${button('', all)}</div>`;
+      ${inListOrder(values).map(({ value, functions, rest }) => (rest ? button(value, variantText(value), t('variant.restHint')) : button(value, `${value} (${functions})`, vehicleLabel(value) === value ? '' : vehicleLabel(value)))).join('')}${button('', all)}</div>`;
   }).join('') + (choices.length && previewOptions.reason && variant?.length
-    ? `<p class="detail-meta">${esc(t(previewOptions.reason, { variant: variant.join(' / ') }))}</p>` : '');
+    ? `<p class="detail-meta">${esc(t(previewOptions.reason, { variant: variant.map(variantText).join(' / ') }))}</p>` : '');
 }
 
 /** 先按哪个车型列：目标函数自己的，其次是选定的当前车型，再次是画布上占多数的。窗口里写明依据，换车型只要点一下。 */
@@ -88,7 +88,7 @@ function startingVariant(fn) {
 }
 
 /** 还没有车型依据、也没有明确选「全部」时，各车型的函数都不预先勾选。 */
-const undecided = node => previewOptions.variant === null && !!node.variant && previewOptions.choices.length > 0;
+const undecided = node => previewOptions.variant === null && previewOptions.choices.length > 0 && (!!node.variant || onlySome(node.file));
 
 // 每个方向独立广搜，同一个函数在递归链上可能既是调用方也是被调函数。
 function callPaths(root, adjacent, depth) {
@@ -109,9 +109,14 @@ function callPaths(root, adjacent, depth) {
   return paths;
 }
 
+/** 工程里有这个函数、这些车型却没有。空数组表示正在看的车型都没有。 */
+export const absentText = variants => (variants.length ? t('definition.absent', { variants: variants.map(variantText).join(t('list.separator')) }) : t('definition.absentHere'));
+/** 凭较弱的依据只列出一份时，写明另有几份。 */
+export const asideText = ({ by, count }) => t(`definition.aside.${by}`, { n: count });
+
 /** 源码只写了名字、链接不到哪一份的调用。不列出来的话，窗口里就像没有这处调用一样。 */
 const unlinkedGroup = calls => `<section class="function-pick-group unlinked"><div class="function-pick-heading"><h3>${esc(t('expand.group.unlinked', { n: calls.length }))}</h3></div>
-  ${calls.map(({ name, definitions }) => `<div class="function-pick"><span class="function-pick-info"><b>${esc(name)}</b><small>${esc(t('definition.count', { n: definitions }))}</small></span>
+  ${calls.map(({ name, definitions, absentIn }) => `<div class="function-pick"><span class="function-pick-info"><b>${esc(name)}</b><small>${esc([absentIn && absentText(absentIn), t('definition.count', { n: definitions })].filter(Boolean).join(' · '))}</small></span>
     <button type="button" data-pick-name="${esc(name)}">${esc(t('manual.pickKnown'))}</button></div>`).join('')}</section>`;
 
 function renderRecommendations(fn, view, dataflow, shown) {
@@ -132,11 +137,13 @@ function renderRecommendations(fn, view, dataflow, shown) {
   const incoming = new Map();
   const outgoing = new Map();
   // 说不清指向哪一份的调用两头都在这里，经过它才到达的函数由用户自己勾选。
-  const unsure = new Set(), sure = new Set();
+  const unsure = new Set(), sure = new Set(), asides = new Map();
   const step = (a, b) => JSON.stringify([a, b].sort());
   for (const edge of view.edges) {
     if (isDataEdge(edge) || !nodes.has(edge.from) || !nodes.has(edge.to)) continue;
-    (edge.ambiguous ? unsure : sure).add(step(edge.from, edge.to));
+    // 只凭目录远近定下来的同样不替用户勾选。
+    (edge.ambiguous || edge.setAside?.by === 'near' ? unsure : sure).add(step(edge.from, edge.to));
+    if (edge.setAside) asides.set(edge.to, edge.setAside);
     if (!incoming.has(edge.to)) incoming.set(edge.to, []);
     if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
     incoming.get(edge.to).push(edge.from);
@@ -154,7 +161,8 @@ function renderRecommendations(fn, view, dataflow, shown) {
       const order = !isUp && path.length === 2 ? callNumbers.get(id) : null;
       const chips = [chip(t(badge), style)];
       if (order?.length) chips.push(chip(t('expand.callOrder', { n: order.join(' / ') })));
-      if (guessed(path)) chips.push(chip(t('definition.ambiguous')));
+      if (asides.has(id) && !isUp) chips.push(chip(asideText(asides.get(id))));
+      else if (guessed(path)) chips.push(chip(t('definition.ambiguous')));
       return pickRow(nodes.get(id), { group, chips, description: names.join(' → '),
         checked: !guessed(path) && !nodes.get(id).hidden && !path.some(step => step !== fn.id && undecided(nodes.get(step))) });
     });

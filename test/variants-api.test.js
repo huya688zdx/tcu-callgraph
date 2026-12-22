@@ -259,3 +259,69 @@ test('选定构建配置后不划分车型，也不说 Project.def 没有对上'
   assert.equal((await post('/api/build-configs', { profileId: 'make::Makefile', parserId: 'builtin' })).ok, true);
   assert.deepEqual(await info(), [[], undefined]);
 });
+
+/** 五种真实放法，各写明公共调用者在每个车型里连到哪一份；null 表示这个车型没有定义。 */
+const entry = 'void Entry(void) { Ctrl(); }\nvoid Task_10ms(void) { Entry(); }\n', ctrl = tag => `static void Step(void) { int ${tag}; }\nvoid Ctrl(void) { Step(); }\n`;
+const LAYOUTS = {
+  两个车型各有一份: { files: { 'FS/X3-6/ctrl.c': ctrl('a'), 'FS/X2-8-1/ctrl.c': ctrl('b') }, Ctrl: { 'X3-6': 'FS/X3-6/ctrl.c', 'X2-8-1': 'FS/X2-8-1/ctrl.c', 其余车型: null } },
+  一个车型顶替公共文件: { files: { 'FS/ctrl.c': ctrl('c'), 'FS/X3-6/ctrl.c': ctrl('a') }, Ctrl: { 'X3-6': 'FS/X3-6/ctrl.c', 其余车型: 'FS/ctrl.c' } },
+  另有车型只建了别的文件: { files: { 'FS/ctrl.c': ctrl('c'), 'FS/X3-6/ctrl.c': ctrl('a'), 'FS/X2-8-1/ctrl.c': ctrl('b'), 'FS/X5-1/only51.c': 'void Only51(void) {}\n' },
+    Ctrl: { 'X3-6': 'FS/X3-6/ctrl.c', 'X2-8-1': 'FS/X2-8-1/ctrl.c', 'X5-1': 'FS/ctrl.c', 其余车型: 'FS/ctrl.c' } },
+  只有一个车型才有的函数: { files: { 'FS/X3-6/ctrl.c': ctrl('a'), 'FS/X2-8-1/ctrl.c': ctrl('b'), 'FS/X3-6/extra.c': 'void Extra(void) {}\n', 'FS/call.c': 'void Fs_Extra(void) { Extra(); }\n' },
+    Extra: { 'X3-6': 'FS/X3-6/extra.c', 'X2-8-1': null, 其余车型: null } },
+  别的模块里的同名目录: { files: { 'FS/ctrl.c': ctrl('c'), 'FS/X3-6/ctrl.c': ctrl('a'), 'BSW/can/can.c': 'void Can(void) { Can_Cfg(); }\n', 'BSW/can/X3-6/cfg.c': 'void Can_Cfg(void) {}\n' },
+    Can_Cfg: { 'X3-6': 'BSW/can/X3-6/cfg.c', 其余车型: null } },
+};
+
+test('真实放法：公共调用者在每个车型里只连自己的那一份，没有定义的如实说明，换车型时调用者不变', async (t) => {
+  for (const [label, { files, ...expected }] of Object.entries(LAYOUTS)) {
+    const { get, post } = await serve(t, { 'app/entry.c': entry, ...files });
+    const [name] = Object.keys(expected), caller = { Ctrl: 'app/entry.c::Entry', Extra: 'FS/call.c::Fs_Extra', Can_Cfg: 'BSW/can/can.c::Can' }[name];
+    const { dimensions: [dimension] } = await get('/api/variants');
+    assert.deepEqual([...dimension.values.map(v => v.value), dimension.rest.value].sort(), Object.keys(expected[name]).sort(), label);
+    assert.ok(dimension.values.every(v => v.evidence === 'directory'), '只有目录可以作证时写明是推断');
+    for (const [vehicle, file] of Object.entries(expected[name])) {
+      assert.equal((await post('/api/variants', { value: vehicle })).dimensions[0].active, vehicle);
+      const view = await get(`/api/view?up=0&down=1&root=${encodeURIComponent(caller)}`);
+      assert.deepEqual(view.nodes.filter(n => n.name === name).map(n => n.id), file ? [`${file}::${name}`] : [], `${label} ${vehicle}`);
+      assert.ok(view.nodes.some(n => n.id === caller), '公共的调用者一直在');
+      const { outEdges } = await get('/api/node?id=' + encodeURIComponent(caller)), missing = outEdges.find(e => e.to === `ext::${name}`);
+      assert.deepEqual([!!missing, missing?.absentIn], file ? [false, undefined] : [true, [vehicle]], `${label} ${vehicle}：没有定义要写明`);
+      if (!file) assert.deepEqual((await get(`/api/view?preview=1&up=0&down=1&root=${encodeURIComponent(caller)}`)).recommendations.unlinked, [{ name, definitions: Object.values(expected[name]).filter(Boolean).length, absentIn: [vehicle] }]);
+      // 只有名字的旧入口也不拿别的车型的代替。
+      const bare = await get(`/api/view?up=0&down=0&root=ext::${name}`);
+      assert.deepEqual([bare.nodes.map(n => n.file), bare.ambiguousNames], file ? [[file], undefined] : [[], [name]], `${label} ${vehicle}`);
+    }
+    await post('/api/variants', { value: null });
+    const whole = await get(`/api/view?up=0&down=1&root=${encodeURIComponent(caller)}`);
+    assert.deepEqual(whole.nodes.filter(n => n.name === name).map(n => n.file).sort(), [...new Set(Object.values(expected[name]).filter(Boolean))].sort(), `${label}：不选车型时全部可见`);
+  }
+});
+
+test('构建配置编译了哪个车型就只看它，并写明这是构建配置选定的', async (t) => {
+  const { get, post } = await serve(t, { 'app/entry.c': entry, 'FS/ctrl.c': ctrl('c'), 'FS/X3-6/ctrl.c': ctrl('a'), 'FS/X2-8-1/ctrl.c': ctrl('b'),
+    'x36.mk': 'CC = gcc\nSOURCES = app/entry.c FS/X3-6/ctrl.c\ntcu:\n\t$(CC) -c $(SOURCES)\n' });
+  assert.equal((await get('/api/variants')).build, undefined);
+  const { profiles } = await get('/api/build-configs'), profile = profiles.find(p => p.activeFileCount === 2);
+  assert.ok(profile, JSON.stringify(profiles));
+  assert.equal((await post('/api/build-configs', { profileId: profile.id })).ok, true);
+  const { build, dimensions } = await get('/api/variants');
+  assert.deepEqual([build.vehicles, build.evidence, dimensions], [['X3-6'], 'build', []]);
+  const view = await get('/api/view?up=0&down=1&root=app/entry.c::Entry');
+  assert.deepEqual(view.edges.filter(e => e.callee === 'Ctrl').map(e => [e.to, e.variants, e.ambiguous]), [['FS/X3-6/ctrl.c::Ctrl', undefined, undefined]], '构建配置选定的只有一份，不带车型条件');
+});
+
+test('车型目录增加以后维度改名，原来的选择仍然有效，也清得掉', async (t) => {
+  const { dir, get, post } = await serve(t, { 'app/entry.c': entry, 'FS/ctrl.c': ctrl('c'), 'FS/X3-6/ctrl.c': ctrl('a') });
+  assert.equal((await post('/api/variants', { value: 'X3-6' })).dimensions[0].id, 'FS');
+  for (const [rel, text] of [['GR/gear.c', 'void Gear(void) {}\n'], ['GR/X3-6/gear.c', 'void Gear(void) {}\n']]) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  await post('/api/switch', { path: dir });
+  const [dimension] = (await get('/api/variants')).dimensions;
+  assert.notEqual(dimension.id, 'FS');
+  assert.equal(dimension.active, 'X3-6');
+  assert.equal((await post('/api/variants', { value: null })).dimensions[0].active, null);
+  assert.equal((await get('/api/variants')).dimensions[0].active, null);
+});

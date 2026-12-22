@@ -44,7 +44,8 @@ test('界面：车型选择、分组搜索、回车选车型和添加窗口', as
   const page = await launchCdp({ url: srv.baseUrl, width: 1500, height: 900 });
   t.after(() => page.close());
   const ev = code => page.evaluate(`(async()=>{const {state}=await import('/lib/state.js');const {hooks}=await import('/lib/hooks.js');const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];${code}})()`);
-  await page.waitFor(`document.querySelector('#variantPicker select')?.options.length === 4 && !!window.__cg?.view`);
+  await page.waitFor(`document.querySelector('#variantPicker select')?.options.length === 5 && !!window.__cg?.view`);
+  assert.deepEqual(await ev(`return [...$('#variantPicker select').options].map(o=>o.textContent)`), ['全部车型', 'A88T', 'Z144', 'Z155', '公共 / 其余车型']);
   await ev(`await hooks.loadView(['app/shift.c::Shift_Main'], { up: 0, down: 0 });`);
 
   const type = async (text, rows) => {
@@ -141,7 +142,8 @@ test('界面：有 Project.def 时车型按文件次序列出，说明来源，�
     return { title: b.title === s.title, rows: [...pop.children].map(x=>[x.className.includes('fsel-group'), x.textContent, x.title, !!x.disabled]) }`);
   assert.equal(shown.title, true);
   assert.deepEqual(shown.rows.filter(r => r[0]).map(r => r[1]), ['来自 Project.def', '未写入 Project.def', 'Project.def 中没有源码目录的车型']);
-  assert.deepEqual(shown.rows.filter(r => !r[0]).map(r => [r[1], r[3]]), [['全部车型', false], ['Z155 · F21_557 · 155 · AC', false], ['z144 · F21_555 · 144 · AB（2 行）', false], ['A88T', false], ['X999 · F21_999 · 999 · AD', true]]);
+  assert.deepEqual(shown.rows.filter(r => !r[0]).map(r => [r[1], r[3]]), [['全部车型', false], ['Z155 · F21_557 · 155 · AC', false], ['z144 · F21_555 · 144 · AB（2 行）', false], ['A88T', false], ['X999 · F21_999 · 999 · AD', true], ['公共 / 其余车型', false]]);
+  assert.match(shown.rows.at(-1)[2], /X999/, '只写在表里的车型用公共文件');
   assert.equal(shown.rows.find(r => r[1].startsWith('z144'))[2].split('\n').length, 2);
   await ev(`s.closest('.fsel').querySelector('button').click();`);
   await ev(`setLang('ja')`);
@@ -209,4 +211,60 @@ test('界面：有 Project.def 但没有对上车型目录时说明，三种语�
   }
   const html = await page.evaluate(`(async()=>(await (await import('/lib/html.js')).buildStandaloneHtml()))()`);
   assert.ok(!html.includes('cfg/Project.def'), '离线文件不带');
+});
+
+// 真实工程的放法：FS 里 X3-6、X2-8-1 各有自己的整份文件，X5-1 只有另一个文件，其余车型用公共的；Extra 只有 X3-6 才有。
+const layered = {
+  'src/app/entry.c': 'void Entry(void) { Ctrl(); Extra(); Fs_Tick(); }\nvoid Task_10ms(void) { Entry(); }\n', 'src/FS/tick.c': 'void Fs_Tick(void) { Ctrl(); }\n',
+  'src/FS/ctrl.c': '/* common */\nvoid Ctrl(void) { Step(); }\nvoid Step(void) {}\n', 'src/FS/X3-6/ctrl.c': '/* X3-6 */\n\nvoid Ctrl(void) { Step(); }\nvoid Step(void) {}\n',
+  'src/FS/X2-8-1/ctrl.c': '/* X2-8-1 */\n\n\nvoid Ctrl(void) { Step(); }\nvoid Step(void) {}\n', 'src/FS/X3-6/extra.c': 'void Extra(void) {}\n', 'src/FS/X5-1/own.c': 'void Own51(void) { Ctrl(); }\n',
+};
+
+test('界面：公共的一份归「其余车型」，每个车型只看到自己的一份，没有定义的地方写明', async (t) => {
+  const srv = await launchServer({ target: writeProject(new Map(Object.entries(layered)), t) });
+  t.after(() => srv.close());
+  const page = await launchCdp({ url: srv.baseUrl, width: 1500, height: 900 });
+  t.after(() => page.close());
+  const ev = code => page.evaluate(`(async()=>{const {state}=await import('/lib/state.js');const {hooks}=await import('/lib/hooks.js');const {setLang}=await import('/i18n.js');const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];${code}})()`);
+  await page.waitFor(`document.querySelector('#variantPicker select')?.options.length === 5 && !!window.__cg?.view`);
+  assert.deepEqual(await ev(`return [...$('#variantPicker select').options].map(o=>o.textContent)`), ['全部车型', 'X2-8-1', 'X3-6', 'X5-1', '公共 / 其余车型']);
+  for (const [lang, rest] of [['ja', '共通 / その他の機種'], ['en', 'Common / other vehicles'], ['zh-CN', '公共 / 其余车型']]) assert.equal(await ev(`setLang('${lang}'); return $('#variantPicker select').options[4].textContent`), rest);
+  assert.match(await ev(`return $('#variantPicker select').title`), /由目录推断/, '写明是推断，不是构建配置选定');
+
+  const choose = async (value) => {
+    await ev(`const s=$('#variantPicker select'); s.value=${JSON.stringify(value)}; s.dispatchEvent(new Event('change',{bubbles:true}));`);
+    await page.waitFor(`document.querySelector('#variantPicker select').value === ${JSON.stringify(value)} && !document.querySelector('#variantPicker select').disabled`);
+    await ev(`await hooks.loadView(['src/app/entry.c::Entry'], { up: 0, down: 2 });`);
+    await ev(`await hooks.renderDetail('src/app/entry.c::Entry');`);
+    return ev(`return { ctrl: state.view.nodes.filter(n=>n.name==='Ctrl').map(n=>n.file).sort(), extra: state.view.nodes.some(n=>n.name==='Extra'),
+      calls: $$('#edges .edge-item').map(e=>[$('b',e).textContent, $('.vtag',e)?.textContent ?? '', $$('.chip',e).map(c=>c.textContent).join('|')]) }`);
+  };
+  const own = 'src/FS/X3-6/ctrl.c', other = 'src/FS/X2-8-1/ctrl.c', common = 'src/FS/ctrl.c';
+  const all = await choose('');
+  assert.deepEqual([all.ctrl, all.extra], [[other, own, common], true], '整个工程三份都在');
+  assert.deepEqual(all.calls.filter(([name]) => name === 'Ctrl').map(([, tag]) => tag).sort(), ['X2-8-1', 'X3-6', '公共 / 其余车型']);
+  assert.deepEqual(all.calls.filter(([name]) => name === 'Extra').map(([, ...rest]) => rest), [['X3-6', ''], ['', 'X2-8-1、X5-1、公共 / 其余车型没有定义|1 份同名定义']]);
+  assert.deepEqual(await choose('X3-6').then(({ ctrl, extra }) => [ctrl, extra]), [[own], true]);
+  assert.deepEqual(await choose('X2-8-1').then(({ ctrl, extra }) => [ctrl, extra]), [[other], false]);
+  const without = await choose('X5-1');
+  assert.deepEqual([without.ctrl, without.extra], [[common], false], 'X5-1 没有自己的一份，用公共的');
+  assert.deepEqual(without.calls.find(([name, , chips]) => name === 'Extra' && chips), ['Extra', '', 'X5-1没有定义|1 份同名定义']);
+  assert.deepEqual(await choose('其余车型').then(({ ctrl, extra }) => [ctrl, extra]), [[common], false]);
+
+  // 添加窗口：没有选定车型时几份都列出、都不预先勾选，「其余车型」也是一个选项。
+  await choose('');
+  await ev(`await hooks.loadView(['src/FS/tick.c::Fs_Tick'], { up: 0, down: 0 }); const {previewAddition}=await import('/lib/expand.js'); await previewAddition({ id: 'src/FS/tick.c::Fs_Tick' }, { up: 0, down: 1 });`);
+  const picks = () => ev(`return { options: $$('[data-pick-variant]').map(b=>b.textContent.trim()), rows: $$('#addFunctionsList .function-pick-group.down input').map(i=>[i.dataset.functionId, i.checked]) }`);
+  await page.waitFor(`document.querySelectorAll('#addFunctionsList .function-pick-group.down input').length === 3`);
+  const open = await picks();
+  assert.deepEqual(open.options, ['X2-8-1 (1)', 'X3-6 (1)', '公共 / 其余车型', '全部车型']);
+  assert.ok(open.rows.every(([, checked]) => !checked), '不替用户选车型');
+  await ev(`$('[data-pick-variant="其余车型"]').click()`);
+  await page.waitFor(`document.querySelectorAll('#addFunctionsList .function-pick-group.down input').length === 1`);
+  assert.deepEqual((await picks()).rows, [[`${common}::Ctrl`, true]]);
+  await ev(`$('#addFunctionsApply').click()`);
+  await page.waitFor(`window.__cg.view.nodes.length === 2`);
+  // 公共的一份打开的是公共文件的源码，沿用它的只有没有自己那一份的车型。
+  const source = await ev(`return (await (await fetch('/api/definitions?id=' + encodeURIComponent('${common}::Ctrl'))).json())`);
+  assert.deepEqual([source.file, source.line], [common, 2]);
 });

@@ -13,13 +13,13 @@ import { locateNode, locateBox, peekNode } from './locate.js';
 import { draw } from './render.js';
 import { analyseDataflow, clearDataflow } from './df.js';
 import { findCallOrder } from './call-order.js';
-import { showExpansion, previewAddition } from './expand.js';
+import { absentText, asideText, showExpansion, previewAddition } from './expand.js';
 import { setNodeName } from './node-name.js';
 import { statusControl, bindStatusControl, statusLabel } from './change-status.js';
 import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
 import { nodePlace } from './variant-text.js';
-import { countCallSites, locationHtml, nameHtml, namesakePlace, outsideActive, variantCaption, variantTag } from './variants.js';
+import { countCallSites, locationHtml, nameHtml, namesakePlace, outsideActive, variantCaption, variantsOfFile, variantTag } from './variants.js';
 import { chooseDefinition, outsideHtml } from './definitions.js';
 
 export function nodeAiDetail(node) {
@@ -1195,10 +1195,14 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const file = dir === 'out' ? n.file : nodeById(other)?.file;
     const location = file && e.line > 0 ? ` title="${esc(file)}:${esc(e.line)}${e.col > 0 ? ':' + esc(e.col) : ''}"` : '';
     const outside = outsideActive(e.peer?.file || other.split('::')[0]) ? ' outside' : '';
+    if (e.absentIn) chip += `<span class="chip" title="${esc(t('definition.absentHint'))}">${esc(absentText(e.absentIn))}</span>`;
+    if (e.setAside) chip += `<button type="button" class="chip" data-choose-name="${esc(nm)}" title="${esc(t('definition.asideHint'))}">${esc(asideText(e.setAside))}</button>`;
     if (e.ambiguous) chip += `<span class="chip" title="${esc(t('definition.ambiguousHint'))}">${esc(t('definition.ambiguous'))}</span>`;
     else if (other.startsWith('ext::') && e.peer?.namesakes) chip += `<span class="chip">${esc(t('definition.count', { n: e.peer.namesakes }))}</span>`;
     const place = namesakePlace(e.peer);
-    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}${outside}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${variantTag(e.peer)}${place ? `<span class="peer-place">${esc(place)}</span> ` : ''}<span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other, e.peer)}</div>`;
+    // 名字唯一时标签省去了车型；只有个别车型才有的函数仍要写明是哪个车型的。
+    const tag = variantTag(e.peer?.file && e.peer.variant === undefined && !variantsOfFile(n.file).length ? { variant: variantsOfFile(e.peer.file).join('/') || undefined } : e.peer);
+    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}${outside}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${tag}${place ? `<span class="peer-place">${esc(place)}</span> ` : ''}<span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other, e.peer)}</div>`;
   };
 
   els.edges.innerHTML =
@@ -1231,6 +1235,8 @@ for (const panel of [els.edges, els.detail]) {
       if (node) askAi(nodeAiDetail(node));
       return;
     }
+    const named = event.target.closest('[data-choose-name]');
+    if (named) return void chooseDefinition(named.dataset.chooseName, { pick: chosen => (inCanvas(chosen) ? locateNode(chosen) : openFunctionMenu(chosen, named)) });
     if (event.target.closest('button, select, input, a')) return;
     const row = event.target.closest('[data-peer-id].in-view');
     if (row) peekNode(row.dataset.peerId);

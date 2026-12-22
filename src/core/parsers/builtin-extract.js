@@ -310,6 +310,12 @@ export function mergeParts(record, space) {
     ({ ...call, orderGroup: groups.get(call.orderGroup), ...(worlds !== present && { worlds }) }));
 }
 
+/** 文件里的函数定义，同名的归在一起：#if / #else 两个分支各写一遍时，会编译的那份在前。 */
+const definitionsByName = (tokens, rel) => Map.groupBy(findFunctions(tokens, rel), fn => fn.name).values();
+/** 几份定义在图上是同一个节点，函数体依次接在一起分析，每处调用带着自己的条件。 */
+const bodiesOf = (tokens, fn, twins) => ({ body: [fn, ...twins].flatMap(({ bodyStart, bodyEnd }) => tokens.slice(bodyStart + 1, bodyEnd)),
+  params: twins.length ? [...new Set([fn, ...twins].flatMap(({ params }) => params))] : fn.params });
+
 /** 两次展开时看到的宏定义是否相同，连同宏体里会继续展开的名字。 */
 function sameMacros(a, b) {
   const known = new Map();
@@ -358,14 +364,13 @@ const SAME = Symbol('与主记录相同');
 export function extractPart({ worlds, tokens, scope }, rel, imports, main) {
   const { enumValues, bindings } = collectEnumValues(tokens, scope, imports);
   const functions = new Map(), pendingFields = [], unchanged = unchangedIn(main, scope, bindings);
-  for (const fn of findFunctions(tokens, rel)) {
-    if (functions.has(fn.name)) continue;
-    const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd), record = { fn, calls: [] };
-    if (unchanged(fn, body)) {
+  for (const [fn, ...twins] of definitionsByName(tokens, rel)) {
+    const { body, params } = bodiesOf(tokens, fn, twins), record = { fn, calls: [], lines: [fn, ...twins].map(({ line }) => line) };
+    if (!twins.length && !main.records.get(fn.name)?.fn.branches && unchanged(fn, body)) {
       functions.set(fn.name, SAME);
       continue;
     }
-    scanCalls(body, { macros: scope, enumValues, params: fn.params }, record.calls);
+    scanCalls(body, { macros: scope, enumValues, params }, record.calls);
     annotateCalls(record, body, scope);
     functions.set(fn.name, record);
   }
@@ -385,6 +390,8 @@ function tableText({ tokens, scope, enumValues }, table) {
 /** 把各组世界的提取结果并入主记录。main 见 extractPart。 */
 export function addVariantParts(facts, main, parts, space) {
   for (const record of facts.functions) {
+    // 按条件各写了一遍的函数，每一份各在哪些世界里编译。
+    for (const branch of record.fn.branches || []) branch.worlds = parts.reduce((mask, { worlds, functions }) => (functions.get(record.fn.name)?.lines?.includes(branch.line) ? mask | worlds : mask), 0n);
     const found = parts.map(({ worlds, functions }) => ({ worlds, part: functions.get(record.fn.name) }));
     if (found.every(({ part }) => part === SAME)) continue;
     const { fn, calls, unsettled } = record, same = { fn, calls, taskEvidence: null, ...(unsettled && { unsettled }) };
@@ -453,8 +460,7 @@ export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, in
   const pendingFields = [];
   const tableOptions = { macros, pendingFields, enumValues };
   const dispatchScopes = new Set();
-  const seen = new Set();
-  for (const fn of findFunctions(tokens, rel)) {
+  for (const [fn, ...twins] of definitionsByName(tokens, rel)) {
     if (taskDefs.isrs.has(fn.name)) fn.isrDeclaration = true;
     else if (taskDefs.names.has(fn.name)) fn.taskDeclaration = true;
     for (let k = fn.bodyStart - 1; k >= 0 && ![';', '{', '}'].includes(tokens[k].v); k--) {
@@ -463,16 +469,15 @@ export function extractFile({ rel, isHeader }, { taskDefs, bytes }, { tokens, in
       else if (tokens[k].t === 'id' && /^_*weak_*$/i.test(tokens[k].v)) fn.isWeak = true;
     }
     fn.id = `${fn.file}::${fn.name}`;
-    // #if/#else 两个分支各定义一次同名函数时 id 相同：只保留首个，避免重复节点
-    if (seen.has(fn.id)) continue;
-    seen.add(fn.id);
-    const body = tokens.slice(fn.bodyStart + 1, fn.bodyEnd);
+    // 其余几份的位置和条件记在节点上，界面据此逐份列出。
+    if (twins.length) fn.branches = twins.map(({ line, endLine, cond }) => ({ line, endLine, ...(cond && { cond }) }));
+    const { body, params } = bodiesOf(tokens, fn, twins);
     const localTables = findFnPtrTables(body, rel, { ...tableOptions, functionId: fn.id });
     for (const table of localTables.values()) facts.tables.push(table);
     const calls = [];
-    scanCalls(body, { macros, enumValues, params: fn.params }, calls);
+    scanCalls(body, { macros, enumValues, params }, calls);
     const writes = findDispatchWrites(body, macros, aliasUses, enumValues);
-    if (localTables.size || writes.length || calls.length || fn.params.length) dispatchScopes.add(tokens[fn.bodyStart]);
+    if (localTables.size || writes.length || calls.length || params.length) for (const { bodyStart } of [fn, ...twins]) dispatchScopes.add(tokens[bodyStart]);
     const record = { fn, calls, writes, mentions: variableMentions(body) };
     if (dispatchPolicy === 'expand' && writes.some(w => !w.path.length && w.rhsTargets?.length)) {
       record.loops = outerLoopRanges(body);

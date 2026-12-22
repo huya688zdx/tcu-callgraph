@@ -19,8 +19,10 @@ export const shortFile = (file) => String(file || '').split(/[\\/]/).slice(-2).j
 export function nodePlace(node) {
   const place = node?.place || shortFile(node?.file);
   if (!node?.variant) return place;
-  const labels = node.variant.toLowerCase().split('/'), parts = place.split('/'), name = parts.pop();
-  return [...parts.filter(part => !part.toLowerCase().split(/[_\-. ]+/).some(word => labels.includes(word))), name].join('/');
+  // X3-6 是一个完整的名字，不能拆成 X3 和 6 去比。
+  const key = text => `_${text.toLowerCase().split(/[_\-. ]+/).join('_')}_`;
+  const labels = node.variant.split('/').map(key), parts = place.split('/'), name = parts.pop();
+  return [...parts.filter(part => !labels.some(label => key(part).includes(label))), name].join('/');
 }
 
 /** 画布副标题：车型在前，文件名在后；显示周期时车型仍保留。 */

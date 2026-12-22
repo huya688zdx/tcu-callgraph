@@ -123,6 +123,26 @@ test('强定义顶替弱定义；备份目录里的一份仍是候选，不替�
   assert.deepEqual(calls(model, 'common/hook.c::Run').map(e => [e.to, !!e.ambiguous]).sort(), [['app/step.c::Step', true], ['app/step_old/step.c::Step', true], ['common/hook.c::Idle', false], ['veh363/shift_363.c::Hook', false]]);
 });
 
+test('同一个文件里按 #if / #else 各写一遍：两份都列出行号和条件，各自调用的函数都有调用者', async (t) => {
+  const source = (first, second) => `extern int g;\nint Only_363(void) { return 1; }\nint Only_281(void) { return 2; }\n${first}\nint Shift_Main(int x)\n{\n  g = 363;\n  return Only_363();\n}\n${second}\nint Shift_Main(int x)\n{\n  g = 281;\n  return Only_281();\n}\n#endif\n`;
+  for (const [first, second, conds] of [['#if defined(VEH_363)', '#else', ['defined(VEH_363)', '!(defined(VEH_363))']], ['#if VEH == 363', '#elif VEH == 281', ['VEH == 363', 'VEH == 281']]]) {
+    const { get } = await serve(t, new Map([['app/shift.c', source(first, second)], ['run.c', 'void Run(void) { Shift_Main(1); }\n']])), id = 'app/shift.c::Shift_Main';
+    const { definitions } = await get('/api/definitions?name=Shift_Main');
+    assert.deepEqual(definitions.map(item => [item.id, item.line, item.cond, item.namesakes]), [[id, 5, conds[0], 2], [id, 11, conds[1], 2]], first);
+    for (const [line, text] of [[5, 'g = 363'], [11, 'g = 281']]) assert.match((await get(`/api/definitions?id=${q(id)}&line=${line}`)).lines.join('\n'), new RegExp(text));
+    const { node, outEdges } = await get('/api/node?id=' + q(id));
+    assert.equal(node.namesakes, 2);
+    assert.deepEqual(outEdges.map(e => [e.callee, e.cond]).sort(), [['Only_281', conds[1]], ['Only_363', conds[0]]], '两份里的调用都在，各带自己的条件');
+    assert.equal((await get('/api/search?q=Shift_Main')).length, 1, '图上仍是一个节点');
+  }
+  // 条件里的宏随车型变化时，每个车型只剩自己编译的那一份。
+  const files = new Map([['app/shift.c', '#include "veh.h"\n' + source('#if VEH == 363', '#else')]]);
+  for (const v of [363, 281]) files.set(`veh/${v}/veh.h`, `#define VEH ${v}\n#define VEH_NAME ${v}\n`).set(`veh/${v}/cal.c`, `int Cal(void) { return ${v}; }\n`);
+  const { get } = await serve(t, files);
+  assert.deepEqual((await get('/api/node?id=app/shift.c::Shift_Main')).outEdges.map(e => [e.callee, e.variants]).sort(), [['Only_281', ['281', '其余车型']], ['Only_363', ['363', '其余车型']]]);
+  assert.deepEqual((await get('/api/definitions?name=Shift_Main')).definitions.find(item => item.branch).variants, ['363', '其余车型'], '其余车型没有 VEH，两份都可能');
+});
+
 test('同名函数超过上限时照样全部列出，其余名字给出总数', async (t) => {
   const files = new Map(Array.from({ length: 47 }, (_, i) => [`m${String(i).padStart(2, '0')}/x.c`, `static void Init(void) {}\nvoid Start_${i}(void) { Init(); }`]));
   files.set('z/y.c', 'void Init_Late(void) {}');

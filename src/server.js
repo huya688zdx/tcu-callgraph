@@ -54,7 +54,7 @@ import { detectClang, fileKey, findCompileCommands } from './core/parsers/clang-
 import { readBuildConfigFile, resolveBuildFile, scanBuildConfig, summarizeCproject, summarizeDotProject } from './core/build-inspect.js';
 import { discoverBuildProfiles, materializeCompileCommands, selectProfileSourceFiles } from './core/build-config.js';
 import { resolveBuildProfileOptions } from './core/build-profile-options.js';
-import { countCalls, describeVariants, distinguish, exclusive, isAlternative, nodeWorlds, projectModel, variantWalk, variantsOf } from './core/variants.js';
+import { activeValue, countCalls, describeVariants, distinguish, exclusive, isAlternative, nodeWorlds, projectModel, tellAbsent, variantWalk, variantsOf } from './core/variants.js';
 import { hasStaleVariables, variableRemapper } from './core/remap-symbols.js';
 import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
@@ -173,6 +173,21 @@ const activeVariantsKey = projectId => 'variants.active.' + projectId;
 const activeVariants = () => store.getSetting(activeVariantsKey(PROJECT.id), {}) || {};
 const activeWorlds = (model = MODEL) => variantsOf(model).select(variantsOf(model).none ? {} : activeVariants());
 const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants(), modelProjectDefs.get(MODEL)) });
+const builtVehicles = new WeakMap();
+/**
+ * 选了构建配置时，车型由它编译了哪些文件决定，不再从目录推断：{ config, vehicles, rest }。
+ * vehicles 是编译到的车型；一个也没有时编译的只有公共文件，即 rest。工程没有车型目录或没有选配置时为 null。
+ */
+function buildSelection(model) {
+  const scanRoot = scanRootFor(root), profileId = configuredBuildProfile(scanRoot);
+  if (COMPARISON || model.source === 'dot' || !(profileId || configuredStrictCompile(scanRoot))) return Promise.resolve(null);
+  if (!builtVehicles.has(model)) builtVehicles.set(model, analysisJob('vehicles', () => ({ root: scanRoot, inside: model.files.filter(file => !file.manual && !file.isHeader).map(file => file.rel) }))
+    .then(({ total, vehicles, rest }) => {
+      const profile = profileId && discoverBuildProfiles(scanRoot).profiles.find(p => p.id === profileId);
+      return total ? { config: profile?.label || profileId || 'compile_commands.json', vehicles, rest, evidence: 'build' } : null;
+    }).catch((error) => { builtVehicles.delete(model); console.warn('[车型] 没能从构建配置得出车型：', error.message); return null; }));
+  return builtVehicles.get(model);
+}
 /** 给 AI 取证用的图。明确点名的函数属于别的车型时仍用完整的图，不当成不存在。 */
 const activeModel = (model, ids = []) => {
   const projected = projectModel(model, activeWorlds(model), rebuildIndex);
@@ -2328,8 +2343,8 @@ function remapLegacyExt(id, model) {
   if (!list?.length) return [];
   const prod = list.filter((f) => !/(^|\/)(tests?|unit|stubs?|mocks?|host|sim)(\/|_|-)/i.test(f.file));
   const space = variantsOf(model), found = prod.length ? prod : list, worlds = activeWorlds(model);
-  const chosen = found.filter(f => nodeWorlds(space, f) & worlds);
-  const matches = chosen.length ? chosen : found;
+  // 选定的车型没有这个函数时不拿别的车型的代替，同样请用户指明。
+  const matches = found.filter(f => nodeWorlds(space, f) & worlds);
   return matches.length === 1 || (!space.none && exclusive(space, matches)) ? matches.map(f => f.id) : [];
 }
 
@@ -2374,16 +2389,20 @@ function chosenWorlds(model, variant) {
 function variantChoices(model, root, { up, down }) {
   const space = variantsOf(model);
   if (space.none) return [];
-  const names = new Map();
+  const names = new Map(), replaced = new Set();
   for (const node of subgraph(model, root, { up, down, maxNodes: 600, includeVariables: false }).nodes) {
+    if (space.replacedBy(node.file).length) replaced.add(node.name);
     for (const label of space.tag(node.file).split('/').filter(Boolean)) {
       if (!names.has(label)) names.set(label, new Set());
       names.get(label).add(node.name);
     }
   }
-  return space.dimensions.map(({ id, name, values }) => ({ id, name,
-    values: values.filter(value => names.has(value)).map(value => ({ value, functions: names.get(value).size })) }))
-    .filter(({ values }) => values.length > 1);
+  return space.dimensions.map(({ id, name, values }, d) => {
+    const own = values.filter(value => names.has(value)).map(value => ({ value, functions: names.get(value).size }));
+    // 有的车型没有自己的一份时，它们用公共的那份，或者根本没有这个函数；这也是一种选择。
+    const uneven = own.length && (replaced.size || own.length < values.length || new Set(own.map(({ functions }) => functions)).size > 1);
+    return { id, name, values: [...own, ...(uneven ? [{ value: space.rests[d], functions: replaced.size, rest: true }] : [])] };
+  }).filter(({ values }) => values.length > 1);
 }
 
 function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edges, worlds) {
@@ -2410,8 +2429,13 @@ function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edg
   const isRealFn = (id) => !id.startsWith('ext::') && !byId.get(id)?.external;
   const directCalls = (outAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.to) && reachable(e, e.to));
   // 只写了名字、链接不到任何一份的直接调用：工程里有同名定义时告诉页面有几份，由用户指明。
-  const unlinked = [...new Set((outAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && e.to.startsWith('ext::')).map(e => e.to.slice(5)))]
-    .map(name => ({ name, definitions: sourceModel._index.byName.get(name)?.length || 0 })).filter(item => item.definitions);
+  // 所看的车型没有这个函数、别的车型才有时，另外写明是哪些车型没有。
+  const space = variantsOf(sourceModel), gaps = new Map();
+  for (const e of outAdj.get(root) || []) if (CALL_KINDS.has(e.kind) && e.to.startsWith('ext::')) {
+    const absentIn = tellAbsent(space, e, here & worlds || worlds);
+    if (!e.absent || absentIn) gaps.set(e.to.slice(5), absentIn);
+  }
+  const unlinked = [...gaps].map(([name, absentIn]) => ({ name, definitions: sourceModel._index.byName.get(name)?.length || 0, ...(absentIn && { absentIn }) })).filter(item => item.definitions);
   const numbers = callNumbers(callSequence(sourceModel, root));
   const callees = [...new Set(directCalls.map(e => e.to))].map(id => ({
     ...candidate(id), callNumbers: numbers.get(id) || [],
@@ -6885,19 +6909,25 @@ export const server = http.createServer(async (req, res) => {
 
     // 车型：列出识别到的维度与取值，设置当前车型（value 为 null 表示全部）。
     if (u.pathname === '/api/variants') {
-      if (req.method !== 'POST') return json(res, variantInfo());
+      if (req.method !== 'POST') {
+        const model = MODEL, build = await buildSelection(model);
+        if (!currentSession(req) || MODEL !== model) return sessionConflict(res);
+        return json(res, { ...variantInfo(), ...(build && { build }) });
+      }
       if (!guardWrite(req, res)) return;
       let p;
       try { p = await readJson(req, res); } catch { return; }
       if (p.projectId != null && p.projectId !== PROJECT.id) return json(res, { ok: false, error: '工程已切换，请重试' }, 409);
-      const dimensions = variantsOf(MODEL).dimensions;
+      const { dimensions, rests } = variantsOf(MODEL);
       if (!dimensions.length) return bad(res, '当前工程没有识别到互斥的车型目录');
       const wanted = isPlainObject(p.active) ? p.active : { [p.dimension ?? dimensions[0].id]: p.value ?? null };
-      const next = { ...activeVariants() };
+      // 维度改过名的旧选择换成现在的叫法，留着会在清除以后又冒出来。
+      const optionsOf = d => [...dimensions[d].values, rests[d]], saved = activeVariants();
+      const next = Object.fromEntries(dimensions.flatMap(({ id }, d) => { const value = activeValue({ id }, optionsOf(d), saved); return value === null ? [] : [[id, value]]; }));
       for (const [id, value] of Object.entries(wanted)) {
-        const dimension = dimensions.find(d => d.id === id);
-        if (!dimension) return bad(res, `没有这个维度：${id}，可选：${dimensions.map(d => d.id).join('、')}`);
-        if (value !== null && !dimension.values.includes(value)) return bad(res, `没有这个取值：${value}，可选：${dimension.values.join('、')}`);
+        const at = dimensions.findIndex(d => d.id === id);
+        if (at < 0) return bad(res, `没有这个维度：${id}，可选：${dimensions.map(d => d.id).join('、')}`);
+        if (value !== null && !optionsOf(at).includes(value)) return bad(res, `没有这个取值：${value}，可选：${optionsOf(at).join('、')}`);
         if (value === null) delete next[id];
         else next[id] = value;
       }
@@ -7652,8 +7682,10 @@ export const server = http.createServer(async (req, res) => {
       if (!fn?.file || fn.external || fn.manual) return json(res, { ok: false, error: '找不到这个函数的源码' }, 404);
       const lines = decodeSource(await readIndexedSourceBytes(side, fn.file, comparison)).split(/\r\n|\n|\r/);
       if (!currentSession(req)) return sessionConflict(res);
-      const last = Math.min(fn.endLine || fn.line, fn.line + 199, lines.length);
-      return json(res, { ok: true, id, file: fn.file, line: fn.line, endLine: fn.endLine || fn.line, lines: lines.slice(fn.line - 1, last) });
+      // 同一个文件里按条件写了几份时，line 指明看哪一份。
+      const { line, endLine = line } = fn.branches?.find(branch => branch.line === Number(u.searchParams.get('line'))) ?? fn;
+      const last = Math.min(endLine, line + 199, lines.length);
+      return json(res, { ok: true, id, file: fn.file, line, endLine, lines: lines.slice(line - 1, last) });
     }
 
     // 当前构建配置之外的源文件：不带 q 只给数量，带 q 在里面找函数定义。
@@ -7825,7 +7857,10 @@ export const server = http.createServer(async (req, res) => {
           : { ...e, change: overlay.edges?.[annotationEdgeKey(overlay.edges, e, MODEL)]?.change || 'existing' }),
         callNumbers: getCallOrder(e),
         peer: peerOf(e.from === id ? e.to : e.from),
+        ...(e.absent && { absentIn: tellAbsent(variantsOf(MODEL), e, activeWorlds()) }),
       });
+      // 选定车型以外的「这里没有定义」，以及每个车型都有实现时只差「其余车型」的，都不占一行。
+      const worthTelling = e => !e.absent || tellAbsent(variantsOf(MODEL), e, activeWorlds()) !== null;
       const chain = new Set(fn.impactChainIds);
       return json(res, {
         node: { ...publicNode(COMPARISON ? comparisonStatus(fn, COMPARISON.statusOverrides.nodes, id) : fn), ...identify(MODEL, fn) },
@@ -7838,7 +7873,7 @@ export const server = http.createServer(async (req, res) => {
         inEdges: (fn.headerSymbol ? (MODEL.headerEdges || []).filter((e) => e.to === id) : MODEL._index.inAdj.get(id) || [])
           .map(detailEdge),
         outEdges: (fn.headerSymbol ? (MODEL.headerEdges || []).filter((e) => e.from === id) : MODEL._index.outAdj.get(id) || [])
-          .map(detailEdge),
+          .filter(worthTelling).map(detailEdge),
         overlay: overlay.nodes?.[id] || {},
       });
     }

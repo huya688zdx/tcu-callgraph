@@ -817,6 +817,17 @@ export const nodeWorlds = (space, node) => (space.none || !node ? space.all
 /** 沿一条边走一步后仍然可能的世界，node 是走到的那一端；0n 表示这条边在当前构建里不存在。 */
 export const stepWorlds = (space, worlds, edge, node) => (space.none ? 1n : worlds & space.maskOf(edge.variants) & nodeWorlds(space, node));
 
+/**
+ * 一条标着 absent 的边值得说明哪些车型没有定义；不值得说时为 null，空数组表示调用者所在的车型都没有。
+ * 几个车型各有各的实现、只差「其余车型」时，逐处说明只是噪音，正在看的就是它时才说。
+ */
+export function tellAbsent(space, edge, chosen = space.all) {
+  const worlds = edge.absent ? space.maskOf(edge.variants) & chosen : 0n;
+  if (!worlds) return null;
+  if (chosen === space.all && space.dimensions.every(({ values }) => values.length > 1) && !(worlds & ~space.maskOf(space.rests))) return null;
+  return space.keys(worlds);
+}
+
 /** 图遍历用的已访问记录：同一节点只为新增的世界再走一次，返回 0n 表示不必或不能前往。 */
 export function variantWalk(model) {
   const space = variantsOf(model), { byId } = model._index, reached = new Map();
@@ -1015,6 +1026,8 @@ function listVariants(model, active) {
   const { table } = model.variants;
   return {
     dimensions: table ? dimensions.map(dimension => withTable(dimension, table)) : dimensions,
+    // 公共文件 → 用自己的一份顶替它的车型。
+    ...(model.variants.replaced && { replaced: model.variants.replaced.map(([common, ...own]) => [common, ...new Set(own.flatMap(file => space.tag(file)))]) }),
     common: { functions: functions.common, files: files.common },
   };
 }

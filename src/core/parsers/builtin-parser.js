@@ -227,6 +227,11 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
     for (const part of parts) settleCalls(part, isCast);
     mergeParts(record, space);
   }
+  for (const fn of functions) if (fn.branches) {
+    fn.branches = fn.branches.filter(({ worlds }) => worlds !== 0n).map(({ worlds, ...branch }) =>
+      ({ ...branch, ...(worlds !== undefined && worlds !== space.mask(fn.file) && { variants: space.keys(worlds) }) }));
+    if (!fn.branches.length) delete fn.branches;
+  }
   bindMethodCalls(functionRecords);
 
   const byId = new Map();

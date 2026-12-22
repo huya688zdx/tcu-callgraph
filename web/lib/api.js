@@ -170,7 +170,7 @@ export const api = {
   search: (q, { all = false } = {}) => get(`/api/search?detail=1${all ? '&all=1' : ''}&q=` + encodeURIComponent(q)),
   /** 一个名字的全部定义；某一份定义的源码；构建配置之外的源文件（带名字时在其中查找） */
   definitions: (name) => get('/api/definitions?name=' + encodeURIComponent(name)),
-  definitionSource: (id) => get('/api/definitions?id=' + encodeURIComponent(id)),
+  definitionSource: (id, line = '') => get(`/api/definitions?id=${encodeURIComponent(id)}&line=${encodeURIComponent(line)}`),
   definitionsOutside: (name = '') => get('/api/definitions/outside?q=' + encodeURIComponent(name), { timeout: ANALYSIS_TIMEOUT }),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {

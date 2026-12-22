@@ -4,23 +4,32 @@
  */
 import fs from 'node:fs';
 import { compareSourcePaths, decodeSource } from './source-files.js';
-import { distinguish, isHostSimFile, isTestFile } from './variants.js';
+import { distinguish, isHostSimFile, isTestFile, variantsOf } from './variants.js';
+import { isBackupFile } from './vehicle-names.js';
 
 const auxiliary = file => isTestFile(file) || isHostSimFile(file);
+/** 这一份多半不是要的，为什么：测试桩、仿真副本、备份。 */
+const doubtOf = file => (isTestFile(file) ? 'test' : isHostSimFile(file) ? 'sim' : isBackupFile(file) ? 'backup' : '');
 
 /** 区分同名函数的标记，另带 namesakes：工程里有几份同名定义。只有一份时不出现，界面据此决定要不要写出路径。 */
 export function identify(model, node) {
-  const twins = node && !node.external && node.kind !== 'var' ? model._index.byName.get(node.name)?.length || 0 : 0;
+  const twins = node && !node.external && node.kind !== 'var' ? (model._index.byName.get(node.name) || []).reduce((n, fn) => n + 1 + (fn.branches?.length || 0), 0) : 0;
   return { ...distinguish(model, node), ...(twins > 1 ? { namesakes: twins } : {}) };
 }
 
 /** 与能不能认出车型无关，按路径顺序给出；只在自己文件里可见的排在外部定义之后，测试桩和仿真副本排在最后。 */
 export function definitionsNamed(model, name) {
-  const symbols = (model.headerSymbols || []).filter(symbol => symbol.name === name);
-  return [...(model._index.byName.get(name) || []).filter(fn => !fn.external), ...symbols]
+  const symbols = (model.headerSymbols || []).filter(symbol => symbol.name === name), space = variantsOf(model);
+  /** 公共的一份被哪些车型自己的文件顶替，由其余车型使用。 */
+  const replacedIn = file => [...new Set(space.replacedBy(file).map(own => space.tag(own)))].sort();
+  // 同一个文件里按 #if / #else 各写一遍的，逐份列出行号和条件；它们在图上是同一个节点。
+  const each = fn => [fn, ...(fn.branches || []).map(({ cond, ...branch }) => ({ ...fn, cond, ...branch, branch: true }))];
+  return [...(model._index.byName.get(name) || []).filter(fn => !fn.external).flatMap(each), ...symbols]
     .sort((a, b) => auxiliary(a.file) - auxiliary(b.file) || !!a.isStatic - !!b.isStatic || compareSourcePaths(a.file, b.file) || a.line - b.line)
     .map(fn => ({ id: fn.id, name: fn.name, file: fn.file, line: fn.line, ...(fn.endLine && { endLine: fn.endLine }),
-      ...(fn.isStatic && { isStatic: true }), ...(fn.manual && { manual: true }), ...identify(model, fn) }));
+      ...((fn.branches || fn.branch) && fn.cond && { cond: fn.cond }), ...(fn.branch && { branch: true, ...(fn.variants && { variants: fn.variants }) }),
+      ...(fn.isStatic && { isStatic: true }), ...(fn.isWeak && { isWeak: true }), ...(fn.manual && { manual: true }), ...identify(model, fn),
+      ...(space.replacedBy(fn.file).length && { replacedIn: replacedIn(fn.file) }), ...(doubtOf(fn.file) && { doubt: doubtOf(fn.file) }) }));
 }
 
 /**

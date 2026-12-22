@@ -7,7 +7,7 @@ import { t } from '../i18n.js';
 import { state } from './state.js';
 import { api } from './api.js';
 import { openModal, closeModal, esc } from './modal.js';
-import { outsideActive, variantTag } from './variants.js';
+import { outsideActive, variantTag, variantText } from './variants.js';
 
 const modal = document.getElementById('definitionModal');
 const list = document.getElementById('definitionList');
@@ -29,9 +29,9 @@ function pathHtml(file, others) {
 function render() {
   const { definitions } = current, query = filter.value.trim().toLowerCase();
   const files = [...new Set(definitions.map(item => item.file))];
-  list.innerHTML = definitions.filter(item => `${item.file} ${item.variant || ''}`.toLowerCase().includes(query)).map(item => `<li data-definition="${esc(item.id)}">
+  list.innerHTML = definitions.filter(item => `${item.file} ${item.variant || ''}`.toLowerCase().includes(query)).map(item => `<li data-definition="${esc(item.id)}" data-line="${esc(item.line)}">
     <div class="definition-row"><button type="button" data-pick-definition>${variantTag(item)}<span class="definition-path">${pathHtml(item.file, files)}${item.manual ? '' : `:${esc(item.line)}`}</span>
-      ${shown(item.id) ? chip(t('compare.inCanvas')) : ''}${item.hidden ? chip(t('expand.removed')) : ''}${item.isStatic ? chip(t('node.static')) : ''}${item.manual ? chip(t('node.manualFn')) : ''}${outsideActive(item.file) ? chip(t('definition.otherVariant')) : ''}</button>
+      ${item.cond ? chip(`#if ${item.cond}`) : ''}${item.variants ? chip(item.variants.map(variantText).join(t('list.separator'))) : ''}${shown(item.id) ? chip(t('compare.inCanvas')) : ''}${item.hidden ? chip(t('expand.removed')) : ''}${item.isStatic ? chip(t('node.static')) : ''}${item.manual ? chip(t('node.manualFn')) : ''}${item.isWeak ? chip(t('definition.weak')) : ''}${item.doubt ? chip(t(`definition.doubt.${item.doubt}`)) : ''}${item.replacedIn ? chip(t('variant.replacedIn', { variants: item.replacedIn.map(variantText).join(t('list.separator')) })) : ''}${outsideActive(item.file) ? chip(t('definition.otherVariant')) : ''}</button>
       ${item.manual ? '' : `<button type="button" data-definition-source aria-expanded="false">${esc(t('definition.source'))}</button>`}</div>
     <pre hidden></pre></li>`).join('') || (definitions.length ? `<li class="empty">${esc(t('empty.noMatch'))}</li>` : '');
 }
@@ -94,7 +94,7 @@ async function toggleSource(button) {
   if (!open || code.childElementCount) return;
   code.textContent = t('df.loadingSource');
   try {
-    const source = await api.definitionSource(row.dataset.definition);
+    const source = await api.definitionSource(row.dataset.definition, row.dataset.line);
     if (!source?.ok) throw new Error(source?.error || t('df.sourceUnavailable'));
     code.innerHTML = source.lines.map((text, i) => `<span data-line="${source.line + i}">${esc(text)}\n</span>`).join('') +
       (source.line + source.lines.length <= source.endLine ? '<span>…</span>' : '');

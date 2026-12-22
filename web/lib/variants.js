@@ -12,7 +12,9 @@ const picker = document.getElementById('variantPicker');
 let sequence = 0;
 
 const dimensions = () => state.variants?.dimensions || [];
-const dimensionOf = label => dimensions().find(d => d.values.some(v => v.value === label));
+/** 一个维度里可以选的取值；最后一个是「其余车型」，即没有自己目录、只用公共文件的那些。 */
+const optionsIn = d => [...d.values.map(v => v.value), ...(d.rest ? [d.rest.value] : [])];
+const dimensionOf = label => dimensions().find(d => optionsIn(d).includes(label));
 export const activeValues = () => dimensions().flatMap(d => (d.active ? [d.active] : []));
 
 /** 维度的称呼与「全部」选项的文字；只有一个维度时统一叫车型，机种表列出的那一维就是车型，也不用目录名称呼。 */
@@ -21,13 +23,29 @@ export const dimensionText = id => {
   return name ? { title: name, all: t('variant.allOf', { name }) } : { title: t('variant.title'), all: t('variant.all') };
 };
 
+/** 标签给人看的写法：目录名照旧，「其余车型」按界面语言；几个维度以 / 连接。 */
+export const variantText = label => String(label).split('/').map((part) => {
+  const dimension = dimensions().find(d => d.rest?.value === part);
+  return !dimension ? part : dimensions().length > 1 && dimension.name ? t('variant.restOf', { name: dimension.name }) : t('variant.rest');
+}).join('/');
+/** 这个车型是凭什么认出来的。 */
+const evidenceText = (value) => {
+  const dimension = dimensionOf(value), item = dimension?.values.find(v => v.value === value);
+  return !item?.evidence ? '' : item.evidence === 'table' ? t('variant.byTable', { file: dimension.source.file.split('/').at(-1) }) : t('variant.byDirectory');
+};
+/** 用自己的一份顶替这个公共文件的车型。 */
+const replacedIn = file => state.variants?.replaced?.find(([common]) => common === file)?.slice(1) || [];
+
 /** 车型标签。variant 缺省表示名字不需要区分，空串是公共代码里的那一份。 */
 export function variantTag(node) {
   if (node?.variant === undefined) return '';
-  if (!node.variant) return `<span class="vtag common">${esc(t('variant.common'))}</span>`;
+  if (!node.variant) {
+    const others = node.file ? replacedIn(node.file) : [];
+    return `<span class="vtag common"${others.length ? ` title="${esc(t('variant.replacedIn', { variants: others.join(t('list.separator')) }))}"` : ''}>${esc(t(others.length ? 'variant.rest' : 'variant.common'))}</span>`;
+  }
   return node.variant.split('/').map((label) => {
-    const [fill, ink] = variantColor(label, dimensionOf(label)?.values.map(v => v.value));
-    return `<span class="vtag" style="background:${fill};color:${ink}">${esc(label)}</span>`;
+    const [fill, ink] = variantColor(label, dimensionOf(label)?.values.map(v => v.value)), why = evidenceText(label);
+    return `<span class="vtag" style="background:${fill};color:${ink}"${why ? ` title="${esc(why)}"` : ''}>${esc(label)}</span>`;
   }).join('');
 }
 
@@ -38,8 +56,8 @@ export const nameHtml = (name, node) => [esc(name), variantTag(node)].filter(Boo
 export const locationHtml = node => `${variantTag(node)}${esc(nodePlace(node))}:${esc(node.line ?? '')}`;
 
 /** 机种表里这个车型的一行说明，表里没有时就是目录名。 */
-export const vehicleLabel = value => dimensionOf(value)?.values.find(v => v.value === value).label || value;
-const positionOf = value => dimensionOf(value)?.values.findIndex(v => v.value === value) ?? -1;
+export const vehicleLabel = value => dimensionOf(value)?.values.find(v => v.value === value)?.label || value;
+const positionOf = (value) => { const d = dimensionOf(value); return d ? optionsIn(d).indexOf(value) : -1; };
 /** 按界面上的车型次序排列，机种表存在时就是文件里的次序。 */
 export const inListOrder = values => values.toSorted((a, b) => positionOf(a.value) - positionOf(b.value));
 /** 同名定义不止一份时，名字后面必须写出是哪一份：能区分开的路径和行号。 */
@@ -51,11 +69,14 @@ export function variantsOfFile(file) {
   return dimensions().flatMap(d => d.values.filter(v => v.directories.some(dir => path.startsWith(dir + '/'))).map(v => v.value).slice(0, 1));
 }
 
+/** 不是每个车型都用这个文件：放在车型目录里，或者有的车型用自己的一份顶替了它。 */
+export const onlySome = file => variantsOfFile(file).length > 0 || replacedIn(file).length > 0;
+
 export const sameDimension = (a, b) => dimensionOf(a) === dimensionOf(b);
 
-/** 文件属于同一维度里的另一个取值，不会和 labels 一起进构建。 */
-export const conflictsWith = (file, labels) => variantsOfFile(file).some((own) => {
-  const values = dimensionOf(own).values.map(v => v.value);
+/** 文件属于同一维度里的另一个取值，或者是被 labels 自己的一份顶替的公共文件，不会和 labels 一起进构建。 */
+export const conflictsWith = (file, labels) => replacedIn(file).some(own => labels.includes(own)) || variantsOfFile(file).some((own) => {
+  const values = optionsIn(dimensionOf(own));
   return labels.some(label => label !== own && values.includes(label));
 });
 export const outsideActive = file => conflictsWith(file, activeValues());
@@ -92,9 +113,18 @@ const optionOf = ({ value, name, label, rows }) => {
   return option;
 };
 
-/** 有机种表时分三组：表里的车型（照文件次序）、只有目录的、只写在表里的。后者没有源码可看，不能选。 */
-function optionsOf({ source, values, absent }) {
-  if (!source) return values.map(optionOf);
+/** 「公共 / 其余车型」：没有自己目录的车型都用公共文件。只写在机种表里的车型也属于这一项。 */
+function restOption({ rest, absent }) {
+  if (!rest) return [];
+  const option = new Option(variantText(rest.value), rest.value), names = (absent || []).map(item => item.name);
+  option.title = [t('variant.restHint'), ...(names.length ? [names.slice(0, 20).join(t('list.separator')) + (names.length > 20 ? '…' : '')] : [])].join('\n');
+  return [option];
+}
+
+/** 有机种表时分三组：表里的车型（照文件次序）、只有目录的、只写在表里的。后者没有自己的源码，选「其余车型」即可。 */
+function optionsOf(dimension) {
+  const { source, values, absent } = dimension;
+  if (!source) return [...values.map(optionOf), ...restOption(dimension)];
   const file = source.file.split('/').at(-1);
   return [['variant.listed', values.filter(v => v.rows)], ['variant.unlisted', values.filter(v => !v.rows)], ['variant.absent', absent]]
     .filter(([, items]) => items.length).map(([key, items]) => {
@@ -102,13 +132,23 @@ function optionsOf({ source, values, absent }) {
       group.label = t(key, { file });
       group.append(...items.map(optionOf));
       return group;
-    });
+    }).concat(restOption(dimension));
+}
+
+/** 选了构建配置时，车型由它编译的文件决定，页面上只说明，不能再选。 */
+function buildNotice({ config, vehicles, rest }) {
+  const notice = document.createElement('span'), names = vehicles.length ? vehicles : [rest];
+  notice.className = 'hint';
+  notice.dataset.build = '';
+  notice.textContent = t('variant.byBuild', { variants: names.map(name => (name === rest ? t('variant.rest') : name)).join(t('list.separator')) });
+  notice.title = t('variant.byBuildHint', { config });
+  return notice;
 }
 
 function renderPicker() {
   if (!picker) return;
-  const unmatched = state.variants?.unmatched;
-  picker.hidden = !dimensions().length && !unmatched;
+  const { unmatched, build } = state.variants ?? {};
+  picker.hidden = !dimensions().length && !unmatched && !build;
   picker.replaceChildren(...dimensions().map((dimension) => {
     const select = document.createElement('select');
     select.className = 'toolbar-select variant-select';
@@ -120,11 +160,12 @@ function renderPicker() {
     if (source) {
       const chosen = dimension.values.find(v => v.value === dimension.active)?.rows || [];
       select.title = [t('variant.hint'), t('variant.source', { file: source.file, n: source.rows }), ...chosen].join('\n');
-    }
+    } else select.title = `${t('variant.hint')}\n${t('variant.byDirectory')}`;
     select.disabled = !!window.__EXPORT;
     return select;
   }));
   picker.title = dimensions().length ? t('variant.hint') : '';
+  if (build) picker.append(buildNotice(build));
   if (!unmatched) return;
   const notice = document.createElement('span');
   notice.className = 'hint';
