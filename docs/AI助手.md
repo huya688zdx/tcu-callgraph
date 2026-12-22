@@ -33,11 +33,47 @@ token 估算前后端共用 `ai-tokens.js`，权重由六个常用分词器实�
 
 `ai-tool-view.js` 负责送给模型的样子：4000 字符以内原样发送；更大的先去掉界面专用字段和能从「文件::名称」推出的字段；仍放不下才按同一份额截断，附 `xxxOmitted`、`keptEndLine` 和 `more`（怎样取得其余部分）。界面用的链路卡、导览和高亮走事件，不受影响。
 
+### 步骤的结局
+
+界面不辨认摘要文字。`ai-tool-outcome.js` 为每次调用给出数据，随 `tool_start` / `tool_end` 发送，也随对话保存；没有把握的字段不出现。
+
+| 字段 | 含义 |
+| --- | --- |
+| `callId` `group` `at` `ms` | 一轮内唯一的编号；同一步模型回复里的调用同组；开始时刻；执行毫秒数 |
+| `op` `action` | 动作。同一工具的不同用途分开：`search_source` `trace_downstream` `inspect_layout` `inspect_canvas` |
+| `ids` `query` `names` `file` `range` | 对象的完整 ID（最多 16 个）；检索词，或没对上的名字（多于一个时 `names` 列全）；文件；读到的行 |
+| `outcome` | `ok` `edit` `dup`（重名或要先选车型）`none`（没找到）`part`（不完整）`some`（部分完成）`fail` `block`（没有执行）。`stop` 由界面在取消时写入 |
+| `count` `shown` `total` | 实际总数；只列出一部分时才有后两项。有 `range` 时按行计；子调查是完成数和总数 |
+| `reach` `count` `total` | 追踪上游：到达的任务、到第一个任务的调用次数、任务总数。没有到达任务时 `count` 是直接调用者数 |
+| `writes` `reads` `tables` `files` `kinds` | 写者和读者数、函数指针表数、改动文件数、标签种类 |
+| `candidates` `branches` `parts` | 重名候选或最接近的名字；车型分支；逐个列出没处理的名字、原因和候选 |
+| `effect` | 写入前后画布的差别：`added` `removed` `labels` `edges` `edgesRemoved` `moved` `marks` `bookmarks`。没有这一项就是没有变化 |
+| `errorCode` `error` | `ambiguous` `notFound` `offCanvas` `readOnly` `noReason`（只问原因）`noTarget`（没指明改哪里）`comparison` `transport` `other`；给人看的原因 |
+| `remark` `pending` `reviewing` `repeated` | 补充说明；仍在分析；正在看历史画面；沿用前次结果 |
+
+执行端知道而结果里没有的事实写进 `output._step`（`errorCode` `parts` `facts` `effect`），它不发给模型。中文报错的原因代码写在 `ai-errors.js` 第四列。
+
+`done` 另有 `readComplete`（读过的源码都留在摘录里，界面才能说「提到但没读源码」）和 `endReason`（`length` `filter` `steps` `context`，回答不是自然写完的）。子调查发送 `subagent_start` → `subagent_tool`（正在做）→ `subagent_progress`（做完一步）→ `subagent_end`，都带 `callId`。
+
 新增工具时：
 
 1. 大结果在 `VIEWS` 里给出整理方式，并在 `ai-messages.js` 加 `more.<工具名>`；
 2. 只读工具加入 `SUBAGENT_READONLY_TOOLS` 即可并行和去重，前提是没有副作用；
-3. 中文报错同时登记到 `ai-errors.js`，否则测试失败。
+3. 中文报错同时登记到 `ai-errors.js`，否则测试失败；
+4. 在 `ai-tool-outcome.js` 的 `TARGETS` / `FACTS` 里写明对象和数量，结果有上限时给出总数。
+
+## 页面查询
+
+| 请求 | 用途 |
+| --- | --- |
+| `POST /api/ai/describe` `{ names[] }` | 每个名字可能指的全部定义：位置、车型标记、任务周期；文件名同样。`variablesPending` 时变量还没分析完，带 `waitVariables` 再问 |
+| `POST /api/ai/source` `{ file, from, to }`、`{ id }`、`{ a, b }` | 源码、所在函数、未提交的旧行（没有基准时不带 `changes`）；两个函数的逐行差别。最多 400 行 |
+| `POST /api/ai/undo-state` `{ ids[] }` | `ready` `conflict` `undone` `expired`，与实际撤销使用同一判断 |
+| `GET /api/search?q=&kinds=fn,var,file,dir` | 函数、变量、文件、目录和各类总数 |
+
+## 保存
+
+`ai-chats.js` 逐字段校验。旧对话缺少的字段不补默认值，界面据此知道当时没有记录；新增字段要同时写进 `test/ai-chats.test.js` 的往返用例。
 
 ## 车型
 
