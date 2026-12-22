@@ -1116,11 +1116,12 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-// 三种导出共用命名和保存入口，原生 GUI 按工程记忆目录。
+// 图片和网页导出共用命名和保存入口，原生 GUI 按工程记忆目录。
 for (const [id, extension, build] of [
   ['exportSvg', 'svg', () => new Blob([buildSVG()], { type: 'image/svg+xml' })],
   ['exportPng', 'png', buildPNG],
   ['exportHtml', 'html', async () => new Blob([await buildStandaloneHtml()], { type: 'text/html; charset=utf-8' })],
+  ['exportHtmlFull', 'html', async () => new Blob([await buildStandaloneHtml({ complete: true })], { type: 'text/html; charset=utf-8' })],
 ]) {
   document.getElementById(id).addEventListener('click', async (event) => {
     if (!state.view) return;

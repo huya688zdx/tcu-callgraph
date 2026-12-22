@@ -324,7 +324,7 @@ test('放大后关系伸出画面时给出去向，点击移到对面，不改�
   assert.ok(svg.lastIndexOf('data-ei=') < svg.indexOf(title[0]), '标题压在连线之上');
 });
 
-test('离线 HTML 使用同一套画布：打开后能绘制、点选，并与在线页面显示同样的状态', async (t) => {
+test('完整的离线 HTML 使用同一套画布：打开后能绘制、点选，并与在线页面显示同样的状态', async (t) => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const server = await launchServer();
   t.after(() => server.close());
@@ -333,7 +333,7 @@ test('离线 HTML 使用同一套画布：打开后能绘制、点选，并与�
   const page = await launchCdp({ url: server.baseUrl });
   t.after(() => page.close());
   await page.waitFor('window.__cg?.view?.nodes.length > 2');
-  const html = await page.evaluate(`(async () => (await import('/lib/html.js')).buildStandaloneHtml())()`);
+  const html = await page.evaluate(`(async () => (await import('/lib/html.js')).buildStandaloneHtml({ complete: true }))()`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-offline-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'graph.html');
