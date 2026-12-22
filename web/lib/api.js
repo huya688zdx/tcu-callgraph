@@ -198,7 +198,10 @@ export const api = {
   /** 内置直连 OpenAI 兼容模型配置、拉取模型、连通性测试、按工程隔离的对话管理与对话 */
   aiConfig: () => get('/api/ai/config'),
   saveAiConfig: (body) => post('/api/ai/config', body),
-  aiDescribe: (ids) => post('/api/ai/describe', { ids }),
+  /** names 是只写了名字的函数、变量或文件，返回工程里全部同名的定义。waitVariables 等到变量分析完再答。 */
+  aiDescribe: (ids, names, waitVariables) => post('/api/ai/describe', { ids, ...(names && { names }), ...(waitVariables && { waitVariables }) },
+    waitVariables ? { timeout: ANALYSIS_TIMEOUT } : {}),
+  aiSource: (body) => post('/api/ai/source', body),
   aiChats: () => Promise.resolve(chatWrites.get(state.view?.projectId)).catch(() => {}).then(() => get('/api/ai/chats')),
   saveAiChats(body) {
     const id = body.projectId;

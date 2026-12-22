@@ -83,7 +83,7 @@ test('名册把同一批名字合成一次询问，分清还没问到、没有�
     calls.push(keys);
     if (fail) throw new Error('断开');
     const all = { Calc: { count: 40, list: [fn('a/s.c::Calc'), fn('b/s.c::Calc')] }, 'z/s.c::Calc': { count: 1, list: [fn('z/s.c::Calc')] } };
-    return Object.fromEntries(keys.filter(key => all[key]).map(key => [key, all[key]]));
+    return { found: Object.fromEntries(keys.filter(key => all[key]).map(key => [key, all[key]])) };
   }, { now: () => clock });
   const answered = [];
   book.onAnswer(keys => answered.push([...keys].sort()));
@@ -117,4 +117,25 @@ test('名册把同一批名字合成一次询问，分清还没问到、没有�
   book.clear();
   await late;
   assert.equal(book.find(readRef('Old')), undefined, '换了工程，旧工程的答案作废');
+});
+
+test('变量还没分析完时先当作普通文字，分析完再补上；提前打听的名字不为它启动分析', async () => {
+  let release;
+  const waited = [], calls = [];
+  const item = { count: 1, list: [{ id: 'var::g_Slip', kind: 'var', name: 'g_Slip', file: 'a.c', tag: '' }] };
+  const book = createSymbolBook(async (keys) => {
+    calls.push(keys);
+    return { found: {}, rest: open => { waited.push(open); return new Promise(resolve => { release = () => resolve({ g_Slip: item }); }); } };
+  });
+  const told = [];
+  book.onAnswer(keys => told.push([...keys]));
+  await book.want(['g_Slip', 'CFG_MAX'], { ahead: true });
+  assert.deepEqual([waited, book.find(readRef('g_Slip'))], [[], undefined], '还不能断定没有');
+  await book.want(['g_Slip', 'CFG_MAX']);
+  assert.deepEqual([calls.length, waited, book.find(readRef('g_Slip'))], [2, [['g_Slip', 'CFG_MAX']], null]);
+  release();
+  await new Promise(resolve => setTimeout(resolve));
+  assert.equal(book.find(readRef('g_Slip')).one.id, 'var::g_Slip');
+  assert.equal(book.find(readRef('CFG_MAX')), null);
+  assert.deepEqual(told.at(-1), ['g_Slip'], '只通知有了新答案的名字');
 });

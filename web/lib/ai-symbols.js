@@ -41,35 +41,49 @@ export function choose(list, scope = []) {
 }
 
 /**
- * 名册。ask(名字列表) 返回 { 名字: { count, list } }，没有的名字不必列出。
+ * 名册。ask(名字列表) 返回 { found: { 名字: { count, list } }, rest }，没有的名字不必列出。
+ * rest(名字列表) 只在答案还不完整时给出：变量要等分析完才查得到，晚到的答案到了再补上。
  * find 的结果：undefined 还不知道，null 工程里没有，否则 { one, list, count }。
  */
 export function createSymbolBook(ask, { patience = 600, now = () => performance.now() } = {}) {
   const entries = new Map(); // 名字 → { list, count }、null 或 { since } 正在问
   const listeners = new Set();
-  let wanted = new Set(), queued = null, generation = 0;
+  let wanted = new Map(), queued = null, generation = 0; // wanted：名字 → 是不是现在就要用
+
+  const known = (found, key) => (found[key]?.list?.length ? found[key] : null);
+  const tell = (keys) => { for (const listener of listeners) listener(new Set(keys)); };
 
   async function flush() {
-    const keys = [...wanted], mine = generation;
-    wanted = new Set();
+    const asked = wanted, keys = [...asked.keys()], mine = generation;
+    wanted = new Map();
     queued = null;
-    const found = await Promise.resolve().then(() => ask(keys)).catch(() => null);
+    const answer = await Promise.resolve().then(() => ask(keys)).catch(() => null);
     if (mine !== generation) return;
+    // 没问成的不记成「没有」，下次用到时再问。
+    if (!answer) { for (const key of keys) entries.delete(key); return; }
+    const open = [];
     for (const key of keys) {
-      // 没问成的不记成「没有」，下次用到时再问。
-      if (found) entries.set(key, found[key]?.list?.length ? found[key] : null);
-      else entries.delete(key);
+      const entry = known(answer.found, key), unsure = !entry && answer.rest;
+      // 只是先打听的名字不为它启动分析，真的用到时再问。
+      if (unsure && !asked.get(key)) entries.delete(key); else entries.set(key, entry);
+      if (unsure && asked.get(key)) open.push(key);
     }
-    for (const listener of listeners) listener(new Set(keys), Boolean(found));
+    tell(keys);
+    if (!open.length) return;
+    void Promise.resolve(answer.rest(open)).then((found) => {
+      const late = mine === generation ? open.filter(key => known(found, key)) : [];
+      for (const key of late) entries.set(key, found[key]);
+      if (late.length) tell(late);
+    }).catch(() => {});
   }
 
   const book = {
-    /** 还没问过的名字放进同一批去问。 */
-    want(keys) {
+    /** 还没问过的名字放进同一批去问。ahead：现在还用不到，只是提前打听。 */
+    want(keys, { ahead = false } = {}) {
       for (const key of keys) {
-        if (entries.has(key)) continue;
-        entries.set(key, { since: now() });
-        wanted.add(key);
+        if (!entries.has(key)) entries.set(key, { since: now() });
+        else if (!wanted.has(key)) continue;
+        wanted.set(key, !ahead || wanted.get(key) === true);
       }
       if (wanted.size && !queued) queued = Promise.resolve().then(flush);
       return queued;
@@ -91,7 +105,7 @@ export function createSymbolBook(ask, { patience = 600, now = () => performance.
     clear() {
       generation++;
       entries.clear();
-      wanted = new Set();
+      wanted = new Map();
       queued = null;
     },
   };

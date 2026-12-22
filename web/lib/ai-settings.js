@@ -7,12 +7,12 @@
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
+import { createAnswers } from './ai-answers.js';
 import { clearAiOverlay, setAiOverlay, toggleAiOverlay } from './ai-overlay.js';
 import { api, clientId } from './api.js';
 import { chipLabels, createChip, describeChip, fitChips, setChipName } from './ai-chips.js';
 import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimateSelection } from './ai-context-usage.js';
 import { hydrateIcons, icon, setIconText } from './ai-icons.js';
-import { createMarkdownView, renderMarkdown } from './ai-markdown.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
@@ -731,13 +731,6 @@ function followChatScroll() {
   if (stickToBottom) messagesEl.scrollTop = messagesEl.querySelector('.empty') ? 0 : messagesEl.scrollHeight;
 }
 
-const NON_SYMBOL_CODE_WORDS = new Set([
-  'true', 'false', 'null', 'undefined', 'auto', 'replace', 'add', 'tools', 'prompt',
-  'fromGit', 'splitByGroup', 'includePaths', 'excludePaths', 'includeAllBranches',
-  'bookmarkName', 'snapshotId', 'autoDetect', 'allowCustom', 'utf-8', 'cp932',
-  'inspect', 'move', 'align', 'reset', 'groups', 'items', 'functions', 'vars',
-]);
-
 function findCanvasNodeBySymbol(rawSym) {
   const nodes = state.view?.nodes;
   if (!Array.isArray(nodes) || !nodes.length) return null;
@@ -748,19 +741,6 @@ function findCanvasNodeBySymbol(rawSym) {
     || nodes.find((n) => n.name === clean)
     || nodes.find((n) => n.name?.toLowerCase() === clean.toLowerCase())
     || null;
-}
-
-function isClickableSymbolToken(raw) {
-  const token = String(raw || '').trim();
-  if (!token || token.length < 2 || token.length > 160 || /\s/.test(token)) return false;
-  if (token.startsWith('/') || token.startsWith('-')) return false;
-  const clean = token.replace(/\(\s*\)$/, '');
-  if (NON_SYMBOL_CODE_WORDS.has(clean)) return false;
-  if (findCanvasNodeBySymbol(clean)) return true;
-  if (/^(?:var::)?(?:[\w./-]+\.(?:c|h)::)??[A-Za-z_][A-Za-z0-9_]*$/.test(clean)) {
-    return clean.includes('::') || clean.includes('_') || token.endsWith('()');
-  }
-  return false;
 }
 
 function locateSymbolFromChat(rawSym) {
@@ -785,37 +765,13 @@ function locateSymbolFromChat(rawSym) {
   }
 }
 
-function citation(text, evidence) {
-  const match = /^(.*):L?(\d+)$/.exec(text);
-  if (!match) return null;
-  const line = Number(match[2]);
-  const matches = evidence.filter(item => item.file === match[1] && line >= item.startLine && line <= item.endLine);
-  if (!matches.length || matches.some(item => item.traceVersion !== matches[0].traceVersion ||
-      item.source.split('\n')[line - item.startLine] !== matches[0].source.split('\n')[line - matches[0].startLine])) return null;
-  return `<button type="button" class="ai-sym-link" data-source-index="${evidence.indexOf(matches[0])}" data-source-line="${line}">${esc(text)}</button>`;
-}
-
-/** 行内格式：源码引用、可定位的符号、行内代码和粗体。 */
-function inlineFormatter(evidence = []) {
-  const prose = part => part.split(/([\p{L}\p{N}_.+/-]+:L?\d+)/gu)
-    .map((word, i) => i % 2 ? citation(word, evidence) || esc(word) : esc(word)).join('');
-  return line => line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
-    if (index % 2 === 0) return prose(part);
-    if (part.startsWith('`')) {
-      const inner = part.slice(1, -1);
-      const source = citation(inner, evidence);
-      if (source) return source;
-      if (isClickableSymbolToken(inner)) {
-        const clean = inner.trim().replace(/\(\s*\)$/, '');
-        return `<button type="button" class="ai-sym-link" data-ai-sym="${esc(clean)}" title="${esc(t('ai.symbolLocate', { name: clean }))}">${esc(inner)}</button>`;
-      }
-      return `<code>${esc(inner)}</code>`;
-    }
-    return `<strong>${prose(part.slice(2, -2))}</strong>`;
-  }).join('');
-}
-
-const formatAssistantText = (text, evidence) => renderMarkdown(text, inlineFormatter(evidence));
+/** 回答的正文和里面能点的名字、源码、路径。 */
+const answers = createAnswers({
+  thread: messagesEl, panel: drawer, messages: () => activeThread().messages,
+  locate: locateSymbolFromChat, showCanvas: revealCanvas, report: setChatStatus, onGrow: followChatScroll,
+  // 正在看展开的源码时，新到的文字不把它推走。
+  onPeek: () => { stickToBottom = isNearBottom(messagesEl); },
+});
 
 function followThinkingScroll(details, pre) {
   if (details.open && details.dataset.streaming === 'true' && pre.dataset.stickToBottom !== 'false') {
@@ -2036,6 +1992,7 @@ function syncOverlayButtons(root = messagesEl) {
     const flow = button.dataset.overlayKey.startsWith('["play_flow"');
     button.setAttribute('aria-pressed', String(on));
     button.title = t(flow ? (on ? 'ai.animateOff' : 'ai.animateHint') : (on ? 'ai.highlightOff' : 'ai.highlightHint'));
+    if (button.matches('.go')) button.lastChild.textContent = t(on ? 'ai.prose.wayOff' : 'ai.prose.way');
   }
 }
 
@@ -2353,8 +2310,8 @@ function buildMessage(m, th) {
     renderSubagentCards(inv, m.subagents);
   }
   const txt = document.createElement('div');
-  txt.className = 'ai-msg-text';
-  txt.innerHTML = formatAssistantText(m.text, m.evidence);
+  txt.className = 'ai-msg-text ax';
+  answers.write(txt, th.messages[th.messages.indexOf(m) - 1], m).set(m.text);
   if (m.textOmitted) {
     const note = document.createElement('p');
     note.className = 'ai-omitted';
@@ -2403,11 +2360,13 @@ function showEarlierMessages() {
   const fromBottom = messagesEl.scrollHeight - messagesEl.scrollTop;
   messagesEl.querySelector(':scope > .ai-earlier')?.remove();
   messagesEl.prepend(...[buildEarlier(th), ...messages].filter(Boolean));
+  answers.layout();
   messagesEl.scrollTop = messagesEl.scrollHeight - fromBottom;
 }
 
 function renderThreadMessages({ preserveStatus = false } = {}) {
   if (!messagesEl) return;
+  answers.reset();
   clearChainHover(state.aiHover?.nodeId); // 替换消息 DOM 不会触发旧芯片的 mouseleave。
   const th = activeThread();
   renderTelemetry(th);
@@ -2422,6 +2381,7 @@ function renderThreadMessages({ preserveStatus = false } = {}) {
   const scrollTop = messagesEl.scrollTop;
   messagesEl.replaceChildren(...[buildEarlier(th), ...th.messages.slice(shownFrom.index).map(message => buildMessage(message, th))].filter(Boolean));
   markChatStarted(true);
+  answers.layout();
   if (!stickToBottom) messagesEl.scrollTop = scrollTop;
   followChatScroll();
 }
@@ -2477,6 +2437,12 @@ async function loadProjectChats({ force = false } = {}) {
   try {
     const res = await api.aiChats();
     if (gen !== chatGeneration || mutation !== chatMutation || !res?.ok) return;
+    // 先问清要打开的对话里提到的名字，其余对话的随后问，切换时就不用等。
+    const texts = threads => threads.flatMap(thread => thread.messages.filter(m => m.role === 'assistant').map(m => m.text || ''));
+    const saved = Array.isArray(res.threads) ? res.threads : [];
+    await answers.prepare(texts(saved.filter(thread => thread.id === res.activeId)));
+    if (gen !== chatGeneration || mutation !== chatMutation) return;
+    void answers.prepare(texts(saved), { ahead: true });
     const projectId = res.projectId ?? currentId;
     if (projectId !== chatProjectId) composerAccess = 'read';
     const previousThreads = projectId === chatProjectId ? chatThreads : [];
@@ -2790,10 +2756,11 @@ function createAssistantBox() {
   if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
   const box = document.createElement('div');
   box.className = 'ai-msg assistant';
-  box.innerHTML = '<div class="ai-msg-text"></div><details class="ai-investigate" hidden><summary></summary><div class="ai-steps"></div></details>';
+  box.innerHTML = '<div class="ai-msg-text ax"></div><details class="ai-investigate" hidden><summary></summary><div class="ai-steps"></div></details>';
   box.querySelector('summary').textContent = t('ai.investigation');
   box.querySelector('.ai-msg-text').textContent = t('ai.connecting');
   messagesEl.appendChild(box);
+  answers.layout();
   followChatScroll();
   return {
     box,
@@ -3078,8 +3045,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   let stepText = ''; // 当前步骤的正文，之前步骤的长说明在 narration 中
   let narration = [];
   const streamedText = () => (narration.length ? [...narration, stepText].filter(Boolean).join('\n\n') : stepText);
-  let textView = null; // 逐段更新的正文视图；null 表示下次从头渲染
-  let shownText = '';
+  let prose = null; // 正文；收到第一段文字前这里显示的是连接状态
   let metrics;
   const collectedTools = [];
   let evidence = [];
@@ -3097,13 +3063,9 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     thread.messages === turnMessages && chatThreads.includes(thread);
   const isVisible = () => isCurrent() && activeChatId === threadId;
   const joinThinking = (part) => [thinking, part].filter(Boolean).join('\n\n');
-  const showText = (text) => {
-    if (!textView || !text.startsWith(shownText)) {
-      textView = createMarkdownView(ui.text, inlineFormatter(evidence));
-      shownText = '';
-    }
-    if (text.length > shownText.length) textView.append(text.slice(shownText.length));
-    shownText = text;
+  const showText = (text, streaming = false) => {
+    prose ??= answers.write(ui.text, userEntry);
+    prose.set(text, { streaming });
   };
   const cancelPaint = () => {
     clearTimeout(paintTimer);
@@ -3124,7 +3086,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     }
     if (dirtyText) {
       dirtyText = false;
-      showText(streamedText());
+      showText(streamedText(), true);
     }
     if (dirtyMetrics) {
       dirtyMetrics = false;
@@ -3163,7 +3125,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       thread.title = deriveThreadTitle('', tools) || thread.title;
     }
     delete userEntry.pendingTurn;
-    turnMessages.push({
+    const saved = {
       role: 'assistant',
       thinking: joinThinking(thinkingDelta),
       thinkingSeconds,
@@ -3172,7 +3134,9 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       ...(accessMode === 'read' ? { readTurn: true } : {}),
       ...(evidence.length ? { evidence } : {}),
       ...entry,
-    });
+    };
+    turnMessages.push(saved);
+    answers.own(ui.text, saved);
     if (metrics) thread.metrics = metrics;
     thread.updatedAt = Date.now();
     // 最近活跃对话排到最前
@@ -3180,7 +3144,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     renderChatBar();
     persistChats(myProjectId);
     if (isVisible()) renderTelemetry(thread, metrics);
-    return turnMessages.at(-1);
+    return saved;
   };
   const isSteerQueuedForThisTurn = () => Boolean(
     pendingSteer && pendingSteer.threadId === threadId &&
@@ -3211,7 +3175,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     const interruptedText = [received, message].filter(Boolean).join('\n\n');
     cancelPaint();
     dirtyText = false;
-    if (!received) textView = null;
     showText(interruptedText);
     ui.box.classList.toggle('error', !stopped);
     ui.box.classList.toggle('partial', !stopped && Boolean(received));
@@ -3250,7 +3213,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     try { ev = JSON.parse(line); } catch { return; }
     if (ev.type === 'status') {
       if (!streamedText()) {
-        textView = null;
+        prose?.stop();
+        prose = null;
         ui.text.textContent = ev.text;
         dirtyScroll = true;
         scheduleStreamPaint();
@@ -3311,12 +3275,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       if (ev.evidence?.length) {
         evidence = sourceEvidence([...evidence, ...ev.evidence]);
         renderEvidence(ui.box, evidence);
-        // 正文里的「文件:行号」此时才能链接到源码，已显示的部分重新渲染一次。
-        if (streamedText()) {
-          textView = null;
-          dirtyText = true;
-          scheduleStreamPaint();
-        }
       }
     } else if (ev.type === 'subagent_start') {
       collectedSubagents.push({ id: ev.id, title: ev.title, running: true, steps: 0, summary: '' });
@@ -3411,7 +3369,6 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       }
       // 与已显示内容一致时不动 DOM，读者选中的文字和滚动位置都保持原样。
       cancelPaint();
-      if (!shownText) textView = null;
       showText(entry.text);
       if (finalChangeset?.id) renderChangesetUndo(ui.box, finalChangeset);
       const saved = commitAssistantMsg(entry);
@@ -3846,24 +3803,6 @@ if (inputShellEl) {
     }
   });
 }
-messagesEl.addEventListener('click', (event) => {
-  const link = event.target.closest('button[data-source-index]');
-  if (link) {
-    const block = link.closest('.ai-msg').querySelector('.ai-source-list')?.children[Number(link.dataset.sourceIndex)];
-    const line = block?.querySelector('[data-line="' + Number(link.dataset.sourceLine) + '"]');
-    if (line) {
-      block.open = true;
-      block.querySelector('[aria-current]')?.removeAttribute('aria-current');
-      line.setAttribute('aria-current', 'location');
-      line.focus({ preventScroll: true });
-      line.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
-    return;
-  }
-  const symBtn = event.target?.closest?.('.ai-sym-link[data-ai-sym]');
-  if (!symBtn) return;
-  locateSymbolFromChat(symBtn.dataset.aiSym);
-});
 // 画布拖拽松手后立刻补刷被暂缓的 AI 流式 DOM 更新，保证拖动零卡顿且松手即时同步。
 window.addEventListener('pointerup', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
 window.addEventListener('pointercancel', () => { if (activeStreamFlush) activeStreamFlush(); }, { passive: true });
@@ -3882,6 +3821,7 @@ document.addEventListener('cg:project-changed', () => {
   finishThreadRename(false);
   dismissedSelectionKeys.clear();
   twinLabels.clear();
+  answers.forget();
   unsavedThreads.clear();
   hideUsageDetails();
   pinnedSelections.length = 0;
@@ -3988,6 +3928,7 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
   if (attachMenuEl && !attachMenuEl.hidden) { closeAttachMenu(); return; }
   if (!contextPopover.hidden) { hideUsageDetails(); return; }
+  if (answers.closeSource()) return;
   // 点完高亮焦点还在抽屉里，先取消画布高亮，再按一次才收起抽屉。
   if (clearAiOverlay()) return;
   closeDrawer();

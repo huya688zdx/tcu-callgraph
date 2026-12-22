@@ -18,6 +18,7 @@ export async function toolBench(t, files, { reply, prepare } = {}) {
   prepare?.(dir);
   let calls = [], requests = [];
   const llm = http.createServer(async (req, res) => {
+    if (req.method === 'GET') return void res.end(JSON.stringify({ data: [{ id: 'mock' }] })); // 页面打开助手时会问有哪些模型
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
