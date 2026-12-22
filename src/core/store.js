@@ -651,6 +651,9 @@ export function openStore({ dbPath, userData } = {}) {
     ),
     eventMax: db.prepare('SELECT MAX(id) AS id FROM event WHERE project_id = ?'),
     eventExists: db.prepare('SELECT 1 FROM event WHERE project_id = ? AND id = ?'),
+    // 早先的撤销记录只在 target 里留有编号的前 8 位。
+    changesetUndone: db.prepare(`SELECT 1 FROM event WHERE project_id = ? AND op = 'restore_point' AND target = ?
+      AND COALESCE(json_extract(ctx, '$.changesetId'), ?) = ? LIMIT 1`),
     canvasEventMax: db.prepare(`SELECT MAX(id) AS id FROM event WHERE project_id = ?
       AND op NOT IN ('bookmark.save', 'bookmark.delete', 'view.checkpoint', 'view.snapshot')
       AND (op != 'restore_point' OR COALESCE(json_extract(ctx, '$.canvasChanged'), 1) != 0)`),
@@ -937,6 +940,10 @@ export function openStore({ dbPath, userData } = {}) {
 
     hasEvent(projectId, eventId) {
       return !!q.eventExists.get(projectId, eventId);
+    },
+
+    changesetUndone(projectId, id) {
+      return !!q.changesetUndone.get(projectId, `ai-undo#${id.slice(0, 8)}`, id, id);
     },
 
     latestCanvasEventId(projectId) {

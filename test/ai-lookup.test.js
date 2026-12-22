@@ -120,3 +120,21 @@ test('长函数只给前 400 行并注明', async t => {
   const view = await (await post('/api/ai/source', { id: 'long.c::Long_Fn' })).json();
   assert.deepEqual([view.lines.length, view.to, view.total, view.truncated], [400, 400, 604, true]);
 });
+
+test('撤销状态：可撤销、画布已变、已撤销、已失效', async t => {
+  const { run, post } = await toolBench(t, threeVehicles());
+  const change = async calls => (await run(calls, { prompt: '加入画布 x223' })).events.find(event => event.type === 'changeset').changesetId;
+  const states = async (...ids) => (await (await post('/api/ai/undo-state', { ids })).json()).states;
+  const first = await change([['add_to_canvas', { functions: [X] }]]);
+  assert.deepEqual(await states(first, 'never-happened-1'), { [first]: 'ready', 'never-happened-1': 'expired' });
+  const second = await change([['add_to_canvas', { functions: ['Fan_Root'] }]]);
+  assert.deepEqual(await states(first, second), { [first]: 'conflict', [second]: 'ready' });
+  assert.equal((await post('/api/ai/undo-changeset', { changesetId: first })).status, 409, '与实际撤销的结论一致');
+  assert.equal((await post('/api/ai/undo-changeset', { changesetId: second })).status, 200);
+  assert.deepEqual(await states(second), { [second]: 'undone' });
+  const saved = await change([['manage_bookmarks', { action: 'save', name: '甲' }]]);
+  assert.deepEqual(await states(saved), { [saved]: 'ready' });
+  await change([['manage_bookmarks', { action: 'save', name: '甲' }], ['add_to_canvas', { functions: ['Lib_Long'] }]]);
+  assert.deepEqual(await states(saved), { [saved]: 'conflict' });
+  assert.equal(Object.keys(await states(...Array.from({ length: 40 }, (_, i) => 'id-number-' + i))).length, 30);
+});

@@ -336,6 +336,21 @@ function saveAiChangeset(entry) {
   }
 }
 
+/** 本轮写入之后画布或书签又有变化时不能撤销，否则会连带丢掉后来的修改。 */
+function changesetConflicts({ canvas, bookmarks }, current) {
+  if (canvas && (canvas.stale || !sameSavedCanvas(canvas.after, current))) return true;
+  const restoredNames = new Set();
+  for (const [id, change] of bookmarks) {
+    if ((store.getBookmark(PROJECT.id, id)?.revision ?? null) !== change.revision) return true;
+    if (!change.before) continue;
+    if (restoredNames.has(change.before.name)) return true;
+    restoredNames.add(change.before.name);
+    const occupant = store.findBookmark(PROJECT.id, change.before.name);
+    if (occupant && occupant.id !== id && bookmarks.get(occupant.id)?.before !== null) return true;
+  }
+  return false;
+}
+
 function startGitWatch(projectPath, projectId) {
   gitWatch?.abort();
   gitWatch = new AbortController();
@@ -2897,6 +2912,23 @@ export const server = http.createServer(async (req, res) => {
         ...(change && turn.settled ? { changeset: { id: change.id, ops: change.ops } } : {}),
       });
     }
+    // 能否撤销取决于画布现在的样子，不随对话保存，每次打开时询问。
+    if (u.pathname === '/api/ai/undo-state' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const ids = (Array.isArray(p.ids) ? p.ids : []).filter(id => typeof id === 'string' && id.length <= 80).slice(0, 30);
+      let canvas;
+      const states = Object.fromEntries(ids.map(id => {
+        const snap = aiChangesets.get(id);
+        if (snap?.projectId === PROJECT.id && snap.sessionRevision === sessionRevision && !COMPARISON) {
+          return [id, changesetConflicts(snap, canvas ??= savedCanvasState()) ? 'conflict' : 'ready'];
+        }
+        return [id, store.changesetUndone(PROJECT.id, id) ? 'undone' : 'expired'];
+      }));
+      return json(res, { ok: true, projectId: PROJECT.id, states });
+    }
+
     if (u.pathname === '/api/ai/undo-changeset' && req.method === 'POST') {
       if (!guardWrite(req, res)) return;
       let p;
@@ -2917,17 +2949,7 @@ export const server = http.createServer(async (req, res) => {
       const bookmarkEvents = [];
       let nextPage;
       const eventId = store.transaction(() => {
-        if (canvas && (canvas.stale || !sameSavedCanvas(canvas.after, savedCanvasState()))) return null;
-        const restoredNames = new Set();
-        for (const [id, change] of snap.bookmarks) {
-          if ((store.getBookmark(PROJECT.id, id)?.revision ?? null) !== change.revision) return null;
-          if (change.before) {
-            if (restoredNames.has(change.before.name)) return null;
-            restoredNames.add(change.before.name);
-            const occupant = store.findBookmark(PROJECT.id, change.before.name);
-            if (occupant && occupant.id !== id && snap.bookmarks.get(occupant.id)?.before !== null) return null;
-          }
-        }
+        if (changesetConflicts(snap, canvas && savedCanvasState())) return null;
         // 同名重建会获得新 ID。先移除本轮新建的记录，为原 ID 释放名字。
         for (const [id, { before }] of snap.bookmarks) {
           if (before) continue;
@@ -2958,7 +2980,7 @@ export const server = http.createServer(async (req, res) => {
         const evId = store.appendEvent(PROJECT.id, {
           op: 'restore_point', target: `ai-undo#${changesetId.slice(0, 8)}`,
           after: snapshot, actor: 'user',
-          ctx: { canvasChanged: Boolean(canvas) },
+          ctx: { canvasChanged: Boolean(canvas), changesetId },
         });
         if (restorePage) {
           if (nextPage) nextPage.revision = evId;
