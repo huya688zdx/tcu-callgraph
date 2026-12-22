@@ -124,7 +124,7 @@ const UNDO_MS = 60_000;
 
 function feedback(message, error = false, undo = null) {
   if (!feedbackEl) return;
-  feedbackEl.textContent = message;
+  feedbackEl.textContent = typeof message === 'function' ? message() : message;
   feedbackEl.classList.toggle('error', error);
   undoable = undo && { message, undo, until: undoable?.undo === undo ? undoable.until : Date.now() + UNDO_MS };
   if (!undo) return;
@@ -455,7 +455,7 @@ async function replaceBookmark({ id, name }, button) {
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
     const { revision } = result.bookmark;
     if (reply.isCurrent()) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
-    return { message: t('bookmark.replaced', { name: target.name }), undo: async () => {
+    return { message: () => t('bookmark.replaced', { name: target.name }), undo: async () => {
       const undone = await api.updateBookmark({ id, expectedRevision: revision, ...scopeOf(target) });
       if (undone?.conflict) throw new Error(t('bookmark.replaceStale', { name: target.name }));
       if (!undone?.ok) throw new Error(undone?.error);
@@ -473,7 +473,7 @@ async function deleteBookmark(b) {
   if (!result?.ok) throw new Error(result?.error || t('bookmark.missing'));
   if (bound) installBinding(null);
   const scope = scopeFingerprint(currentViewScope());
-  return { message: t('bookmark.deletedNamed', { name: b.name }), undo: async () => {
+  return { message: () => t('bookmark.deletedNamed', { name: b.name }), undo: async () => {
     const restored = await api.restoreBookmark(result.eventId);
     if (!restored?.ok) throw new Error(restored?.code === 'duplicate' ? t('bookmark.undoTaken', { name: b.name }) : restored?.error);
     if (bound && !state.at && !state.activeBookmark && scopeFingerprint(currentViewScope()) === scope) {
@@ -535,7 +535,7 @@ modal?.addEventListener('cg:modal-closed', () => {
   renderSeq++;
   listEl.replaceChildren();
 });
-document.addEventListener('callgraph:langchange', reloadBookmarks);
+document.addEventListener('callgraph:langchange', () => { if (undoable) restoreFeedback(); reloadBookmarks(); });
 window.addEventListener('cg:bookmark-changed', reloadBookmarks);
 document.addEventListener('cg:project-changed', () => feedback('')); // 撤销只对原来的工程有效
 

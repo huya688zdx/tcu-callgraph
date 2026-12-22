@@ -976,6 +976,13 @@
   .bm-summary[data-status=review] { background: #FAEEDA; border-color: #EF9F27; color: #633806; }
   #bookmarkModal button:disabled, #timelineModal button:disabled { opacity: .45; cursor: default; }
   #bookmarkModal input:disabled, #timelineModal input:disabled { opacity: .6; cursor: default; }
+  /* 矮窗口里说明文字会把列表挤没，改成整个面板一起滚动，保存栏留在底部 */
+  @media (max-height: 560px) {
+    #bookmarkModal { max-height: calc(100vh - 24px); overflow: auto; }
+    #bookmarkList { flex: none; overflow: visible; }
+    #bookmarkModal .modal-foot { position: sticky; bottom: 0; }
+    #bookmarkFeedback:not(:empty) { position: sticky; bottom: 51px; padding-top: 6px; background: #fff; }
+  }
   .save-hint { margin: 0; padding: 6px 14px; font-size: 12px; line-height: 1.45; color: #495966; overflow-wrap: anywhere; }
   #tlSaveHint { border-bottom: 1px solid #e3e7ea; }
   .bm-summary-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
