@@ -175,3 +175,56 @@ test('另一个窗口改了书签没保存就关掉，本窗口打开时直接�
   await a.add('adc_poll');
   assert.equal((await ws.drafts())[''], 'shift_mid / diag_read / file');
 });
+
+test('两个窗口接着同一份画布各改各的，早先的样子不会顶掉或带走后来的改动', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const latest = 'shift_top / diag_clear / flat';
+  let a = await ws.window();
+  await a.open('换挡');
+  await a.add('diag_clear');
+  const b = await ws.window();
+  assert.equal(await b.canvas(), `换挡 r1 * | ${mine}`);
+  await b.open('油压');
+  await a.group('flat');
+  await b.undo();
+  assert.equal(await b.canvas(), `换挡 r1 * | ${mine}`);
+  assert.equal((await ws.drafts()).换挡, latest);
+  await a.close();
+  a = await ws.window();
+  assert.equal(await a.canvas(), `换挡 r1 * | ${mine}`, '最近画布是乙窗口的');
+  assert.equal((await ws.drafts()).换挡, latest, '甲关掉前的改动仍在草稿里');
+  await a.row('「换挡」没保存的改动', '.bm-open');
+  assert.equal(await a.canvas(), `换挡 r1 * | ${latest}`);
+
+  // 乙没再动过，只是挪了一下视角又报了一次旧样子；甲关掉后，后来的改动仍找得回。
+  await a.add('adc_poll');
+  await b.evaluate("import('/lib/state.js').then(({ cam }) => { cam.x += 40; })");
+  for (let i = 0; i < 50 && await ws.page() !== `换挡 | ${mine}`; i++) await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(await ws.page(), `换挡 | ${mine}`);
+  await a.close();
+  await b.go();
+  assert.equal((await ws.drafts()).换挡, 'shift_top / diag_clear+adc_poll / flat');
+  a = await ws.window();
+  await a.save();
+  await a.open('油压');
+  await a.open('换挡');
+  assert.equal(await a.canvas(), '换挡 r1 * | shift_top / diag_clear+adc_poll / flat', '保存乙的那份不带走它');
+});
+
+test('闲着的第二个窗口接着同一份画布：保存之后它那份旧样子不再冒出来，没保存时它的内容不丢', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const a = await ws.window();
+  await a.open('换挡');
+  await a.add('diag_clear');
+  const b = await ws.window();
+  // 甲把改动退回保存的样子，乙的屏幕上还是没保存的那份：乙关掉也找得回。
+  await a.undo();
+  assert.equal(await a.canvas(), '换挡 r1 | shift_top /  / file');
+  assert.equal((await ws.drafts()).换挡, mine);
+  await a.add('adc_poll');
+  await a.save();
+  assert.deepEqual(await ws.drafts(), {});
+  assert.equal(await b.canvas(), `换挡 r1 * | ${mine}`);
+});

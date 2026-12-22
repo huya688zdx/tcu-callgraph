@@ -25,7 +25,7 @@ import { clearDataflow } from './lib/df.js';
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
 import { bookmarkBinding, bookmarkBindingAt, canvasStatus, missingText, catchUp, installBinding, recheckBinding, rememberBinding, reviseBookmark } from './lib/bookmarks.js';
-import { canvasId, claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks } from './lib/drafts.js';
+import { claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
 import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
@@ -420,7 +420,7 @@ async function requestBookmarkSave(request, details) {
   const isCurrent = (expected = bookmark) => seq === viewSeq && state.view === view && state.at === at &&
     state.activeBookmark === expected && scopeFingerprint(currentViewScope()) === fingerprint;
   try {
-    const result = await request({ ...details, ...scope, projectId: view?.projectId, canvas: canvasId(scope) });
+    const result = await request({ ...details, ...scope, projectId: view?.projectId, canvas: state.canvas.id });
     return { result, fingerprint, isCurrent };
   } catch (error) {
     if (isCurrent()) throw error;
@@ -430,7 +430,7 @@ hooks.requestBookmarkSave = requestBookmarkSave;
 
 let bookmarkUpdates, bookmarkEpoch = 0;
 function updateActiveBookmark() {
-  const bookmark = state.activeBookmark, binding = bookmarkBinding(bookmark), projectId = state.view?.projectId;
+  const bookmark = state.activeBookmark, binding = bookmarkBinding(bookmark), projectId = state.view?.projectId, { canvas } = state;
   const epoch = bookmarkEpoch, scope = structuredClone(currentViewScope()), fingerprint = scopeFingerprint(scope);
   const isCurrent = () => epoch === bookmarkEpoch && state.view?.projectId === projectId &&
     !state.at && !state.view?.comparison && bookmarkBinding(state.activeBookmark) === binding;
@@ -443,7 +443,7 @@ function updateActiveBookmark() {
     if (queue.failed || !isCurrent()) return;
     let result;
     try {
-      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, canvas: canvasId(scope) });
+      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, canvas: canvas.id });
     } catch (error) {
       queue.failed = true;
       if (isCurrent()) throw error;

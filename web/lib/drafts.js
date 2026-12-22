@@ -8,13 +8,14 @@ import { api, clientId } from './api.js';
 import { cam, currentViewScope, isUnsaved, scopeFingerprint, state } from './state.js';
 
 const canvasPrint = (scope = currentViewScope()) => (state.activeBookmark?.id ?? 0) + ' ' + scopeFingerprint(scope);
-const isInherited = (scope) => state.canvas.from?.print === canvasPrint(scope);
+/** 接着别处的画布、还没改过时，是哪一份的副本 */
+const copyOf = (scope) => (state.canvas.from?.print === canvasPrint(scope) ? state.canvas.from.id : undefined);
 
 /**
  * 给刚装上的画布定编号。换一份画布就换编号，改动、另存和脱离书签都不换：
  * 草稿、撤销和窗口之间靠它认出「还是不是同一份」，不能只看属于哪个书签。
  * canvas 是撤销记录里的画布，或服务端那份画布的编号（刷新、别的窗口、AI 组图）：
- * 后者没改动之前仍算原来那份，改了才是本窗口自己的，免得两个窗口用同一个编号互相顶替。
+ * 后者另起编号并记下接着哪一份（from），一个编号只有一个窗口在写，两个窗口接着同一份画布也不会互相顶替。
  * created：这一步凭空建的未命名画布，撤销这一步就不用留；browsed：点一下就能重开的，没改过也不用留。
  */
 export function installCanvas(canvas, { created = false, browsed = false } = {}) {
@@ -25,10 +26,9 @@ export function installCanvas(canvas, { created = false, browsed = false } = {})
     created: created || browsed ? scopeFingerprint(currentViewScope()) : null, browsed };
 }
 
-export const canvasId = (scope) => (isInherited(scope) ? state.canvas.from.id : state.canvas.id);
 export const isOnScreen = (id) => !!id && [state.canvas.id, state.canvas.from?.id].includes(id);
 /** 上报最近画布用：是哪一份、接着哪一份、在哪个窗口 */
-export const canvasFields = () => ({ canvas: canvasId(), from: state.canvas.from?.id ?? null, owner: clientId });
+export const canvasFields = () => ({ canvas: state.canvas.id, from: state.canvas.from?.id, copyOf: copyOf(), owner: clientId });
 
 /**
  * 画布的书签被删掉了。没保存的改动仍记在它名下，撤销删除后还是它的草稿；
@@ -45,8 +45,8 @@ export function leavingCanvas(canvas = { ...currentViewScope(), cam: { ...cam } 
   const { cam: camera, ...scope } = structuredClone(canvas);
   const unsaved = isUnsaved(scope);
   state.canvas.left = unsaved ? canvasPrint(scope) : null;
-  return { projectId: state.view?.projectId, canvas: canvasId(scope), bookmarkId: bm?.id ?? 0, name: bm?.name, scope, cam: camera,
-    baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision, unsaved, inherited: isInherited(scope) };
+  return { projectId: state.view?.projectId, canvas: state.canvas.id, copyOf: copyOf(scope), bookmarkId: bm?.id ?? 0, name: bm?.name, scope, cam: camera,
+    baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision, unsaved };
 }
 
 /**
@@ -75,12 +75,11 @@ export function flushDrafts() {
 
 /**
  * 离开一份画布：有没保存的改动就存成草稿；没有、或用户不要了，就清掉它早先留下的样子。
- * 接来后没动过的画布可能还在别的窗口手里，那边的存档更新，不能盖也不能按编号删。
  * 换上新画布的同一步就排进队，后面接着存最近画布时送出，次序不会错。
  */
-export function leaveCanvas({ inherited, unsaved, ...canvas }, { discard = false } = {}) {
-  if (discard || !unsaved) dropDraft({ ...canvas, exact: inherited });
-  else outbox.push({ save: true, draft: { ...canvas, ifAbsent: inherited, updatedAt: Date.now() } });
+export function leaveCanvas({ unsaved, ...canvas }, { discard = false } = {}) {
+  if (discard || !unsaved) dropDraft(canvas);
+  else outbox.push({ save: true, draft: { ...canvas, updatedAt: Date.now() } });
 }
 
 export function dropDraft({ projectId, canvas, bookmarkId, scope, exact }) {
@@ -96,6 +95,6 @@ export async function loadBookmarks() {
   const waiting = outbox.filter(({ save, draft }) => save && draft.projectId === state.view?.projectId).map(({ draft }) => draft).reverse();
   const drafts = [...waiting, ...result.drafts || []].filter((d, index, all) => all.findIndex((o) => o.canvas === d.canvas) === index);
   const here = scopeFingerprint(currentViewScope()), bookmarkId = state.activeBookmark?.id ?? 0;
-  return { ...result, drafts: drafts.filter((d) => !isOnScreen(d.canvas) &&
+  return { ...result, drafts: drafts.filter((d) => ![d.canvas, d.copyOf].includes(state.canvas.id) &&
     (state.at || d.bookmarkId !== bookmarkId || scopeFingerprint(d.scope) !== here)) };
 }

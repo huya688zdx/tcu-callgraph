@@ -1684,7 +1684,7 @@ function composeMcpView(p, { chatClientId } = {}) {
   }
   store.transaction(() => {
     // 页面没开着时也不能把没保存的画布换掉就算了
-    if (mode === 'replace' && before?.unsaved) parkPage(before);
+    if (mode === 'replace' && before?.unsaved) parkDraft(PROJECT.id, pageDraft(before));
     page.revision = store.appendEvent(PROJECT.id, {
       op: 'view.compose', actor: 'ai', target: roots[0] || functions[0], before,
       after: { ...page, count: roots.length + functions.length, rootCount: roots.length, reason, view: viewSnapshot(page) },
@@ -1866,7 +1866,7 @@ function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, acti
         ...(diff?.changed ? { diffSummary: diff.summary } : {}),
       },
     });
-    dropDraft(PROJECT.id, { canvas, bookmarkId: bm.id, scope: bm });
+    dropDraft(PROJECT.id, { canvas, bookmarkId: bm.id, scope: bm }, { saved: true });
     return { ...result, prev };
   });
 }
@@ -1892,14 +1892,15 @@ const textOrNull = (value, max = Infinity) => (typeof value === 'string' && valu
 
 /**
  * 存下离开时没保存的画布，一份画布一行，互不顶替。没有东西可留时返回 null，这份画布早先留下的也一起删掉。
- * ifAbsent：画布还在别的窗口手里，已经有存档时以存档为准，不能拿旧样子盖掉。
+ * 每个编号只有一个窗口在写，存进来的总是最新的样子。copyOf：接着别的窗口的画布、自己没改过，
+ * 只是它的副本；原画布已有存档时以那份为准。
  */
 function parkDraft(projectId, p) {
-  const canvas = textOrNull(p.canvas, 64) ?? randomUUID();
+  const canvas = textOrNull(p.canvas, 64) ?? randomUUID(), copyOf = textOrNull(p.copyOf, 64);
   const bookmarkId = Math.max(0, Number(p.bookmarkId) || 0);
   const scope = viewSnapshot(p.scope);
-  const kept = p.ifAbsent && store.getDraft(projectId, canvas);
-  if (kept) return kept;
+  const original = copyOf && store.getDraft(projectId, copyOf);
+  if (original) return original;
   if (!worthKeeping(projectId, bookmarkId, scope)) {
     store.deleteDraft(projectId, canvas);
     return null;
@@ -1908,58 +1909,58 @@ function parkDraft(projectId, p) {
   const differing = others.filter((d) => !sameViewScope(d.scope, scope));
   for (const d of others) if (!differing.includes(d) || differing.indexOf(d) >= DRAFTS_MAX - 1) store.deleteDraft(projectId, d.canvas);
   const cam = p.cam && [p.cam.x, p.cam.y, p.cam.k].every(Number.isFinite) && p.cam.k > 0 ? p.cam : null;
-  return store.saveDraft(projectId, { canvas, bookmarkId, scope, cam, name: textOrNull(p.name, 80) ?? '',
+  return store.saveDraft(projectId, { canvas, bookmarkId, scope, cam, copyOf, name: textOrNull(p.name, 80) ?? '',
     baseFingerprint: textOrNull(p.baseFingerprint), baseRevision: Number(p.baseRevision) || null });
 }
 
 /** 最近画布写成草稿的样子 */
-const pageDraft = ({ activeBookmark: bm, ...page }) => ({ canvas: page.canvas, bookmarkId: bm?.id ?? 0, name: bm?.name ?? '',
+const pageDraft = ({ activeBookmark: bm, ...page }) => ({ canvas: page.canvas, copyOf: page.copyOf, bookmarkId: bm?.id ?? 0, name: bm?.name ?? '',
   scope: viewSnapshot(page), cam: page.cam, baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision, updatedAt: page.ts });
-const parkPage = (page) => parkDraft(PROJECT.id, pageDraft(page));
 
 const windowOpen = (clientId) => !!clientId && [...sseClients].some((res) => res._clientId === clientId);
 
 /**
- * 最近画布只有一份。被别的窗口顶掉时，原来那份没保存的改动转成草稿，它的窗口关掉或重启后仍找得回。
- * 窗口自己换画布时由它自己决定留不留；刷新或重启后接着改（from 是接着哪一份）也不算顶掉，
- * 除非原来的窗口还开着、两边各改各的。
+ * 最近画布只有一份，换成 next 时原来那份没保存的改动转成草稿，它的窗口关掉或重启后仍找得回。
+ * 窗口自己换画布时由它自己决定留不留。刷新、重启后接着原来那份（from），原来的窗口已经不在，也不算顶掉，
+ * 那份早先留下的样子一并收走；存档比最近画布还新的不动（切换途中断电）。
  */
 function parkDisplaced(previous, next) {
-  if (!previous?.unsaved || !next.canvas || previous.owner === next.owner) return null;
-  const continued = previous.canvas && [next.canvas, next.from].includes(previous.canvas);
-  if (continued && !windowOpen(previous.owner)) {
-    if (next.canvas !== previous.canvas) store.deleteDraft(PROJECT.id, previous.canvas);
+  if (!previous?.unsaved || !next.canvas || previous.canvas === next.canvas) return null;
+  const own = previous.owner === next.owner;
+  if (previous.canvas && previous.canvas === next.from && (own || !windowOpen(previous.owner))) {
+    const stale = store.getDraft(PROJECT.id, previous.canvas);
+    if (stale && stale.updatedAt <= previous.ts) store.deleteDraft(PROJECT.id, previous.canvas);
     return null;
   }
-  return continued && sameViewScope(previous, next) ? null : parkPage(previous);
+  return own ? null : parkDraft(PROJECT.id, pageDraft(previous));
 }
 
-/** 窗口已经关掉、没保存的画布还停在「最近画布」里，没有进草稿表 */
-function closedPage(projectId) {
-  const page = store.getSetting('ui.last-view.' + projectId);
-  return page?.unsaved && page.canvas && !windowOpen(page.owner) ? page : null;
-}
-
-/** 关掉的窗口留下的画布也当作草稿列出来，否则别的窗口打开同一个书签时看到「已保存」，接着就把它顶掉了。 */
+/**
+ * 窗口关掉时没保存的画布停在「最近画布」里，没有进草稿表。也当作草稿列出来，否则别的窗口打开同一个书签时
+ * 看到「已保存」，接着就把它顶掉了。
+ */
 function listDrafts() {
-  const rows = store.listDrafts(PROJECT.id), page = closedPage(PROJECT.id);
-  const draft = page && pageDraft(page);
-  if (!draft || !worthKeeping(PROJECT.id, draft.bookmarkId, draft.scope)) return rows;
+  const rows = store.listDrafts(PROJECT.id), page = store.getSetting(savedViewKey());
+  const draft = page?.unsaved && page.canvas && !windowOpen(page.owner) && pageDraft(page);
+  if (!draft || !worthKeeping(PROJECT.id, draft.bookmarkId, draft.scope) || rows.some((d) => d.canvas === draft.copyOf)) return rows;
   return [draft, ...rows.filter((d) => d.canvas !== draft.canvas)];
 }
 
 /**
  * 内容已经存进书签、摆回画布或用户不要了：删掉这份画布早先留下的样子，和同一个书签名下一模一样的那份。
- * 别的画布留下的草稿不动。exact：存档可能被别的窗口更新过，内容对得上才删。
+ * 别的画布留下的草稿不动。exact：不是这份画布的窗口，只能认内容，存档可能已经更新过。
+ * saved：存进了书签，别的窗口接着它、自己没改过的副本也跟着作废。
  */
-function dropDraft(projectId, { canvas, bookmarkId = 0, scope, exact = false }) {
-  const page = exact && closedPage(projectId);
-  if (page?.canvas === canvas && sameViewScope(page, scope)) {
-    store.setSetting('ui.last-view.' + projectId, { ...page, unsaved: false }); // 已经有人接手，不用再转成草稿
+function dropDraft(projectId, { canvas, bookmarkId = 0, scope, exact = false }, { saved = false } = {}) {
+  const key = 'ui.last-view.' + projectId, page = store.getSetting(key);
+  // 停在最近画布里的那份已经有人接手，或是刚存进书签的画布的副本，不用再转成草稿
+  if (page?.unsaved && (saved ? page.copyOf === canvas
+    : exact && page.canvas === canvas && !windowOpen(page.owner) && sameViewScope(page, scope))) {
+    store.setSetting(key, { ...page, unsaved: false });
   }
   const gone = store.listDrafts(projectId).filter((d) => {
     const same = !!scope && d.bookmarkId === bookmarkId && sameViewScope(d.scope, scope);
-    return same || (!exact && d.canvas === canvas);
+    return same || (!exact && !!canvas && (d.canvas === canvas || (saved && d.copyOf === canvas)));
   });
   for (const d of gone) store.deleteDraft(projectId, d.canvas);
   return gone.length > 0;
@@ -1986,7 +1987,7 @@ function updateBookmarkWithEvent(id, patch, actor, expectedRevision, canvas) {
       },
     });
     // 和书签写在同一个事务里：保存过的改动不能再以草稿的样子冒出来
-    dropDraft(PROJECT.id, { canvas, bookmarkId: bm.id, scope: bm });
+    dropDraft(PROJECT.id, { canvas, bookmarkId: bm.id, scope: bm }, { saved: true });
     return result;
   });
 }
@@ -6367,6 +6368,7 @@ export const server = http.createServer(async (req, res) => {
               revision,
               canvas: textOrNull(p.canvas, 64),
               from: textOrNull(p.from, 64),
+              copyOf: textOrNull(p.copyOf, 64),
               owner: textOrNull(p.owner, 64),
               unsaved: p.unsaved === true,
             };
@@ -6375,11 +6377,13 @@ export const server = http.createServer(async (req, res) => {
               const ctxBox = p.ctxBox && ['file', 'dir'].includes(p.ctxBox.kind) && typeof p.ctxBox.id === 'string' ? p.ctxBox : null;
               const saved = { ...pageState, cam, ctxBox };
               if (!COMPARISON) {
-                const parked = store.transaction(() => {
+                const changed = store.transaction(() => {
                   store.setSetting(key, saved);
-                  return parkDisplaced(previous, saved);
+                  // 编号的主人刚报上最新的样子，早先被顶掉时留下的就过时了。先删它，再看被顶掉的副本要不要留
+                  const stale = !!saved.canvas && store.deleteDraft(PROJECT.id, saved.canvas);
+                  return !!parkDisplaced(previous, saved) || stale;
                 });
-                if (parked) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id });
+                if (changed) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id });
                 if (!sameCanvasPage(previous, saved)) canvasEditRevision++;
               } else if (COMPARISON.composedPage) COMPARISON.composedPage = saved;
             }
@@ -7489,7 +7493,7 @@ export const server = http.createServer(async (req, res) => {
             const live = latestPage();
             bookmark = restoredView && store.bookmarkAt(PROJECT.id, at);
             // 被顶掉的可能是另一个窗口的画布，它不会自己来存
-            if (restoredView && live?.unsaved) parkPage(live);
+            if (restoredView && live?.unsaved) parkDraft(PROJECT.id, pageDraft(live));
             const view = viewSnapshot(live ?? { empty: true });
             const label = '恢复前自动快照';
             checkpointId = store.appendEvent(PROJECT.id, {

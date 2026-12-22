@@ -462,7 +462,7 @@ test('store：旧版本写出的 v6 库升级后一行不少，并可存草稿',
   store.close();
   store = openStore({ dbPath: file });
   const { updatedAt, ...draft } = store.getDraft(id, 'c1');
-  assert.deepEqual(draft, { canvas: 'c1', bookmarkId: bookmark.id, name: '换挡', scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 } });
+  assert.deepEqual(draft, { canvas: 'c1', bookmarkId: bookmark.id, name: '换挡', scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 }, copyOf: null });
   assert.deepEqual(dump(store.db), before, '再次打开不重复迁移');
 });
 
