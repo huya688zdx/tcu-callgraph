@@ -24,6 +24,30 @@ test('助手界面不用表情符号充当图标，每个图标都有图形', ()
   for (const name of ICON_NAMES) assert.match(iconMarkup(name), /viewBox="0 0 16 16".*aria-hidden="true".*<path d="M[^"]+"/);
 });
 
+test('助手样式只对助手生效：每条规则都从 #aiDrawer 或 .ax 开始，主界面没有 .ax', () => {
+  const css = read('assistant.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const outer = [];
+  // 只看最外层；@media 和 @container 里再往下看一层，关键帧和高亮名另有自己的名字。
+  const walk = (text) => {
+    for (let at = 0, open; (open = text.indexOf('{', at)) >= 0;) {
+      const head = text.slice(at, open).trim();
+      let depth = 1, end = open + 1;
+      for (; depth; end++) depth += text[end] === '{' ? 1 : text[end] === '}' ? -1 : 0;
+      if (/^@(media|container)/.test(head)) walk(text.slice(open + 1, end - 1));
+      else outer.push(head);
+      at = end;
+    }
+  };
+  walk(css);
+  assert.ok(outer.length > 3);
+  for (const head of outer) for (const selector of head.startsWith('@') ? [head] : head.split(/,(?![^(]*\))/)) {
+    assert.match(selector.trim(), /^(#aiDrawer|\.ax)(?![\w-])|^@keyframes ax-|^::highlight\(ai-/, selector);
+  }
+  const html = read('index.html');
+  const drawer = html.slice(html.indexOf('id="aiDrawer"'), html.indexOf('<aside id="right">'));
+  assert.doesNotMatch(html.replace(drawer, ''), /class="[^"]*\bax\b/);
+});
+
 test('芯片名称简短，同名项各自带能区分的标记', () => {
   const fn = (path, name = 'Cal_Get') => ({ kind: 'node', id: `${path}::${name}`, name, file: path });
   const items = [fn('vehicle/Z144/calib/cal.c'), fn('vehicle/Z155/calib/cal.c'), fn('common/lib/fix.c', 'Lib_Mul'),

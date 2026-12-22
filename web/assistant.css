@@ -1,0 +1,75 @@
+/*
+ * AI 助手的样式。
+ *
+ * 变量只挂在 #aiDrawer 上，其余规则全部嵌在 .ax 里，主界面和画布一条都不会命中。
+ * .ax 是新界面的根：换成新样子的那部分先加上它，全部换完后只留在 #aiDrawer 上。
+ *
+ * 每种颜色只有一个意思：墨=内容，蓝=能点，紫=此刻标在画布上，琥珀=会改画布，
+ * 红=失败且结果里缺着，黄=你要找的那一行、那个词。
+ * 字号只有 12 13 14 16，行高一律写成定值：中文字体回退时行不会跳。
+ * 间距是 4 的倍数；圆角 5 用于控件，8 用于容器。
+ */
+#aiDrawer {
+  --ink: #23231F; --ink2: #55534B; --ink3: #6B685F;
+  --paper: #FFFFFF; --ground: #F7F6F2; --wash: #EFEDE6; --line: #E4E1D8; --line2: #C4C0B4;
+  --act: #185FA5; --act-bg: #EAF2FA; --act-line: #8FB2D4;
+  --live: #6D28D9; --live-bg: #F4EFFE; --live-line: #7C3AED;
+  --edit: #855000; --edit-bg: #FFFAEF; --edit-line: #D8B470;
+  --bad: #B3261E; --bad-bg: #FDF4F3; --bad-line: #E0A5A0;
+  --spot: #FFF0B3; --spot-line: #E3B930;
+  --node: #8FE08F; --node-line: #2F6B2F; --node-bg: #F1F6EF;
+  --ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --mono: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace;
+  --r: 5px; --R: 8px; --pad: 16px;
+  /* 宽窄只看助手自己的宽度，和窗口无关。 */
+  container-name: ai-drawer ax;
+}
+#aiDrawer:lang(ja) {
+  --ui: "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+  --mono: Consolas, "Cascadia Mono", "Yu Gothic UI", monospace;
+}
+
+/* ---------- 基础 ---------- */
+.ax {
+  font: 13px/20px var(--ui); color: var(--ink);
+
+  /* 盖过主界面给按钮和输入框的默认样子，又低于任何组件类名，组件里不用写 !important。 */
+  :where(button, input, select, textarea) { font: inherit; color: inherit; }
+  :where(button) { height: auto; border: 0; border-radius: 0; background: none; padding: 0; text-align: start; white-space: nowrap; cursor: pointer; }
+  :where(button):hover { background: none; }
+  :where(button):disabled { cursor: default; }
+  [hidden] { display: none !important; }
+  :focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--act); outline-offset: 1px; border-radius: 3px; }
+
+  .ai-icon { stroke-width: 1.4; }
+  .ai-icon.s { width: 12px; height: 12px; stroke-width: 1.7; }
+  .mono { font-family: var(--mono); }
+  .mut { color: var(--ink3); }
+  .num { font-variant-numeric: tabular-nums; }
+  .grow { flex: 1 1 0; min-width: 0; }
+  .el { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .probe { position: absolute; visibility: hidden; font-family: var(--mono); white-space: pre; }
+}
+
+/* ---------- 控件：图标按钮、按钮、文字链接 ---------- */
+.ax {
+  .ib { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--r); color: var(--ink2); }
+  .ib:hover { background: var(--wash); color: var(--ink); }
+  .ib:is([aria-expanded=true], [aria-pressed=true]) { background: var(--act-bg); color: var(--act); }
+  .ib:disabled { background: none; color: var(--line2); }
+  .b { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); }
+  .b:hover:not(:disabled) { border-color: var(--ink3); background: var(--ground); }
+  .b:disabled { color: var(--ink3); border-color: var(--line); background: var(--ground); }
+  .tx { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; border-radius: 2px; color: var(--act); }
+  .tx:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .tx:disabled { color: var(--ink3); text-decoration: none; }
+  .spin { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: ax-spin .9s linear infinite; }
+}
+@keyframes ax-spin { to { rotate: 1turn; } }
+@media (pointer: coarse) { .ax .ib { min-width: 36px; min-height: 36px; } }
+@media (prefers-reduced-motion: reduce) {
+  .ax *, .ax *::before, .ax *::after { animation: none !important; transition: none !important; }
+  .ax .spin { border-style: dotted; border-right-color: currentColor; }
+}
