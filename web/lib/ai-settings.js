@@ -731,8 +731,8 @@ function followChatScroll() {
 const answers = createAnswers({
   thread: messagesEl, panel: drawer, messages: () => activeThread().messages, report: setChatStatus, onGrow: followChatScroll,
   markSymbol: (id, el) => link.markOne(id, originOf(el)), markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
-  // 正在看展开的源码时，新到的文字不把它推走。
-  onPeek: () => { stickToBottom = isNearBottom(messagesEl); },
+  // 正在看展开的源码：新到的文字不把它推走，收起以后也停在原处。
+  onPeek: () => { stickToBottom = false; },
   onCanvasChange: () => figures.syncCanvas(),
   onWidth: () => logs.fit(),
 });

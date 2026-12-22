@@ -44,8 +44,8 @@ async function answersPage(t, { width = 1400, height = 800 } = {}) {
     await browser.evaluate(`aiChatSelect.value = '${id}'; aiChatSelect.dispatchEvent(new Event('change'))`);
     await browser.waitFor("document.querySelector('.ai-msg-text .sym')");
   };
-  /** 正文里每个指代：标记、文字、在不在画布上。 */
-  const refs = () => browser.evaluate(`[...document.querySelectorAll('.ai-msg-text .sym, .ai-msg-text .src')].map(el => [el.querySelector('.tag')?.textContent || '', el.querySelector('.nm, .nmw, .f').textContent, el.querySelector('.mk')?.classList.contains('on') ?? null])`);
+  /** 正文里每个指代：写出来的车型、文字、读屏文字里说在不在画布上。 */
+  const refs = () => browser.evaluate(`[...document.querySelectorAll('.ai-msg-text .sym, .ai-msg-text .src')].map(el => [el.querySelector('.tag')?.textContent || '', el.querySelector('.nm, .nmw, .f').textContent, /在画布上$/.exec(el.ariaLabel) ? !/不在画布上$/.test(el.ariaLabel) : null])`);
   return { ...bench, browser, key, thread, refs, size };
 }
 
@@ -56,16 +56,16 @@ test('同名的函数和文件标出是哪一个；这一问没有限定车型�
   // 变量要等工程第一次分析完才认得出，在那之前是普通代码。
   await browser.waitFor("document.querySelector('.ai-msg-text [data-ai-sym^=\"var::\"]')");
   assert.deepEqual(await refs(), [
-    ['x223', 'Shift_Calc()', true], ['x223', 'Task_10ms()', true], ['x223', 'Shift_Main()', true], ['x223', 'shift.c:6', null],
-    ['x223', 'shift.c:7', null], ['', 'Lib_Sat()', true], ['', 'g_Slip', false], ['x222', 'shift.c:6', null],
-    ['x223', 'Task_10ms()', true], ['x223', 'Shift_Main()', true], ['x223', 'Shift_Calc()', true],
-  ]);
+    ['', 'Shift_Calc()', true], ['', 'Task_10ms()', true], ['', 'Shift_Main()', true], ['', 'shift.c:6', null],
+    ['', 'shift.c:7', null], ['', 'Lib_Sat()', true], ['', 'g_Slip', false], ['', 'shift.c:6', null],
+    ['', 'Task_10ms()', true], ['', 'Shift_Main()', true], ['', 'Shift_Calc()', true],
+  ], '这一问说的就是 x223，正文里不重复写；表格那一行已经写着 x222');
   assert.equal(await browser.evaluate("document.querySelector('.ai-msg-text .pc').textContent"), 'CFG_MAX', '工程里没有的名字是普通代码');
   const label = await browser.evaluate("(({ title, ariaLabel }) => [title, ariaLabel])(document.querySelector('.ai-msg-text .sym'))");
   assert.deepEqual(label, [shiftId('x223'), '函数 x223 Shift_Calc，在画布上']);
 
   await thread('all');
-  assert.deepEqual((await refs()).slice(0, 5), [['x223', 'Shift_Calc()', true], ['×3', 'Task_10ms()', null], ['×3', 'Shift_Main()', null], ['x223', 'shift.c:6', null], ['×3', 'shift.c:7', null]]);
+  assert.deepEqual((await refs()).slice(0, 5), [['x223', 'Shift_Calc()', true], ['×3', 'Task_10ms()', null], ['×3', 'Shift_Main()', null], ['', 'shift.c:6', null], ['×3', 'shift.c:7', null]]);
   // 点开先选，选了才标出来；画布上正好有 x223 也不替读者选。标出不改画布的选中项。
   await browser.evaluate("document.querySelectorAll('.ai-msg-text .sym')[2].click()");
   assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ex .pick')].map(b => [b.children[0].textContent, b.children[1].textContent, b.children[2].textContent])"),
@@ -139,10 +139,10 @@ test('路径在正文里整条标出和取消，不移动镜头；画布变化�
   await browser.evaluate("document.querySelector('.ai-msg-text .sym').dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))");
   assert.equal(await browser.evaluate("import('/lib/state.js').then(m => m.state.aiHover)"), null);
 
-  const squares = "[...document.querySelectorAll('.ai-msg-text .mk.on')].length";
-  assert.equal(await browser.evaluate(squares), 7);
+  const here = "[...document.querySelectorAll('.ai-msg-text .sym')].filter(el => /，在画布上$/.test(el.ariaLabel)).length";
+  assert.equal(await browser.evaluate(here), 7);
   await browser.evaluate(`import('/lib/hooks.js').then(({ hooks }) => hooks.loadView([${JSON.stringify(taskId('x223'))}], { up: 0, down: 0 }))`);
-  await browser.waitFor(`${squares} === 2`);
+  await browser.waitFor(`${here} === 2`);
 
   const copied = await browser.evaluate(`(() => {
     const data = new DataTransfer();

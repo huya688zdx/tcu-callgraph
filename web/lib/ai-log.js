@@ -36,7 +36,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
   function objectEls(step, max = 0) {
     const { ids = [], names = [], file, query, kinds } = step, out = [];
     if (ids.length > 4) out.push(h('span.el', { title: ids.join('\n') }, t('ai.log.many', { n: ids.length })));
-    else for (const group of Map.groupBy(itemsOf(ids), item => item.name).values()) out.push(h('span.one', null, namesEl(group, { square: false, max })));
+    else for (const group of Map.groupBy(itemsOf(ids), item => item.name).values()) out.push(h('span.one', null, namesEl(group, { max })));
     if (file && !ids.length) out.push(sourceEl({ one: { file, tag: about(file).tag } }));
     if (query && !(ids.length === 1 && ids[0].endsWith('::' + query))) out.push(h('span.one.kwd', { title: query }, nameEl(query, { px: 12, max })));
     if (names.length > 1) out.push(h('span.mut', { title: names.join('\n') }, t('ai.log.andMore', { n: names.length })));

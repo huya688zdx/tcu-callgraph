@@ -67,11 +67,14 @@ export function shortName(name, limit) {
 /* ---------- 页面上的名字 ---------- */
 
 /** 等宽字体一个字符的宽度，按字号。换了字体由 measureNames 重新量，不用改数字。 */
-const advance = { 12: 6.6, 13: 7.15 };
+const advance = { 12: 6.6, 13: 7.15, 14: 7.7 };
 /** 正文一行有多宽。助手宽度变化时由宿主更新。 */
 let room = 379;
 /** 元素 → 它在哪里、旁边占了多少、量过之后最多几个字符 */
 const fits = new WeakMap();
+
+/** 界面文字大致多宽：汉字假名占一格，其余按半格多一点。只用来提前留地方。 */
+export const roughWidth = (text, px = 12) => [...String(text ?? '')].reduce((sum, c) => sum + (c.codePointAt(0) > 0x2e7f ? px : px * .56), 0);
 
 export function measureNames(root) {
   for (const px of Object.keys(advance)) {

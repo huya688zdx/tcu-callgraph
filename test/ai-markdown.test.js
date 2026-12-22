@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
-import { inlineParts, parseBlocks, refsIn, stablePrefix } from '../web/lib/ai-markdown.js';
+import { inlineParts, markOpening, parseBlocks, refsIn, stablePrefix } from '../web/lib/ai-markdown.js';
 import { ANSWERS, DEFINITIONS } from './fixtures/ai-answers.js';
 
 // 在 Node 和浏览器里都要用同一套随机文档，写成可序列化的函数。
@@ -84,6 +84,20 @@ test('行内：代码优先于加粗，乘号和指针不是标记，位置和�
   assert.deepEqual(line('[文](https://a.b/c_(d)) <https://x.y/z>。[行](../x/a.c#L3)，[a](javascript:alert(1)) buf[3]'),
     [['link', '文', 'https://a.b/c_(d)'], ' ', ['link', 'https://x.y/z', 'https://x.y/z'], '。', ['ref', 'x/a.c#L3'], '，[a](javascript:alert(1)) buf[3]']);
   assert.deepEqual(refsIn('`a`\n```c\n`b` c_d\n```\n> `e`').map(item => [item.text, item.at]), [['a', 0], ['e', 23]]);
+});
+
+test('开头：第一段是结论，写满后从句子边界接成正文；「结论」这样的标题不重复显示', () => {
+  const open = (text, least = 10) => markOpening(parseBlocks(text), text, { least }).map(b => [b.type, ...(b.hushed ? ['hushed'] : b.lead ? ['lead'] : []), ...(b.lines || [b.text]), text.slice(b.at, b.at + 2)]);
+  assert.deepEqual(open('## 结论\n\n比例按油温修正，低于二十度放大。后面再说为什么。\n\n第二段'),
+    [['heading', 'hushed', '结论', '##'], ['p', 'lead', '比例按油温修正，低于二十度放大。', '比例'], ['p', '后面再说为什么。', '后面'], ['p', '第二段', '第二']]);
+  assert.deepEqual(open('**结论：**\n比例按油温修正。'), [['p', 'lead', '比例按油温修正。', '**']]);
+  assert.deepEqual(open('短句。还是短。'), [['p', 'lead', '短句。还是短。', '短句']], '没有写满就不分开');
+  assert.deepEqual(open('## 步骤\n\n正文只有这一句。'), [['heading', '步骤', '##'], ['p', 'lead', '正文只有这一句。', '正文']]);
+  assert.deepEqual(open('- 一\n- 二\n\n后面的段落写得再长也不是结论。')[1].includes('lead'), false, '清单开头的回答没有大字');
+  // 目录不算字数；不从加粗、代码和链接中间断开，剩下的部分也不会变成列表。
+  assert.equal(open('见 `vehicle/x223/app/shift_ctrl.c:9`。后面', 20).length, 1);
+  for (const text of ['**很长很长很长的一句话。加粗还没有结束**，后面。', '很长很长很长的一句话。- 不是列表', '很长很长很长很长 `a。b` 后面', '[很长很长很长的一句话。链接](https://a.b/c) 后面']) assert.equal(open(text).length, 1, text);
+  assert.deepEqual(open('他说「这里有很长很长的一句话。」然后走了')[1], ['p', '然后走了', '然后']);
 });
 
 test('两万字符的畸形文字也很快解析完', () => {
@@ -209,6 +223,7 @@ test('长代码边写边补，写完的行不重建；晚到的名字只换掉�
     const { root, view } = prose(newBook(40));
     let text = '第一段文字\\n\\n\`\`\`c\\nint a;\\n', removed = 0;
     view.set(text, { streaming: true });
+    await new Promise(resolve => setTimeout(resolve, 200)); // 先问清这一问说的是哪款车，才写第一个字
     const paragraph = root.querySelector('p'), line = root.querySelector('code').firstElementChild;
     getSelection().setBaseAndExtent(paragraph.firstChild, 1, line.querySelector('.kw').firstChild, 3);
     const before = getSelection().toString();
@@ -256,4 +271,63 @@ test('回答里的标记代码按文字显示，危险的地址不成为链接�
   assert.deepEqual([result.hit, result.odd, result.handlers], [undefined, [], []]);
   assert.ok(result.links.every(href => /^https:\/\//.test(href)), result.links.join());
   assert.ok(result.shown >= 9, String(result.shown));
+});
+
+
+test('长表格、长清单和长代码先列几项，旁边写明总数；边写边收时看见过的不消失', async t => {
+  const browser = await prosePage(t);
+  if (!browser) return;
+  const rows = n => Array.from({ length: n }, (_, i) => `| f${i} | ${i} |`).join('\n'), items = n => Array.from({ length: n }, (_, i) => `- \`Shift_F${i}\` 第 ${i} 个`).join('\n');
+  const look = text => browser.evaluate(`(() => {
+    const { root, view } = prose();
+    view.set(${JSON.stringify(text)});
+    const seen = () => [root.querySelectorAll('tbody tr:not([hidden]), li:not([hidden], .rest), code > span:not([hidden])').length, root.querySelector('.all')?.textContent || ''];
+    const out = [seen()];
+    if (root.querySelector('.all')) { root.querySelector('.all').click(); out.push(seen()); }
+    root.remove();
+    return out;
+  })()`);
+  const table = n => '开头\n\n| 甲 | 乙 |\n|---|--:|\n' + rows(n);
+  assert.deepEqual(await look(table(8)), [[8, '']]);
+  assert.deepEqual(await look(table(9)), [[5, '查看全部 9 行'], [9, '收起']]);
+  assert.deepEqual(await look('开头\n\n' + items(8)), [[8, '']]);
+  assert.deepEqual(await look('开头\n\n' + items(21)), [[5, '查看全部 21 项'], [21, '收起']]);
+  assert.deepEqual(await look('开头\n\n' + items(12) + '\n- 这一项是论述'), [[13, '']], '不全是函数的清单从不收');
+  const code = n => '开头\n\n```c\n' + Array.from({ length: n }, (_, i) => `int v${i};`).join('\n') + '\n```';
+  assert.deepEqual(await look(code(14)), [[14, '']]);
+  assert.deepEqual(await look(code(48)), [[10, '展开全部 48 行'], [48, '收起']]);
+
+  const live = await browser.evaluate(`(() => {
+    const out = [];
+    for (const [text, end] of ${JSON.stringify([['开头\n\n' + items(7), 7], ['开头\n\n' + items(12), 5], [code(12), 12], [code(20), 10]])}) {
+      const { root, view } = prose(), seen = new Set(), lost = [];
+      const rows = () => root.querySelectorAll('li:not([hidden], .rest), code > span:not([hidden])');
+      for (let k = 1; k <= text.length; k++) {
+        view.set(text.slice(0, k), { streaming: true });
+        for (const row of seen) if (!row.isConnected || row.hidden) { lost.push(row.textContent); seen.delete(row); }
+        for (const row of rows()) seen.add(row);
+      }
+      view.set(text);
+      for (const row of seen) if (!row.isConnected || row.hidden) lost.push(row.textContent);
+      out.push([lost, rows().length === end, Boolean(root.querySelector('.all'))]);
+      root.remove();
+    }
+    return out;
+  })()`);
+  assert.deepEqual(live, [[[], true, false], [[], true, true], [[], true, false], [[], true, true]]);
+});
+
+test('很窄时整列都是源码位置的一列并到名字下面，数字列和车型列不占多余的宽度', async t => {
+  const browser = await prosePage(t);
+  if (!browser) return;
+  const text = '开头\n\n| 车型 | 函数 | 周期 | 位置 |\n|---|---|--:|---|\n| x223 | `Shift_CtrlMain` | 10 | `vehicle/x223/app/shift_ctrl.c:21` |\n| x222 | `Shift_CtrlMain` | 10 | `vehicle/x222/app/shift_ctrl.c:9` |';
+  const shape = await browser.evaluate(`(() => {
+    const { root, view } = prose();
+    view.set(${JSON.stringify(text)});
+    const table = root.querySelector('table'), out = { widths: ['--mw', '--mn'].map(name => parseInt(table.style.getPropertyValue(name))), locc: root.querySelectorAll('.locc').length, loc2: [...root.querySelectorAll('.loc2')].map(el => el.textContent) };
+    root.remove();
+    return out;
+  })()`);
+  assert.ok(shape.widths[1] < shape.widths[0] && shape.widths[1] < 220, JSON.stringify(shape));
+  assert.deepEqual([shape.locc, shape.loc2], [3, ['shift_ctrl.c:21', 'shift_ctrl.c:9']], '车型已经单独成格，位置前面不再写');
 });

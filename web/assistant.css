@@ -4,7 +4,7 @@
  * 变量挂在 #aiDrawer 和 .ax 上，其余规则全部嵌在 .ax 里，主界面和画布一条都不会命中。
  * .ax 是新界面的根：换成新样子的那部分先加上它，全部换完后只留在 #aiDrawer 和画布上那条提示上。
  *
- * 每种颜色只有一个意思：墨=内容，蓝=能点，紫=此刻标在画布上，琥珀=会改画布，
+ * 每种颜色只有一个意思：墨=内容，蓝=点了会打开或执行，紫=此刻标在画布上，琥珀=会改画布，
  * 红=失败且结果里缺着，黄=你要找的那一行、那个词。
  * 字号只有 12 13 14 16，行高一律写成定值：中文字体回退时行不会跳。
  * 间距是 4 的倍数；圆角 5 用于控件，8 用于容器。
@@ -18,6 +18,7 @@
   --bad: #B3261E; --bad-bg: #FDF4F3; --bad-line: #E0A5A0;
   --spot: #FFF0B3; --spot-line: #E3B930;
   --node: #8FE08F; --node-line: #2F6B2F; --node-bg: #F1F6EF;
+  --ref: #93A9BD; --src: #2F6390; --quote: #D9D5C9;
   --ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --mono: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace;
   --r: 5px; --R: 8px; --pad: 16px;
@@ -68,47 +69,50 @@
   .spin { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: ax-spin .9s linear infinite; }
 }
 
-/* ---------- 指代：函数=方块加括号，变量=菱形，源码=尖括号加点状下划线，路径=箭头连着，网页=实线下划线加外跳箭头 ---------- */
+/* ---------- 指代：名字是等宽字加一条细线，带括号的是函数，不带的是变量；「文件名:行号」是蓝字没有线；路径用箭头连着 ---------- */
 .ax {
-  .sym { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: 22px; padding: 0 5px; margin-bottom: 1px; border-radius: 4px; background: var(--node-bg); font: 13px/22px var(--mono); white-space: nowrap; vertical-align: bottom; }
-  .sym:hover { background: var(--node-bg); box-shadow: 0 0 0 1px var(--node-line); }
+  .sym { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: 22px; margin-bottom: 1px; border-radius: 3px; font: 13px/22px var(--mono); white-space: nowrap; vertical-align: bottom; }
   .mk { display: inline-block; flex: none; width: 8px; height: 8px; border: 1px solid var(--node-line); background: var(--paper); }
   .mk.on { background: var(--node); }
   .mk.var { width: 7px; height: 7px; rotate: 45deg; }
   .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .tag { flex: none; font: 600 12px/20px var(--mono); color: var(--ink2); }
-  .tag.x { color: var(--edit); }
-  .sym.live { background: var(--live-bg); }
-  .sym.live :is(.nm, .nmw) { color: var(--live); }
+  .sym :is(.nm, .nmw) { text-decoration: underline 1px var(--ref); text-underline-offset: 4px; }
+  .sym:hover :is(.nm, .nmw) { text-decoration-color: currentColor; }
+  .tag { flex: none; font: 12px/20px var(--mono); color: var(--ink2); }
+  .tags { display: inline-flex; flex: none; gap: 6px; }
+  .sym.live { background: var(--live-bg); color: var(--live); }
+  .sym.live .tag { color: inherit; }
+  .sym.live :is(.nm, .nmw) { text-decoration-color: currentColor; }
   .sym.live .mk.on { border-color: var(--live); background: var(--live-line); }
-  .sym.pl { height: 20px; padding: 0; margin: 0; background: none; font-size: 12px; line-height: 20px; }
-  .sym.pl:hover { box-shadow: none; }
-  .sym.pl:hover .nm { text-decoration: underline; text-underline-offset: 3px; }
-  /* 表格里按单词换行，不省略，也不用底色 */
-  .sym.cell { display: inline; height: auto; padding: 0; margin: 0; background: none; font-size: 12px; line-height: 20px; white-space: normal; vertical-align: baseline; }
-  .sym.cell:hover { box-shadow: none; }
-  .sym.cell:hover .nmw { text-decoration: underline; text-underline-offset: 3px; }
+  .sym.pl { height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
+  .sym.pl.live { background: none; }
+  /* 表格里按单词换行，不省略 */
+  .sym.cell { display: inline; height: auto; margin: 0; font-size: 12px; line-height: 20px; white-space: normal; vertical-align: baseline; }
+  .sym.cell.live { background: none; }
   .sym.cell :is(.mk, .tag) { margin-right: 5px; }
 
-  .src { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 22px; margin-bottom: 1px; font: 13px/22px var(--mono); color: var(--act); vertical-align: bottom; }
-  .src .ai-icon { flex: none; }
-  .src .tag { color: inherit; font-size: inherit; }
-  .src .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-decoration: underline dotted var(--act-line); text-underline-offset: 4px; }
-  .src:hover .f { text-decoration-style: solid; }
+  .src { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 22px; margin-bottom: 1px; font: 13px/22px var(--mono); color: var(--src); vertical-align: bottom; }
+  .src .tag { font-size: inherit; }
+  .src .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .src:hover { color: var(--act); }
+  .src:hover .f { text-decoration: underline; text-underline-offset: 4px; }
   :is(.src, .sym).open { background: var(--spot); border-radius: 3px; }
   .src.cell { display: inline-block; height: auto; margin: 0; font-size: 12px; line-height: 20px; white-space: normal; vertical-align: baseline; }
-  .src.cell .ai-icon { display: inline; vertical-align: -1px; margin-right: 4px; }
   .src.cell .tag { margin-right: 4px; }
   .src.cell .f { overflow: visible; }
   .ibk { display: inline-block; max-width: 100%; white-space: nowrap; }
 
+  .way { position: relative; }
   .way .hop { display: inline-flex; align-items: center; max-width: 100%; white-space: nowrap; }
-  .way .arw { flex: none; margin: 0 5px; color: var(--node-line); font: 600 14px/22px var(--ui); }
-  .way .go { height: 22px; margin-left: 6px; color: var(--live); font-size: 12px; vertical-align: bottom; }
-  .way .go[aria-pressed=true] { font-weight: 600; }
+  .way .arw { flex: none; margin: 0 5px; color: var(--ink3); font: 14px/22px var(--ui); }
+  /* 浮在路径旁边，指到或按键走到时才出现：正文的宽度和换行不因为它改变 */
+  .way .go { position: absolute; z-index: 1; max-width: 0; height: 22px; margin-left: 4px; overflow: hidden; font-size: 12px; }
+  .way:is(:hover, :focus-within) .go, .way .go[aria-pressed=true] { max-width: none; padding: 0 6px; border-radius: 3px; background: var(--paper); box-shadow: 0 1px 6px rgba(35, 35, 31, .2); }
+  .way .go[aria-pressed=true] { color: var(--live); }
+  .way.live .arw { color: var(--live); }
   a { color: var(--act); text-decoration: underline; text-underline-offset: 3px; }
   a .ai-icon { display: inline; vertical-align: -1px; margin-left: 3px; }
-  .pc { padding: 1px 4px; border: 0; border-radius: 3px; background: var(--wash); color: inherit; font: .93em var(--mono); }
+  .pc { padding: 0; border: 0; background: none; color: var(--ink2); font: 13px var(--mono); }
   /* 标点不单独落到下一行 */
   .nb { white-space: nowrap; }
 }
@@ -119,6 +123,11 @@
 
   > * { margin: 0 0 10px; }
   > :last-child { margin-bottom: 0; }
+  /* 结论：回答里唯一的大字 */
+  > .lead { margin-bottom: 12px; font-size: 16px; line-height: 26px; }
+  > .lead :is(.sym, .src, .pc) { font-size: 14px; }
+  > .dup { display: none; }
+  > .dup + * { margin-top: 0; }
   :is(h3, h4) { margin: 18px 0 4px; font-size: 14px; line-height: 22px; font-weight: 600; }
   > :first-child { margin-top: 0; }
   :is(ul, ol) { padding-left: 22px; }
@@ -130,7 +139,7 @@
   .tick { display: inline-grid; place-items: center; width: 14px; height: 14px; margin: 0 6px 0 0; border: 1px solid var(--ink3); border-radius: 3px; background: var(--paper); vertical-align: -2px; }
   strong { font-weight: 600; color: inherit; }
   hr { height: 0; border: 0; border-top: 1px solid var(--line2); margin: 16px 0; }
-  blockquote { margin-inline: 0; padding: 2px 0 2px 14px; border-left: 2px solid var(--line2); color: var(--ink2); }
+  blockquote { margin-inline: 0; padding: 2px 0 2px 14px; border-left: 2px solid var(--quote); color: var(--ink2); }
   blockquote > * { margin: 0 0 6px; }
   blockquote > :last-child { margin-bottom: 0; }
   blockquote.warn { position: relative; padding: 8px 10px 8px 34px; border: 1px solid var(--edit-line); border-radius: var(--r); background: var(--edit-bg); color: var(--ink); }
@@ -139,26 +148,37 @@
   .code { position: relative; border-radius: var(--r); background: var(--ground); }
   .code pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 13px/20px var(--mono); tab-size: 4; white-space: pre; scrollbar-width: thin; }
   .code code { padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+  .code > .all { margin: 0 12px 6px; }
+  .all { font-size: 12px; }
+  .part > .all { min-height: 24px; margin-top: 4px; }
+  li.rest { margin: 2px 0 0 -22px; list-style: none; }
   .code .cp { position: absolute; right: 4px; top: 4px; background: var(--ground); opacity: 0; }
   .code:hover .cp, .code .cp:focus-visible, .code .cp.done { opacity: 1; }
 
   /* 列放不下时在自己的框里横向滚动，边缘的阴影说明那边还有。 */
   .ai-table-wrap {
-    overflow-x: auto; scrollbar-width: thin; border-block: 1px solid var(--line2);
+    overflow-x: auto; scrollbar-width: thin;
     background: linear-gradient(90deg, var(--paper) 40%, transparent) 0 0 / 40px 100% no-repeat local, linear-gradient(270deg, var(--paper) 40%, transparent) 100% 0 / 40px 100% no-repeat local,
       linear-gradient(90deg, rgba(35, 35, 31, .18), transparent) 0 0 / 10px 100% no-repeat scroll, linear-gradient(270deg, rgba(35, 35, 31, .18), transparent) 100% 0 / 10px 100% no-repeat scroll;
   }
-  .ai-md-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 20px; overflow-wrap: break-word; }
+  .ai-md-table { width: 100%; min-width: var(--mw); border-collapse: collapse; font-size: 13px; line-height: 20px; overflow-wrap: break-word; }
   .ai-md-table :is(th, td) { min-width: 3em; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
   .ai-md-table :is(th, td):last-child { padding-right: 0; }
-  .ai-md-table th { font-size: 12px; font-weight: 600; color: var(--ink2); vertical-align: bottom; }
+  .ai-md-table th { font-size: 12px; font-weight: 400; color: var(--ink2); vertical-align: bottom; }
   .ai-md-table tr:last-child td { border-bottom: 0; }
-  .ai-md-table td:first-child { font-weight: 600; }
-  .ai-md-table td:first-child .sym { font-weight: 400; }
+  .ai-md-table .pc { font-size: 12px; }
+  .loc2 { display: none; }
   .ai-md-table .mid { text-align: center; }
   .ai-md-table .num { text-align: right; font-variant-numeric: tabular-nums; }
   .ai-md-table td.num { white-space: nowrap; }
   .twait { display: flex; align-items: center; gap: 8px; color: var(--ink3); font-size: 13px; }
+}
+/* 很窄时位置写在名字下面，不会被切掉一半 */
+@container ax (max-width: 399px) {
+  .ax .ai-md-table { min-width: var(--mn); }
+  .ax .ai-md-table .locc { display: none; }
+  .ax .ai-md-table .loc2 { display: block; }
+  .ax .ai-md-table :is(th, td) { padding-right: 8px; }
 }
 .ax {
   .cm { color: #5C6B55; }
@@ -206,6 +226,8 @@
   .lt > * { flex: none; }
   .lt > .o { display: flex; flex: 0 1 auto; gap: 6px; min-width: 0; overflow: hidden; }
   .o :is(.sym, .src, .nm) { color: inherit; }
+  .sym .nm { text-decoration: none; }
+  .sym:hover .nm { text-decoration: underline; text-underline-offset: 3px; }
   .logh .spin { color: var(--act); }
 
   .ai-steps, .sub { margin: 0; padding: 0; list-style: none; }
@@ -218,7 +240,6 @@
   .one { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
   .kwd { font-family: var(--mono); }
   .said { white-space: normal; color: var(--ink2); }
-  .tags { display: inline-flex; flex: none; gap: 6px; }
   .tog { width: 24px; height: 24px; margin: -2px 0; }
   .tog .ai-icon { width: 12px; height: 12px; rotate: -90deg; color: var(--ink3); }
   .tog[aria-expanded=true] { background: none; }
@@ -227,12 +248,8 @@
   .row.two .ob { flex: 1 0 100%; order: 5; margin-top: -3px; padding-left: 24px; box-sizing: border-box; }
   .row.two .rs { margin-left: auto; }
   .row .src { height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
-  .ob .src { color: var(--ink2); }
-  .ob .src .ai-icon { display: none; }
+  .ob .src { color: inherit; }
   .rs .src { font-family: var(--ui); }
-  .rs .src .ai-icon { display: none; }
-  .rs .src .f { text-decoration: none; }
-  .rs .src:hover .f { text-decoration: underline; }
 
   .lost > .row > :is(.ic, .rs), .ai-subagent-card.fail > .row > .ic { color: var(--bad); }
   :is(.block, .edit) > .row > .ic { color: var(--edit); }
@@ -299,7 +316,6 @@
   .kr { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; }
   .flow { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; }
   .hop { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
-  .tags { display: inline-flex; flex: none; gap: 6px; }
   .arw { flex: none; color: var(--ink3); }
   .tx.mid { color: var(--ink3); text-decoration: underline dotted var(--line2); text-underline-offset: 3px; }
   .role { flex: none; min-width: 16px; color: var(--ink3); }
@@ -308,11 +324,8 @@
   .mark { align-self: center; width: 24px; height: 20px; opacity: 0; }
   .kr:hover .mark, .mark:focus-visible, .mark[aria-pressed=true] { opacity: 1; }
   .mark[aria-pressed=true] { background: var(--live-bg); color: var(--live); }
-  :is(.ai-chain-card.live, .kr.live) .kr .sym .nm, .kr.live .sym .nm { color: var(--live); }
-  .src.site { height: 20px; margin: 0; font-size: 12px; line-height: 20px; color: var(--ink3); }
-  .src.site .ai-icon { display: none; }
-  .src.site .f { text-decoration-color: var(--line2); }
-  .src.site:hover { color: var(--act); }
+  .ai-chain-card.live .kr .sym, .kr.live .sym { color: var(--live); }
+  .src.site { height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
 
   /* 逐层画开：线都画在 14 px 宽的格子里，调用位置写在两个函数之间的线旁边 */
   .figb { padding: 2px 0 6px; font-size: 12px; }
@@ -379,7 +392,7 @@
   .ax {
     .mk { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
     .mk.on { background: CanvasText; }
-    .sym:not(.cell), .pc { border: 1px solid; }
+    .pc { border: 1px solid; }
     .sym.live { outline: 2px solid Highlight; }
     .ai-chain-card.live, .fr.cur { outline: 2px solid Highlight; }
     .g::before, .g::after { forced-color-adjust: none; }

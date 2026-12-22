@@ -1,7 +1,7 @@
 /**
  * 对话里全部回答的正文，以及正文里能点的东西。
  *
- * 名册、短写法、就地展开的源码、画布上的方块都对整个对话生效，所以放在一处；
+ * 名册、短写法、就地展开的源码、在不在画布上都对整个对话生效，所以放在一处；
  * 一段正文怎样画见 ai-prose.js。这里不发消息、不改对话，也不移动画布以外的焦点。
  */
 import { getLang, t } from '../i18n.js';
@@ -116,7 +116,9 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
     for (const button of thread.querySelectorAll('.go')) {
       const on = isMarked(button.dataset.overlayKey);
       button.setAttribute('aria-pressed', String(on));
+      button.closest('.way').classList.toggle('live', on);
       button.lastChild.textContent = t(on ? 'ai.mark.unmark' : 'ai.mark.mark');
+      keepInside(button.closest('.way'));
     }
   }
   document.addEventListener('cg:ai-overlay-changed', () => { markLive(thread); syncWays(); });
@@ -145,8 +147,17 @@ export function createAnswers({ thread, panel, messages, markSymbol, markPath, r
     state.aiHover = id && { nodeId: id, fromText: true };
     draw({ geometryUnchanged: true });
   }
+  /** 路径旁边浮着的按钮不出右边界；挤不下就放到这一行下面。 */
+  function keepInside(way) {
+    const go = way?.querySelector('.go');
+    if (!go) return;
+    go.style.translate = '';
+    const over = go.getBoundingClientRect().right + 12 - thread.getBoundingClientRect().right;
+    if (over > 0) go.style.translate = `${-Math.ceil(over)}px 22px`;
+  }
   for (const [enter, leave] of [['mouseover', 'mouseout'], ['focusin', 'focusout']]) {
     thread.addEventListener(enter, (event) => {
+      keepInside(event.target.closest?.('.way'));
       const id = event.target.closest?.('.sym')?.dataset.aiSym;
       if (id && onCanvas(id)) ring(id);
     });

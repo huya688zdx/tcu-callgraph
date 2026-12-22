@@ -371,3 +371,58 @@ export function stablePrefix(text) {
   const { end, close } = stableLine(line);
   return { end: at + end, close };
 }
+
+/* ---------- 开头：结论 ---------- */
+
+const TITLES = ['先说结论', '结论', '結論', '要点', '回答', '答案', 'conclusion', 'summary', 'answer', 'result'];
+const bareLine = line => line.replace(/^[#\s]+|[*_\s]+/g, '').replace(/[:：]$/, '').toLowerCase();
+const isTitle = line => TITLES.includes(bareLine(line));
+/** 只写着「结论」的开头正在写：还看不出是不是，先不显示。 */
+export const maybeTitle = text => !text.trim().includes('\n') && TITLES.some(title => title.startsWith(bareLine(text)));
+
+/** 一句话在这里结束：句号等后面还可能跟着引号、括号；英文句点后面要有空白；换行也算。 */
+const SENTENCE_END = /[。！？]|[.!?](?=[\s"'”’)\]])|\n/g;
+const CLOSERS = /^(?:[」』”’）)\]】"']|\*\*|\*$)+/;
+/** 读者看到的长度：目录和标记不算。 */
+const seenLength = text => text.replace(/(?:[^\s/`:*?"<>|]+\/)+(?=[^\s/`:])/g, '').replace(/[`*]/g, '').length;
+const odd = (text, mark) => (text.split(mark).length - 1) % 2 === 1;
+
+/** 结论写满 least 个字以后，从哪里开始是普通正文；没有写满或后面还没有字时返回 -1。只看已经写出的部分，往后再写也不会变。 */
+function leadEnd(raw, least) {
+  for (const match of raw.matchAll(SENTENCE_END)) {
+    let end = match.index + match[0].length;
+    if (match[0] !== '\n') end += CLOSERS.exec(raw.slice(end))?.[0].length || 0;
+    const said = raw.slice(0, end), rest = raw.slice(end), next = rest.trimStart();
+    if (!next || seenLength(said) < least) continue;
+    // 剩下的部分以后要单独解析：不能从标记的中间断开，也不能让它变成列表、引用。
+    if (odd(said, '`') || odd(said, '**') || /\[[^\]]*$|\]\([^)]*$/.test(said) || /^[-*+>#|`~\d_\\=]/.test(next)) continue;
+    return end + rest.length - next.length;
+  }
+  return -1;
+}
+
+/**
+ * 标出开头：只写着「结论」的标题不再显示（hushed），第一段是结论（lead），写满 least 个字后从句子边界分开。
+ * blocks 从全文的 text 里来；atStart：第一块就是全文的开头；undecided：前面还没有出现过正文。
+ */
+export function markOpening(blocks, text, { atStart = true, undecided = true, least }) {
+  if (!undecided || !blocks.length) return blocks;
+  const out = [...blocks];
+  let i = 0, skip = 0;
+  if (atStart) {
+    const [first] = out;
+    if (first.type === 'p' && first.lines.length > 1 && isTitle(first.lines[0])) skip = text.indexOf('\n', first.at) + 1;
+    else if (out.length > 1 && (first.type === 'heading' ? isTitle(first.text) : first.type === 'p' && isTitle(first.lines[0]))) {
+      out[0] = { ...first, hushed: true };
+      i = 1;
+    }
+  }
+  while (out[i]?.type === 'heading') i++;
+  const block = out[i];
+  if (block?.type !== 'p') return out;
+  const from = skip || block.at, raw = text.slice(from, out[i + 1]?.at).trimEnd(), end = leadEnd(raw, least);
+  const lines = part => part.split('\n').map(line => line.trim()).filter(Boolean);
+  if (end < 0) out[i] = { ...block, lead: true, lines: skip ? lines(raw) : block.lines };
+  else out.splice(i, 1, { ...block, lead: true, lines: lines(raw.slice(0, end)) }, { type: 'p', at: from + end, lines: lines(raw.slice(end)) });
+  return out;
+}

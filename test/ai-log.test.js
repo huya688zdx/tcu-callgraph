@@ -93,7 +93,7 @@ test('执行中始终一行，高度不变；点开后每一步都在，行不�
   const at = await top();
   await push({ type: 'text_delta', delta: '\n\n第二段。' });
   assert.equal(await top(), at);
-  assert.deepEqual(await ev("[...document.querySelectorAll('.ai-msg-text > *')].map(el => el.className || el.tagName)"), ['P', 'ai-caveat ax', 'P']);
+  assert.deepEqual(await ev("[...document.querySelectorAll('.ai-msg-text > *')].map(el => el.className || el.tagName)"), ['lead', 'ai-caveat ax', 'P']);
   assert.equal(await ev("document.querySelector('.ai-caveat').textContent"), 'x251 没有查成。 模型服务正在重新加载或太忙（503）');
   await push({ type: 'done', answer: '结论是查表方式相同，x251 没有对比到。\n\n第二段。', chains: [chain], readComplete: true, metrics: { totalTokens: 1200, tokPerSec: 30, elapsedMs: 21000 } });
   await ev('over()');

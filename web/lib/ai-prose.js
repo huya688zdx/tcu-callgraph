@@ -5,22 +5,34 @@
  * 解析见 ai-markdown.js，名字指的是工程里哪一处见 ai-symbols.js。
  */
 import { t } from '../i18n.js';
+import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
-import { inlineParts, parseBlocks, refsIn, stablePrefix } from './ai-markdown.js';
-import { settleNames } from './ai-names.js';
+import { inlineParts, markOpening, maybeTitle, parseBlocks, refsIn, stablePrefix } from './ai-markdown.js';
+import { roughWidth, settleNames } from './ai-names.js';
 import { isMarked, overlayKey } from './ai-overlay.js';
 import { sourceEl, symbolEl, webLink } from './ai-refs.js';
 import { readRef } from './ai-symbols.js';
 
 /* ---------- 行内 ---------- */
 
+/** 一段话、一项、一行表格各自从头说起：开头默认在说这一问的那款车。row：同一行表格里各格的文字。 */
+const speak = (ctx, more) => ({ ...ctx, said: ctx.home, ...more });
+/** 车型只在说出新东西时写：刚说过的、同一行里单独成格的不再写。省掉的只是重复，名字指哪一个从不靠它。 */
+function tells(tag, voice) {
+  if (!tag) return false;
+  const fresh = tag !== voice.said && !voice.row?.has(tag);
+  voice.said = tag;
+  return fresh;
+}
+
 /** 反引号里或正文里的一处指代。工程里没有的返回 null，由调用方按普通代码或原文显示。 */
 function refEl(text, ctx, cell) {
   const ref = readRef(text), found = ref && ctx.book.find(ref, ctx.scope);
   if (!found) return null;
-  if (ref.type === 'line' || ref.type === 'file') return sourceEl(found, { line: ref.line, end: ref.end, cell });
-  return symbolEl(found, { cell });
+  const tag = !found.one || tells(found.one.tag, ctx);
+  if (ref.type === 'line' || ref.type === 'file') return sourceEl(found, { line: ref.line, end: ref.end, cell, tag });
+  return symbolEl(found, { cell, tag, ...(ctx.lead && { px: 14 }) });
 }
 
 function partNodes(part, ctx, cell) {
@@ -59,6 +71,7 @@ function ways(nodes) {
     if (stops.length < 3 || stops.some(stop => stop.dataset.many)) continue;
     const ids = stops.map(stop => stop.dataset.aiSym);
     const key = overlayKey(ids, ids.slice(1).map((to, n) => `${ids[n]}->${to}`)), on = isMarked(key);
+    way.classList.toggle('live', on);
     way.append(h('button.tx.go', { type: 'button', 'data-overlay-key': key, 'aria-pressed': String(on) }, icon('path', true), h('span', null, t(on ? 'ai.mark.unmark' : 'ai.mark.mark'))));
   }
   return out;
@@ -100,7 +113,7 @@ export function codeLine(line, lang = '') {
   return [...out, line.slice(at)];
 }
 
-const paragraphNodes = (block, ctx) => block.lines.flatMap((line, i) => [i ? h('br') : null, ...inline(line, ctx)]);
+const paragraphNodes = (block, ctx) => { const voice = speak(ctx, { lead: block.lead }); return block.lines.flatMap((line, i) => [i ? h('br') : null, ...inline(line, voice)]); };
 
 /** 列表项里的第一段直接写在项目里，其余按块放。 */
 function itemEl(item, ctx) {
@@ -110,16 +123,69 @@ function itemEl(item, ctx) {
   return h('li' + (box ? '.task' : ''), null, box, lead ? paragraphNodes(first, ctx) : null, (lead ? rest : item.blocks).map(block => blockEl(block, ctx)));
 }
 
-/** 最小宽度按列给够，再窄就在自己的框里横向滚动，不把列拆成一条条记录。 */
+/** 这一格只写了一处指代时，它是哪一种。 */
+function onlyRef(cell) {
+  const parts = inlineParts(cell).filter(part => part.type !== 'text' || part.text.trim());
+  return parts.length === 1 && ['code', 'ref'].includes(parts[0].type) ? readRef(parts[0].text)?.type : '';
+}
+/**
+ * 每列至少多宽：数字列窄，短词列（车型）按字数，其余给够一个单词。再窄就在自己的框里横向滚动，不把列拆成一条条记录。
+ * 面板很窄时，整列都是源码位置的那一列并到名字下面：看得见比列对齐要紧。
+ */
+function tableShape({ head, align, rows }) {
+  const column = (types, from = 0) => (rows.length ? head.findIndex((_, i) => i >= from && rows.every(row => types.includes(onlyRef(row[i] || '')))) : -1);
+  const loc = column(['line'], 1), name = loc < 0 ? -1 : column(['symbol', 'name']), into = name < 0 ? -1 : loc;
+  const word = i => Math.max(36, Math.min(head.length < 5 ? 84 : 75, 10 + Math.max(...[head, ...rows].map(row => roughWidth(plainCell(row[i] || ''), 13)))));
+  const sum = narrow => head.reduce((total, _, i) => total + (narrow && i === into ? 0 : align[i] === 'right' ? (narrow ? 36 : 46) : word(i)), 0);
+  return { into, name: into < 0 ? -1 : name, style: `--mw:${Math.round(sum(false))}px;--mn:${Math.round(sum(true))}px` };
+}
 function tableEl(block, ctx) {
-  const numeric = block.align.map(align => align === 'right');
-  const least = block.head.length < 5 ? 84 : 75;
-  const row = (cells, tag) => h('tr', null, cells.map((cell, i) =>
-    h(tag, { class: { right: 'num', center: 'mid' }[block.align[i]] || null, scope: tag === 'th' ? 'col' : null }, inline(cell, ctx, true))));
+  const { align, rows } = block, shape = tableShape(block);
+  const row = (cells, tag) => {
+    const line = new Set(cells.map(plainCell));
+    return h('tr', null, cells.map((cell, i) => h(tag, { class: [{ right: 'num', center: 'mid' }[align[i]], i === shape.into && 'locc'].filter(Boolean).join(' ') || null, scope: tag === 'th' ? 'col' : null },
+      inline(cell, speak(ctx, { row: line }), true), tag === 'td' && i === shape.name ? h('span.loc2', null, inline(cells[shape.into], speak(ctx, { row: line }), true)) : null)));
+  };
   const names = block.head.map(plainCell).filter(Boolean).join(t('ai.prose.comma'));
-  return h('div.ai-table-wrap', { tabindex: 0, role: 'region', 'aria-label': t('ai.prose.table', { columns: names }) },
-    h('table.ai-md-table', { style: `min-width:${numeric.reduce((sum, is) => sum + (is ? 52 : least), 0)}px` },
-      h('thead', null, row(block.head, 'th')), h('tbody', null, block.rows.map(cells => row(cells, 'td')))));
+  const wrap = h('div.ai-table-wrap', { tabindex: 0, role: 'region', 'aria-label': t('ai.prose.table', { columns: names }) },
+    h('table.ai-md-table', { style: shape.style }, h('thead', null, row(block.head, 'th')), h('tbody', null, rows.map(cells => row(cells, 'td')))));
+  if (rows.length < DEF.rows.from) return wrap;
+  const el = h('div.part', null, wrap);
+  fold(el, block, ctx);
+  return el;
+}
+
+/* ---------- 长内容：先列几项，旁边写明总数 ---------- */
+
+/** 每一项都以函数、变量或文件开头的清单是数据，可以收；论述从不收。 */
+const isData = block => block.items.length > 1 && block.items.every(({ blocks: [first] }) => {
+  if (first?.type !== 'p') return false;
+  const [part] = inlineParts(first.lines[0]);
+  return ['code', 'ref'].includes(part?.type) && Boolean(readRef(part.text));
+});
+const unfolded = new WeakSet();
+const FOLDS = { table: ['ai.prose.allRows', DEF.rows], list: ['ai.prose.allItems', DEF.rows], code: ['ai.prose.allLines', DEF.code] };
+const rowsOf = (el, type) => [...(type === 'list' ? el : el.querySelector(type === 'code' ? 'code' : 'tbody')).children].filter(row => !row.matches('.rest'));
+/**
+ * 收起多出来的几项。边写边收：第 keep 项以后的直接算进总数，写完发现不够多再接在后面，看见过的不会消失。
+ * 展开就在原处；「查看全部」只从这里出来，以后换成单独的清单窗口也只改这里。
+ */
+function fold(el, block, ctx, live = false) {
+  const { type } = block, [label, { from, keep }] = FOLDS[type], rows = rowsOf(el, type), n = rows.length;
+  const long = n > keep && (live || n >= from) && (type !== 'list' || isData(block)), cut = long && !unfolded.has(el);
+  rows.forEach((row, i) => { row.hidden = cut && i >= keep; });
+  const old = el.querySelector(':scope > .all, :scope > .rest > .all');
+  if (!long) { (old?.closest('.rest') || old)?.remove(); return; }
+  const button = old || h('button.tx.all', { type: 'button', onclick: () => {
+    if (unfolded.has(el)) unfolded.delete(el); else unfolded.add(el);
+    fold(el, block, ctx, live);
+    ctx.onGrow?.();
+  } });
+  // 边写边数时只改数字，不换节点。
+  const words = cut ? t(label, { n }) : t('ai.prose.fewer');
+  if (button.firstChild) button.firstChild.data = words; else button.append(words);
+  button.setAttribute('aria-expanded', String(!cut));
+  if (!old) el.append(type === 'list' ? h('li.rest', null, button) : button);
 }
 const plainCell = cell => inlineParts(cell).map(part => part.text ?? part.parts?.map(inner => inner.text || '').join('') ?? '').join('');
 
@@ -131,10 +197,11 @@ const codeEl = block => h('div.code', null,
 /** 代码块右上角按钮要复制的全文。 */
 export const codeOf = button => button.closest('.code').querySelector('code').textContent;
 
+const HUSHED = '.dup'; // 只写着「结论」的标题：第一段已经用大字，不重复写
 function blockEl(block, ctx) {
   switch (block.type) {
-    case 'p': return h('p', null, paragraphNodes(block, ctx));
-    case 'heading': return h(block.level < 3 ? 'h3' : 'h4', null, inline(block.text, ctx));
+    case 'p': return h('p' + (block.hushed ? HUSHED : block.lead ? '.lead' : ''), null, paragraphNodes(block, ctx));
+    case 'heading': return h((block.level < 3 ? 'h3' : 'h4') + (block.hushed ? HUSHED : ''), null, inline(block.text, speak(ctx)));
     case 'rule': return h('hr');
     case 'code': return codeEl(block);
     case 'table': return tableEl(block, ctx);
@@ -142,12 +209,18 @@ function blockEl(block, ctx) {
     default: return h(block.ordered ? 'ol' : 'ul', { start: block.ordered && block.start !== 1 ? block.start : null }, block.items.map(item => itemEl(item, ctx)));
   }
 }
+/** 正文最外层的一块：长的收起。live：还在往下写。 */
+function topEl(block, ctx, live) {
+  const el = blockEl(block, ctx);
+  if (block.type === 'list' || block.type === 'code') fold(el, block, ctx, live);
+  return el;
+}
 
 /* ---------- 只改变了的部分 ---------- */
 
-/** 能点的东西按它指向哪里比较：短写法、是否标出、是否展开都不算不同。 */
-const keyOf = node => (node.nodeType !== 1 ? null
-  : node.dataset.aiSym ?? node.dataset.overlayKey ?? (node.matches('.src') ? [node.dataset.file ?? node.dataset.files, node.dataset.line, node.dataset.end].join('\n') : null));
+/** 能点的东西按它指向哪里、写没写车型比较：短写法、是否标出、是否展开都不算不同。 */
+const keyOf = node => (node.nodeType !== 1 ? null : node.matches('.all') ? 'all'
+  : node.dataset.aiSym !== undefined ? node.dataset.aiSym + (node.querySelector('.tag') ? '\n' : '') : node.dataset.overlayKey ?? (node.matches('.src') ? [node.dataset.file ?? node.dataset.files, node.dataset.line, node.dataset.end].join('\n') : null));
 /** 读者自己展开的源码插在正文里，不参加比较。 */
 const own = el => [...el.childNodes].filter(node => !node.matches?.('.ex, .exr'));
 
@@ -182,26 +255,27 @@ function waitingTable(view, block) {
   return h('div.twait', null, h('i.spin'), h('span', null, text));
 }
 
-/** 让 view 显示 block，返回该放在页面上的元素；能接着写的不换元素。 */
-function update(view, block, ctx, waiting) {
+/** 让 view 显示 block，返回该放在页面上的元素；能接着写的不换元素。live：这一块还在往下写。 */
+function update(view, block, ctx, waiting, live) {
   if (waiting) return waitingTable(view, block);
   const old = view?.block, el = view?.el;
-  if (!old || view.waiting || old.type !== block.type || block.type === 'table' || old.lang !== block.lang) return blockEl(block, ctx);
+  if (!old || view.waiting || old.type !== block.type || block.type === 'table' || old.lang !== block.lang) return topEl(block, ctx, live);
   if (block.type === 'code' || block.type === 'list') {
     // 代码按行、列表按项比较，几百行里只有最后一行在变。
     const [a, b, build] = block.type === 'code' ? [old.lines, block.lines, i => codeRow(block, i)]
       : [old.items, block.items, i => itemEl(block.items[i], ctx)];
-    if (old.ordered !== block.ordered || old.start !== block.start) return blockEl(block, ctx);
-    const parent = block.type === 'code' ? el.querySelector('code') : el, rows = [...parent.children];
+    if (old.ordered !== block.ordered || old.start !== block.start) return topEl(block, ctx, live);
+    const parent = block.type === 'code' ? el.querySelector('code') : el, rows = rowsOf(el, block.type), rest = parent.querySelector(':scope > .rest');
     let i = 0;
     while (i < a.length && i < b.length && (a[i].raw ?? a[i]) === (b[i].raw ?? b[i]) && a[i].task === b[i].task) i++;
     for (const row of rows.slice(b.length)) row.remove();
     for (; i < b.length; i++) {
       const want = build(i);
-      if (!rows[i]) parent.append(want);
+      if (!rows[i]) parent.insertBefore(want, rest);
       else if (rows[i].className === want.className) morph(rows[i], want);
       else rows[i].replaceWith(want);
     }
+    fold(el, block, ctx, live);
     return el;
   }
   const next = blockEl(block, ctx);
@@ -222,13 +296,24 @@ export const keysIn = text => refsIn(text).flatMap(item => readRef(item.text)?.k
  * root 里的正文。ctx.book 是名册，ctx.scope 是这一问的对象；ctx.onGrow 在晚到的内容画好后调用。
  * set(全文, { streaming })：streaming 时只显示样子已经定下来的部分。
  */
-export function createProse(root, ctx) {
+export function createProse(root, given) {
+  const ctx = { ...given, home: '' }; // home：这一问在说哪一款车
+  const subjects = (given.scope || []).map(readRef).filter(Boolean);
   let text = '', shown = '';
   let views = []; // 每块 { block, el, at, waiting, keys }，at 是它在全文里开始的位置
   let writing = false, live = false; // live：这段文字是看着写出来的，不能画了又变
   let timer = 0, generation = 0;
   let extra = null; // 宿主放在结论后面的一格
   root.replaceChildren();
+  if (subjects.length) void ctx.book.want(subjects.flatMap(ref => ref.keys));
+
+  /** 对象都属于同一款车时就是它。边写边显示时，写出第一个字以前定下来，之后不再变。 */
+  function settleHome() {
+    if (live && views.length) return false;
+    const tags = new Set(subjects.map(ref => ctx.book.find(ref, ctx.scope)?.one?.tag).filter(Boolean)), old = ctx.home;
+    ctx.home = tags.size === 1 ? [...tags][0] : '';
+    return ctx.home !== old;
+  }
 
   /** 页面上最后一块从这里开始；前面的都不会再变。 */
   const openAt = () => views.at(-1)?.at ?? 0;
@@ -242,6 +327,11 @@ export function createProse(root, ctx) {
   /** 要显示的文字。名字还没问到结果时也先扣住，不会先是代码、过一会儿变成链接。 */
   function visible() {
     if (!live) return text.trimEnd();
+    if (!views.length && subjects.some(ref => ctx.book.waiting(ref))) {
+      clearTimeout(timer);
+      timer = setTimeout(paint, 120);
+      return '';
+    }
     const from = openAt();
     let stop = text.length, close = '';
     /** 只留到 limit 为止、样子已经定下来的部分。 */
@@ -261,7 +351,9 @@ export function createProse(root, ctx) {
       timer = setTimeout(paint, 120);
       break;
     }
-    return text.slice(0, stop).trimEnd() + close;
+    const out = text.slice(0, stop).trimEnd() + close;
+    // 只写着「结论」的开头要等后面的字，才知道显不显示它。
+    return !views.length && (writing || stop < text.trimEnd().length) && maybeTitle(out) ? '' : out;
   }
 
   /** 新块接在最后一块和它下面展开的源码之后；再往后可能有宿主加的提示。 */
@@ -273,7 +365,7 @@ export function createProse(root, ctx) {
   /** 第一段是结论，extra 紧跟在它后面。正在写的时候和下一段一起出现，写好的文字不会被它推开。 */
   function placeExtra() {
     if (!extra) return;
-    const first = views.findIndex(view => view.block.type !== 'heading');
+    const first = views.findIndex(view => view.block.type !== 'heading' && !view.block.hushed);
     if (first < 0 || (writing && views.length < first + 2)) return;
     let at = views[first].el;
     while (at.nextSibling?.classList?.contains('ex')) at = at.nextSibling;
@@ -284,22 +376,24 @@ export function createProse(root, ctx) {
     clearTimeout(timer);
     const next = visible();
     // 写完时文字可能没变，但占位的表格要换成真的。
-    if (views.length && next === shown && (writing || !views.at(-1).waiting)) return;
+    if (views.length && next === shown && (writing || !views.at(-1).open)) return;
+    settleHome();
     const mine = ++generation;
     const same = views.length && next.startsWith(shown.slice(0, openAt()));
     const keep = same ? views.length - 1 : 0, from = same ? openAt() : 0;
-    const blocks = parseBlocks(next.slice(from)), partial = writing || (live && next !== text.trimEnd());
+    const kept = views.slice(0, keep), partial = writing || (live && next !== text.trimEnd());
+    const blocks = markOpening(parseBlocks(next.slice(from)), next.slice(from), { atStart: !keep, undecided: kept.every(({ block }) => block.type === 'heading' || block.hushed), least: DEF.lead });
     for (const view of views.splice(keep + blocks.length)) view.el.remove();
     shown = next;
     let done = 0;
     const draw = (limit) => {
       for (let size = 0; done < blocks.length && size <= limit; done++) {
-        const block = blocks[done], view = views[keep + done], hold = block.type === 'table' && partial && done === blocks.length - 1;
+        const block = blocks[done], view = views[keep + done], open = partial && done === blocks.length - 1, hold = block.type === 'table' && open;
         size += (blocks[done + 1]?.at ?? next.length) - block.at;
-        const el = update(view, block, ctx, hold);
+        const el = update(view, block, ctx, hold, open);
         if (!view) append(el);
         else if (el !== view.el) view.el.replaceWith(el);
-        views[keep + done] = { block, el, at: from + block.at, waiting: hold };
+        views[keep + done] = { block, el, at: from + block.at, waiting: hold, open };
       }
       placeExtra();
       settleNames(root);
@@ -326,12 +420,13 @@ export function createProse(root, ctx) {
     /** 名册有了答案：提到这些名字的块重画，没变的节点仍然不动。 */
     refresh(keys) {
       if (live) paint();
+      const moved = settleHome();
       views.forEach((view, i) => {
         // 每块提到的名字只找一次；对话里回答很多时，多数块和这批名字无关。
         view.keys ??= new Set(keysIn(shown.slice(view.at, views[i + 1]?.at)));
-        if (view.waiting || view.keys.isDisjointFrom(keys)) return;
+        if (view.waiting || (!moved && view.keys.isDisjointFrom(keys))) return;
         ctx.book.want(view.keys); // 提前打听时没有定论的，现在要用了
-        const next = blockEl(view.block, ctx);
+        const next = topEl(view.block, ctx, view.open);
         if (next.tagName === view.el.tagName && next.className === view.el.className) morph(view.el, next);
         else { view.el.replaceWith(next); view.el = next; }
       });

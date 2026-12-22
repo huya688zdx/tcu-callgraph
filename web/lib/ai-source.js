@@ -75,8 +75,8 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openSymbo
     item.at.removeAttribute('aria-expanded');
     if (focus && item.at.isConnected) {
       item.at.focus({ preventScroll: true });
-      // 展开时替读者滚过，收起就滚回去；读者自己又滚了就不动。
-      if (Math.abs(thread.scrollTop - item.after) < 2) thread.scrollTop = item.before;
+      // 展开时替读者滚过，收起就滚回去；读者自己又滚了就不动。内容变短时浏览器会先压到底，不算读者滚的。
+      if (Math.abs(thread.scrollTop - Math.min(item.after, thread.scrollHeight - thread.clientHeight)) < 2) thread.scrollTop = item.before;
     }
     onResize();
     return true;

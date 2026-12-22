@@ -82,7 +82,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     const end = figure.kind === 'call' && figure.sink && figure.paths.length > 1 && ids.length > 2 ? ids.length - 2 : ids.length - 1;
     // 整条属于一款车时标记写在行首一次；一条路径跨了两款车，才逐个写。
     const line = h('span.flow'), apart = group.length === 1 && tag.length > 1;
-    const name = i => nameButton(figure, at(i), { max: 32, tag: apart, square: false });
+    const name = i => nameButton(figure, at(i), { max: 32, tag: apart });
     const write = (full) => {
       // 只隔着一层时写「1 层」省不下地方，直接写出来。
       const hops = full ? ids.map((_, i) => i) : end < 3 ? Array.from({ length: end + 1 }, (_, i) => i) : [0, end];
@@ -102,7 +102,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     const [id] = ids, line = figure.sites.get([id, figure.variable, role].join('\n')), item = itemOf(figure, id);
     const periods = periodText(ids.flatMap(one => about(one).periods || []));
     return h('div.kr.acc', null, h('span.role', null, t(role === 'writers' ? 'ai.fig.write' : 'ai.fig.read')),
-      h('span.flow', null, tagEls(tagsOf(figure, ids)), nameButton(figure, ids, { max: 30, tag: false, square: false })), h('span.grow'),
+      h('span.flow', null, tagEls(tagsOf(figure, ids)), nameButton(figure, ids, { max: 30, tag: false })), h('span.grow'),
       ids.length === 1 && line ? siteEl(item, line) : null, h('span.pd', null, periods));
   }
 
@@ -137,7 +137,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       const item = itemOf(figure, row.id);
       return [edge ? h('div.lk', { 'data-from': edge.from, 'data-to': edge.to }, branch ? [before(i, depth - 1), guide('.v')] : [before(i, depth), guide('.v.dn')], sites(figure, edge)) : null,
         h('div.fr', { 'data-row': row.id }, branch ? [before(i, depth - 1), guide('.t' + (continues(rows, i, depth) ? '.v' : '.end'))] : before(i, depth),
-          nameButton(figure, [row.id], { tag: !tag, used: depth * 14 + 62 }), h('span.inf', null, cycle || (edge ? '' : periodText(item.periods))))];
+          nameButton(figure, [row.id], { tag: !tag, state: true, used: depth * 14 + 62 }), h('span.inf', null, cycle || (edge ? '' : periodText(item.periods))))];
     });
   }
 
