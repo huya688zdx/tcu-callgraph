@@ -59,13 +59,33 @@ export function rebuildIndex(model) {
 function parseWith(parser, target, context) {
   const status = parser.available(context.parserOptions);
   if (!status.ok) throw new Error(status.reason || `解析器不可用：${parser.id}`);
-  const finish = (raw) => rebuildIndex(normalizeGraphIR(raw, {
-    root: raw?.root ?? target, parserId: parser.id, parserName: parser.name,
-    ...(context.sourceFiles ? { _sourceFiles: context.sourceFiles } : {}),
-    ...(context.focusFile ? { focusFile: context.focusFile } : {}),
-  }));
+  const finish = (raw) => {
+    const model = normalizeGraphIR(raw, {
+      root: raw?.root ?? target, parserId: parser.id, parserName: parser.name,
+      ...(context.sourceFiles ? { _sourceFiles: context.sourceFiles } : {}),
+      ...(context.focusFile ? { focusFile: context.focusFile } : {}),
+    });
+    return context.bare ? model : rebuildIndex(model);
+  };
   const result = parser.parse(target, context);
   return typeof result?.then === 'function' ? result.then(finish) : finish(result);
+}
+
+/**
+ * 打开工程用的入口，结果与 loadModel 相同。解析器自带 load 时可以复用缓存里没有失效的文件，
+ * 返回的 save 把本次结果写回缓存，等模型交出去之后再调用。模型要交给别的线程，不含索引。
+ */
+export async function openModel(target, scan, { parserId, parserOptions = {}, cache = null, prefetched, threads, onProgress } = {}) {
+  const isFile = fs.statSync(target).isFile();
+  const parser = resolveParserForTarget(isFile ? target : target + path.sep, parserId);
+  let opened = { save() {} };
+  const adapter = !parser.load ? parser : { ...parser, async parse(root, context) {
+    opened = await parser.load(root, { ...context, cache, prefetched, threads, onProgress });
+    return opened.model;
+  } };
+  const context = { scan, parserOptions, bare: true, ...(isFile ? { focusFile: path.basename(target) } : {}) };
+  const model = await parseWith(adapter, isFile ? path.dirname(target) : target, context);
+  return { ...opened, model };
 }
 
 /** 内置解析保留同步返回值，外部引擎可以返回 Promise。 */

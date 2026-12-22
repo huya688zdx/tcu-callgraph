@@ -24,7 +24,7 @@ const CALL = keys('callee kind line col cond via macroChain macroDefinitions ord
 const WRITE = keys('receiver line col cond indices member path escape');
 const ASSIGN = keys('receiver line col cond indices member path escape rhsTargets rhsAlias rhsUnknown');
 const MENTION = keys('name line read write');
-const INITIALIZER = keys('table shape named tokens');
+const INITIALIZER = keys('table shape names designated tokens');
 const TOKEN = keys('t v line col'), ENUM_TOKEN = keys('t v line col enum');
 
 /** 全部是常见形状时平铺，否则整张列表原样保留。 */
@@ -111,10 +111,10 @@ const typeOf = v => (/^[A-Za-z_]/.test(v) ? 'id' : /^\d/.test(v) ? 'num' : /^["'
 const plainToken = token => token.t === typeOf(token.v) && token.col < 1024 && token.line < 0x40000 &&
   hasExactly(token, 'enum' in token ? ENUM_TOKEN : TOKEN) && !token.v.includes('\0');
 const encodeInitializer = (initializer) => {
-  const { table, shape, named, tokens } = initializer;
+  const { table, shape, names, designated, tokens } = initializer;
   if (!hasExactly(initializer, INITIALIZER) || !tokens.length || !tokens.every(plainToken)) return initializer;
   const enums = tokens.flatMap((token, i) => ('enum' in token ? [i, token.enum] : []));
-  return { table, shape, named, text: tokens.map(token => token.v).join('\0'), at: tokens.map(({ line, col }) => line * 1024 + col), enums };
+  return { table, shape, names, designated, text: tokens.map(token => token.v).join('\0'), at: tokens.map(({ line, col }) => line * 1024 + col), enums };
 };
 class Initializer {
   #packed;
@@ -122,7 +122,8 @@ class Initializer {
   constructor(packed) {
     this.table = packed.table;
     this.shape = packed.shape;
-    this.named = packed.named;
+    this.names = packed.names;
+    this.designated = packed.designated;
     this.#packed = packed;
   }
   get tokens() {
@@ -135,23 +136,23 @@ class Initializer {
   }
 }
 
+// 每条宏占 7 格：名字、文本、行号、条件、形参、变参名、来源文件（0 表示本文件）。#undef 的文本是 null。
 const encodeMacro = (rel, [name, def]) => {
-  if (!def) return [name, def];
+  if (!def) return [name, null, 0, 0, 0, 0, 0];
   const { params, variadic, variadicName, file, line, cond, raw } = def;
   return [name, raw, line, cond, params, variadic ? variadicName : null, file === rel ? 0 : file];
 };
-const decodeMacro = (rel, row) => {
-  if (row.length === 2) return row;
-  const [name, raw, line, cond, params, variadicName, file] = row;
-  return [name, new Macro({ name, raw, line, cond, params, variadic: variadicName !== null, variadicName, file: file === 0 ? rel : file })];
-};
+const decodeMacro = (rel, v, i) => (v[i + 1] === null ? [v[i], null] : [v[i], new Macro({
+  name: v[i], raw: v[i + 1], line: v[i + 2], cond: v[i + 3], params: v[i + 4],
+  variadic: v[i + 5] !== null, variadicName: v[i + 5], file: v[i + 6] === 0 ? rel : v[i + 6],
+})]);
 
 const encodeIncludes = (rel, includes) =>
   flat(includes, entry => entry.file === rel && hasExactly(entry, INCLUDE), ({ target, line }) => [target, line]);
 const decodeIncludes = (rel, value) => unflat(value, 2, (v, i) => ({ file: rel, target: v[i], line: v[i + 1] }));
 
-export const encodeMacros = ({ rel, macros }) => ({ rel, macros: macros.map(entry => encodeMacro(rel, entry)) });
-export const decodeMacros = ({ rel, macros }) => macros.map(row => decodeMacro(rel, row));
+export const encodeMacros = ({ rel, macros }) => ({ rel, macros: macros.flatMap(entry => encodeMacro(rel, entry)) });
+export const decodeMacros = ({ rel, macros }) => unflat(macros, 7, (v, i) => decodeMacro(rel, v, i));
 export const encodeOutline = outline => ({ ...outline, ...encodeMacros(outline), includes: encodeIncludes(outline.rel, outline.includes) });
 export const decodeOutline = outline => ({ ...outline, macros: decodeMacros(outline), includes: decodeIncludes(outline.rel, outline.includes) });
 
@@ -179,7 +180,7 @@ export function decodeFacts(packed) {
 }
 
 /** 每块的源码字节数。块是线程分派、传输和落盘的单位。 */
-const CHUNK_BYTES = 384 * 1024;
+export const CHUNK_BYTES = 384 * 1024;
 
 export function chunked(list, sizeOf, limit = CHUNK_BYTES) {
   const chunks = [];

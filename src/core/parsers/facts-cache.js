@@ -6,12 +6,11 @@
  */
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip, gunzipSync } from 'node:zlib';
 import { unpack } from '../pack.js';
 
 const KEEP_SCOPES = 12;
-
-export const factsCachePath = dbFile => dbFile.replace(/\.db$/i, '') + '.parse.db';
 
 export class FactsCache {
   #db;
@@ -55,6 +54,17 @@ export class FactsCache {
   read(scope, name) {
     const row = this.#get.get(scope, name);
     return row ? unpack(gunzipSync(row.data)) : null;
+  }
+
+  /** 解压交给线程池同时进行，返回 名字 → 内容。 */
+  async readAll(scope, names) {
+    const loaded = names.map(async (name) => [name, await promisify(gunzip)(this.#get.get(scope, name).data)]);
+    const contents = new Map();
+    for (const part of loaded) {
+      const [name, bytes] = await part;
+      contents.set(name, unpack(bytes));
+    }
+    return contents;
   }
 
   /**

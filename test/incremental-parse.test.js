@@ -270,7 +270,7 @@ test('事实经紧凑编码往返后不变，未知字段也不会丢', (t) => {
         record.fn.added = { later: true };
         record.added = 1;
       }
-      const plain = ({ initializers, ...rest }) => ({ ...rest, initializers: initializers.map(({ table, shape, named, tokens }) => ({ table, shape, named, tokens })) });
+      const plain = ({ initializers, ...rest }) => ({ ...rest, initializers: initializers.map(({ table, shape, names, designated, tokens }) => ({ table, shape, names, designated, tokens })) });
       assert.deepEqual(plain(decodeFacts(unpack(pack(encodeFacts(facts))))), plain(facts), `种子 ${seed} ${facts.rel}`);
     }
   }

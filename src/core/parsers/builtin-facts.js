@@ -35,8 +35,9 @@ export class HeaderMacros {
   /** 须按 order 从小到大登记。 */
   add(order, changes) {
     for (const [name, def] of changes) {
-      if (!this.#names.has(name)) this.#names.set(name, []);
-      this.#names.get(name).push({ order, def: def || null });
+      const entries = this.#names.get(name);
+      if (entries) entries.push({ order, def: def || null });
+      else this.#names.set(name, [{ order, def: def || null }]);
     }
   }
 
@@ -60,7 +61,7 @@ export function outlineHeader(file) {
 
 /**
  * 按「被包含者在前」排列头文件，互相包含的归为一组。
- * level 是等待枚举值的轮次：同一轮的组互不依赖；自己和包含的头文件都没有枚举时不必等。
+ * waits 是必须先完成的组：它们可能导出本组用到的枚举值，没有枚举的头文件不必等。level 是相应的轮次。
  */
 export function headerGroups(outlines, resolve) {
   const byRel = new Map(outlines.map(outline => [outline.rel, outline]));
@@ -96,7 +97,7 @@ export function headerGroups(outlines, resolve) {
       const needs = new Set(members.flatMap(member => targets.get(member)).map(target => groupOf.get(target)).filter(Boolean));
       const waits = [...needs].filter(need => need.enums);
       const group = {
-        members, enums: waits.length > 0 || members.some(member => byRel.get(member).hasEnum),
+        members, waits, enums: waits.length > 0 || members.some(member => byRel.get(member).hasEnum),
         level: Math.max(0, ...waits.map(need => need.level + 1)),
       };
       for (const member of members) groupOf.set(member, group);
@@ -228,6 +229,7 @@ export class SourceChanged extends Error {
  * @param {(files) => Array|Promise} runner.outline 返回头文件轮廓
  * @param {(macros:HeaderMacros, resolve, orderOf, outlines) => void} runner.prepare 宏表已齐
  * @param {(groups, exportsOf, exported) => Array|Promise} runner.extract 返回 extractGroup 各项的平铺列表
+ * @param {(groups, sources) => Promise} [runner.extractAll] 从头解析时一次交出全部头文件组和源文件，由它安排先后
  * @param {Map<string,{facts:object,uses:object}>} [previous] 内容没有变过的文件上次的结果
  * @param {Map<string,object>} [retired] 改动过或已删除的头文件上次的事实，用来比较宏和枚举
  */
@@ -244,6 +246,8 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
     outlines.set(rel, outline);
   }
   for (const [rel, facts] of retired) if (!orderOf.has(rel)) changes.compare(rel, facts.macros, null);
+  // 头文件一份没增、一份没改时，内容未变的文件必然有效，免去逐个核对。
+  const settled = !retired.size && headers.every(file => previous.has(file.rel));
   const resolve = headerResolver(new Set(orderOf.keys()));
   runner.prepare(macros, resolve, orderOf, outlines);
 
@@ -264,6 +268,7 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
   const reusable = (rel, group) => {
     const item = previous.get(rel);
     if (!item) return false;
+    if (settled) return true;
     // 同组的头文件还没有轮到，按上次的导出值比较；其中任何一个失效，整组都会重新提取。
     const known = other => (other === rel ? null : group.includes(other) ? previous.get(other)?.facts.enums : exported.get(other));
     return changes.sameMacros(item.uses, name => macros.lookup(name, orderOf.get(rel))) &&
@@ -275,21 +280,31 @@ export function* factSteps(files, runner, previous = new Map(), retired = new Ma
     for (const group of groups) if (!fresh.has(group)) take(group.map(rel => previous.get(rel)));
     if (stale.length) take(yield runner.extract(stale.map(group => group.map(rel => fileOf.get(rel))), exportsOf, exported));
   };
-  const levels = Map.groupBy(headerGroups([...outlines.values()], resolve), group => group.level);
+  const groups = headerGroups([...outlines.values()], resolve);
+  if (!previous.size && runner.extractAll) {
+    const withFiles = group => ({ ...group, key: group, files: group.members.map(rel => fileOf.get(rel)) });
+    take(yield runner.extractAll(groups.map(withFiles), sources));
+    return files.map(file => results.get(file.rel));
+  }
+  const levels = Map.groupBy(groups, group => group.level);
   for (const level of [...levels.keys()].sort((a, b) => a - b)) yield* run(levels.get(level).map(group => group.members));
   yield* run(sources.map(file => [file.rel]));
   return files.map(file => results.get(file.rel));
 }
 
-/** 在本线程执行的 runner。 */
-export function localRunner(options) {
+/** 在本线程执行的 runner。每处理完一批文件调用 onDone(个数)。 */
+export function localRunner(options, onDone = () => {}) {
   let context;
   return {
     outline: files => files.map(outlineHeader),
     prepare(macros, resolve, orderOf) {
       context = { resolve, options, macroAt: (rel, name) => macros.lookup(name, orderOf.get(rel)) };
     },
-    extract: (groups, exportsOf) => groups.flatMap(group => extractGroup(group, { ...context, exportsOf })),
+    extract: (groups, exportsOf) => groups.flatMap((group) => {
+      const items = extractGroup(group, { ...context, exportsOf });
+      onDone(group.length);
+      return items;
+    }),
   };
 }
 

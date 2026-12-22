@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import ELK from 'elkjs/lib/elk.bundled.js';
 import { collectFunctions, declaratorName, getParser } from './cparse.js';
 import { findFunctions } from './extract.js';
 import { collectArgs, lex } from './lexer.js';
@@ -11,7 +10,9 @@ import { decodeSource, HDR_EXT } from './source-files.js';
 import { fingerprint } from './source-fingerprint.js';
 import { taskDeclarations } from './task-declarations.js';
 
-const elk = new ELK();
+// ELK 有 1.5 MB，画第一张流程图时才加载。
+let elk;
+const layoutEngine = async () => (elk ??= new (await import('elkjs/lib/elk.bundled.js')).default());
 const field = (node, name) => node?.childForFieldName(name);
 const compact = text => text.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|\s+/g,
   (_, literal) => literal ?? ' ').trim();
@@ -672,7 +673,7 @@ async function layout({ nodes, edges }) {
         ...(isDecision(node.kind) ? [port('EAST', width, height / 2)] : [])],
     };
   });
-  const result = await elk.layout({
+  const result = await (await layoutEngine()).layout({
     id: 'flowchart', children,
     layoutOptions: {
       'elk.algorithm': 'layered', 'elk.direction': 'DOWN', 'elk.edgeRouting': 'ORTHOGONAL',

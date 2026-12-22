@@ -13,13 +13,19 @@
  * 不存「派生」——自动布局坐标、路由折线、文件框几何都由这些输入算出来。
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { gunzip, gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { packModel, unpackModel } from './model-cache.js';
+import { unpack } from './pack.js';
+import { codeStamp } from './code-stamp.js';
+import { externalDependenciesCurrent } from './parsers/clang-config.js';
 import { analysisJob } from './analysis-jobs.js';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeExpansions } from './expansion.js';
+import { resolveDbPath } from './data-dir.js';
+export { resolveDbPath };
 
 const SCHEMA_VERSION = 6;
 
@@ -161,36 +167,6 @@ export const emptyOverlay = () => ({
 });
 
 /**
- * 默认数据目录：跟 Electron 的 app.getPath('userData') 对齐。
- * 两边必须指向同一个地方，否则 `npm run serve` 和 `npm start` 会各自读写一份库，
- * 症状是「命令行里标的注，桌面版打开就没了」。
- */
-function defaultDataDir() {
-  const home = os.homedir();
-  if (process.platform === 'win32') {
-    return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'tcu-callgraph');
-  }
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'tcu-callgraph');
-  }
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'tcu-callgraph');
-}
-
-/**
- * 库文件位置，优先级：
- *   1. 显式传参 / CALLGRAPH_DB
- *   2. Electron 主进程注入的 userData 目录（CALLGRAPH_USER_DATA）
- *   3. 平台默认数据目录（与 Electron userData 同一位置）
- */
-export function resolveDbPath({ explicit, userData } = {}) {
-  if (explicit) return path.resolve(explicit);
-  if (process.env.CALLGRAPH_DB) return path.resolve(process.env.CALLGRAPH_DB);
-  const dir = userData || process.env.CALLGRAPH_USER_DATA;
-  if (dir) return path.join(path.resolve(dir), 'callgraph.db');
-  return path.join(defaultDataDir(), 'callgraph.db');
-}
-
-/**
  * 工程内容指纹：文件清单 + 字节数的 hash。
  * 不用 mtime 是因为它会被 git checkout / 复制目录整体刷新，误报太多；
  * 不读文件内容是因为大工程每次启动全量读一遍代价太高。
@@ -213,7 +189,8 @@ export function fingerprintFiles(files = []) {
  */
 export function cacheKey(files = [], focus = '', parserKey = 'builtin') {
   const h = createHash('sha1');
-  h.update('analyzed-model-v31-dispatch-expand\0');
+  // 解析代码本身也算进去，改了提取或链接规则不必再手工改版本号。
+  h.update(`model\0${codeStamp(new URL('./index.js', import.meta.url))}\0`);
   if (parserKey !== 'builtin') h.update(`parser\u0000${parserKey}\n`);
   const list = [...files].sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   for (const f of list) {
@@ -662,7 +639,7 @@ export function openStore({ dbPath, userData } = {}) {
       'INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
     ),
 
-    cacheGet: db.prepare('SELECT model FROM parse_cache WHERE fingerprint = ?'),
+    cacheGet: db.prepare('SELECT model, stats FROM parse_cache WHERE fingerprint = ?'),
     cachePut: db.prepare(
       // 同毫秒内刷新同一份缓存也获得新的 rowid，供裁剪按实际写入先后排序。
       'INSERT OR REPLACE INTO parse_cache (fingerprint, created_at, stats, model) VALUES (?, ?, ?, ?)'
@@ -698,10 +675,10 @@ export function openStore({ dbPath, userData } = {}) {
     bmDelete: db.prepare('DELETE FROM bookmark WHERE project_id = ? AND id = ?'),
   };
 
-  function writePackedModel(key, packed, keep) {
+  function writePackedModel(key, packed, keep, stats = null) {
     const { data, ...result } = packed;
     if (data) {
-      q.cachePut.run(key, nowMs(), null, data);
+      q.cachePut.run(key, nowMs(), stats && JSON.stringify(stats), data);
       q.cachePrune.run(keep);
     }
     return result;
@@ -761,6 +738,10 @@ export function openStore({ dbPath, userData } = {}) {
 
     getProject(id) {
       return q.projectById.get(id) || null;
+    },
+
+    getProjectByPath(dir) {
+      return q.projectByPath.get(path.resolve(dir)) || null;
     },
 
     /** 路径变了但内容没变时用来认亲（第一阶段只提供查询，UI 后续接） */
@@ -1157,11 +1138,24 @@ export function openStore({ dbPath, userData } = {}) {
       return writePackedModel(key, packModel(model, maxBytes), keep);
     },
 
-    async getCachedModelAsync(key) {
-      const bytes = q.cacheGet.get(key)?.model;
-      if (!bytes) return null;
-      try { return await analysisJob('cache', () => ({ bytes })); }
-      catch { return null; }
+    /** 打开工程用：连同统计一起取回，省掉重算。统计缺失时为 null，由调用方计算。 */
+    async openCachedModel(key) {
+      const row = q.cacheGet.get(key);
+      if (!row?.model) return null;
+      try {
+        const model = unpack(await promisify(gunzip)(row.model));
+        return externalDependenciesCurrent(model) ? { model, stats: parse(row.stats, null) } : null;
+      } catch {
+        q.cacheDel.run(key);
+        return null;
+      }
+    },
+
+    /** 解析线程已经打包好的模型直接压缩落盘，不必再序列化一遍。 */
+    async saveOpenedModel(key, packed, stats, { maxBytes = 40 * 1024 * 1024, keep = 12 } = {}) {
+      const data = await promisify(gzip)(packed, { level: 1 });
+      if (data.length > maxBytes) return { cached: false, reason: 'too-large', bytes: data.length };
+      return writePackedModel(key, { cached: true, rawBytes: packed.length, gzBytes: data.length, data }, keep, stats);
     },
 
     async putCachedModelAsync(key, model, { maxBytes = 40 * 1024 * 1024, keep = 12 } = {}) {

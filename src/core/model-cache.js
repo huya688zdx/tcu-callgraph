@@ -1,8 +1,8 @@
-import { deserialize, serialize } from 'node:v8';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { pack, unpack } from './pack.js';
 
 export function unpackModel(bytes) {
-  return deserialize(gunzipSync(bytes));
+  return unpack(gunzipSync(bytes));
 }
 
 export function packModel(model, maxBytes) {
@@ -20,7 +20,7 @@ export function packModel(model, maxBytes) {
     };
   }
   let packed;
-  try { packed = serialize(plain); }
+  try { packed = pack(plain); }
   catch { return { cached: false, reason: 'serialize' }; }
   const bytes = gzipSync(packed, { level: 1 });
   if (bytes.length > maxBytes) return { cached: false, reason: 'too-large', bytes: bytes.length };

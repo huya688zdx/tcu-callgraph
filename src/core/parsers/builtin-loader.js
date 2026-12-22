@@ -14,29 +14,33 @@ import { extractPool, poolSize } from './extract-pool.js';
 
 const sameStat = (file, entry) => file.bytes === entry.bytes && file.mtimeMs === entry.mtimeMs && file.ctimeMs === entry.ctimeMs;
 
-/** 从缓存取出上次的事实，分成内容未变的和需要用来比较的旧头文件。 */
-function restore(files, cache, scope, stamp) {
-  const { entries, chunks } = cache?.files(scope, stamp) ?? { entries: new Map(), chunks: new Map() };
+const stampOf = () => codeStamp(new URL('./builtin-loader.js', import.meta.url));
+const scopeOf = (root, options) => createHash('sha1').update(JSON.stringify([path.resolve(root), options])).digest('base64url');
+
+/** 从缓存取出上次的事实，分成内容未变的（previous）和需要用来比较的旧头文件（retired）。只能用一次，链接会改写它。 */
+export async function restoreFacts(root, files, options, cache) {
+  const scope = scopeOf(root, options);
+  const { entries, chunks } = cache?.files(scope, stampOf()) ?? { entries: new Map(), chunks: new Map() };
   const previous = new Map(), retired = new Map();
-  if (!entries.size) return { entries, chunks, previous, retired };
-  const facts = new Map(), uses = new Map();
-  const load = (memory, prefix, { chunk, index }) => {
-    if (!memory.has(chunk)) memory.set(chunk, cache.read(scope, prefix + chunk));
-    return memory.get(chunk)[index];
+  if (!entries.size) return { scope, chunks, previous, retired };
+  const contents = await cache.readAll(scope, [...new Set([...entries.values()].map(entry => 'c' + entry.chunk))]);
+  // 用过的外部条件只在头文件有变化时才需要核对。
+  const load = ({ chunk, index }, prefix = 'c') => {
+    if (!contents.has(prefix + chunk)) contents.set(prefix + chunk, cache.read(scope, prefix + chunk));
+    return contents.get(prefix + chunk)[index];
   };
   const present = new Set(files.map(file => file.rel));
   for (const file of files) {
     const entry = entries.get(file.rel);
     if (!entry) continue;
-    const factsOf = () => decodeFacts(load(facts, 'c', entry));
     if (entry.isHeader === file.isHeader && (sameStat(file, entry) || readSource(file).hash === entry.hash)) {
-      previous.set(file.rel, { rel: file.rel, hash: entry.hash, entry, facts: factsOf(), get uses() { return load(uses, 'u', entry); } });
-    } else if (entry.isHeader) retired.set(file.rel, factsOf());
+      previous.set(file.rel, { rel: file.rel, hash: entry.hash, entry, facts: decodeFacts(load(entry)), get uses() { return load(entry, 'u'); } });
+    } else if (entry.isHeader) retired.set(file.rel, decodeFacts(load(entry)));
   }
   for (const entry of entries.values()) {
-    if (entry.isHeader && !present.has(entry.rel)) retired.set(entry.rel, decodeFacts(load(facts, 'c', entry)));
+    if (entry.isHeader && !present.has(entry.rel)) retired.set(entry.rel, decodeFacts(load(entry)));
   }
-  return { entries, chunks, previous, retired };
+  return { scope, chunks, previous, retired };
 }
 
 /** 只写新块和清单。旧块多数内容已失效时，把剩下的并入新块。 */
@@ -81,19 +85,29 @@ function persist({ files, items, cache, scope, stamp, chunks }) {
  * @param {object} options 提取选项
  * @param {object} [settings]
  * @param {import('./facts-cache.js').FactsCache|null} [settings.cache]
+ * @param {object} [settings.prefetched] 提前调用 restoreFacts 的结果，选项不符时忽略
  * @param {number} [settings.threads] 提取线程数；默认按待提取的字节数和处理器核数决定
+ * @param {(progress:{phase:string,done:number,total:number}) => void} [settings.onProgress]
  * @returns {Promise<{facts:Array, extracted:number, threads:number, save:() => void}>}
  */
-export async function loadFacts(root, files, options, { cache = null, threads } = {}) {
-  const stamp = codeStamp(new URL('./builtin-loader.js', import.meta.url));
-  const scope = createHash('sha1').update(JSON.stringify([path.resolve(root), options])).digest('base64url');
+export async function loadFacts(root, files, options, { cache = null, prefetched = null, threads, onProgress = () => {} } = {}) {
+  const stamp = stampOf(), scope = scopeOf(root, options);
   for (let attempt = 1; ; attempt++) {
-    const { chunks, previous, retired } = restore(files, cache, scope, stamp);
+    const { chunks, previous, retired } = attempt === 1 && prefetched?.scope === scope ? prefetched : await restoreFacts(root, files, options, cache);
     const pending = files.filter(file => !previous.has(file.rel));
     const count = threads ?? poolSize(pending.reduce((sum, file) => sum + file.bytes, 0));
-    let runner = localRunner(options), items;
+    let done = 0, reported = 0;
+    const advance = (files) => {
+      done += files;
+      // 头文件改动可能牵连更多文件，总数随之增加。
+      if (Date.now() - reported < 50) return;
+      reported = Date.now();
+      onProgress({ phase: 'extract', done, total: Math.max(done, pending.length) });
+    };
+    onProgress({ phase: 'extract', done, total: pending.length });
+    let runner = localRunner(options, advance), items;
     try {
-      if (count > 1) runner = extractPool(count, options);
+      if (count > 1) runner = extractPool(count, options, advance);
       items = await gatherFacts(files, runner, previous, retired);
     } catch (error) {
       if (error instanceof SourceChanged && attempt < 4) continue;

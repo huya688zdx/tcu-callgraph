@@ -4,16 +4,18 @@ import { HeaderMacros, extractGroup, headerResolver, outlineHeader } from './bui
 import { decodeMacros, encodeOutline, packChunk } from './builtin-facts-codec.js';
 
 const { options } = workerData;
-const exported = new Map();
+const exported = new Map(), outlines = new Map();
 let context;
 
 const setup = {
-  macros(headers) {
+  outlines(list) { for (const outline of list) outlines.set(outline.rel, outline); },
+  order(headers) {
     const macros = new HeaderMacros(), orderOf = new Map();
-    for (const [order, header] of headers.entries()) {
-      orderOf.set(header.rel, order);
-      macros.add(order, decodeMacros(header));
+    for (const [order, rel] of headers.entries()) {
+      orderOf.set(rel, order);
+      macros.add(order, decodeMacros(outlines.get(rel)));
     }
+    outlines.clear();
     context = { options, resolve: headerResolver(new Set(orderOf.keys())), exportsOf: rel => exported.get(rel),
       macroAt: (rel, name) => macros.lookup(name, orderOf.get(rel)) };
   },

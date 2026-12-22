@@ -266,10 +266,15 @@ export function settleCalls(record, isCast) {
   groupRecord(record, unsettled.sites.filter((_, i) => kept[i]), unsettled.nesting);
 }
 
-/** 初始化器里的标识符各自对应的枚举值。延后填表时不再需要整份文件的枚举作用域。 */
+/**
+ * 初始化器里的标识符各自对应的枚举值。延后填表时不再需要整份文件的枚举作用域。
+ * names 与 designated 供链接阶段判断这张表有没有可能装着函数，数据表不必逐项展开。
+ */
 function withEnums({ table, tokens, shape }, enumValues) {
   return {
-    table, shape, named: tokens.some(token => token.t === 'id'),
+    table, shape,
+    names: [...new Set(tokens.filter(token => token.t === 'id').map(token => token.v))],
+    designated: tokens.some((token, i) => token.v === '.' && tokens[i + 1]?.t === 'id'),
     tokens: tokens.map(token => ({ t: token.t, v: token.v, line: token.line, col: token.col,
       ...(token.t === 'id' && enumValues.has(token.v, token) && { enum: enumValues.get(token.v, token) }) })),
   };

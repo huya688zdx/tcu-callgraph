@@ -11,7 +11,7 @@ import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { settleCalls, tokenEnums } from './builtin-extract.js';
 import { collectFacts, collectProfileFacts, headerResolver } from './builtin-facts.js';
-import { loadFacts } from './builtin-loader.js';
+import { loadFacts, restoreFacts } from './builtin-loader.js';
 
 const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
 const isHostSimFile = (file) => /(^|\/)(host|sim|simulator|pc|posix|win32)(\/|_|-)/i.test(file);
@@ -256,8 +256,7 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   const parsedSlots = new WeakMap();
   const declarationsIn = (file, name) => dispatchDeclarations.get(file)?.get(name);
   const prototypeIndex = new Map();
-  /** 文件作用域原型里，位置在 location 之前的最后一个。 */
-  const prototypeAt = (name, file, location) => {
+  const prototypesOf = (file) => {
     if (!prototypeIndex.has(file)) {
       const index = new Map(), list = filePrototypes.get(file) || [];
       for (let i = 0; i < list.length; i += 3) {
@@ -267,8 +266,10 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
       }
       prototypeIndex.set(file, index);
     }
-    return prototypeIndex.get(file).get(name)?.findLast(p => compareLocation(location, p.declaration) > 0);
+    return prototypeIndex.get(file);
   };
+  /** 文件作用域原型里，位置在 location 之前的最后一个。 */
+  const prototypeAt = (name, file, location) => prototypesOf(file).get(name)?.findLast(p => compareLocation(location, p.declaration) > 0);
   const declarationAt = (name, file, location) => {
     const prototype = prototypeAt(name, file, location);
     const list = declarationsIn(file, name);
@@ -299,6 +300,8 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   // 只有会被当作调用入口的名字，或经成员写入函数的对象，才需要建表和跟踪写入。
   // 其余局部变量、标定数组占绝大多数，填表和查作用域都是白费。
   const dispatchNames = new Set();
+  const mayBeFunction = (name, file) => byName.has(name) || headerPrototypes.has(name) ||
+    !!prototypesOf(file).get(name) || !!declarationsIn(file, name);
   const noteCalls = (calls) => {
     for (const { callee, receiver } of calls) {
       if (callee ? !byName.has(callee) : receiver) dispatchNames.add(callee || receiver);
@@ -315,8 +318,9 @@ export function linkFacts(root, plan, collected, { scan = null, startedAt = Date
   }
   for (const uses of aliasUsesByFile.values()) for (const { alternative } of uses) if (alternative) dispatchNames.add(alternative.receiver);
   for (const initializer of initializers) {
-    // 不含标识符的初始化器填不出函数，只有被调用时才需要知道它的形状。
-    if (!initializer.named && !dispatchNames.has(initializer.table.name)) { initializer.table.unused = true; continue; }
+    // 标定、寄存器一类的数据表里没有函数名，只有被当作调用入口时才需要知道它的形状。
+    const { table, names, designated } = initializer;
+    if (!designated && !dispatchNames.has(table.name) && !names.some(name => mayBeFunction(name, table.file))) { table.unused = true; continue; }
     fillTable(initializer, lookupInitializerType,
       (token, file, functionId) => targetKind(token.v, file, token, functionId) === 'function', tokenEnums);
   }
@@ -1004,12 +1008,18 @@ export const builtinParser = {
    * 与 parse 结果相同，但复用缓存里没有失效的文件，其余按待处理的源码量决定是否分给多个线程。
    * save 把本次结果写回缓存，可以等模型交出去之后再调用。
    */
-  async load(root, { scan, parserOptions, cache = null, threads }) {
+  async load(root, { scan, parserOptions, cache = null, prefetched, threads, onProgress = () => {} }) {
     const startedAt = Date.now();
     const plan = parsePlan(root, null, scan, parserOptions);
     if (plan.options.pruneInactive) return { model: linkFacts(root, plan, collectAll(root, plan), { scan, startedAt }), extracted: plan.files.length, threads: 1, save() {} };
-    const { facts, ...rest } = await loadFacts(root, plan.files, plan.options, { cache, threads });
+    const { facts, ...rest } = await loadFacts(root, plan.files, plan.options, { cache, prefetched, threads, onProgress });
+    onProgress({ phase: 'link' });
     return { model: linkFacts(root, plan, { facts }, { scan, startedAt }), ...rest };
+  },
+  /** 还不知道解析参数时，先按默认选项把上次的事实读进来，交给 load 的 prefetched。 */
+  prefetch(root, scan, cache) {
+    const { files, options } = parsePlan(root, null, scan);
+    return restoreFacts(root, files, options, cache);
   },
   buildDataflow: buildBuiltinDataflow,
   compareDefinitions: definitionsOf,

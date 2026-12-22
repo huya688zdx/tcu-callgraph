@@ -24,6 +24,8 @@ import { needsCounterAnalysis, projectTasks, taskPeriods, withTaskPeriods } from
 import { traceToTasks } from './core/task-trace.js';
 import { readChangeQuery, changesPage } from './core/mcp-changes.js';
 import { analysisJob, analysisModel } from './core/analysis-jobs.js';
+import { takeOpenThread } from './core/open-thread.js';
+import { factsCachePath } from './core/data-dir.js';
 import { createMcpServer } from './mcp.js';
 import {
   DEFAULT_AI_CONFIG,
@@ -85,6 +87,9 @@ let root = '';
 let ROOT_LABEL = '';
 let MODEL = null;
 let S = null;
+// 打开工程时统计在解析线程里稍后算完，不让首屏等它。
+let statsPending = null;
+const currentStats = async () => S ?? await statsPending ?? S;
 let PROJECT = null;
 let overlay = { nodes: {}, edges: {}, notes: [], deleted: { nodes: {}, edges: {} }, layout: {} };
 // 工程切换互斥：openTarget 里有 await，不挡的话两个切换请求会交错改写上面这批变量
@@ -173,7 +178,16 @@ function analyzeTasks(model, opts = {}) {
 }
 
 // Electron 停止服务时断开 IPC，让服务先终止正在扫描源码的子进程。
-if (process.connected) process.once('disconnect', () => process.exit(0));
+const cacheWrites = new Set();
+function trackWrite(promise) {
+  const write = promise.catch(() => {}).finally(() => cacheWrites.delete(write));
+  cacheWrites.add(write);
+}
+if (process.connected) process.once('disconnect', async () => {
+  // 刚解析完就关闭时让缓存写完，下次才不用重来；主进程最多等 2 秒。
+  if (cacheWrites.size) await Promise.race([Promise.all(cacheWrites), new Promise(resolve => setTimeout(resolve, 1500))]);
+  process.exit(0);
+});
 
 /** 变量/数据流查询或失效标注检查需要 AST 时再构建；完成后升级磁盘缓存。 */
 async function ensureAnalysis(model) {
@@ -371,8 +385,9 @@ function scanInProcess(target, scan, options) {
   });
 }
 
-async function loadTargetModel(abs, isFile, parserId, parserOptions) {
+async function loadTargetModel(abs, isFile, parserId, parserOptions, onProgress = () => {}) {
   const t0 = performance.now();
+  onProgress({ phase: 'scan' });
   const parser = resolveParserForTarget(isFile ? abs : abs + path.sep, parserId);
   const status = parser.available(parserOptions);
   if (!status.ok) throw new Error(status.reason || `解析器不可用：${parser.id}`);
@@ -381,46 +396,57 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   const isDot = parser.id === 'dot';
   const scanRoot = isFile ? path.dirname(abs) : abs;
   const focus = isFile ? path.relative(path.dirname(abs), abs).replace(/\\/g, '/') : '';
-  const scan = isDot ? null : await analysisJob('scan', () => scanRoot);
+  const thread = isDot ? null : takeOpenThread(scanRoot, factsCachePath(store.file));
+  const scan = thread && await thread.scan();
   const resolvedOptions = isDot ? (parserOptions || {}) : resolveBuildProfileOptions(scanRoot, parser.id, parserOptions, scan?.files || []);
   const parserKey = parser.cacheKey?.(scanRoot, resolvedOptions, status) ?? parser.id + ':2';
   const key = scan && !scan.warnings.length ? cacheKey(scan.files, focus, parserKey) : '';
   const scanMs = performance.now() - t0;
 
   const readAt = performance.now();
-  let model = key ? await store.getCachedModelAsync(key) : null;
-  const fromCache = !!model;
+  let opened = key ? await store.openCachedModel(key) : null;
+  const fromCache = !!opened;
+  if (fromCache || !parser.load) thread?.close();
   const cacheReadMs = performance.now() - readAt;
   const parseAt = performance.now();
-  if (model) {
+  if (opened) {
+    const { model } = opened;
     model.root = isFile ? path.dirname(abs) : abs;
     model.parserId = parser.id;
     model.parserName = parser.name;
     if (focus) model.focusFile = focus;
-    rebuildIndex(model);
-  } else if (parser.id === 'builtin' || parser.id === 'clang-ast') {
-    model = rebuildIndex(await scanInProcess(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }));
+  } else if (parser.load) {
+    opened = await thread.parse({ target: abs, parserId: parser.id, parserOptions: resolvedOptions }, onProgress);
+  } else if (parser.id === 'clang-ast') {
+    opened = { model: await scanInProcess(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }) };
   } else {
-    model = await loadModel(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions });
+    opened = { model: await loadModel(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }) };
   }
+  const model = rebuildIndex(opened.model);
   const analyzeMs = performance.now() - parseAt;
 
   // 首屏只需要调用关系；变量清单/数据流由 ensureAnalysis 按需构建。
-  const saveAt = performance.now();
   modelCacheKeys.set(model, key);
-  if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
-    try {
-      const r = await store.putCachedModelAsync(key, model);
-      if (!r.cached) console.log(`[缓存] 未缓存：${r.reason}`);
-    } catch (error) {
-      console.warn('[缓存] 解析缓存写入失败：', error.message);
-    }
-  }
-  const cacheWriteMs = performance.now() - saveAt;
   const loadMs = Math.round(performance.now() - t0);
   model.elapsedMs = loadMs;
-  if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms / 缓存写入 ${Math.round(cacheWriteMs)}ms`);
-  return { model, fromCache, loadMs };
+  if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms${
+    opened.extracted === undefined ? '' : ` / 重新提取 ${opened.extracted} 个文件`}${opened.threads > 1 ? `（${opened.threads} 线程）` : ''}`);
+  // 落盘不影响结果，不让首屏等它。外部解析器重做一遍代价很高，仍等写完再继续。
+  if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
+    const saving = opened.bytes ? opened.stats.then(summary => store.saveOpenedModel(key, opened.bytes, summary))
+      : store.putCachedModelAsync(key, model);
+    const saved = saving.then(r => { if (!r.cached) console.log(`[缓存] 未缓存：${r.reason}`); })
+      .catch(error => console.warn('[缓存] 解析缓存写入失败：', error.message));
+    if (opened.bytes) trackWrite(Promise.all([saved, thread.closed]));
+    else await saved;
+  }
+  // 没有补过手工节点和推断边时，统计可以直接沿用。
+  const { _index: index } = model;
+  const statsOf = async (current) => {
+    const summary = current._index === index && await Promise.resolve(opened.stats).catch(() => null);
+    return summary ? { ...summary, elapsedMs: loadMs } : stats(current);
+  };
+  return { model, fromCache, loadMs, statsOf };
 }
 
 const manualNodesKey = (projectId) => `manual.nodes.${projectId}`;
@@ -823,7 +849,7 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
 }
 
 /** 加载完成后整体切换会话，工程标注仍以 project_id 为准。 */
-async function openTarget(targetPath, { first = false, selection, refreshCurrent } = {}) {
+async function openTarget(targetPath, { first = false, selection, refreshCurrent, onProgress } = {}) {
   const abs = path.resolve(targetPath);
   const entry = await fs.promises.stat(abs).catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -836,14 +862,14 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   console.log(`[加载] ${abs}`);
   let loaded, fallback = null;
   try {
-    loaded = await loadTargetModel(abs, isFile, parserId, selection?.parserOptions ?? parserOptionsFor(parserId, isFile ? path.dirname(abs) : abs));
+    loaded = await loadTargetModel(abs, isFile, parserId, selection?.parserOptions ?? parserOptionsFor(parserId, isFile ? path.dirname(abs) : abs), onProgress);
   } catch (error) {
     if (selection || parserId === 'builtin' || (isFile && /\.(dot|gv)$/i.test(abs))) throw error;
     fallback = `${parserId} 加载失败，已回退到内置快速解析：${error.message}`;
     console.warn(`[解析器] ${fallback}`);
-    loaded = await loadTargetModel(abs, isFile, 'builtin', parserOptionsFor('builtin', isFile ? path.dirname(abs) : abs));
+    loaded = await loadTargetModel(abs, isFile, 'builtin', parserOptionsFor('builtin', isFile ? path.dirname(abs) : abs), onProgress);
   }
-  const { model, fromCache, loadMs } = loaded;
+  const { model, fromCache, loadMs, statsOf } = loaded;
   // 同工程刷新期间照常接受写入。先在局部构建模型，发布前再检查会话并读最新存档。
   if (refreshCurrent) {
     refreshCurrent();
@@ -876,8 +902,6 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   });
   applyManualNodes(model, project.id, reconciled.list);
   applyInferredEdges(model, project.id);
-  const st = stats(model);
-
   const ov = store.loadOverlay(project.id);
   ov.deleted = ov.deleted || { nodes: {}, edges: {} };
   ov.deleted.nodes = ov.deleted.nodes || {};
@@ -901,7 +925,7 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   ROOT_LABEL = project.name;
   MODEL = model;
   parserFallback = fallback;
-  S = st;
+  S = null;
   if (PROJECT?.id !== project.id) gitBeforeSnapshotByProject.clear();
   PROJECT = project;
   COMPARISON = null;
@@ -915,20 +939,24 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
     store.appendEvent(project.id, { op: 'baseline', target: 'open', after: { ...ov, manualNodes: manualNodesMap(reconciled.list) }, actor: 'system' });
   }
 
-  console.log(
-    `[就绪] 文件 ${st.files} / 函数 ${st.functions} / 边 ${st.edges} / 宏 ${st.macros} / 耗时 ${loadMs}ms${
-      fromCache ? '（解析缓存）' : ''
-    }`
-  );
+  statsPending = statsOf(model).then((st) => {
+    if (MODEL === model) S ??= st;
+    console.log(
+      `[就绪] 文件 ${st.files} / 函数 ${st.functions} / 边 ${st.edges} / 宏 ${st.macros} / 耗时 ${loadMs}ms${
+        fromCache ? '（解析缓存）' : ''
+      }`
+    );
+    return st;
+  });
   console.log(`[存储] ${store.file} · 工程 #${project.id} ${project.isNew ? '(新建)' : ''}`);
   // Git 监听异步安装，不阻塞切换工程接口返回；同时后台预热已有变更标记的函数流程图
-  if (refreshCurrent) return { project, stats: st };
+  if (refreshCurrent) return { project, stats: await statsPending };
   void startGitWatch(abs, project.id);
   const prewarmEntries = Object.entries(ov.nodes || {})
     .filter(([, data]) => data && ['modified', 'added'].includes(data.change))
     .map(([id, data]) => ({ id, change: data.change }));
   if (prewarmEntries.length) prewarmChangedFlowcharts(project.id, model, prewarmEntries);
-  return { project, stats: st };
+  return { project, stats: first ? null : await statsPending };
 }
 
 let liveRefresh;
@@ -6616,6 +6644,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/stats') {
+      const S = await currentStats();
       const tasks = () => COMPARISON ? [
         ...projectTasks(COMPARISON.beforeModel).map(task => ({ ...task, version: 'before' })),
         ...projectTasks(COMPARISON.afterModel).map(task => ({ ...task, version: 'after' })),
@@ -7074,6 +7103,7 @@ export const server = http.createServer(async (req, res) => {
     // 导出会话：标注 + 删除记录 + 手工布局 + 书签 + 操作历史，打成单个 .cgx
     if (u.pathname === '/api/session/export') {
       const withEvents = u.searchParams.get('events') !== '0';
+      const S = await currentStats();
       const eventsTotal = store.countEvents(PROJECT.id);
       const savedPage = store.getSetting('ui.last-view.' + PROJECT.id);
       const payload = {
