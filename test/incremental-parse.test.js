@@ -12,8 +12,6 @@ import { builtinParser } from '../src/core/parsers/builtin-parser.js';
 import { FactsCache } from '../src/core/parsers/facts-cache.js';
 import { collectFacts } from '../src/core/parsers/builtin-facts.js';
 import { decodeFacts, encodeFacts } from '../src/core/parsers/builtin-facts-codec.js';
-import { lexDirectives } from '../src/core/directives.js';
-import { lex } from '../src/core/lexer.js';
 import { pack, unpack } from '../src/core/pack.js';
 
 const random = (seed) => {
@@ -273,16 +271,6 @@ test('事实经紧凑编码往返后不变，未知字段也不会丢', (t) => {
       const plain = ({ initializers, ...rest }) => ({ ...rest, initializers: initializers.map(({ table, shape, names, designated, tokens }) => ({ table, shape, names, designated, tokens })) });
       assert.deepEqual(plain(decodeFacts(unpack(pack(encodeFacts(facts))))), plain(facts), `种子 ${seed} ${facts.rel}`);
     }
-  }
-});
-
-test('只扫预处理指令与完整词法分析取得相同的指令', () => {
-  const pieces = ['#define A 1', '  #include "x.h"', '# if 0', '#endif', '/* c */', '/* 跨行\n#define IN_COMMENT 1\n*/', '// #define NO', '"str\\"#"', '\'"\'', '"断开\\\n#x"',
-    '#define LONG a \\\n  b \\\r\n c', '\n', '\n', '\r\n', ' ', '\t', 'x', '/', '*/', '\\', '"', '\'', '#', '/*', '\r', '\u2028#define Z 1', '#define S "//" /* c'];
-  for (let seed = 1; seed <= 3000; seed++) {
-    const r = random(seed), text = repeat(1 + r.int(14), () => r.pick(pieces) + (r.chance(0.5) ? '\n' : '')).join('');
-    assert.deepEqual(lexDirectives(text).map(({ v, line }) => [v, line]),
-      lex(text).filter(token => token.t === 'preproc').map(({ v, line }) => [v, line]), JSON.stringify(text));
   }
 });
 

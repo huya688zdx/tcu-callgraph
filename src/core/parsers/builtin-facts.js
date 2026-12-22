@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { collectEnumValues, findFunctions, scanCalls } from '../extract.js';
-import { lexDirectives } from '../directives.js';
+import { lex } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
 import { dependencyStamp } from './clang-config.js';
 import { preprocessProfile } from './builtin-includes.js';
@@ -55,7 +55,8 @@ export function outlineHeader(file) {
   const { text, hash, warning } = readSource(file);
   if (warning) return { rel: file.rel, includes: [], macros: [], hasEnum: false };
   const scope = fileMacroScope(new Map());
-  const { includes } = preprocess(lexDirectives(text), scope, file.rel);
+  // 直接复用词法分析器：续行、注释的口径必须与正式提取一致，否则两边看到的是不同的定义。
+  const { includes } = preprocess(lex(text, file.rel).filter(token => token.t === 'preproc'), scope, file.rel);
   return { rel: file.rel, hash, includes, macros: [...scope.changes], hasEnum: /\benum\b/.test(text) };
 }
 

@@ -90,7 +90,8 @@ export function extractPool(size, options, onDone = () => {}) {
     },
     /**
      * 头文件组等到它包含的组给出枚举值就开始，不按轮次整批等待；源文件等全部枚举值。
-     * 空闲线程出现时才把已经就绪的小文件凑成一块，大文件先做，免得最后只剩一个线程在忙。
+     * 有别的文件在等的先做，其次是一个文件就够一块的，免得最后只剩一个线程在忙。
+     * 其余按原来的次序凑块：同目录的文件内容相近，放在一起缓存只有打乱时的一半大。
      */
     async extractAll(groups, sources) {
       const results = [], ready = [], blocked = new Map(), dependents = new Map();
@@ -108,10 +109,11 @@ export function extractPool(size, options, onDone = () => {}) {
         if (!group.waits.length) release(group);
       }
       const rest = sources.map(file => ({ files: [file] }));
-      const rank = group => (dependents.has(group.key) ? 2 : group.enums ? 1 : 0);
+      const place = new Map([...groups, ...rest].map((group, i) => [group, i]));
+      const rank = group => (dependents.has(group.key) ? 3 : group.enums ? 2 : sizeOf(group.files) >= CHUNK_BYTES ? 1 : 0);
       const start = () => {
         if (!enumsLeft) for (const group of rest.splice(0)) release(group);
-        if (!sorted) ready.sort((a, b) => rank(a) - rank(b) || sizeOf(a.files) - sizeOf(b.files));
+        if (!sorted) ready.sort((a, b) => rank(a) - rank(b) || place.get(b) - place.get(a));
         sorted = true;
         while (ready.length && running < size) {
           const part = [];
