@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { boundSavedEvidence, sourceEvidence } from '../web/lib/ai-source-evidence.js';
+import { mergeChats, sanitizeChats } from './core/ai-chats.js';
 import { createTurnRegistry } from './core/ai-turns.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -34,14 +34,13 @@ import {
   normalizeAiConfig,
   publicAiConfig,
   runAiAgent,
-  sanitizeSuggestions,
   testConnection as testAiConnection,
 } from './core/ai-agent.js';
 import { aiTranslator } from './core/ai-messages.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
-import { boundSavedCodeAttachments, sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
+import { sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
 import { diffViewScopes } from './core/view-scope.js';
 import { collectOrphans as collectOrphansOf, countOrphans } from './core/orphans.js';
@@ -2849,169 +2848,18 @@ export const server = http.createServer(async (req, res) => {
 
     if (u.pathname === '/api/ai/chats') {
       const chatKey = `ai.chats.${PROJECT.id}`;
-      const sanitizeChainList = (rawChains) => (Array.isArray(rawChains) ? rawChains : []).slice(0, 12).map((ch) => ({
-        id: String(ch?.id || '').slice(0, 120),
-        title: String(ch?.title || '').slice(0, 120),
-        kind: ['call', 'dataflow', 'mixed'].includes(ch?.kind) ? ch.kind : 'call',
-        ...(Array.isArray(ch?.edgeKeys) && { edgeKeys: ch.edgeKeys.slice(0, 19).map(k => String(k).slice(0, 512)) }),
-        steps: (Array.isArray(ch?.steps) ? ch.steps : []).slice(0, 20).map((s) => ({
-          id: String(s?.id || '').slice(0, 200),
-          name: String(s?.name || '').slice(0, 120),
-          file: String(s?.file || '').slice(0, 200),
-          line: Number(s?.line) || 0,
-          ...(s?.edgeKind ? { edgeKind: String(s.edgeKind).slice(0, 24) } : {}),
-        })).filter((s) => s.id),
-      })).filter((ch) => ch.steps.length);
-      const sanitizePresentation = (raw) => {
-        if (!raw || typeof raw !== 'object' || !Array.isArray(raw.steps) || !raw.steps.length) return null;
-        return {
-          id: String(raw.id || '').slice(0, 120),
-          title: String(raw.title || '逻辑导览').slice(0, 120),
-          steps: raw.steps.slice(0, 12).map((s, idx) => ({
-            index: Number(s?.index) || idx,
-            title: String(s?.title || `步骤 ${idx + 1}`).slice(0, 120),
-            summary: String(s?.summary || '').slice(0, 400),
-            nodeIds: (Array.isArray(s?.nodeIds) ? s.nodeIds : []).slice(0, 40).map((id) => String(id).slice(0, 200)),
-            edgeKeys: (Array.isArray(s?.edgeKeys) ? s.edgeKeys : []).slice(0, 60).map((k) => String(k).slice(0, 320)),
-            ...(s?.focusNodeId ? { focusNodeId: String(s.focusNodeId).slice(0, 200) } : {}),
-          })),
-        };
-      };
-      const sanitizeHealthReport = (raw) => {
-        if (!raw || typeof raw !== 'object') return null;
-        return {
-          score: Math.max(0, Math.min(100, Number(raw.score) || 0)),
-          summary: String(raw.summary || '').slice(0, 300),
-          issues: (Array.isArray(raw.issues) ? raw.issues : []).slice(0, 20).map((it) => ({
-            id: String(it?.id || '').slice(0, 80),
-            category: String(it?.category || '').slice(0, 32),
-            severity: ['high', 'medium', 'low'].includes(it?.severity) ? it.severity : 'medium',
-            title: String(it?.title || '').slice(0, 120),
-            detail: String(it?.detail || '').slice(0, 300),
-            nodeIds: (Array.isArray(it?.nodeIds) ? it.nodeIds : []).slice(0, 20).map((id) => String(id).slice(0, 200)),
-            ...(it?.fixPrompt ? { fixPrompt: String(it.fixPrompt).slice(0, 300) } : {}),
-          })),
-        };
-      };
-      const sanitizeChats = (raw) => {
-        const list = Array.isArray(raw?.threads) ? raw.threads : [];
-        const threads = [];
-        const seen = new Set();
-        for (const item of list.slice(0, 30)) {
-          if (!item || typeof item !== 'object') continue;
-          const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : '';
-          if (!id || seen.has(id)) continue;
-          seen.add(id);
-          const title = String(item.title || '新对话').trim().slice(0, 80) || '新对话';
-          const customTitle = Boolean(item.customTitle);
-          const updatedAt = Number(item.updatedAt) || Date.now();
-          const bookmarkId = Number.isInteger(item.bookmarkId) && item.bookmarkId > 0 ? item.bookmarkId : null;
-          const bookmarkName = typeof item.bookmarkName === 'string' && item.bookmarkName.trim()
-            ? item.bookmarkName.trim().slice(0, 80) : '';
-          const messages = (Array.isArray(item.messages) ? item.messages : []).slice(-80)
-            .filter((m) => m && ['user', 'assistant'].includes(m.role))
-            .map((m) => {
-              const chains = m.role === 'assistant' ? sanitizeChainList(m.chains) : [];
-              const presentation = m.role === 'assistant' ? sanitizePresentation(m.presentation) : null;
-              const healthReport = m.role === 'assistant' ? sanitizeHealthReport(m.healthReport) : null;
-              const subagents = m.role === 'assistant' && Array.isArray(m.subagents) ? m.subagents.slice(0, 4).map((sa) => ({
-                id: String(sa?.id || '').slice(0, 80),
-                title: String(sa?.title || '').slice(0, 80),
-                ok: sa?.ok !== false,
-                summary: String(sa?.summary || '').slice(0, 1200),
-                steps: Number(sa?.steps) || 0,
-              })) : [];
-              const changeset = m.role === 'assistant' && m.changeset?.id ? {
-                id: String(m.changeset.id).slice(0, 80),
-                ops: (Array.isArray(m.changeset.ops) ? m.changeset.ops : []).slice(0, 10).map((op) => String(op).slice(0, 40)),
-              } : null;
-              return {
-                role: m.role,
-                ...(m.role === 'user' && validTurnId(m.pendingTurn) ? { pendingTurn: m.pendingTurn } : {}),
-                text: String(m.text || '').slice(0, 8000),
-                ...(m.role === 'user' && /^[\w-]{12,80}$/.test(m.pendingTurn?.turnId || '') ? { pendingTurn: {
-                  turnId: m.pendingTurn.turnId, mode: m.pendingTurn.mode === 'read' ? 'read' : 'edit',
-                  hasContext: Boolean(m.pendingTurn.hasContext),
-                } } : {}),
-                ...(m.role === 'user' && typeof m.selectionSummary === 'string' && m.selectionSummary.trim()
-                  ? { selectionSummary: m.selectionSummary.trim().slice(0, 300) } : {}),
-                ...(m.role === 'user' && Array.isArray(m.attachedFiles) ? { attachedFiles: m.attachedFiles } : {}),
-                ...(m.role === 'assistant' && Array.isArray(m.suggestions) ? { suggestions: sanitizeSuggestions(m.suggestions) } : {}),
-                ...(chains.length ? { chains } : {}),
-                ...(presentation ? { presentation } : {}),
-                ...(healthReport ? { healthReport } : {}),
-                ...(subagents.length ? { subagents } : {}),
-                ...(changeset ? { changeset } : {}),
-                ...(m.role === 'assistant' && Array.isArray(m.evidence) ? { evidence: sourceEvidence(m.evidence) } : {}),
-                ...(m.role === 'assistant' && typeof m.recovery?.turnId === 'string' ? { recovery: {
-                  turnId: m.recovery.turnId.slice(0, 80),
-                  mode: m.recovery.mode === 'read' ? 'read' : 'edit',
-                  state: ['safe', 'changed', 'unknown'].includes(m.recovery.state) ? m.recovery.state : 'unknown',
-                  hasContext: Boolean(m.recovery.hasContext),
-                } } : {}),
-                ...(m.role === 'assistant' && m.completed ? { completed: true } : {}),
-                ...(typeof m.thinking === 'string' && m.thinking ? { thinking: m.thinking.slice(0, 4000) } : {}),
-                ...(Array.isArray(m.tools) && m.tools.length ? {
-                  tools: m.tools.slice(0, 20).map((tl) => ({
-                    name: String(tl?.name || '').slice(0, 64),
-                    ok: tl?.ok !== false,
-                    ...(tl?.blocked ? { blocked: true } : {}),
-                    ...(typeof tl?.target === 'string' ? { target: tl.target.slice(0, 100) } : {}),
-                    ...(['read', 'edit'].includes(tl?.access) ? { access: tl.access } : {}),
-                    summary: String(tl?.summary || '').slice(0, 240),
-                    ...(typeof tl?.digest === 'string' && tl.digest ? { digest: tl.digest.slice(0, 600) } : {}),
-                  })),
-                } : {}),
-                ...(Array.isArray(m.questionOptions) && m.questionOptions.length ? {
-                  questionOptions: m.questionOptions.slice(0, 8).map((opt) => ({
-                    label: String(opt?.label || '').slice(0, 120),
-                    ...(opt?.description ? { description: String(opt.description).slice(0, 240) } : {}),
-                  })).filter((opt) => opt.label),
-                  ...(Number.isInteger(m.questionSelected) && m.questionSelected >= 0 ? { questionSelected: m.questionSelected } : {}),
-                  ...(m.allowCustom === false ? { allowCustom: false } : {}),
-                } : {}),
-                ...(m.metrics && typeof m.metrics === 'object' ? {
-                  metrics: {
-                    promptTokens: Number(m.metrics.promptTokens) || 0,
-                    completionTokens: Number(m.metrics.completionTokens) || 0,
-                    totalTokens: Number(m.metrics.totalTokens) || 0,
-                    contextEstTokens: Number(m.metrics.contextEstTokens) || 0,
-                    contextWindow: Number(m.metrics.contextWindow) || 32768,
-                    tokPerSec: Number(m.metrics.tokPerSec) || 0,
-                    elapsedMs: Number(m.metrics.elapsedMs) || 0,
-                    estimated: Boolean(m.metrics.estimated),
-                  },
-                } : {}),
-                ...(m.isSummary ? { isSummary: true } : {}),
-                ...(m.error ? { error: true } : {}),
-              };
-            });
-          threads.push({
-            id,
-            title,
-            ...(customTitle ? { customTitle: true } : {}),
-            ...(bookmarkId ? { bookmarkId } : {}),
-            ...(bookmarkName ? { bookmarkName } : {}),
-            updatedAt,
-            messages,
-          });
-        }
-        const activeId = typeof raw?.activeId === 'string' && seen.has(raw.activeId)
-          ? raw.activeId : (threads[0]?.id || '');
-        boundSavedCodeAttachments(threads, activeId);
-        boundSavedEvidence(threads, activeId);
-        return { activeId, threads };
-      };
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let p;
-        try { p = await readJson(req, res, 4 * 1024 * 1024); } catch { return; }
+        try { p = await readJson(req, res, 16 * 1024 * 1024); } catch { return; }
         if (p?.projectId != null && Number(p.projectId) !== PROJECT.id) {
           return json(res, { ok: false, error: '工程已切换，请刷新对话列表' }, 409);
         }
-        const clean = sanitizeChats(p);
-        store.setSetting(chatKey, clean);
-        return json(res, { ok: true, projectId: PROJECT.id, projectName: PROJECT.name, ...clean });
+        const { chats, missing } = mergeChats(p.partial === true ? store.getSetting(chatKey, null) : null, p);
+        store.setSetting(chatKey, chats);
+        // 逐轮保存时不回传全部对话，页面只需要知道哪些还要补传。
+        if (p.partial === true) return json(res, { ok: true, projectId: PROJECT.id, missing });
+        return json(res, { ok: true, projectId: PROJECT.id, projectName: PROJECT.name, ...chats });
       }
       const saved = sanitizeChats(store.getSetting(chatKey, { activeId: '', threads: [] }));
       return json(res, { ok: true, projectId: PROJECT.id, projectName: PROJECT.name, ...saved });
