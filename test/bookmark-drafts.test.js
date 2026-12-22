@@ -74,7 +74,7 @@ test('未命名画布和被替换的画布也存成草稿，撤销带回后不�
   await u.click('.bm-draft .bm-open');
   assert.equal(await u.canvas(), '- | shift_top / diag_clear / file');
   await u.open('油压');
-  assert.deepEqual(await ws.drafts(), { '': 'shift_top / diag_clear / file ; diag_read / adc_poll / file' }, '两份未命名画布各留各的');
+  assert.deepEqual(await ws.drafts(), { 换挡: 'shift_top / diag_clear / file', '': 'diag_read / adc_poll / file' }, '各留各的，书签没了仍记着原来的名字');
   await u.panel();
   await u.click('.bm-draft .bm-delete');
   await u.click('.bm-draft .bm-delete');
@@ -188,7 +188,7 @@ test('打开草稿后撤销，草稿回到列表里', async (t) => {
   await u.open('换挡（书签已删除）');
   await u.undo();
   await u.go();
-  assert.equal((await ws.drafts())['']?.includes('shift_top / diag_read / file'), true, '书签没了的草稿也一样');
+  assert.deepEqual(await ws.drafts(), { 换挡: 'shift_top / diag_read / file', '': loose }, '书签没了的草稿也一样，仍记着原来的名字');
 });
 
 test('替换别的书签后，它原来的草稿仍在，保存、刷新都不删', async (t) => {

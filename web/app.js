@@ -25,7 +25,7 @@ import { clearDataflow } from './lib/df.js';
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
 import { bookmarkBinding, bookmarkBindingAt, canvasStatus, missingText, catchUp, installBinding, recheckBinding, rememberBinding, reviseBookmark } from './lib/bookmarks.js';
-import { claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks } from './lib/drafts.js';
+import { claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks, orphanCanvas } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
 import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
@@ -194,8 +194,11 @@ async function loadView(rootId, opts = {}) {
     installCanvas(opts.canvas, { created: opts.created ?? (opts.binding === null && !opts.canvas && !opts.draft), browsed: opts.browsed });
     if (left) leaveCanvas(left, { discard: opts.discard });
     // 画布上已经是这份内容，草稿里的那份就是多余的
-    if (opts.draft) claimDraft(opts.draft);
-    else if (opts.canvas) dropDraft(leavingCanvas());
+    if (opts.draft) {
+      const { bookmarkId: id, baseRevision: revision } = opts.draft;
+      if (id && !opts.binding) orphanCanvas({ ...opts.draft, id, revision }, true);
+      claimDraft(opts.draft);
+    } else if (opts.canvas) dropDraft(leavingCanvas());
   }
   state.hoverRelation = null;
   state.selected = data.nodes.some((node) => node.id === selected) ? selected : null;
