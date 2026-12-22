@@ -959,8 +959,10 @@ const TRANSIENT_CODES = new Set(['ECONNRESET', 'EPIPE', 'EAI_AGAIN', 'ETIMEDOUT'
 const networkCode = error => error?.cause?.code ?? error?.cause?.errors?.[0]?.code ?? error?.code ?? '';
 
 function retryDelay(attempt, retryAfter) {
+  // Retry-After 可以是秒数，也可以是 HTTP 日期。
   const seconds = Number(retryAfter);
-  return Number.isFinite(seconds) && seconds > 0 ? Math.min(10_000, seconds * 1000) : 400 * 3 ** attempt;
+  const wait = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+  return wait > 0 ? Math.min(10_000, wait) : 400 * 3 ** attempt;
 }
 
 function pause(ms, signal) {

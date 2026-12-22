@@ -228,6 +228,17 @@ test('只有提到工具或消息角色的报错才换成兼容模式，其他�
   assert.equal(echoed.requests.length, 1);
 });
 
+test('限流时按 Retry-After 等待，秒数和 HTTP 日期都认', async () => {
+  // HTTP 日期只精确到秒，取 3 秒后，实际等待在 2~3 秒之间。
+  for (const [value, least] of [['1', 990], [() => new Date(Date.now() + 3000).toUTCString(), 1900]]) {
+    const began = performance.now();
+    const { result, requests } = await converse([() => new Response('{}', { status: 429, headers: { 'Retry-After': typeof value === 'function' ? value() : value } }), say('好')]);
+    assert.deepEqual([result.answer, requests.length], ['好', 2]);
+    const waited = performance.now() - began;
+    assert.ok(waited >= least && waited < 6000, `${waited}`);
+  }
+});
+
 test('放不下全部历史时保留压缩摘要，并告诉模型略去了多少条', async () => {
   const para = '换挡控制在 10 毫秒任务里读取输入轴转速并计算目标油压。'.repeat(130);
   const summary = { role: 'assistant', text: '[上下文摘要]\n用户：约定只改 Z155，绝不要动 Z144。', isSummary: true };
