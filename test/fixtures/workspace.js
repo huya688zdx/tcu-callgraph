@@ -2,6 +2,7 @@
  * 书签与时间轴用例共用：一个小工程、真实服务、真实浏览器。
  * 所有操作都走鼠标和键盘，断言读页面状态和服务端存档。
  */
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,6 +63,12 @@ export async function openWorkspace(t, { bookmarks = true } = {}) {
     const { page } = await ws.get('/api/page?saved=1');
     return `${page.activeBookmark?.name ?? '-'} | ${scopeText(page)}`;
   };
+  /** 等最近画布存成某个样子，存档可能晚一步 */
+  ws.pageBecomes = async (expected) => {
+    const deadline = Date.now() + 15_000;
+    while (await ws.page() !== expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(await ws.page(), expected);
+  };
   /** 服务端存着的草稿：{ 书签名（未命名为空串）: 范围 }，同一个名下有几份时按新旧用分号连起来 */
   ws.drafts = async () => (await ws.get('/api/bookmarks')).drafts.reduce((all, { name, scope }) => (
     { ...all, [name]: [all[name], scopeText(scope)].filter(Boolean).join(' ; ') }), {});
@@ -101,6 +108,8 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
         if (log.stall === route) await wait();
         if (log.failing === route) throw new TypeError('Failed to fetch');
         const response = await send(url, init);
+        // 正文读完才算这次请求结束：机器忙时读正文也要一阵，早一步就会拿还没换上的画布去核对
+        if (route !== '/api/ai/chat') await response.clone().arrayBuffer().catch(() => {});
         if (init?.method === 'POST' && !response.ok) log.failed.push(route + ' ' + response.status);
         if (log.hold === route) await wait();
         return response;

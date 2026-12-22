@@ -110,9 +110,9 @@ for (const seed of seeds) {
       } else await step.run(u, random).catch((error) => fail(error.message));
       await u.settle();
       let now = await look(ws, u);
-      // 有的变化由每 0.8 秒一次的定时存档带走
-      if (now.page.line !== now.canvas.line || now.page.id !== now.canvas.id) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+      // 有的变化由每 0.8 秒一次的定时存档带走，机器忙时更晚
+      for (let tries = 0; tries < 10 && (now.page.line !== now.canvas.line || now.page.id !== now.canvas.id); tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
         now = await look(ws, u);
       }
       assert.deepEqual(await u.alerts(), [], trail.at(-1));

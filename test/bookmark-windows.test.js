@@ -199,9 +199,9 @@ test('两个窗口接着同一份画布各改各的，早先的样子不会顶�
 
   // 乙没再动过，只是挪了一下视角又报了一次旧样子；甲关掉后，后来的改动仍找得回。
   await a.add('adc_poll');
+  await ws.pageBecomes('换挡 | shift_top / diag_clear+adc_poll / flat');
   await b.evaluate("import('/lib/state.js').then(({ cam }) => { cam.x += 40; })");
-  for (let i = 0; i < 50 && await ws.page() !== `换挡 | ${mine}`; i++) await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.equal(await ws.page(), `换挡 | ${mine}`);
+  await ws.pageBecomes(`换挡 | ${mine}`);
   await a.close();
   await b.go();
   assert.equal((await ws.drafts()).换挡, 'shift_top / diag_clear+adc_poll / flat');
