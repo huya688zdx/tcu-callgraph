@@ -3,7 +3,7 @@ import { state, edgeKey, esc } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { draw } from './render.js';
-import { improveEdgeRoutes, mergeSharedRoutes } from '/core/layout-metrics.js';
+import { improveEdgeRoutes } from '/core/route-board.js';
 import { pushHistory } from './history.js';
 
 const STATUS_KEYS = { existing: 'status.existing', modified: 'status.modified', added: 'status.added', deleted: 'status.deleted' };
@@ -50,9 +50,8 @@ export async function setStatus(target, value, isEdge = false) {
     hooks.syncComparison(view.comparison);
   } else { current.change = change || 'existing'; if (!isEdge) delete current.color; }
   if (isEdge && current.change !== priorChange) {
-    // 单条边换色只需要检查它与现有干线的遮盖，其他调用继续沿用原路径。
-    improveEdgeRoutes(view, [current], () => false);
-    mergeSharedRoutes(view, [current]);
+    // 换色后不能再借用原来的干线，只给这一条重新择优，其他调用沿用原路径。
+    improveEdgeRoutes(view, [current]);
   }
   draw();
   pushHistory();

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { routeEdges, pathCrossesBody, shortPortDeficit } from '../src/core/routing.js';
-import { improveEdgeRoutes, mergeSharedRoutes } from '../src/core/layout-metrics.js';
+import { improveEdgeRoutes } from '../src/core/route-board.js';
 
 test('截图中的高低错位矩形从相向侧面连接，局部优化也会消除 3px 顶部折钩', () => {
   const nodes = [{ id: 'left', x: 52, y: 120, w: 260, h: 122 }, { id: 'right', x: 452, y: 56, w: 360, h: 122 }];
@@ -20,7 +20,7 @@ test('截图中的高低错位矩形从相向侧面连接，局部优化也会�
     improveEdgeRoutes(view, [e]);
     assertFacing();
     routeEdges(nodes, [e], { layoutDirection: 'DOWN' });
-    mergeSharedRoutes(view);
+    improveEdgeRoutes(view, view.edges);
     assertFacing();
   }
 });

@@ -76,7 +76,7 @@ function currentViewSnapshot() {
 
 /** 跳转前的画布连同它的书签绑定，撤销时两者一起回来。 */
 function navEntry(extra) {
-  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, ...extra };
+  return { ...currentViewSnapshot(), cam: { ...cam }, view: state.view, binding: state.activeBookmark, canvas: state.canvas, ...extra };
 }
 
 function rememberView(prior) {
@@ -107,7 +107,9 @@ function recordViewEvent(op = 'view.snapshot') {
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
   const startedSelected = state.selected;
-  const previous = incremental && !state.at && state.view ? state.view : null;
+  // 撤销时带回当时的画面，坐标、拖动和连线都原样恢复，不重新排版。
+  const restored = opts.view?.projectId === state.view?.projectId && opts.view?.comparison?.id === state.view?.comparison?.id ? opts.view : null;
+  const previous = !state.at && (restored || (incremental && state.view)) || null;
   if (state.pairFlow) clearPairFlow();
   stopCamAnim();
   // 请求成功后才记录跳转；聚焦查找失败时保留原画布和范围。

@@ -407,6 +407,8 @@ test('HTTP Git 预览、出图、节点/数据流、实时推送、保留状态�
   put('control.c', original);
   commit('initial');
   const db = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-git-db-'));
+  // 服务在测试进程里运行。它的中文日志紧跟在测试事件之后时，Node 的测试运行器会把它当成事件解码而报错。
+  t.mock.method(console, 'log', () => {});
   const argv = process.argv.slice();
   const previousDB = process.env.CALLGRAPH_DB;
   process.argv.splice(2, Infinity, root, '0');
