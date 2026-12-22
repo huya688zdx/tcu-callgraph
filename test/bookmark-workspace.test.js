@@ -30,6 +30,45 @@ test('撤销书签切换时画布和绑定一起回来，再保存不会写进�
   assert.equal(await u.canvas(), '- | diag_read /  / file');
 });
 
+test('撤销只退回画布上的改动，不改回另存或脱离之前的归属', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.saveAs('丙');
+  await u.closePanel();
+  await u.undo();
+  assert.equal(await u.canvas(), '丙 r1 * | shift_top /  / file');
+  await u.add('adc_poll');
+  await u.save();
+  assert.deepEqual(await ws.marks(), { 换挡: 'r1 shift_top /  / file', 油压: 'r1 oil_top /  / file', 丙: 'r2 shift_top / adc_poll / file' });
+
+  await u.group('period');
+  await u.panel();
+  await u.click("([...document.querySelectorAll('#bookmarkSummary button')].find((b) => b.textContent === '脱离书签'))");
+  await u.closePanel();
+  await u.undo();
+  assert.equal(await u.canvas(), '- | shift_top / adc_poll / file');
+  await u.undo();
+  assert.equal(await u.canvas(), '- | shift_top /  / file');
+});
+
+test('一路撤销到自己保存之前，显示为未保存的差别，不说成别处更新', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.open('油压');
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.save();
+  for (let i = 0; i < 3; i++) await u.undo();
+  assert.equal(await u.canvas(), '换挡 r2 * | shift_top /  / file');
+  assert.match(await u.toolbar(), /^🔖 换挡 · 未保存/);
+  assert.equal((await ws.drafts()).换挡, undefined, '同样的内容已经在画布上');
+});
+
 test('切换书签途中画布与绑定始终成对，这时保存或刷新都不会错绑', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;

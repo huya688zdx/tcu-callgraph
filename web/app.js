@@ -23,8 +23,8 @@ import { clearDataflow } from './lib/df.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
-import { bookmarkBinding, bookmarkBindingAt, canvasStatus, installBinding, recheckBinding, reviseBookmark } from './lib/bookmarks.js';
-import { canvasOwner, claimDraft, dropDraft, inheritCanvas, leavingCanvas, parkDraft } from './lib/drafts.js';
+import { bookmarkBinding, bookmarkBindingAt, canvasStatus, catchUp, installBinding, recheckBinding, rememberBinding, reviseBookmark } from './lib/bookmarks.js';
+import { canvasId, claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
 import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
@@ -74,7 +74,7 @@ function currentViewSnapshot() {
 
 /** 跳转前的画布连同它的书签绑定，撤销时两者一起回来。 */
 function navEntry(extra) {
-  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, ...extra };
+  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, ...extra };
 }
 
 function rememberView(prior) {
@@ -99,7 +99,8 @@ function recordViewEvent(op = 'view.snapshot') {
  * opts.binding：这份画布属于哪个书签，null 表示未命名。画布和绑定在同一步安装；
  * 不传表示仍是原来那份画布上的改动，绑定不变。
  * 换成另一份画布时，原画布没保存的改动存成草稿；opts.discard 表示用户不要它们了，
- * opts.leaving 给出要离开的画布（回看期间它不在屏幕上）。opts.draft 是要摆回画布的草稿。
+ * opts.leaving 给出要离开的画布（回看期间它不在屏幕上）。opts.draft 是要摆回画布的草稿，
+ * opts.canvas 是早先就有的画布（撤销带回的，或服务端存着的），都不给就是另起一份。
  */
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
@@ -161,7 +162,6 @@ async function loadView(rootId, opts = {}) {
   // 比较和回看只是临时借用画布，原来的绑定留着等画布回来。
   const rebind = opts.binding !== undefined && !data.comparison && !state.at;
   const left = rebind && !opts.restore ? opts.leaving ?? leavingCanvas() : null;
-  if (rebind) inheritCanvas(null);
   const snapshot = data.reviewSnapshot;
   state.up = snapshot?.up ?? up; state.down = snapshot?.down ?? down;
   state.group = snapshot?.group ?? group;
@@ -184,7 +184,10 @@ async function loadView(rootId, opts = {}) {
   state.roots = data.roots ?? (data.root ? [data.root] : roots);
   state.root = data.root || state.roots[0] || null;
   const boundBefore = state.activeBookmark;
-  if (rebind) state.activeBookmark = opts.binding;
+  if (rebind) {
+    state.activeBookmark = opts.binding;
+    installCanvas(opts.canvas, { created: opts.created ?? (opts.binding === null && !opts.canvas && !opts.draft), browsed: opts.browsed });
+  }
   state.hoverRelation = null;
   state.selected = data.nodes.some((node) => node.id === selected) ? selected : null;
   state.selectedEdge = null;
@@ -236,11 +239,14 @@ async function loadView(rootId, opts = {}) {
   hooks.syncBookmarkBadge?.();
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
   if (opts.recordOp) recordViewEvent(opts.recordOp);
-  if (left) await (left.unsaved && !opts.discard ? parkDraft : dropDraft)(left).catch((error) => toast(error.message));
+  if (left) await leaveCanvas(left, { discard: opts.discard }).catch((error) => toast(error.message));
   // 查找完成时立即保存范围，避免紧接着刷新还读到定时上报前的旧入口。
   await savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
   if (seq !== viewSeq) return;
-  if (!state.at) void claimDraft(opts.draft).catch((error) => console.warn(error));
+  // 画布上已经是这份内容，草稿里的那份就是多余的
+  if (rebind && (opts.draft || opts.canvas)) {
+    void (opts.draft ? claimDraft(opts.draft) : dropDraft(leavingCanvas())).catch((error) => console.warn(error));
+  }
   return data;
 }
 
@@ -248,7 +254,7 @@ async function loadView(rootId, opts = {}) {
 hooks.loadView = loadView;
 hooks.openFunctionAlone = (id) => {
   if (state.at || canvasAction) return;
-  return loadView(id, { recordOp: 'view.snapshot', binding: null });
+  return loadView(id, { recordOp: 'view.snapshot', binding: null, browsed: true });
 };
 hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, varIds = [] } = {}) => {
   if (state.at || canvasAction) return;
@@ -378,7 +384,7 @@ async function requestBookmarkSave(request, details) {
   const isCurrent = (expected = bookmark) => seq === viewSeq && state.view === view && state.at === at &&
     state.activeBookmark === expected && scopeFingerprint(currentViewScope()) === fingerprint;
   try {
-    const result = await request({ ...details, ...scope, projectId: view?.projectId });
+    const result = await request({ ...details, ...scope, projectId: view?.projectId, canvas: canvasId(scope) });
     return { result, fingerprint, isCurrent };
   } catch (error) {
     if (isCurrent()) throw error;
@@ -401,7 +407,7 @@ function updateActiveBookmark() {
     if (queue.failed || !isCurrent()) return;
     let result;
     try {
-      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, owner: canvasOwner(scope) });
+      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, canvas: canvasId(scope) });
     } catch (error) {
       queue.failed = true;
       if (isCurrent()) throw error;
@@ -411,9 +417,10 @@ function updateActiveBookmark() {
     if (!result?.ok || !result.bookmark) {
       queue.failed = true;
       if (result?.conflict) installBinding(reviseBookmark(state.activeBookmark, { name: result.bookmark.name, remote: result.bookmark }));
-      else if (result?.status === 404) installBinding(null);
+      else if (result?.status === 404) installBinding(null, { deleted: true });
     } else if (result.bookmark.revision >= state.activeBookmark.revision) {
       state.activeBookmark = reviseBookmark(state.activeBookmark, { revision: result.bookmark.revision, baseFingerprint: fingerprint });
+      rememberBinding(state.activeBookmark);
       syncBookmarkBadge();
       await savePage(true).catch(() => {});
       if (isCurrent()) void reloadTimeline();
@@ -488,7 +495,7 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
   const epoch = ++bookmarkEpoch;
   pendingVarChoices.clear();
   // 面板里的列表可能是早先拉的；范围、版本和草稿要取自同一时刻。
-  const { list, drafts, error } = await api.bookmarks();
+  const { list, drafts, error } = await loadBookmarks();
   if (epoch !== bookmarkEpoch || state.at || canvasAction) return;
   const bookmark = list?.find((b) => b.id === id);
   if (!bookmark) throw new Error(error || t('bookmark.missing'));
@@ -500,12 +507,12 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
   }
 };
 
-/** 打开没有书签可归的草稿：未命名画布，或书签已被删除 */
-hooks.openDraft = (draft) => {
+/** 打开指定的一份草稿。bookmark 是它所属的书签，未命名或书签已被删除时没有。 */
+hooks.openDraft = (draft, bookmark) => {
   if (state.at || canvasAction) return;
   bookmarkEpoch++;
   pendingVarChoices.clear();
-  return openCanvas(draft.scope, { draft, binding: null });
+  return openCanvas(draft.scope, { draft, binding: bookmark ? bookmarkBindingAt(bookmark, draft) : null });
 };
 
 /** 换工程后整体重载：解析结果、文件树、变量清单、视图全变了 */
@@ -680,10 +687,10 @@ async function navigateBack() {
   syncCanvasControls();
   try {
     if (prev.deleted?.length) await postDelete({ nodes: prev.deleted, restore: true });
-    // 还是同一个书签时，当前绑定带着保存后的新版本号，不能退回旧的。
-    const binding = prev.binding?.id === state.activeBookmark?.id ? undefined : prev.binding;
-    // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动仍要留下。
-    const discard = !state.activeBookmark;
+    // 还是同一份画布时，撤销的是改动，不是归属：另存、脱离书签或保存之后的绑定都留着。
+    const binding = prev.canvas === state.canvas ? undefined : catchUp(prev.binding);
+    // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动、从草稿里打开的画布仍要留下。
+    const discard = !state.activeBookmark && state.canvas.created === scopeFingerprint(currentViewScope());
     const view = await loadView(prev.roots, { ...prev, binding, discard, nav: false, recordOp: 'view.snapshot' });
     if (!view) return false;
     navStack.pop();

@@ -20,7 +20,7 @@ import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
-import { canvasOrigin, canvasOwner, dropDraft, inheritCanvas, leavingCanvas } from './drafts.js';
+import { canvasFields, isOnScreen, leaveCanvas, leavingCanvas } from './drafts.js';
 import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
@@ -88,7 +88,7 @@ async function flushReload() {
       const view = await hooks.loadView(page.roots, {
         nav: true, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
-        vars: page.vars || [], hiddenVars: page.hiddenVars || [], binding: pageBinding(page, compose.bookmark),
+        vars: page.vars || [], hiddenVars: page.hiddenVars || [], ...pageOwner(page, compose.bookmark), created: compose.created,
       });
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
@@ -215,7 +215,7 @@ if (es) {
       if (m.bookmark && state.activeBookmark?.id === m.bookmark.id) {
         installBinding(bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename'), { remote: true });
       } else if (m.op === 'bookmark.delete' && state.activeBookmark?.id === m.bookmarkId) {
-        installBinding(null, { remote: true });
+        installBinding(null, { remote: true, deleted: true });
       }
       reloadBookmarks();
       void reloadTimeline();
@@ -284,7 +284,7 @@ export function acceptRestoredRevision(revision) {
 /** 本窗口的画布不再是最近画布：说明原因，把没保存的改动存成草稿，由用户决定何时换过去。 */
 let refusedAt = 0;
 function pageRefused(revision) {
-  const keep = () => { const canvas = leavingCanvas(); if (canvas.unsaved) void api.saveDraft(canvas).catch((error) => console.warn(error)); };
+  const keep = () => { const canvas = leavingCanvas(); if (canvas.unsaved) void leaveCanvas(canvas).catch((error) => console.warn(error)); };
   if (refusedAt === revision) { keep(); return; }
   refusedAt = revision;
   const projectId = state.view.projectId;
@@ -302,14 +302,14 @@ function pageRefused(revision) {
 export const isNewerPage = (page) => (page?.revision ?? 0) > pageRevision;
 
 /**
- * 服务端那份画布属于哪个书签。和当前画布同属一个书签（或都未命名）时返回 undefined，
- * 即只是范围变了，绑定沿用本窗口已确认的版本。fresh 是 AI 另起的一份画布，不算原画布的改动。
+ * 装上服务端那份画布时给 loadView 的归属。就是屏幕上这一份时返回空，即只是范围变了，绑定沿用本窗口
+ * 已确认的版本；是另一份就连同它的绑定和编号一起换上，屏幕上没保存的改动会存成草稿。
+ * 脚本写的画布没有编号，只能看是不是同一个书签。
  */
-export function pageBinding(page, bookmark) {
-  const stored = checkBinding(page.activeBookmark, bookmark, scopeFingerprint(page));
-  const bound = state.activeBookmark;
-  if (!page.fresh && stored?.id === bound?.id && !(stored?.revision > bound?.revision)) return undefined;
-  return stored;
+export function pageOwner(page, bookmark) {
+  const binding = checkBinding(page.activeBookmark, bookmark, scopeFingerprint(page));
+  const same = page.canvas ? isOnScreen(page.canvas) : binding?.id === state.activeBookmark?.id;
+  return same ? {} : { binding, canvas: page.canvas };
 }
 
 // AI 撤销已在服务端提交。以最新保存范围刷新，保留本窗口的镜头、书签和回看位置。
@@ -327,7 +327,7 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     if (!page) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(Math.max(eventId, page.revision));
     view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
-      binding: pageBinding(page, latest.bookmark), discard: true });
+      ...pageOwner(page, latest.bookmark), discard: true });
   } else {
     view = await hooks.reloadKeepCam({ keepViewport: true });
   }
@@ -360,8 +360,7 @@ export function savePage(force = false) {
     ctxBox: state.ctxBox,
     cam: { ...cam },
     at: state.at,
-    owner: canvasOwner(),
-    from: canvasOrigin(),
+    ...canvasFields(),
     unsaved: !state.at && isUnsaved(currentViewScope()),
   };
   const sig = JSON.stringify(page);
@@ -425,7 +424,8 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true,
+      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
+        browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };
     if (!view || view.error || !Array.isArray(view.nodes)) {
@@ -438,9 +438,6 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       state.up = 0; state.down = 0;
     }
     if (saved && state.view === view) {
-      inheritCanvas(saved.owner);
-      // 画布摆回来了，它的窗口被顶掉时转存的那份草稿就是多余的。
-      if (saved.owner) void dropDraft(leavingCanvas()).catch((error) => console.warn(error));
       state.selected = state.view.nodes.some((n) => n.id === saved.selected) ? saved.selected : null;
       state.selectedEdge = state.view.edges.find((e) => edgeKey(e) === saved.selectedEdge) || null;
       state.ctxBox = saved.ctxBox;

@@ -55,7 +55,7 @@ test('书签在别处改过范围时给出三个出口，每个都做到它说�
     await u.closePanel();
     await u.open('油压');
     const { list, drafts } = await ws.get('/api/bookmarks');
-    for (const d of drafts) await ws.post('/api/drafts/delete', { bookmarkId: d.bookmarkId });
+    for (const d of drafts) await ws.post('/api/drafts/delete', { canvas: d.canvas });
     const now = list.find((b) => b.name === '换挡');
     const base = await ws.post('/api/bookmarks/update', { id: now.id, expectedRevision: now.revision, roots: [fn('shift_top')], expansions: [] });
     await u.settle();

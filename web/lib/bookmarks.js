@@ -4,10 +4,11 @@
  * TCU 这种图每次找入口要点好几下文件树，存成「换挡链路」「ADC 采集」这种书签，
  * 下次一键跳回。书签按工程隔离，换工程看不到别的工程的书签。
  */
-import { t } from '../i18n.js';
+import { getLang, t } from '../i18n.js';
 import { api } from './api.js';
 import { bindingFor, currentViewScope, hasContent, isBookmarkDirty, scopeFingerprint, state } from './state.js';
 import { hooks } from './hooks.js';
+import { claimDraft, loadBookmarks, orphanCanvas } from './drafts.js';
 import { openModal, closeModal, confirmDialog, wireModals, esc } from './modal.js';
 import { describeChange, modeLabel } from './scope-diff.js';
 
@@ -30,6 +31,21 @@ export function reviseBookmark(active, changes) {
   bookmarkBindings.set(next, bookmarkBinding(active));
   return next;
 }
+
+/**
+ * 本窗口打开过、存过的最新一版。撤销带回的绑定比它旧时跟到这一版：中间的变化用户都见过，
+ * 画布只是和它不同（未保存），不是书签在别处被改过。
+ */
+const seen = new Map();
+export function rememberBinding(bookmark) {
+  if (bookmark && !(seen.get(bookmark.id)?.revision >= bookmark.revision)) seen.set(bookmark.id, bookmark);
+}
+export function catchUp(binding) {
+  const latest = binding && seen.get(binding.id);
+  if (!(latest?.revision > binding?.revision)) return binding;
+  return reviseBookmark(binding, { revision: latest.revision, baseFingerprint: latest.baseFingerprint, remote: undefined });
+}
+window.addEventListener('cg:bookmark-changed', ({ detail }) => rememberBinding(detail.bookmark));
 
 /** 回看时画布是历史，不能拿来和书签比 */
 const canvasFingerprint = () => (state.at ? '' : scopeFingerprint(currentViewScope()));
@@ -82,11 +98,14 @@ export function canvasStatus() {
     change: bm?.baseFingerprint ? describeChange(bm.baseFingerprint, currentViewScope()) : '' };
 }
 
-/** 当前画布改绑：更新工具栏、面板和时间轴筛选，并马上存进最近画布 */
-export function installBinding(next, { remote = false } = {}) {
+/** 当前画布改绑：更新工具栏、面板和时间轴筛选，并马上存进最近画布。deleted：原来的书签没有了，不是用户脱离的。 */
+export function installBinding(next, { remote = false, deleted = false } = {}) {
   const prev = state.activeBookmark;
   if (next === prev) return;
+  const unsaved = remote || isBookmarkDirty();
   state.activeBookmark = next;
+  state.canvas.orphan = null;
+  if (deleted && !next) orphanCanvas(prev, unsaved);
   hooks.syncBookmarkBadge?.();
   window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: next, prev, remote } }));
   hooks.savePage?.();
@@ -98,7 +117,7 @@ export async function recheckBinding() {
   if (!bound) return;
   const { list } = await api.bookmarks();
   if (list && state.activeBookmark === bound) {
-    installBinding(checkBinding(bound, list.find((b) => b.id === bound.id), canvasFingerprint()), { remote: true });
+    installBinding(checkBinding(bound, list.find((b) => b.id === bound.id), canvasFingerprint()), { remote: true, deleted: true });
   }
 }
 
@@ -116,6 +135,36 @@ function meta(b) {
     b.vars?.length ? t('bookmark.vars', { n: b.vars.length }) : '',
     modeLabel(b),
   ].filter(Boolean).join(' · ');
+}
+
+const draftTime = (ts) => new Date(ts).toLocaleString(getLang(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+/**
+ * 一份草稿一行。书签的草稿排在它下面：打开书签就会打开最近那份，所以平时只标在书签上；
+ * 书签正在画布上、或草稿不止一份时，标不出是哪一份，才单独成行。
+ */
+function draftRow(draft, bookmark) {
+  const title = bookmark ? t('bookmark.draftOf', { name: bookmark.name })
+    : draft.bookmarkId ? t('bookmark.draftOrphan', { name: draft.name }) : t('bookmark.unnamed');
+  return `
+    <div class="bm bm-draft${bookmark ? ' bm-sub' : ''}" data-canvas="${esc(draft.canvas)}">
+      <div class="bm-content">
+        <div class="nm">${esc(title)} <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span></div>
+        <div class="meta">${esc([draftTime(draft.updatedAt), meta(draft.scope)].join(' · '))}</div>
+      </div>
+      <div class="bm-actions">
+        <button type="button" class="bm-open">${esc(t('bookmark.open'))}</button>
+        <button type="button" class="bm-delete">${esc(t('bookmark.draftDiscard'))}</button>
+      </div>
+    </div>`;
+}
+
+const LOOSE_SHOWN = 3;
+/** 没有书签可归的草稿排在最前面，多了就只摊开最近几份，不把书签挤下去 */
+function looseRows(drafts) {
+  const [recent, older] = [drafts.slice(0, LOOSE_SHOWN), drafts.slice(LOOSE_SHOWN)].map((part) => part.map((d) => draftRow(d)).join(''));
+  return recent + (older && `<details class="bm-older"><summary>${esc(t('bookmark.olderDrafts', { n: drafts.length - LOOSE_SHOWN }))}</summary>
+    <p class="save-hint">${esc(t('bookmark.draftLimit'))}</p>${older}</details>`);
 }
 
 /** 刚做完、还能撤销的一步。面板关掉再打开仍在，做了下一步或过一分钟才收回。 */
@@ -183,7 +232,7 @@ async function render() {
   }
   let rows, drafts;
   try {
-    const result = await api.bookmarks();
+    const result = await loadBookmarks();
     if (result?.ok === false) throw new Error(result.error);
     rows = result.list || [];
     drafts = result.drafts || [];
@@ -196,33 +245,22 @@ async function render() {
     refreshPending = true;
     return;
   }
-  // 没有书签可归的草稿单独成行；其余的标在书签上，打开书签就是打开草稿。
-  const drafted = new Set(drafts.map((d) => d.bookmarkId));
   const loose = drafts.filter((d) => !rows.some((b) => b.id === d.bookmarkId));
   if (!rows.length && !loose.length) {
     listEl.innerHTML = `<div class="empty">${t('bookmark.empty')}</div>`;
     return;
   }
   const renameLabel = esc(t('project.rename'));
-  listEl.innerHTML = loose.map((d) => `
-    <div class="bm bm-draft">
-      <div class="bm-content">
-        <div class="nm">${esc(d.bookmarkId ? t('bookmark.draftOrphan', { name: d.name }) : t('bookmark.unnamed'))} <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span></div>
-        <div class="meta">${esc(meta(d.scope))}</div>
-      </div>
-      <div class="bm-actions">
-        <button type="button" class="bm-open">${esc(t('bookmark.open'))}</button>
-        <button type="button" class="bm-delete">${esc(t('bookmark.draftDiscard'))}</button>
-      </div>
-    </div>`).join('') + rows
+  listEl.innerHTML = looseRows(loose) + rows
     .map(
       (b) => {
         const active = state.activeBookmark?.id === b.id;
         const status = active && canvasStatus();
+        const own = drafts.filter((d) => d.bookmarkId === b.id);
         return `
     <div class="bm${active ? ' is-active' : ''}">
       <div class="bm-content">
-        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : drafted.has(b.id) ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
+        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : own.length ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
         <div class="meta">${esc(meta(b))}</div>
       </div>
       <div class="bm-actions">
@@ -232,18 +270,18 @@ async function render() {
         <button type="button" class="bm-rename icon-btn" title="${renameLabel}" aria-label="${renameLabel}">✎</button>
         <button type="button" class="bm-delete">${esc(t('bookmark.delete'))}</button>
       </div>
-    </div>`;
+    </div>` + own.slice(active ? 0 : 1).map((d) => draftRow(d, b)).join('');
       }
     )
     .join('');
 
-  listEl.querySelectorAll('.bm-draft').forEach((row, index) => {
-    const draft = loose[index];
+  listEl.querySelectorAll('.bm-draft').forEach((row) => {
+    const draft = drafts.find((d) => d.canvas === row.dataset.canvas);
     const open = row.querySelector('.bm-open'), remove = row.querySelector('.bm-delete');
     open.disabled = remove.disabled = readOnly;
-    wireOpen(row, open, () => hooks.openDraft(draft));
+    wireOpen(row, open, () => hooks.openDraft(draft, rows.find((b) => b.id === draft.bookmarkId)));
     remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
-      const result = await api.deleteDraft({ bookmarkId: draft.bookmarkId, scope: draft.scope });
+      const result = await claimDraft(draft);
       if (!result?.ok) throw new Error(result?.error);
       return t('bookmark.draftDiscarded');
     }));
@@ -471,7 +509,7 @@ async function deleteBookmark(b) {
   const bound = state.activeBookmark?.id === b.id ? state.activeBookmark : null;
   const result = await api.deleteBookmark(b.id);
   if (!result?.ok) throw new Error(result?.error || t('bookmark.missing'));
-  if (bound) installBinding(null);
+  if (bound) installBinding(null, { deleted: true });
   const scope = scopeFingerprint(currentViewScope());
   return { message: () => t('bookmark.deletedNamed', { name: b.name }), undo: async () => {
     const restored = await api.restoreBookmark(result.eventId);

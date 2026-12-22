@@ -45,6 +45,8 @@ const state = {
   at: 0,
   /** 当前绑定的书签：{ id, name, revision, baseFingerprint }，未绑定为 null */
   activeBookmark: null,
+  /** 画布上是哪一份画布：{ id, from, created, browsed, orphan, left }，见 drafts.js 的 installCanvas */
+  canvas: { id: null },
   selected: null,
   hover: null,
   /** 右侧详情面板悬停某条调用/变量关系时高亮画布对应连线：{ peerId, dir } */
@@ -269,8 +271,12 @@ const differsFromBookmark = (scope) => {
 /** 回看时画布是历史，不是对书签的改动。 */
 const isBookmarkDirty = () => !state.at && differsFromBookmark(currentViewScope());
 
-/** 离开后会丢东西的画布：和书签保存的范围不同，或还没起名。移空的画布没有东西可留。 */
-const isUnsaved = (scope) => hasContent(scope) && (!state.activeBookmark || differsFromBookmark(scope));
+/**
+ * 离开后会丢东西的画布：和书签保存的范围不同，或还没起名。移空的画布没有东西可留，
+ * 点一下就能重开的（仅看此函数、单独打开文件）没改过也不算。
+ */
+const isUnsaved = (scope) => hasContent(scope) && (state.activeBookmark ? differsFromBookmark(scope)
+  : !(state.canvas.browsed && state.canvas.created === scopeFingerprint(scope)));
 
 export {
   els,

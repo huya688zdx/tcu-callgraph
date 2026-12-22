@@ -55,22 +55,22 @@ CREATE INDEX IF NOT EXISTS bookmark_by_project ON bookmark(project_id, updated_a
 `;
 
 /**
- * v7 新增的表：离开画布时没保存的改动，每个书签一份，bookmark_id = 0 是未命名画布。
- * bookmark_id 不设外键：书签删掉后草稿仍要留着，name 用来说明它原来属于谁。
- * base_* 是改动所依据的书签版本，owner 是改出这份画布的窗口。
+ * v7 新增的表：离开画布时没保存的改动，每份画布一行，canvas 是画布的编号。
+ * 同一个书签可以有几份（恢复过历史、几个窗口各改各的），谁也不顶掉谁。bookmark_id = 0 是未命名画布；
+ * 它不设外键：书签删掉后草稿仍要留着，name 用来说明它原来属于谁。base_* 是改动所依据的书签版本。
  */
 const DRAFT_DDL = `
 CREATE TABLE IF NOT EXISTS view_draft (
   project_id    INTEGER NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  canvas        TEXT NOT NULL,
   bookmark_id   INTEGER NOT NULL DEFAULT 0,
   scope         TEXT NOT NULL,
   name          TEXT,
   base_scope    TEXT,
   base_revision INTEGER,
   cam           TEXT,
-  owner         TEXT,
   updated_at    INTEGER NOT NULL,
-  PRIMARY KEY (project_id, bookmark_id)
+  PRIMARY KEY (project_id, canvas)
 );
 `;
 
@@ -271,13 +271,13 @@ const toBookmark = (r) => ({
 });
 
 const toDraft = (r) => ({
+  canvas: r.canvas,
   bookmarkId: r.bookmark_id,
   name: r.name || '',
   scope: parse(r.scope, {}),
   baseFingerprint: r.base_scope,
   baseRevision: r.base_revision,
   cam: parse(r.cam, null),
-  owner: r.owner,
   updatedAt: r.updated_at,
 });
 
@@ -735,14 +735,14 @@ export function openStore({ dbPath, userData } = {}) {
     bmRename: db.prepare('UPDATE bookmark SET name = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? RETURNING *'),
     bmDelete: db.prepare('DELETE FROM bookmark WHERE project_id = ? AND id = ?'),
 
-    draftList: db.prepare('SELECT * FROM view_draft WHERE project_id = ? ORDER BY updated_at DESC'),
-    draftGet: db.prepare('SELECT * FROM view_draft WHERE project_id = ? AND bookmark_id = ?'),
+    draftList: db.prepare('SELECT * FROM view_draft WHERE project_id = ? ORDER BY updated_at DESC, rowid DESC'),
+    draftGet: db.prepare('SELECT * FROM view_draft WHERE project_id = ? AND canvas = ?'),
     draftPut: db.prepare(
-      `INSERT OR REPLACE INTO view_draft (project_id, bookmark_id, scope, name, base_scope, base_revision, cam, owner, updated_at)
+      `INSERT OR REPLACE INTO view_draft (project_id, canvas, bookmark_id, scope, name, base_scope, base_revision, cam, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
     ),
     draftName: db.prepare('UPDATE view_draft SET name = ? WHERE project_id = ? AND bookmark_id = ?'),
-    draftDelete: db.prepare('DELETE FROM view_draft WHERE project_id = ? AND bookmark_id = ?'),
+    draftDelete: db.prepare('DELETE FROM view_draft WHERE project_id = ? AND canvas = ?'),
   };
 
   function writePackedModel(key, packed, keep) {
@@ -1200,18 +1200,18 @@ export function openStore({ dbPath, userData } = {}) {
       return q.draftList.all(projectId).map(toDraft);
     },
 
-    getDraft(projectId, bookmarkId) {
-      const r = q.draftGet.get(projectId, Number(bookmarkId) || 0);
+    getDraft(projectId, canvas) {
+      const r = q.draftGet.get(projectId, canvas);
       return r ? toDraft(r) : null;
     },
 
-    saveDraft(projectId, { bookmarkId = 0, scope, name = '', baseFingerprint = null, baseRevision = null, cam = null, owner = null }) {
-      return toDraft(q.draftPut.get(projectId, Number(bookmarkId) || 0, str(scope), name, baseFingerprint, baseRevision,
-        cam && str(cam), owner, nowMs()));
+    saveDraft(projectId, { canvas, bookmarkId = 0, scope, name = '', baseFingerprint = null, baseRevision = null, cam = null, updatedAt = nowMs() }) {
+      return toDraft(q.draftPut.get(projectId, canvas, Number(bookmarkId) || 0, str(scope), name, baseFingerprint, baseRevision,
+        cam && str(cam), updatedAt));
     },
 
-    deleteDraft(projectId, bookmarkId) {
-      return q.draftDelete.run(projectId, Number(bookmarkId) || 0).changes > 0;
+    deleteDraft(projectId, canvas) {
+      return q.draftDelete.run(projectId, canvas).changes > 0;
     },
 
     /**

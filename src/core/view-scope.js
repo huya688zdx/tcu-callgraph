@@ -27,7 +27,10 @@ export function normalizeViewScope(scope = {}) {
   };
 }
 
-export const sameViewScope = (a, b) => isDeepStrictEqual(normalizeViewScope(a), normalizeViewScope(b));
+/** 旧库里可能有归一化不了的坏书签，当作不同，不能让它挡住别的画布。 */
+export function sameViewScope(a, b) {
+  try { return isDeepStrictEqual(normalizeViewScope(a), normalizeViewScope(b)); } catch { return false; }
+}
 
 /** 计算视图作用域的稳定 SHA-1 指纹，用于判断书签是否有未保存改动。 */
 export function viewScopeFingerprint(scope = {}) {

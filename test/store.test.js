@@ -458,28 +458,31 @@ test('store：旧版本写出的 v6 库升级后一行不少，并可存草稿',
   assert.equal(store.viewAt(id, store.latestEventId(id)).roots[0], 'gear.c::Gear_Apply');
 
   const scope = { roots: ['a.c::f'], expansions: [], up: 0, down: 1, groupMode: 'period', vars: [], hiddenVars: [] };
-  store.saveDraft(id, { bookmarkId: bookmark.id, name: bookmark.name, scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 } });
+  store.saveDraft(id, { canvas: 'c1', bookmarkId: bookmark.id, name: bookmark.name, scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 } });
   store.close();
   store = openStore({ dbPath: file });
-  const { updatedAt, ...draft } = store.getDraft(id, bookmark.id);
-  assert.deepEqual(draft, { bookmarkId: bookmark.id, name: '换挡', scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 }, owner: null });
+  const { updatedAt, ...draft } = store.getDraft(id, 'c1');
+  assert.deepEqual(draft, { canvas: 'c1', bookmarkId: bookmark.id, name: '换挡', scope, baseRevision: 2, baseFingerprint: '{}', cam: { x: 1, y: 2, k: 1 } });
   assert.deepEqual(dump(store.db), before, '再次打开不重复迁移');
 });
 
-test('store：删除书签后草稿仍在，删除工程时一起清掉', (t) => {
+test('store：草稿按画布存，互不顶替；删除书签后草稿仍在，删除工程时一起清掉', (t) => {
   const store = tmpStore(t);
   const a = store.upsertProject({ path: PROJ_A, name: 'alpha' }), b = store.upsertProject({ path: PROJ_B, name: 'beta' });
   const { bookmark } = store.saveBookmark(a.id, { name: '换挡', roots: ['a.c::f'] });
   const scope = { roots: ['a.c::g'] };
-  store.saveDraft(a.id, { bookmarkId: bookmark.id, name: '换挡', scope });
-  store.saveDraft(a.id, { scope });
-  store.saveDraft(b.id, { scope });
-  store.saveDraft(a.id, { scope: { roots: ['a.c::h'] } });
-  assert.deepEqual(store.getDraft(a.id, 0).scope.roots, ['a.c::h'], '每个书签只留最近一份');
+  store.saveDraft(a.id, { canvas: 'c1', bookmarkId: bookmark.id, name: '换挡', scope });
+  store.saveDraft(a.id, { canvas: 'c2', bookmarkId: bookmark.id, name: '换挡', scope });
+  store.saveDraft(a.id, { canvas: 'c3', scope });
+  store.saveDraft(b.id, { canvas: 'c3', scope });
+  store.saveDraft(a.id, { canvas: 'c3', scope: { roots: ['a.c::h'] } });
+  assert.deepEqual(store.getDraft(a.id, 'c3').scope.roots, ['a.c::h'], '同一份画布只留最近的样子');
+  assert.deepEqual(store.getDraft(b.id, 'c3').scope.roots, ['a.c::g'], '按工程隔离');
+  assert.deepEqual(store.listDrafts(a.id).map((d) => d.canvas), ['c3', 'c2', 'c1'], '最近的在前');
   store.renameBookmark(a.id, bookmark.id, '换挡-新名');
   store.deleteBookmark(a.id, bookmark.id);
-  assert.equal(store.getDraft(a.id, bookmark.id).name, '换挡-新名', '按删除时的名字认');
-  assert.equal(store.deleteDraft(a.id, bookmark.id), true);
+  assert.deepEqual(['c1', 'c2'].map((id) => store.getDraft(a.id, id).name), ['换挡-新名', '换挡-新名'], '按删除时的名字认');
+  assert.equal(store.deleteDraft(a.id, 'c1'), true);
   store.db.prepare('DELETE FROM project WHERE id = ?').run(a.id);
   assert.deepEqual([store.listDrafts(a.id).length, store.listDrafts(b.id).length], [0, 1]);
 });

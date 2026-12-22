@@ -62,8 +62,9 @@ export async function openWorkspace(t, { bookmarks = true } = {}) {
     const { page } = await ws.get('/api/page?saved=1');
     return `${page.activeBookmark?.name ?? '-'} | ${scopeText(page)}`;
   };
-  /** 服务端存着的草稿：{ 书签名（未命名为空串）: 范围 } */
-  ws.drafts = async () => Object.fromEntries((await ws.get('/api/bookmarks')).drafts.map((d) => [d.name, scopeText(d.scope)]));
+  /** 服务端存着的草稿：{ 书签名（未命名为空串）: 范围 }，同一个名下有几份时按新旧用分号连起来 */
+  ws.drafts = async () => (await ws.get('/api/bookmarks')).drafts.reduce((all, { name, scope }) => (
+    { ...all, [name]: [all[name], scopeText(scope)].filter(Boolean).join(' ; ') }), {});
   ws.events = async () => (await ws.get('/api/events?limit=100&detail=1')).events;
   if (bookmarks) {
     for (const [name, root] of [['换挡', 'shift_top'], ['油压', 'oil_top']]) {

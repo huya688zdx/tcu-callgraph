@@ -1652,7 +1652,8 @@ function composeMcpView(p, { chatClientId } = {}) {
     hiddenVars: (prior?.hiddenVars || []).filter((id) => !vars.includes(id)),
     selected: selected ?? prior?.selected ?? null,
     // 追加仍是原来那份画布；替换是另起一份，不再属于原来的书签，否则下次保存会盖掉它
-    activeBookmark: mode === 'add' ? before?.activeBookmark ?? null : null, fresh: mode === 'replace',
+    activeBookmark: mode === 'add' ? before?.activeBookmark ?? null : null,
+    canvas: mode === 'add' ? before?.canvas ?? null : randomUUID(), unsaved: true,
     selectedEdge: null, ctxBox: null, cam: prior?.cam ?? null, at: 0, reviewing: false, ts: Date.now(),
   };
   const reason = p.reason?.trim() ?? '';
@@ -1693,7 +1694,7 @@ function composeMcpView(p, { chatClientId } = {}) {
   });
   const review = reviewWriteResult();
   if (!review.updatedWhileReviewing) pageState = page;
-  broadcastChange('view.compose', 'ai', { page, bookmark: boundBookmark(page), reason });
+  broadcastChange('view.compose', 'ai', { page, bookmark: boundBookmark(page), created: mode === 'replace', reason });
   return { ok: true, page, ...scope.details, ...review, eventId: page.revision };
 }
 
@@ -1839,7 +1840,7 @@ const bookmarkEventPayload = (b) => ({
   expansions: b.expansions || [],
 });
 
-function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, action } = {}) {
+function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, action, canvas } = {}) {
   return store.transaction(() => {
     const prev = store.findBookmark(PROJECT.id, data.name);
     const result = store.saveBookmark(PROJECT.id, data);
@@ -1865,53 +1866,88 @@ function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, acti
         ...(diff?.changed ? { diffSummary: diff.summary } : {}),
       },
     });
+    dropDraft(PROJECT.id, { canvas, bookmarkId: bm.id, scope: bm });
     return { ...result, prev };
   });
 }
 
-const draftSize = ({ roots, expansions }) => new Set([...roots, ...expansions.map(({ root }) => root)]).size;
+/** 同一个书签（或未命名画布）最多留这么多份草稿，再多就清掉最早的；书签面板里写明了这一点。 */
+const DRAFTS_MAX = 20;
 
-/** 存下离开时没保存的画布。和书签现状相同就没有改动可存。 */
-function parkDraft(p) {
-  const bookmarkId = Math.max(0, Number(p.bookmarkId) || 0);
-  const scope = viewSnapshot(p.scope);
-  const saved = bookmarkId && store.getBookmark(PROJECT.id, bookmarkId);
-  if (saved && sameViewScope(saved, scope)) return null;
-  // 未命名画布只留一份：随手打开的单个函数不顶掉已经攒了一批函数的那份。
-  const kept = !bookmarkId && store.getDraft(PROJECT.id, 0);
-  if (kept && draftSize(scope) < 2 && draftSize(kept.scope) > 1) return kept;
-  const text = (value) => (typeof value === 'string' ? value : null);
-  const cam = p.cam && [p.cam.x, p.cam.y, p.cam.k].every(Number.isFinite) && p.cam.k > 0 ? p.cam : null;
-  return store.saveDraft(PROJECT.id, { bookmarkId, scope, cam, name: (text(p.name) || '').slice(0, 80),
-    baseFingerprint: text(p.baseFingerprint), baseRevision: Number(p.baseRevision) || null, owner: text(p.owner)?.slice(0, 64) });
+/**
+ * 离开后会丢东西的画布才值得留：书签的画布要和保存的内容不同；未命名的不能只是一个入口（点一下就能重开），
+ * 也不能和哪个书签存着的一模一样。
+ */
+function worthKeeping(projectId, bookmarkId, scope) {
+  if (!bookmarkId) {
+    const { roots, expansions, vars, hiddenVars } = scope;
+    const single = roots.length === 1 && !expansions.length && !vars.length && !hiddenVars.length;
+    return !single && !store.listBookmarks(projectId).some((b) => sameViewScope(b, scope));
+  }
+  const saved = store.getBookmark(projectId, bookmarkId);
+  return !saved || !sameViewScope(saved, scope);
 }
 
-const parkPage = ({ activeBookmark: bm, ...page }) => parkDraft({ bookmarkId: bm?.id, name: bm?.name, scope: page, cam: page.cam,
-  owner: page.owner, baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision });
+const textOrNull = (value, max = Infinity) => (typeof value === 'string' && value ? value.slice(0, max) : null);
+
+/**
+ * 存下离开时没保存的画布，一份画布一行，互不顶替。没有东西可留时返回 null，这份画布早先留下的也一起删掉。
+ * ifAbsent：画布还在别的窗口手里，已经有存档时以存档为准，不能拿旧样子盖掉。
+ */
+function parkDraft(projectId, p) {
+  const canvas = textOrNull(p.canvas, 64) ?? randomUUID();
+  const bookmarkId = Math.max(0, Number(p.bookmarkId) || 0);
+  const scope = viewSnapshot(p.scope);
+  const kept = p.ifAbsent && store.getDraft(projectId, canvas);
+  if (kept) return kept;
+  if (!worthKeeping(projectId, bookmarkId, scope)) {
+    store.deleteDraft(projectId, canvas);
+    return null;
+  }
+  const others = store.listDrafts(projectId).filter((d) => d.bookmarkId === bookmarkId && d.canvas !== canvas);
+  const differing = others.filter((d) => !sameViewScope(d.scope, scope));
+  for (const d of others) if (!differing.includes(d) || differing.indexOf(d) >= DRAFTS_MAX - 1) store.deleteDraft(projectId, d.canvas);
+  const cam = p.cam && [p.cam.x, p.cam.y, p.cam.k].every(Number.isFinite) && p.cam.k > 0 ? p.cam : null;
+  return store.saveDraft(projectId, { canvas, bookmarkId, scope, cam, name: textOrNull(p.name, 80) ?? '',
+    baseFingerprint: textOrNull(p.baseFingerprint), baseRevision: Number(p.baseRevision) || null });
+}
+
+/** 最近画布写成草稿的样子 */
+const pageDraft = ({ activeBookmark: bm, ...page }) => ({ canvas: page.canvas, bookmarkId: bm?.id ?? 0, name: bm?.name ?? '',
+  scope: viewSnapshot(page), cam: page.cam, baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision, updatedAt: page.ts });
+const parkPage = (page) => parkDraft(PROJECT.id, pageDraft(page));
+
+const windowOpen = (clientId) => !!clientId && [...sseClients].some((res) => res._clientId === clientId);
 
 /**
  * 最近画布只有一份。被别的窗口顶掉时，原来那份没保存的改动转成草稿，它的窗口关掉或重启后仍找得回。
- * 刷新或重启后接着改同一份画布不算被顶掉，除非原来的窗口还开着、两边各改各的。
+ * 窗口自己换画布时由它自己决定留不留；刷新或重启后接着改（from 是接着哪一份）也不算顶掉，
+ * 除非原来的窗口还开着、两边各改各的。
  */
 function parkDisplaced(previous, next) {
-  if (!previous?.unsaved || !previous.owner || !next.owner || previous.owner === next.owner) return null;
-  if (next.from === previous.owner && ![...sseClients].some((res) => res._clientId === previous.owner)) return null;
-  if (previous.activeBookmark?.id === next.activeBookmark?.id && sameViewScope(previous, next)) return null;
-  return parkPage(previous);
+  if (!previous?.unsaved || !next.canvas || previous.owner === next.owner) return null;
+  const continued = previous.canvas && [next.canvas, next.from].includes(previous.canvas);
+  if (continued && !windowOpen(previous.owner)) {
+    if (next.canvas !== previous.canvas) store.deleteDraft(PROJECT.id, previous.canvas);
+    return null;
+  }
+  return continued && sameViewScope(previous, next) ? null : parkPage(previous);
 }
 
 /**
- * 这份草稿已经摆在画布上或存进书签时才删。内容不同就留着，除非是同一个窗口改同一个书签时
- * 留下的旧样子；未命名画布各不相干，只认内容。
+ * 内容已经存进书签、摆回画布或用户不要了：删掉这份画布早先留下的样子，和同一个书签名下一模一样的那份。
+ * 别的画布留下的草稿不动。exact：存档可能被别的窗口更新过，内容对得上才删。
  */
-function dropDraft(bookmarkId, { scope, owner }) {
-  const draft = store.getDraft(PROJECT.id, bookmarkId);
-  if (!draft) return false;
-  const older = bookmarkId > 0 && owner && draft.owner === owner;
-  return (older || sameViewScope(draft.scope, scope)) && store.deleteDraft(PROJECT.id, bookmarkId);
+function dropDraft(projectId, { canvas, bookmarkId = 0, scope, exact = false }) {
+  const gone = store.listDrafts(projectId).filter((d) => {
+    const same = !!scope && d.bookmarkId === bookmarkId && sameViewScope(d.scope, scope);
+    return same || (!exact && d.canvas === canvas);
+  });
+  for (const d of gone) store.deleteDraft(projectId, d.canvas);
+  return gone.length > 0;
 }
 
-function updateBookmarkWithEvent(id, patch, actor, expectedRevision, owner) {
+function updateBookmarkWithEvent(id, patch, actor, expectedRevision, canvas) {
   return store.transaction(() => {
     const result = store.updateBookmarkById(PROJECT.id, id, patch, expectedRevision);
     if (!result || result.conflict) return result;
@@ -1932,7 +1968,7 @@ function updateBookmarkWithEvent(id, patch, actor, expectedRevision, owner) {
       },
     });
     // 和书签写在同一个事务里：保存过的改动不能再以草稿的样子冒出来
-    dropDraft(bm.id, { scope: bm, owner });
+    dropDraft(PROJECT.id, { canvas, bookmarkId: bm.id, scope: bm });
     return result;
   });
 }
@@ -4419,7 +4455,7 @@ export const server = http.createServer(async (req, res) => {
             empty: !nextRoots.length && !nextExpansions.length,
             selected: before.selected && !shouldRemove(before.selected) ? before.selected : null,
             selectedEdge: null,
-            fresh: false,
+            unsaved: true,
             at: 0,
             reviewing: false,
             ts: Date.now(),
@@ -6303,8 +6339,9 @@ export const server = http.createServer(async (req, res) => {
               at: Math.max(0, Number(p.at) || 0),
               ts: Date.now(),
               revision,
-              owner: str(p.owner)?.slice(0, 64) || null,
-              from: str(p.from)?.slice(0, 64) || null,
+              canvas: textOrNull(p.canvas, 64),
+              from: textOrNull(p.from, 64),
+              owner: textOrNull(p.owner, 64),
               unsaved: p.unsaved === true,
             };
             if ((pageState.roots.length || pageState.expansions.length || p.empty === true) && !pageState.reviewing) {
@@ -7021,7 +7058,7 @@ export const server = http.createServer(async (req, res) => {
               if (p.createOnly && store.findBookmark(PROJECT.id, p.name)) {
                 return json(res, { ok: false, code: 'duplicate', error: '已存在同名书签，请换个名称或选择更新已有书签' }, 409);
               }
-              const r = saveBookmarkWithEvent(p, 'user', { isForeground: p.foreground !== false });
+              const r = saveBookmarkWithEvent(p, 'user', { isForeground: p.foreground !== false, canvas: p.canvas });
               broadcastChange('bookmark.save', 'user', {
                 bookmark: r.bookmark,
                 projectId: PROJECT.id,
@@ -7039,25 +7076,23 @@ export const server = http.createServer(async (req, res) => {
       }
     }
 
-    // 没保存的画布改动：离开画布时存，重新打开后（scope 相同）或用户放弃时删
+    // 没保存的画布改动：离开画布时存，重新打开、存进书签或用户放弃时删
     if (['/api/drafts', '/api/drafts/delete'].includes(u.pathname) && req.method === 'POST') {
       if (!guardWrite(req, res)) return;
       let p;
       try { p = await readJson(req, res); } catch { return; }
+      const removing = u.pathname.endsWith('/delete');
       const id = p.bookmarkId ?? 0;
       if (!Number.isInteger(id) || id < 0) return bad(res, 'bookmarkId 必须是非负整数');
-      if (p.scope !== undefined && !isPlainObject(p.scope)) return bad(res, 'scope 必须是画布范围');
+      if (removing && !p.canvas) return bad(res, 'canvas 必须是画布编号');
       try {
-        if (u.pathname.endsWith('/delete')) {
-          const removed = p.scope ? dropDraft(id, p) : store.deleteDraft(PROJECT.id, id);
-          if (removed) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
-          return json(res, { ok: true, removed });
-        }
-        if (!p.scope) return bad(res, 'scope 必须是画布范围');
-        const draft = parkDraft(p);
+        if (p.scope !== undefined || !removing) normalizeExpansions(p.scope.expansions);
+      } catch { return bad(res, 'scope 必须是画布范围'); }
+      const result = store.transaction(() => (removing ? { removed: dropDraft(PROJECT.id, p) } : { draft: parkDraft(PROJECT.id, p) }));
+      if (!removing || result.removed) {
         broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
-        return json(res, { ok: true, draft });
-      } catch (err) { return bad(res, err.message); }
+      }
+      return json(res, { ok: true, ...result });
     }
 
     if (u.pathname === '/api/bookmarks/update' && req.method === 'POST') {
@@ -7067,7 +7102,7 @@ export const server = http.createServer(async (req, res) => {
           const id = Number(p.id);
           if (!Number.isFinite(id) || id <= 0) return bad(res, 'id 必须是正整数');
           try {
-            const out = updateBookmarkWithEvent(id, p, 'user', p.expectedRevision, p.owner);
+            const out = updateBookmarkWithEvent(id, p, 'user', p.expectedRevision, p.canvas);
             if (!out) return json(res, { ok: false, error: '找不到该书签' }, 404);
             if (out.conflict) {
               return json(res, { ok: false, conflict: true, bookmark: out.current, error: '该书签已被其他窗口修改' }, 409);

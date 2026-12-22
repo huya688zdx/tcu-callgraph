@@ -74,7 +74,9 @@ test('未命名画布和被替换的画布也存成草稿，撤销带回后不�
   await u.click('.bm-draft .bm-open');
   assert.equal(await u.canvas(), '- | shift_top / diag_clear / file');
   await u.open('油压');
+  assert.deepEqual(await ws.drafts(), { '': 'shift_top / diag_clear / file ; diag_read / adc_poll / file' }, '两份未命名画布各留各的');
   await u.panel();
+  await u.click('.bm-draft .bm-delete');
   await u.click('.bm-draft .bm-delete');
   assert.deepEqual(await ws.drafts(), {});
 });
@@ -120,4 +122,137 @@ test('别的窗口存下的草稿不会被本窗口的保存删掉', async (t) =
   await other.open('油压');
   await u.save();
   assert.equal((await ws.drafts()).换挡, 'shift_top / adc_poll / file');
+});
+
+const savedEvent = async (ws, name) => (await ws.events()).find((e) => e.op === 'bookmark.save' && e.ctx?.bookmarkName === name).id;
+const draftOf = (name) => `「${name}」没保存的改动`;
+
+test('恢复历史后，恢复前没保存的改动仍列在当前书签下，切换、刷新和保存都不会带走它', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  const mine = 'shift_top / diag_clear / period';
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.group('period');
+  await u.review(await savedEvent(ws, '换挡'));
+  await u.click('#reviewRestore');
+  assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
+  await u.open('油压');
+  assert.equal((await ws.drafts()).换挡, mine);
+  await u.go();
+  await u.undo();
+  await u.open('换挡');
+  assert.equal(await u.canvas(), '换挡 r1 * | ' + mine);
+
+  // 恢复出来的画布另改一份，两份各留各的；存哪一份都只收走那一份。
+  await u.review(await savedEvent(ws, '换挡'));
+  await u.click('#reviewRestore');
+  await u.add('adc_poll');
+  await u.open('油压');
+  assert.equal((await ws.drafts()).换挡, 'shift_top / adc_poll / file ; ' + mine);
+  await u.open('换挡');
+  assert.equal(await u.canvas(), '换挡 r1 * | shift_top / adc_poll / file', '打开书签带回最近的一份');
+  await u.go();
+  await u.save();
+  assert.equal((await ws.drafts()).换挡, mine);
+  await u.row(draftOf('换挡'), '.bm-open');
+  assert.match(await u.canvas(), /^换挡 r1 \* \| shift_top \/ diag_clear \/ period$/);
+  assert.equal((await ws.drafts()).换挡, undefined);
+  await u.open('油压');
+  assert.equal((await ws.drafts()).换挡, mine);
+});
+
+test('打开草稿后撤销，草稿回到列表里', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  const loose = 'adc_poll / diag_clear / period';
+  await u.alone('adc_poll');
+  await u.add('diag_clear');
+  await u.group('period');
+  await u.open('油压');
+  await u.go();
+  await u.open('未命名画布');
+  assert.equal(await u.canvas(), '- | ' + loose);
+  assert.deepEqual(await ws.drafts(), {});
+  await u.undo();
+  assert.equal(await u.canvas(), '油压 r1 | oil_top /  / file');
+  assert.deepEqual(await ws.drafts(), { '': loose });
+
+  await u.open('换挡');
+  await u.add('diag_read');
+  await u.open('油压');
+  await ws.post('/api/bookmarks/delete', { id: ws.换挡.id });
+  await u.go();
+  await u.open('换挡（书签已删除）');
+  await u.undo();
+  await u.go();
+  assert.equal((await ws.drafts())['']?.includes('shift_top / diag_read / file'), true, '书签没了的草稿也一样');
+});
+
+test('替换别的书签后，它原来的草稿仍在，保存、刷新都不删', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('油压');
+  await u.group('period');
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.row('油压', '.bm-replace');
+  await u.click("(document.querySelector('.confirm-modal [data-ok]'))");
+  await u.closePanel();
+  await u.go();
+  assert.equal(await u.canvas(), '油压 r2 | shift_top / diag_clear / file');
+  await u.add('adc_poll');
+  await u.save();
+  assert.deepEqual(await ws.drafts(), { 油压: 'oil_top /  / period' });
+  await u.row(draftOf('油压'), '.bm-open');
+  assert.match(await u.canvas(), /^油压 .*\| oil_top \/  \/ period$/);
+});
+
+test('几份未命名画布各留各的；点一下就能重开的、和书签一模一样的不留', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.alone('adc_poll');
+  await u.add('diag_clear');
+  await u.add('diag_read');
+  await u.open('油压');
+  await u.alone('shift_mid');
+  await u.alone('adc_poll');
+  await u.add('oil_mid');
+  await u.open('换挡');
+  assert.deepEqual(await ws.drafts(), { '': 'adc_poll / oil_mid / file ; adc_poll / diag_clear+diag_read / file' });
+  await u.add('diag_read');
+  await u.save();
+  await u.panel();
+  await u.click("([...document.querySelectorAll('#bookmarkSummary button')].find((b) => b.textContent === '脱离书签'))");
+  await u.open('油压');
+  assert.deepEqual(await ws.drafts(), { '': 'adc_poll / oil_mid / file ; adc_poll / diag_clear+diag_read / file' });
+
+  for (let i = 0; i < 25; i++) {
+    await ws.post('/api/drafts', { canvas: 'c' + i, scope: { roots: ['main.c::adc_poll'], expansions: [{ root: 'main.c::oil_leaf', up: 0, down: i % 20 }], up: i } });
+  }
+  assert.equal((await ws.get('/api/bookmarks')).drafts.length, 20, '面板写明只留最近 20 份');
+  await u.panel();
+  assert.match(await u.evaluate("document.querySelector('.bm-older').textContent"), /更早的草稿（17）.*最近 20 份/s);
+});
+
+test('AI 在回看期间替换画布，回到最新后撤销仍能取回原画布', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.post('/api/mcp-config', { level: 'readwrite' });
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.group('period');
+  await u.review(await savedEvent(ws, '油压'));
+  await ws.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'cg_compose_view', arguments: { mode: 'replace', roots: ['main.c::oil_leaf'], down: 0 } } });
+  await u.click('#reviewExit');
+  assert.equal(await u.canvas(), '- | oil_leaf /  / period');
+  await u.undo();
+  assert.equal(await u.canvas(), '换挡 r1 * | shift_top /  / period');
+  await u.open('油压');
+  assert.equal((await ws.drafts()).换挡, 'shift_top /  / period');
 });

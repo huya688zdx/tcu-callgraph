@@ -17,7 +17,7 @@ import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
 import { draw } from './render.js';
-import { acceptRestoredRevision, isNewerPage, pageBinding, savePage } from './live.js';
+import { acceptRestoredRevision, isNewerPage, pageOwner, savePage } from './live.js';
 import { renderLabelPanel } from './label-panel.js';
 
 const btn = document.getElementById('timelineBtn');
@@ -402,8 +402,10 @@ async function exitReview() {
     const newer = isNewerPage(page);
     const target = newer ? page : saved;
     state.at = 0;
-    const view = await hooks.loadView(target.roots, { ...target, nav: false,
-      binding: newer ? pageBinding(page, latest.bookmark) : undefined, leaving: leavingCanvas(saved) });
+    // 换成别的画布时原来的画布留在撤销记录里，和没在回看时一样
+    const owner = newer ? pageOwner(page, latest.bookmark) : {};
+    const prior = 'binding' in owner ? { ...saved, binding: state.activeBookmark, canvas: state.canvas } : null;
+    const view = await hooks.loadView(target.roots, { ...target, nav: false, prior, canvas: undefined, leaving: leavingCanvas(saved), ...owner });
     if (seq !== reviewSeq) return;
     if (!view) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(page?.revision);
