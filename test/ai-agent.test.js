@@ -34,7 +34,7 @@ test('runAiAgent：附件全文优先于旧历史，每次请求都给输出和�
   const turn = { config, prompt: '查看相关函数', attachments: [{ name: 'sensor.c', content }] };
   const done = () => Response.json({ choices: [{ message: { content: '已查看。' } }] });
   const baseline = await runAiAgent({ ...turn, fetchImpl: done });
-  config.contextWindow = baseline.metrics.contextEstTokens + config.maxTokens + 1450;
+  config.contextWindow = baseline.metrics.contextEstTokens + config.maxTokens + 950;
   const requests = [];
   const result = await runAiAgent({
     ...turn,
@@ -73,7 +73,7 @@ test('runAiAgent：按历史 token 或条数限制裁剪时，完整保留最近
       text: '历史' + i + (byCount || i === 5 ? '' : '温'.repeat(3900)),
     }));
     await runAiAgent({
-      config: { baseUrl: 'http://localhost', model: 'mock', maxTokens: 1024, contextWindow: 32768 },
+      config: { baseUrl: 'http://localhost', model: 'mock', maxTokens: 1024, contextWindow: byCount ? 32768 : 20480 },
       prompt: '继续核对', history,
       fetchImpl: async (_url, { body }) => {
         const { messages } = JSON.parse(body);

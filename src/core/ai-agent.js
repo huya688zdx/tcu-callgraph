@@ -9,6 +9,8 @@ import { SUPPORTED_LANGS } from '../../web/lib/message-catalog.js';
 import { aiTranslator } from './ai-messages.js';
 import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
 import { MAX_CODE_ATTACHMENT_CHARS, sanitizeCodeAttachments } from '../../web/lib/ai-code-attachments.js';
+import { estimateTokens, IMAGE_TOKENS, MESSAGE_TOKENS, tokenWeight } from '../../web/lib/ai-tokens.js';
+export { estimateTokens };
 
 const VALID_TOOL_MODES = new Set(['auto', 'tools', 'prompt']);
 const VALID_REASONING_EFFORTS = new Set(['default', 'off', 'low', 'medium', 'high']);
@@ -587,36 +589,26 @@ function resolveAllowedToolDefs(allowedTools, language) {
   return definitions.filter(t => set.has(t.name));
 }
 
-function tokenWeight(text) {
-  let weight = 0;
-  for (const char of String(text ?? '')) {
-    weight += char.charCodeAt(0) <= 0x7f ? 28 : 120;
+const schemaTokens = new WeakMap();
+function toolSchemaTokens(toolDefs) {
+  if (!schemaTokens.has(toolDefs)) schemaTokens.set(toolDefs, estimateTokens(JSON.stringify(openAiToolsPayload(toolDefs))));
+  return schemaTokens.get(toolDefs);
+}
+
+/** 按实际送入模板的正文估算。JSON 转义符不会发给模型，计入会让代码和多行文本偏高。 */
+function messageTokens(message) {
+  let total = MESSAGE_TOKENS + tokenWeight(message.name);
+  for (const part of Array.isArray(message.content) ? message.content : [message.content]) {
+    if (part?.type === 'image_url') total += IMAGE_TOKENS;
+    else total += tokenWeight(typeof part === 'string' ? part : part?.text);
   }
-  return weight;
+  const functions = [...(message.tool_calls || []).map(call => call.function), message.function_call].filter(Boolean);
+  for (const fn of functions) total += MESSAGE_TOKENS + tokenWeight(fn.name) + tokenWeight(fn.arguments);
+  return total;
 }
-
-export function estimateTokens(text) {
-  return Math.ceil(tokenWeight(text) / 100);
-}
-
-const TOOL_SCHEMA_TOKENS = estimateTokens(JSON.stringify(openAiToolsPayload()));
 
 export function estimateMessagesTokens(messages, includeTools = false, toolDefs = AGENT_TOOLS) {
-  const schemaTokens = !includeTools
-    ? 0
-    : toolDefs === AGENT_TOOLS
-      ? TOOL_SCHEMA_TOKENS
-      : estimateTokens(JSON.stringify(openAiToolsPayload(toolDefs)));
-  return messages.reduce((total, message) => {
-    if (!Array.isArray(message.content)) return total + 4 + estimateTokens(JSON.stringify(message));
-    let imageTokens = 0;
-    const content = message.content.map(part => {
-      if (part?.type !== 'image_url') return part;
-      imageTokens += 600;
-      return { type: 'image_url' };
-    });
-    return total + 4 + estimateTokens(JSON.stringify({ ...message, content })) + imageTokens;
-  }, schemaTokens);
+  return Math.ceil(messages.reduce((total, message) => total + messageTokens(message), includeTools ? toolSchemaTokens(toolDefs) : 0));
 }
 
 /** 仅裁剪 [start, end) 中的旧对话；移除提问时也移除它后面的回答。 */
@@ -1259,7 +1251,7 @@ function createMetrics(config, contextEstTokens, onEvent, onReport = null) {
     const rawPrompt = usage?.prompt_tokens ?? usage?.input_tokens;
     const rawCompletion = usage?.completion_tokens ?? usage?.output_tokens;
     const promptTokens = Number.isFinite(rawPrompt) ? rawPrompt : contextEstTokens;
-    const completionTokens = Number.isFinite(rawCompletion) ? rawCompletion : Math.ceil(completionEstimate / 100);
+    const completionTokens = Number.isFinite(rawCompletion) ? rawCompletion : Math.ceil(completionEstimate);
     const totalTokens = Number.isFinite(usage?.total_tokens) ? usage.total_tokens : promptTokens + completionTokens;
     const elapsedMs = now - startedAt;
     const generationMs = firstTokenAt !== null ? now - firstTokenAt : elapsedMs;
