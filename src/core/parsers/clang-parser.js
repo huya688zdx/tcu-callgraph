@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { decodeSource, scanSources } from '../source-files.js';
+import { decodeSource, listProjectDefs, scanSources } from '../source-files.js';
 import { clangCacheKey, completeCompileUnits, dependencyStamp, detectClang, fileKey,
   findCompileCommands, readCompileCommands, relativeFile } from './clang-config.js';
 import { children, collectAssignmentWrites, conditionalValues, evaluatedChildren, fnRef, functionModel, functionSignature, pointerExpression, pointerSlots,
@@ -672,7 +672,7 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     }
     // 编译数据库已经给出文件和搜索目录；没有数据库时按车型排列头文件目录，避免取到别的车型的同名头文件。
     const variants = options.variants !== undefined ? options.variants
-      : detectProjectVariants(found.filter(f => f.isHeader || selected.has(f.rel)), { headerOnly: !database });
+      : detectProjectVariants(found.filter(f => f.isHeader || selected.has(f.rel)), { headerOnly: !database, defs: scan?.defs ?? listProjectDefs(root), warnings });
     const space = variantIndex(variants);
     for (const unit of units) {
       unit.worlds = space.mask(unit.rel);

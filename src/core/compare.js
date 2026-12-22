@@ -5,7 +5,7 @@ import path from 'node:path';
 import { buildIndex, rebuildIndex } from './index.js';
 import { comparisonFiles } from './compare-files.js';
 import { resolveBuildProfileOptions, selectedBuildProfile } from './build-profile-options.js';
-import { HDR_EXT } from './source-files.js';
+import { HDR_EXT, listProjectDefs } from './source-files.js';
 import { isScheduleFile, readScheduleFiles } from './tcu-schedule.js';
 import { buildDataflowIndex, dataflowFor } from './dataflow.js';
 import { getParser } from './parsers/registry.js';
@@ -186,7 +186,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
   const parserId = options.parserId || 'builtin';
   const variants = profile || parserId === 'dot' ? undefined
     : detectProjectVariants([...new Map([...withOverrides(beforeFiles), ...withOverrides(afterFiles)])].filter(([rel]) => !isScheduleFile(rel))
-      .map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) })));
+      .map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) })), { defs: listProjectDefs(projectPath) });
   const sameSources = snapshots ? snapshots.sameSources === true : [...scope].every(isScheduleFile);
   const buildSide = async (overrides, reuse) => {
     const sources = new Map(), schedules = new Map();

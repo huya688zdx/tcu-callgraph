@@ -4,12 +4,14 @@
  * 判据是链接规则：同级目录重复同样的相对文件，又定义同名外部函数，它们就不可能进同一个程序。
  * 每个这样的目录是一个取值，一组取值构成一个维度；不同父目录下的同名取值（shift/z144、clutch/z144）
  * 属于同一维度。各维度各选一个值就是一个「世界」，即一次真实构建。
+ * 工程带有机种一览表 Project.def 时，表里的名字补充这条规则看不到的车型目录，见 listedVehicles。
  *
  * 标签、调用边和路径统一用世界集合（位掩码）表示：能不能同时存在只看交集是否为空，
  * 多个维度、缺文件的车型、公共代码的默认实现都不需要特判。
  */
 
 import fs from 'node:fs';
+import { isCode, isGenericName, parseProjectDef, plainName, tableCandidates, vehicleRows } from './project-def.js';
 import { decodeSource } from './source-files.js';
 
 export const isTestFile = (file) => /(^|\/)(tests?|unit|stubs?|mocks?)(\/|_|-)/i.test(file);
@@ -40,10 +42,10 @@ const OUTLINE = /\/\/(?:\\\r?\n|[^\n])*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\
 const NOT_CALLEE = new Set(['if', 'for', 'while', 'switch', 'return', 'sizeof', 'do', 'else', 'case', 'defined',
   '__attribute__', '__attribute', '__declspec', 'asm', '__asm', '__asm__']);
 
-/** 只取识别变体要用的事实：外部函数定义、调用过的名字、宏与 include。比完整词法分析快一个量级。 */
+/** 只取识别变体要用的事实：外部函数定义、调用过的名字（always 是不在条件编译里的）、宏与 include。比完整词法分析快一个量级。 */
 export function outlineSource(text) {
-  const defined = new Set(), called = new Set(), macros = new Map(), includes = new Set();
-  let depth = 0, parens = 0, candidate = '', previous = '', isStatic = false, assigned = false;
+  const defined = new Set(), called = new Set(), always = new Set(), macros = new Map(), includes = new Set();
+  let conditions = 0, depth = 0, parens = 0, candidate = '', previous = '', isStatic = false, assigned = false;
   const reset = () => { candidate = ''; isStatic = false; assigned = false; parens = 0; };
   OUTLINE.lastIndex = 0;
   for (let m = OUTLINE.exec(text); m; m = OUTLINE.exec(text)) {
@@ -54,6 +56,8 @@ export function outlineSource(text) {
       const directive = /^#\s*(define|include)\s+(?:([A-Za-z_]\w*)([\s\S]*)|[<"]([^>"]+)[>"])/.exec(token);
       if (directive?.[1] === 'define' && directive[2]) macros.set(directive[2], directive[3].replace(/\s+/g, ' ').trim());
       else if (directive?.[1] === 'include' && directive[4]) includes.add(directive[4]);
+      else if (/^#\s*if/.test(token)) conditions++;
+      else if (/^#\s*endif/.test(token) && conditions) conditions--;
       continue;
     }
     if (token === '{') {
@@ -71,7 +75,10 @@ export function outlineSource(text) {
       if (depth === 0) {
         if (parens === 0 && previous && !NOT_CALLEE.has(previous)) candidate = previous;
         parens++;
-      } else if (previous && !NOT_CALLEE.has(previous)) called.add(previous);
+      } else if (previous && !NOT_CALLEE.has(previous)) {
+        called.add(previous);
+        if (!conditions) always.add(previous);
+      }
     } else if (token === ')') {
       if (depth === 0 && parens > 0) parens--;
     } else if (token === ';') {
@@ -85,19 +92,31 @@ export function outlineSource(text) {
     }
     previous = '';
   }
-  return { defined, called, macros, includes };
+  return { defined, called, always, macros, includes };
 }
 
 const MAX_OUTLINE_BYTES = 8 * 1024 * 1024;
 
-/** 读磁盘识别；读不出的文件留给解析阶段报告。 */
-export function detectProjectVariants(files, options) {
+/**
+ * 读磁盘识别；读不出的源文件留给解析阶段报告。
+ * @param {{headerOnly?:boolean, defs?:Array<{rel:string,abs:string}>, warnings?:Array}} options defs 是工程里的 Project.def
+ */
+export function detectProjectVariants(files, { defs = [], warnings = [], ...options } = {}) {
+  // 整个工程应当只有一份；有副本时对上的目录同样多就取层级浅的。
+  const depth = ({ rel }) => rel.split('/').length;
+  const tables = [...defs].sort((a, b) => depth(a) - depth(b) || byText(a.rel, b.rel)).flatMap(({ rel, abs }) => {
+    try { return [{ rel, sections: parseProjectDef(decodeSource(fs.readFileSync(abs))) }]; }
+    catch (error) {
+      warnings.push({ file: rel, error: `读取失败：${error.message}` });
+      return [];
+    }
+  });
   return detectVariants(files, ({ abs }) => {
     try {
       const bytes = fs.readFileSync(abs);
       return bytes.length > MAX_OUTLINE_BYTES ? null : outlineSource(decodeSource(bytes));
     } catch { return null; }
-  }, options);
+  }, { ...options, defs: tables });
 }
 
 // ---------------- 识别 ----------------
@@ -163,9 +182,11 @@ function valueNames(names) {
 /**
  * @param {Array<{rel:string,isHeader:boolean}>} files
  * @param {(file) => ReturnType<typeof outlineSource>|null} outline 只对可能的变体文件调用
- * @returns {{dimensions:Array<{id:string,name:string,values:string[],entries:Array<[string,number]>}>}|null}
+ * @param {{headerOnly?:boolean, defs?:Array<{rel:string,sections:Array}>}} options defs 是解析过的 Project.def
+ * @returns {{dimensions:Array<{id:string,name:string,values:string[],entries:Array<[string,number]>}>, table?:object}|null}
+ * table 只在工程带有机种表时出现；表里只有一个车型有目录时没有维度，但仍给出这张表。
  */
-export function detectVariants(files, outline, { headerOnly = true } = {}) {
+export function detectVariants(files, outline, { headerOnly = true, defs = [] } = {}) {
   const memo = new Map();
   const facts = (file) => {
     if (!memo.has(file.rel)) memo.set(file.rel, outline(file));
@@ -294,25 +315,157 @@ export function detectVariants(files, outline, { headerOnly = true } = {}) {
       if (!separate) accept(parent, values);
     }
   }
-  return sites.length ? dimensionsOf(sites, usable) : null;
+  const listed = defs.length ? listedVehicles(defs, sites, usable, { facts, definitionsOf, crossReferences, sourcesOnly: !headerOnly }) : null;
+  if (!sites.length) return listed && { dimensions: [], table: listed.table };
+  return { ...dimensionsOf(sites, usable, listed?.names), ...(listed && { table: listed.table }) };
 }
 
-function dimensionsOf(sites, files) {
-  for (const site of sites) site.names = valueNames(site.values);
+const parentOf = dir => dir.slice(0, dir.lastIndexOf('/') + 1);
+const baseOf = dir => dir.slice(dir.lastIndexOf('/') + 1);
+const SEPARATOR = /[_\-. ]+/;
+const directoriesOf = (files) => {
+  const found = new Set();
+  for (const { rel } of files) for (let end = rel.indexOf('/'); end !== -1; end = rel.indexOf('/', end + 1)) found.add(rel.slice(0, end));
+  return [...found].sort(byText);
+};
+
+/**
+ * 机种一览表里的名字是正面证据：以它们命名的目录就是车型，即使彼此没有任何重复的文件或函数。
+ * 直接补进 sites，返回 { names: 目录 → 归一化名, table }；没有可信的表时返回 null。
+ *
+ * 表里也会出现模块名。源码已确认的目录不再怀疑；可信的表里字母数字混排的代号直接采信，普通单词还要求有同级车型，
+ * 并且和其他名字没有链接关系。不可信的节只在新增的名字都是代号、都有源码、都没有链接关系时才采信，否则整节不用。
+ * 同一节里可能另有一列写着各车型的主模块，对上的目录还更多；那些目录有链接关系，因此先取没有这种反证的列。
+ */
+function listedVehicles(defs, sites, usable, { facts, definitionsOf, crossReferences, sourcesOnly }) {
+  const detected = new Map();
+  for (const { parent, values } of sites) valueNames(values).forEach((name, i) => detected.set(parent + values[i], plainName(name)));
+  // 目录名可带前后缀（cal_z144），其中的代号也可以和表对照。
+  const codesIn = dir => baseOf(dir).split(SEPARATOR).map(plainName).filter(isCode);
+  const places = new Map();
+  for (const dir of directoriesOf(usable)) {
+    const whole = plainName(baseOf(dir));
+    if (!isGenericName(whole)) for (const key of new Set([whole, ...codesIn(dir), detected.get(dir) ?? whole])) push(places, key, dir);
+  }
+  const sourced = new Set(directoriesOf(usable.filter(file => !file.isHeader)));
+  /** 路径所在的、登记过的最外层目录 */
+  const outermost = (names, rel) => {
+    for (let end = rel.indexOf('/'); end !== -1; end = rel.indexOf('/', end + 1)) if (names.has(rel.slice(0, end))) return rel.slice(0, end);
+    return '';
+  };
+
+  /** 会和别的名字进同一个程序的名字：直接调用只在对方目录里定义的函数，或有独有的函数被公共代码无条件调用。 */
+  const linkedNames = (names) => {
+    const ownerOf = rel => names.get(outermost(names, rel)) || '';
+    const providers = new Map(), linked = new Set();
+    for (const file of usable.filter(({ isHeader }) => !isHeader)) {
+      const caller = ownerOf(file.rel);
+      for (const fn of facts(file)?.[caller ? 'called' : 'always'] || []) {
+        if (!providers.has(fn)) providers.set(fn, new Set(definitionsOf(fn).map(ownerOf)));
+        const [provider, other] = providers.get(fn);
+        if (!provider || other !== undefined || provider === caller) continue;
+        linked.add(provider);
+        if (caller) linked.add(caller);
+      }
+    }
+    return linked;
+  };
+
+  const resolve = ({ keys, trusted }) => {
+    const names = new Map(), affixed = [], taken = new Set(), modules = new Set();
+    // 父目录排在前面。
+    for (const dir of [...new Set([...keys].flatMap(key => places.get(key)))].sort(byText)) {
+      if (sourcesOnly && !sourced.has(dir)) continue;
+      const whole = [detected.get(dir), plainName(baseOf(dir))].find(key => keys.has(key)), codes = codesIn(dir).filter(key => keys.has(key));
+      const name = whole ?? (codes.length === 1 ? codes[0] : ''), outer = outermost(names, dir);
+      if (!name) continue;
+      if (outer) {
+        // 套在车型目录里的只是它的一部分；shift/x222 反过来说明 shift 是模块。
+        if (name === names.get(outer) || detected.has(outer) || isCode(names.get(outer))) continue;
+        modules.add(names.get(outer));
+        names.delete(outer);
+      }
+      // X222 与 x_222 并存又被源码判为互斥时，只有前一个对应表里的名字。
+      const slot = detected.has(dir) && parentOf(dir) + '\0' + name;
+      if (!whole) affixed.push([dir, name]);
+      else if (!taken.has(slot)) names.set(dir, name);
+      if (whole && slot) taken.add(slot);
+    }
+    // 名字带前后缀的目录（cal_x222、X222_F21）要与别的车型并列，或这个车型在别处已有目录。
+    // 源码已认出 X222 和 X222_old 是两份时，后者不能并进 X222。
+    const siblings = Map.groupBy([...names, ...affixed], ([dir]) => parentOf(dir));
+    for (const [dir, name] of affixed) {
+      const others = siblings.get(parentOf(dir)).filter(([other]) => other !== dir);
+      if (detected.has(dir) ? !others.some(([other, same]) => same === name && detected.has(other)) : others.some(([, other]) => other !== name)) names.set(dir, name);
+    }
+    const settled = new Set(names.values());
+    for (const [dir, name] of affixed) if (!detected.has(dir) && settled.has(name)) names.set(dir, name);
+
+    const beside = Map.groupBy([...names], ([dir]) => parentOf(dir));
+    const alone = dir => new Set(beside.get(parentOf(dir)).map(([, name]) => name)).size < 2;
+    const fresh = [...names.keys()].filter(dir => !detected.has(dir));
+    const linked = fresh.length ? linkedNames(names) : new Set();
+    if (!trusted) {
+      if (keys.size < 2 || linked.size || fresh.some(dir => !isCode(names.get(dir)) || !sourced.has(dir))) return null;
+      for (const dir of fresh) if (alone(dir)) names.delete(dir);
+    } else for (const dir of fresh) {
+      const name = names.get(dir);
+      if (isCode(name)) continue;
+      if (linked.has(name)) modules.add(name);
+      if (linked.has(name) || alone(dir)) names.delete(dir);
+    }
+    const own = site => site.values.some(value => names.has(site.parent + value));
+    const total = new Set([...names.values(), ...sites.filter(own).flatMap(site => site.values.map(value => detected.get(site.parent + value)))]).size;
+    // 5 可信且没有反证，4 同一列里混有模块，3 采信的名字之间有链接关系，2 只靠代号，1 只有一个车型有目录，0 不用。
+    const doubtful = fresh.some(dir => linked.has(names.get(dir)));
+    return { names, modules, total, own, grade: total < 2 ? +trusted : !trusted ? 2 : doubtful ? 3 : modules.size ? 4 : 5 };
+  };
+
+  let chosen = null;
+  for (const candidate of tableCandidates(defs, key => places.has(key), key => places.get(key).some(dir => detected.has(dir)))) {
+    if (chosen && chosen.grade >= (candidate.trusted ? 5 : 2)) break;
+    const result = resolve(candidate);
+    if (result?.names.size && result.grade > (chosen?.grade ?? 0)) chosen = { candidate, ...result };
+  }
+  if (!chosen) return null;
+  const { candidate, names, modules, total, own } = chosen;
+  if (total > 1) {
+    for (const dir of names.keys()) if (!detected.has(dir)) {
+      const parent = parentOf(dir), site = sites.find(item => item.parent === parent && own(item));
+      if (site) site.values = [...site.values, baseOf(dir)].sort(byText);
+      else sites.push({ parent, values: [baseOf(dir)] });
+    }
+    // 与表中车型并列、互不调用的互斥目录也是车型，只是没有写进表里。根目录下什么都有，不作此推断。
+    for (const site of sites.filter(own)) for (const other of sites.filter(item => site.parent && item.parent === site.parent && !own(item))) {
+      if (crossReferences(site.parent, [...site.values, ...other.values])) continue;
+      site.values = [...site.values, ...other.values].sort(byText);
+      sites.splice(sites.indexOf(other), 1);
+    }
+  }
+  const home = new Map([...names].reverse().map(([dir, name]) => [name, dir]));
+  const rows = vehicleRows(candidate, key => home.has(key), key => modules.has(key))
+    .map(({ line, name, key, cells }) => ({ line, name, cells, directory: home.get(key) ?? null }));
+  return { names, table: { file: candidate.file, section: candidate.section, column: candidate.column, rows } };
+}
+
+function dimensionsOf(sites, files, listed = null) {
+  for (const site of sites) {
+    site.names = valueNames(site.values).map((name, i) => listed?.get(site.parent + site.values[i]) ?? name);
+    // 表里列出的车型不论在哪里都属于同一维度，名字不必重复出现。
+    site.listed = site.values.some(value => listed?.has(site.parent + value));
+  }
   // 同名取值属于同一维度；套在某个取值目录里的同名目录是另一层选择，不合并。
   const nested = (a, b) => a.values.some(value => (b.parent).startsWith(a.parent + value + '/'));
   const groups = [];
   for (const site of sites) {
-    const joined = groups.filter(group => group.some(other => other.names.some(name => site.names.includes(name)) &&
+    const joined = groups.filter(group => group.some(other => ((other.listed && site.listed) || other.names.some(name => site.names.includes(name))) &&
       !nested(other, site) && !nested(site, other)) && !group.some(other => nested(other, site) || nested(site, other)));
     const merged = [...joined.flat(), site];
     for (const group of joined) groups.splice(groups.indexOf(group), 1);
     groups.push(merged);
   }
 
-  const directories = new Set();
-  for (const { rel } of files) for (let end = rel.indexOf('/'); end !== -1; end = rel.indexOf('/', end + 1)) directories.add(rel.slice(0, end));
-  const ordered = [...directories].sort(byText);
+  const ordered = directoriesOf(files);
   const usedIds = new Set(), usedLabels = new Set();
   const dimensions = groups.map((group) => {
     const labels = new Map(); // 归一化名 → 显示名，优先没有前后缀的原目录名

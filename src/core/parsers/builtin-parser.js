@@ -13,7 +13,7 @@ import { collectDispatchDeclarations, collectEnumValues, findDispatchWrites, fin
 import { headerSymbols } from '../header-symbols.js';
 import { callNestingTokens, hasNestedCall } from '../detect-tasks.js';
 
-import { HDR_EXT, listSourceFiles, decodeSource } from '../source-files.js';
+import { HDR_EXT, listProjectDefs, listSourceFiles, decodeSource } from '../source-files.js';
 import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { macroContexts } from './builtin-variants.js';
@@ -263,13 +263,13 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   );
 
   // 构建配置已经选定文件和宏时只区分剩余的同名定义，不再另猜宏的取值。
+  const warnings = [...(scan?.warnings ?? [])];
   const variants = parserOptions?.variants !== undefined ? parserOptions.variants
-    : detectProjectVariants(files, { headerOnly: !pruneInactive });
+    : detectProjectVariants(files, { headerOnly: !pruneInactive, defs: scan?.defs ?? listProjectDefs(root), warnings });
   const space = variantIndex(variants);
 
   const parsed = [];
   const includes = [];
-  const warnings = [...(scan?.warnings ?? [])];
   const externalDeps = new Map();
   const externalHeaders = new Map();
   const missingIncludes = new Set();
