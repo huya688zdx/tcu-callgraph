@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { sceneOf, segmentDistance } from '../web/lib/scene-index.js';
 import { coverPlan } from '../web/lib/layer-cache.js';
 import { createNamer } from '../web/lib/short-name.js';
+import { NODE_STATES, EDGE_STATES } from '../web/lib/visual-states.js';
+import { classifySelectionRelations, focusModel } from '../web/lib/relation-focus.js';
+import { applySelection, escapeLayer, nextTrunkPick, nextEndpointPick } from '../web/lib/selection-state.js';
+import { offscreenHints, placeHints, exitPoint } from '../web/lib/offscreen-hints.js';
 
 function random(seed) {
   let s = seed >>> 0;
@@ -165,4 +169,154 @@ test('随机函数名：写法不超宽，名称不同则写法不同，名称�
     assert.equal(new Set(names).size, labels.size);
   }
   assert.ok(shortened > 500, '用例应当真的触发缩写');
+});
+
+const base = () => ({ view: null, selected: null, selectedEdge: null, selectedLabel: null, multiSelection: null, pairFlow: null, ctxBox: null, hover: null, hoverEdges: null });
+const demo = () => {
+  const node = (id, group = 'a/x.c', extra = {}) => ({ id, name: id, group, kind: 'fn', x: 0, y: 0, w: 100, h: 40, ...extra });
+  const edge = (from, to, extra = {}) => ({ from, to, line: 1, kind: 'direct', points: [[0, 0], [10, 0]], ...extra });
+  return { nodes: [node('up'), node('sel', 'a/b/y.c'), node('down', 'c/z.c'), node('mutual'), node('v', 'v.c', { kind: 'var' }), node('other', 'q/w.c')],
+    edges: [edge('up', 'sel'), edge('sel', 'down'), edge('sel', 'mutual', { line: 2 }), edge('mutual', 'sel', { line: 3 }), edge('sel', 'v', { kind: 'var' }), edge('sel', 'sel', { line: 9 }), edge('up', 'other', { line: 4 })],
+    groups: [], containers: [] };
+};
+const model = (view, patch) => focusModel(sceneOf(view), { ...base(), view, ...patch });
+const states = (m) => Object.fromEntries([...m.nodes].map(([id, item]) => [id, item.state]));
+
+test('选中函数：只有它是选中状态，调用方、被调用、互相和方向不明各有标记，无关对象不出现', () => {
+  const view = demo(), m = model(view, { selected: 'sel' });
+  assert.equal(m.kind, 'node');
+  assert.ok(m.dim);
+  assert.deepEqual(states(m), { sel: 'selected', up: 'caller', down: 'callee', mutual: 'both', v: 'neutral' });
+  assert.deepEqual(m.counts, { in: 1, out: 1, both: 1, neutral: 1 });
+  assert.deepEqual([...m.edges.keys()].map((e) => e.line), [1, 1, 2, 3, 1, 9]);
+  assert.ok(!m.labelEdges.has(view.edges[6]), '无关连线的标签隐藏');
+  assert.deepEqual([...m.boxes].sort(), ['a', 'a/b', 'a/b/y.c', 'a/x.c', 'c', 'c/z.c', 'v.c']);
+  // 指着列表里的一行、对面的函数或那条线，突出的是同一条关系
+  for (const pointer of [{ hoverRelation: { peerId: 'down' } }, { hover: 'down' }, { hoverEdges: [view.edges[1]] }]) {
+    const hovered = model(view, { selected: 'sel', ...pointer });
+    assert.deepEqual([...hovered.edges].filter(([, item]) => item.strong).map(([e]) => e), [view.edges[1]]);
+    assert.ok([...hovered.edges].every(([, item]) => item.strong !== item.quiet));
+    assert.ok(hovered.nodes.get('down').hover);
+  }
+});
+
+test('连线、多选、两点追踪、AI、新加入与落点各自推导，选中的函数不会和其它状态混用', () => {
+  const view = demo(), [e] = view.edges;
+  assert.deepEqual(states(model(view, { selectedEdge: e })), { up: 'from', sel: 'to' });
+  // 标签和连线指向撤销前的旧对象时按键找回当前对象
+  assert.deepEqual([...model(view, { selectedEdge: { ...e }, selectedLabel: 'up->sel:1#a0' }).edges.keys()], [e]);
+  const trunk = [view.edges[1], view.edges[2]];
+  assert.deepEqual(states(model(view, { selectedEdge: trunk[0], multiSelection: { trunk: true, hits: trunk, edges: new Set() } })), { sel: 'from', down: 'to', mutual: 'to' });
+  const multi = model(view, { multiSelection: { kind: 'nodes', nodes: new Set(['up', 'sel']) } });
+  assert.deepEqual(states(multi), { up: 'multi', sel: 'multi' });
+  assert.deepEqual([...multi.edges.keys()], [e, view.edges[5]], '只强调两端都选中的线');
+  const pair = { ids: ['up', 'down'], result: { edgeIndices: [0, 1], flowEdgeIndices: [0, 1] }, colors: new Map() };
+  const traced = model(view, { pairFlow: pair, selected: 'other' });
+  assert.deepEqual(states(traced), { up: 'pair', sel: 'onpath', down: 'pair' });
+  assert.deepEqual([traced.nodes.get('up').text, traced.nodes.get('down').text], ['1', '2']);
+  const ai = model(view, { aiOverlay: { action: 'highlight', nodeIds: ['down', 'other'], edgeKeys: ['up->sel:1'] }, selected: 'sel' });
+  assert.equal(ai.nodes.get('other').state, 'ai');
+  assert.equal(ai.nodes.get('down').state, 'callee', '用户点选的关系优先于 AI 标记');
+  assert.equal(ai.edges.get(e).state, 'relation');
+  assert.ok(ai.edges.get(e).band, '线上仍叠加荧光带');
+  const steps = model(view, { presentation: { activeIndex: 1, steps: [{ nodeIds: ['up'] }, { nodeIds: ['sel', 'down'], edgeKeys: ['sel->down'] }] } });
+  assert.ok(steps.dim);
+  assert.deepEqual([steps.nodes.get('sel').step, steps.nodes.get('down').step, steps.nodes.has('up')], [1, 2, false]);
+  assert.equal(model(view, { recent: { nodes: new Set(['up']), edges: new Set() } }).nodes.get('up').state, 'recent');
+  assert.equal(model(view, { linkFrom: view.nodes[0], hover: 'down' }).nodes.get('down').state, 'drop');
+  const box = model(view, { ctxBox: { kind: 'file', id: 'a/x.c' } });
+  assert.deepEqual([box.kind, box.dim, box.nodes.size], ['box', false, 0]);
+  // 已经不在画布上的选中项不应让整张图退淡
+  assert.equal(model(view, { selected: 'gone' }).dim, false);
+});
+
+test('随机图上按索引推导的关系与扫描全表一致', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const r = random(seed), view = randomView(r, 10 + r.int(60)), scene = sceneOf(view);
+    for (const n of view.nodes) {
+      const fast = classifySelectionRelations(view, n.id, scene), slow = classifySelectionRelations(view, n.id);
+      const plain = (x) => [[...x.edgeRoles].map(([e, role]) => [e.line, role]), [...x.nodeRoles].sort(), [...x.activeBoxes].sort()];
+      assert.deepEqual(plain(fast), plain(slow));
+    }
+  }
+});
+
+test('样式表：每种状态的外框与标记组合互不相同，选中框最粗且独有白缝和名牌', () => {
+  const looks = Object.entries(NODE_STATES).map(([name, s]) => [name, JSON.stringify([s.mark || '', s.text || '', s.ring, s.halo, s.gap || 0])]);
+  // 去掉颜色后仍然两两可分：灰度截图和色弱用户也能区分
+  assert.equal(new Set(looks.map(([, look]) => look)).size, looks.length, JSON.stringify(looks));
+  const { selected, ...others } = NODE_STATES;
+  assert.ok(Object.values(others).every((s) => s.ring < selected.ring && !s.gap && !s.plate));
+  assert.ok(Object.entries(EDGE_STATES).every(([name, s]) => name === 'selected' || (s.width < EDGE_STATES.selected.width && !s.casing)));
+});
+
+test('点选转移：每次先清空旧状态，再点已选中的对象保持不变', () => {
+  const view = demo(), s = { ...base(), view, moveTarget: { kind: 'node' }, trunkHits: view.edges, prevTrunkHits: view.edges, trunkFocusNode: 'up', directPairEdge: true, hoverRelation: {}, selectedLabel: 'x#y' };
+  const rest = (keep) => ['selected', 'selectedEdge', 'selectedLabel', 'multiSelection', 'moveTarget', 'hoverRelation', 'trunkHits', 'prevTrunkHits', 'trunkFocusNode', 'ctxBox']
+    .filter((key) => !keep.includes(key)).every((key) => s[key] == null) && !s.directPairEdge;
+  applySelection(s, { node: 'sel', group: 'a/b/y.c' });
+  assert.equal(s.selected, 'sel');
+  assert.deepEqual(s.ctxBox, { kind: 'file', id: 'a/b/y.c' });
+  assert.ok(rest(['selected', 'ctxBox']));
+  const again = structuredClone({ ...s, view: null });
+  applySelection(s, { node: 'sel', group: 'a/b/y.c' });
+  assert.deepEqual({ ...s, view: null }, again);
+  applySelection(s, { edge: view.edges[0], labelId: 'a0' });
+  assert.equal(s.selectedLabel, 'up->sel:1#a0');
+  assert.ok(rest(['selectedEdge', 'selectedLabel']));
+  applySelection(s, { edge: view.edges[1], trunkHits: view.edges.slice(1, 3), trunkGroup: view.edges.slice(1, 3) });
+  assert.ok(s.multiSelection.trunk && s.multiSelection.view === view);
+  applySelection(s, { nodes: new Set(['up']) });
+  assert.ok(rest(['multiSelection']));
+  applySelection(s, { nodes: new Set() });
+  assert.ok(rest([]), '多选减到空等于清空');
+  applySelection(s, { box: { kind: 'dir', id: 'a' } });
+  assert.ok(rest(['ctxBox']));
+  applySelection(s, null);
+  assert.ok(rest([]));
+});
+
+test('Esc 每次只退一层；共线干线与端点按固定次序循环', () => {
+  const s = { ...base(), dragNode: {}, moveTarget: {}, aiOverlay: {}, pairFlow: {}, selected: 'a' };
+  const order = [];
+  for (let layer; (layer = escapeLayer(s)); order.push(layer)) {
+    Object.assign(s, { gesture: { dragNode: null }, move: { moveTarget: null }, guide: { aiOverlay: null }, pair: { pairFlow: null }, selection: { selected: null } }[layer]);
+  }
+  assert.deepEqual(order, ['gesture', 'move', 'guide', 'pair', 'selection']);
+  const hits = ['e1', 'e2', 'e3'];
+  let state = { continuing: false }, seen = [];
+  for (let i = 0; i < 6; i++) {
+    const next = nextTrunkPick(hits, state);
+    seen.push(next.group ? 'all' : next.edge);
+    state = { continuing: true, selectedEdge: next.edge, group: next.group };
+  }
+  assert.deepEqual(seen, ['all', 'e1', 'e2', 'e3', 'all', 'e1']);
+  const [a, b, c] = [{ from: 'n', to: 'x' }, { from: 'n', to: 'y' }, { from: 'z', to: 'y' }];
+  state = {}; seen = [];
+  for (let next; (next = nextEndpointPick([a, b, c], 'n', state)); state = { selectedEdge: next.edge, group: next.group, focusNode: 'n' }) seen.push(next.group ? next.group.length : next.edge.to);
+  assert.deepEqual(seen, [2, 'x', 'y'], '轮完一圈后交给普通点击去选中函数');
+  assert.equal(nextEndpointPick([a, b, c], 'other', {}), null);
+});
+
+test('伸出屏幕的关系在穿出位置给出提示：贴边、不重叠、不遗漏', () => {
+  const view = { w: 800, h: 500 };
+  assert.equal(exitPoint([[10, 10], [200, 10]], { x: 0, y: 0, k: 1 }, view), null);
+  assert.deepEqual(exitPoint([[400, 200], [400, 300], [1200, 300]], { x: 0, y: 0, k: 1 }, view), { x: 800, y: 300, side: 'right' });
+  for (let seed = 1; seed <= 40; seed++) {
+    const r = random(seed), camera = { x: 400, y: 250, k: 0.3 + r.next() * 1.4 };
+    const links = Array.from({ length: 1 + r.int(60) }, (_, i) => {
+      const x = r.int(6000) - 3000, y = r.int(4000) - 2000, mid = r.int(600) - 300;
+      return { id: 'p' + i, name: 'peer' + i, role: r.pick(['in', 'out']), points: [[0, 0], [mid, 0], [mid, y], [x, y]], x, y };
+    });
+    const inside = ({ x, y }) => { const px = x * camera.k + camera.x, py = y * camera.k + camera.y; return px >= 0 && px <= view.w && py >= 0 && py <= view.h; };
+    const byId = new Map(links.map((l) => [l.id, l]));
+    const hints = placeHints(offscreenHints(links, camera, view, (id) => inside(byId.get(id))), (h) => 40 + h.names[0].length * 5, view);
+    const named = hints.flatMap((h) => h.ids).sort();
+    assert.deepEqual(named, links.filter((l) => !inside(l)).map((l) => l.id).sort());
+    for (const h of hints) assert.ok(h.x >= 0 && h.y >= 0 && h.x + h.w <= view.w && h.y + h.h <= view.h, JSON.stringify(h));
+    for (const side of ['left', 'right']) {
+      const column = hints.filter((h) => h.side === side).sort((a, b) => a.y - b.y);
+      column.forEach((h, i) => assert.ok(!i || h.y >= column[i - 1].y + column[i - 1].h, '同一侧重叠'));
+    }
+  }
 });

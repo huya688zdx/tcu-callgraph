@@ -49,6 +49,8 @@ const state = {
   bookmarkDrafts: new Map(),
   selected: null,
   hover: null,
+  /** 鼠标指着的连线（共线时有多条）；没有点选时加粗，选中函数时只突出这条关系。 */
+  hoverEdges: null,
   /** 右侧详情面板悬停某条调用/变量关系时高亮画布对应连线：{ peerId, dir } */
   hoverRelation: null,
   down: 1,
@@ -117,7 +119,7 @@ export const THEME = {
     varBorder: '#3A3A36', // 变量框描边
     externalBorder: '#D3D1C7', // 外部符号描边
     external: '#FAFAF7', // 外部符号底色
-    selected: '#185FA5', // 选中高亮
+    selected: '#0B2E6B', // 选中外框；要比各角色色都深，灰度下也最显眼
     hover: '#378ADD', // 悬停高亮
     fnDash: true, // 函数框虚线（关 = 实线）
     varDash: false, // 变量框虚线（开 = 虚线）
