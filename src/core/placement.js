@@ -35,6 +35,7 @@ export const TUNE = {
   wing: 80, // 同文件的变量叠放在函数正下方
   side: 200, // 上下相连却隔着别的函数，线要从旁边绕过去
   order: 2000, orderFar: 200, // 被调者的阅读顺序与调用顺序相反：同一文件 / 跨文件
+  lead: 10, // 只调用兄弟框、自己不被调用的框（任务文件、模块入口）排在被调者后面；按函数数的 1.5 次方放大，与总价同步
   area: 0.3, lo: 1.2, hi: 1.5, // 占地的权重；宽高比在 lo ~ hi 之内不加价
   head: 10, // 有线从上方进来的文件，标题下多留的高度
   // 以下只控制试算多少：子项不超过 dp 个时逐段合并，不超过 exhaustive 个时穷举交换和挪动。
@@ -117,12 +118,32 @@ export function canvasModel(nodes, edges, { group = true, paths = null } = {}) {
           if (boxes[a].depth >= boxes[b].depth) { i = n + a; a = boxes[a].up; }
           else { j = n + b; b = boxes[b].up; }
         }
-        if (i !== j) pairs[a].push(slot[i], slot[j], near ? 1 : 0);
+        if (i !== j) pairs[a].push(slot[i], slot[j], near ? NEAR : FAR);
       }
       last = f;
     }
   }
+  leadPairs({ n, boxes, touch, pairs, Q });
   return { nodes, n, boxes, B, owner, slot, S, T, Q, R, C, out, incoming, touch, pairs, group };
+}
+
+/** pairs 里一对子项的性质：跨文件、同文件的先后调用，以及带头的框与它调用的兄弟。 */
+const FAR = 0, NEAR = 1, LEAD = 2;
+
+/** 几乎只往外调用的框是这一层的入口。单看线长它常被挤到中间，先后关系就看不出来，因此另记一笔。 */
+function leadPairs({ n, boxes, touch, pairs, Q }) {
+  for (let b = 0; b < boxes.length; b++) {
+    const { kids } = boxes[b], list = touch[b], k = kids.length;
+    if (k < 2 || kids.every(id => id < n)) continue;
+    const gives = new Float64Array(k), takes = new Float64Array(k), seen = new Set();
+    for (let i = 0; i < list.length; i += 3) if (list[i + 1] >= 0 && list[i + 2] >= 0) { gives[list[i + 1]] += Q[list[i]]; takes[list[i + 2]] += Q[list[i]]; }
+    for (let i = 0; i < list.length; i += 3) {
+      const s = list[i + 1], t = list[i + 2];
+      if (s < 0 || t < 0 || kids[s] < n || takes[s] * 4 > gives[s] || seen.has(s * k + t)) continue;
+      seen.add(s * k + t);
+      pairs[b].push(s, t, LEAD);
+    }
+  }
 }
 
 /** 逆后序：调用者先于被调者，独占的子树连续，多人共用的函数排在全部调用者之后。 */
@@ -170,6 +191,7 @@ export class Placement {
     // 图越大连线越长，方向的加价跟着放大，否则调用者会为了省线排到被调者后面。
     const scale = Math.max(1, Math.sqrt(m.n / 120));
     for (const name of ['belowLeft', 'above', 'left']) tune[name] *= scale;
+    this.late = [tune.orderFar, tune.order, tune.lead * m.n ** 1.5];
     const space = this.space = { ...SPACE, ...options.space }, items = m.n + m.B;
     this.X = new Float64Array(items); this.Y = new Float64Array(items);
     this.W = new Float64Array(items); this.H = new Float64Array(items);
@@ -188,6 +210,12 @@ export class Placement {
     // 走线总长随画布边长增长，占地的价格据此折算，不随图的大小另调。
     this.price = this.tune.area * (0.36 * Math.max(4, links) / Math.sqrt(area * 5 || 1) + 0.003);
     this.lanes = m.boxes.map(b => b.file && b.kids.every(k => k < m.n));
+    // 同一文件的函数一样宽：上下左右都对齐，相邻两行的连线不会因为中点错开而打折。
+    m.boxes.forEach((b, i) => {
+      if (!this.lanes[i]) return;
+      const w = b.kids.reduce((max, k) => Math.max(max, this.W[k]), 0);
+      for (const k of b.kids) this.W[k] = w;
+    });
     // 成员多的文件线也多，行列之间和标题下方按人数放宽。
     this.extra = m.boxes.map((b, i) => this.lanes[i] ? fileClearance(b.kids.length) : 0);
     this.pad = m.boxes.map((b, i) => !i ? space.rootPad : m.group ? space.pad + this.extra[i] / 2 : 0);
@@ -268,12 +296,8 @@ export class Placement {
     const { kids } = this.m.boxes[b], { px, py, RX, RY } = this, id = this.m.n + b;
     this.sizes(b);
     this.run(this.prog[b], this.prog[b].length, this.pad[b], this.top[b], this.gapX(b), this.gapY(b));
-    for (let k = 0; k < kids.length; k++) { RX[kids[k]] = px[k]; RY[kids[k]] = py[k]; }
-    if (this.lanes[b]) {
-      // 最右一列按实际最宽的函数收边。
-      this.outW = 0;
-      for (let k = 0; k < kids.length; k++) this.outW = Math.max(this.outW, px[k] + this.W[kids[k]] - this.pad[b]);
-    }
+    // 带备注的函数高一些，同一行按中线对齐。
+    for (let k = 0; k < kids.length; k++) { RX[kids[k]] = px[k]; RY[kids[k]] = py[k] + (this.ch[k] - this.H[kids[k]]) / 2; }
     const w = Math.max(this.outW + 2 * this.pad[b], this.min[b]), h = this.outH + this.top[b] + this.pad[b];
     const changed = Math.abs(w - this.W[id]) > 1e-9 || Math.abs(h - this.H[id]) > 1e-9;
     this.W[id] = w; this.H[id] = h;
@@ -340,7 +364,7 @@ export class Placement {
       const list = m.pairs[b], prog = this.prog[b], { turn } = this;
       if (!list.length) continue;
       for (let i = 0; i < prog.length; i++) if (prog[i] >= 0) turn[prog[i]] = i;
-      for (let i = 0; i < list.length; i += 3) if (turn[list[i]] > turn[list[i + 1]]) sum += list[i + 2] ? this.tune.order : this.tune.orderFar;
+      for (let i = 0; i < list.length; i += 3) if (turn[list[i]] > turn[list[i + 1]]) sum += this.late[list[i + 2]];
     }
     return sum + this.price * this.canvas(W[n], H[n]);
   }
@@ -781,7 +805,7 @@ class Search {
         X[t] - (c < 0 ? 0 : X[kids[c]]), Y[t] - (c < 0 ? 0 : Y[kids[c]]), W[t], H[t], m.Q[f], p.low[f]);
     }
     this.pairs = order.length / 3;
-    for (let i = 0, j = 0; j < order.length; i++, j += 3) { this.PA[i] = order[j]; this.PB[i] = order[j + 1]; this.pq[i] = order[j + 2] ? tune.order : tune.orderFar; }
+    for (let i = 0, j = 0; j < order.length; i++, j += 3) { this.PA[i] = order[j]; this.PB[i] = order[j + 1]; this.pq[i] = p.late[order[j + 2]]; }
     const id = m.n + b;
     this.x0 = X[id] + p.pad[b]; this.y0 = Y[id] + p.top[b];
     this.lastW = W[id]; this.lastH = H[id]; this.lastCost = 0;
@@ -1114,7 +1138,7 @@ export function placeCanvas(nodes, edges, { group = true, loose = 1, tune } = {}
   const p = new Placement(nodes, edges, { group, tune, space: { nodeX: wide(SPACE.nodeX), nodeY: wide(SPACE.nodeY), boxX: wide(SPACE.boxX), boxY: wide(SPACE.boxY) } });
   solve(p);
   const { m, X, Y, W, H } = p, { n, boxes, owner } = m;
-  const view = { nodes: nodes.map((node, i) => ({ ...node, x: X[i], y: Y[i], ...(group && { group: boxes[owner[i]].id }) })),
+  const view = { nodes: nodes.map((node, i) => ({ ...node, x: X[i], y: Y[i], w: W[i], ...(group && { group: boxes[owner[i]].id }) })),
     groups: [], containers: [], width: W[n], height: H[n], layoutDirection: 'RIGHT', edges };
   if (group) for (let b = 1; b < m.B; b++) {
     const { id, label, depth, file } = boxes[b], i = n + b;

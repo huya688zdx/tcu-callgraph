@@ -40,6 +40,34 @@ test('同一文件的函数按行列对齐', () => {
   }
 });
 
+test('同一文件的函数一样宽、中线对齐，上下相邻的调用画成一条直线', async () => {
+  const { nodes, edges } = tcuGraph({ functions: 50, seed: 3 }), noted = nodes.map((n, i) => i % 7 ? n : { ...n, sub: '备注' });
+  const view = placeCanvas(sized(noted), edges);
+  for (const g of view.groups) {
+    const own = view.nodes.filter(n => n.group === g.id);
+    assert.equal(new Set(own.map(n => n.w)).size, 1, `${g.id} 宽度不一`);
+    for (const a of own) for (const b of own) if (Math.abs(a.y + a.h / 2 - b.y - b.h / 2) < 20) assert.equal(a.y + a.h / 2, b.y + b.h / 2, `${a.id} 与 ${b.id} 中线错开`);
+  }
+  const routed = await layoutElk(nodes, edges), at = new Map(routed.nodes.map(n => [n.id, n]));
+  const stacked = routed.edges.filter((e) => { const a = at.get(e.from), b = at.get(e.to); return a.group === b.group && a.x === b.x && b.y - a.y - a.h > 0 && b.y - a.y - a.h < 45; });
+  assert.ok(stacked.length >= 5);
+  assert.ok(stacked.filter(e => e.points.length === 2).length >= stacked.length * 0.8);
+});
+
+test('只往外调用的目录和文件排在它调用的兄弟前面', () => {
+  let late = 0, all = 0;
+  for (const functions of [60, 150, 300]) for (let seed = 1; seed <= 6; seed++) {
+    const { nodes, edges } = tcuGraph({ functions, seed }), view = placeCanvas(sized(nodes), edges);
+    const os = view.containers.find(c => c.id === 'common/os');
+    for (const box of view.containers) {
+      if (!/^common\/[^/]+$/.test(box.id) || box === os || !edges.some(e => e.from.startsWith('common/os/') && e.to.startsWith(box.id + '/'))) continue;
+      all++;
+      if (box.y + box.h <= os.y || (box.x + box.w <= os.x && box.y < os.y + os.h)) late++;
+    }
+  }
+  assert.ok(all > 40 && late <= all * 0.05, `${late} / ${all} 个目录排在任务文件之前`);
+});
+
 test('调用者排在被调者的左侧或上方，任务入口领先，被调者按调用顺序阅读', () => {
   for (const [functions, seed] of [[30, 1], [40, 2], [60, 3], [80, 4], [120, 5]]) {
     const { nodes, edges } = tcuGraph({ functions, seed }), view = placeCanvas(sized(nodes), edges), at = new Map(view.nodes.map(n => [n.id, n]));

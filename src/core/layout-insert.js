@@ -19,6 +19,20 @@ const TRIES = 40;
 
 const parentOf = (id) => id.slice(0, Math.max(0, id.lastIndexOf('/')));
 
+/**
+ * 同一文件的函数在大画布上一样宽，比各自的名字要宽。已在画面上的沿用当时的宽度，新放进老文件的与
+ * 同伴一样宽；名字变长、原来的宽度放不下时才用新的宽度。
+ */
+export function keepWidths(sized, previous) {
+  const old = new Map(), files = new Map(), most = sized.reduce((w, n) => Math.max(w, n.w), 190);
+  for (const list of [previous.layoutSlots?.nodes, previous.nodes]) if (Array.isArray(list)) for (const n of list) old.set(n.id, n.w);
+  for (const { file = 'unknown', w } of previous.nodes) files.set(file, files.has(file) && files.get(file) !== w ? 0 : w);
+  return sized.map((n) => {
+    const w = old.get(n.id) ?? files.get(n.file || 'unknown');
+    return w > n.w && w <= most ? { ...n, w } : n;
+  });
+}
+
 /** 恢复框的层级；只保留仍有内容的框，腾出来的地方可以再用。 */
 function restore(previous, nodes, group) {
   const old = new Map(previous.nodes.map(n => [n.id, n]));
@@ -174,6 +188,9 @@ function putUnit(box, unit, items, price) {
     xs.push(k.x, k.x + k.w + gx); ys.push(k.y, k.y + k.h + gy);
     if (k.x - gx - unit.w >= left) xs.push(k.x - gx - unit.w);
     if (k.y - gy - unit.h >= top) ys.push(k.y - gy - unit.h);
+    // 带备注的函数高一些，同一行按中线对齐。
+    const middle = k.y + (k.h - unit.h) / 2;
+    if (unit.node && !k.kids && k.h !== unit.h && middle >= top) ys.push(middle);
   }
   let tx = 0, ty = 0;
   for (const { port, peer } of links) {
@@ -247,7 +264,7 @@ function unitsOf(state, edges, group) {
     const { m, X, Y, W, H } = p, b = m.n + m.boxes.findIndex(box => box.id === id), x0 = X[b], y0 = Y[b];
     const unit = { into: parentOf(id), w: W[b], h: H[b], links: [], nodes: [], boxes: [] };
     list.forEach((node, i) => {
-      const port = { x: X[i] - x0, y: Y[i] - y0, w: node.w, h: node.h };
+      const port = { x: X[i] - x0, y: Y[i] - y0, w: W[i], h: H[i] };
       unit.nodes.push({ node, ...port });
       for (const l of links.get(node.id)) if (!inside.has(l.other)) unit.links.push({ ...l, port });
     });
@@ -309,6 +326,7 @@ const unitPrice = (nodes, edges) => TUNE.area * (0.36 * Math.max(4, edges.length
  * fresh() 惰性给出重新摆放的画面，只在就地放入看起来不划算时才计算；放弃就地放入时返回的 view 为空。
  */
 export function insertIntoLayout(previous, nodes, edges, { group = true, fresh } = {}) {
+  nodes = keepWidths(nodes, previous);
   const state = restore(previous, nodes, group);
   if (!state) return null;
   const { root, boxes, items } = state, kept = items.size, added = state.fresh.length;
@@ -350,7 +368,7 @@ export function insertIntoLayout(previous, nodes, edges, { group = true, fresh }
 
   const view = { width: root.w, height: root.h, layoutDirection: previous.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT',
     ...(against && { layoutBase: against }), groups: [], containers: [],
-    nodes: nodes.map((n) => { const i = items.get(n.id); return { ...n, x: i.x, y: i.y, ...(group && { group: n.file || 'unknown' }) }; }) };
+    nodes: nodes.map((n) => { const i = items.get(n.id); return { ...n, x: i.x, y: i.y, w: i.w, ...(group && { group: n.file || 'unknown' }) }; }) };
   const top = previous.containers?.find(c => c.root);
   if (top) view.containers.push({ ...top, w: Math.max(top.w, root.w), h: Math.max(top.h, root.h) });
   const write = (box) => {

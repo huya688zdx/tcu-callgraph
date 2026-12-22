@@ -6,7 +6,7 @@ import { textWidth, routeScore, directoryWhitespace, improveEdgeRoutes, mergeSha
 import { edgeStyleKey, routeEdges, routeOverlapConflicts, straightConnection, shortPortDeficit, nearFacing, pathCrossesBody, portAt } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
 import { callRank, fileClearance, flowSource, flowTarget, isReverseFlow, placeCanvas } from './placement.js';
-import { insertIntoLayout, priceOf } from './layout-insert.js';
+import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
 const require = createRequire(import.meta.url);
 // elkjs 体积大，载入要几百毫秒；只有用到它的小图才载入。
 let engine;
@@ -1313,6 +1313,7 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
     return withRoot(view, rootLabel);
   }
   if (previous?.groupMode === 'period' || previous?.containers?.some(box => box.kind === 'period-lane')) previous = null;
+  const shown = previous ? keepWidths(sized, previous) : sized;
   // 删除时保留空位的几何快照。重新加入同一批节点时直接复用，画面与删除前完全一致；
   // 拖动过任一剩余节点就不再复用。
   const slots = previous?.layoutSlots;
@@ -1324,20 +1325,20 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       const old = saved.get(n.id);
       return old && ['file', 'x', 'y', 'w', 'h'].every((key) => old[key] === n[key]);
     };
-    if (previous.nodes.every(unchanged) && sized.every((n) => {
+    if (previous.nodes.every(unchanged) && shown.every((n) => {
       const old = saved.get(n.id);
       return old && old.file === n.file && old.w === n.w && old.h === n.h;
     })) {
       const order = new Map(slots.nodes.map((n, i) => [n.id, i]));
-      sized.sort((a, b) => order.get(a.id) - order.get(b.id));
+      shown.sort((a, b) => order.get(a.id) - order.get(b.id));
       previous = { ...slots, edges: [...new Map([...slots.edges, ...previous.edges].map((e) => [edgeKey(e), e])).values()] };
     }
   }
   let placed = null;
   if (previous) {
     const old = new Map(previous.nodes.map((n) => [n.id, n]));
-    if (sized.every((n) => { const was = old.get(n.id); return was && was.file === n.file && was.w === n.w && was.h === n.h; })) {
-      return keepLayout(previous, sized, edges, group);
+    if (shown.every((n) => { const was = old.get(n.id); return was && was.file === n.file && was.w === n.w && was.h === n.h; })) {
+      return keepLayout(previous, shown, edges, group);
     }
     // 新增函数、变量时已有内容尽量不动；明显不如重新摆放时才换成新摆的画面。
     const grown = insertIntoLayout(previous, sized, edges, { group,
