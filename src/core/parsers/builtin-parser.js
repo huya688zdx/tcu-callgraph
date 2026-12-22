@@ -277,7 +277,9 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   const typedefHeadersByName = new Map();
   const fnptrTablesList = [];
   const pendingFieldInitializers = [];
-  const dispatchDeclarations = new Map();
+  // 局部变量名（ret、i）在上万个函数里重复出现，只按名字收集会让每次查找扫过整个工程。
+  const dispatchDeclarations = new Map(); // 文件 -> 名字 -> 声明
+  const headerPrototypes = new Map(); // 名字 -> 声明过该原型的头文件
   const aliasUsesByFile = new Map();
   const enumHeaderSources = new Map(), enumHeaderExports = new Map();
   const configuredEnums = new Map();
@@ -437,8 +439,14 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     }
     collectDispatchDeclarations(tokens, dispatchScopes, binding => {
       const { declaration } = binding;
-      if (!dispatchDeclarations.has(declaration.v)) dispatchDeclarations.set(declaration.v, []);
-      const declarations = dispatchDeclarations.get(declaration.v);
+      if (!dispatchDeclarations.has(rel)) dispatchDeclarations.set(rel, new Map());
+      const byName = dispatchDeclarations.get(rel);
+      if (!byName.has(declaration.v)) byName.set(declaration.v, []);
+      const declarations = byName.get(declaration.v);
+      if (isHeader && binding.isFunction && binding.fileScope) {
+        if (!headerPrototypes.has(declaration.v)) headerPrototypes.set(declaration.v, new Set());
+        headerPrototypes.get(declaration.v).add(rel);
+      }
       if (!pruneInactive && binding.alias && declaration.cond) {
         const previous = declarations.findLast(d => d.scope === binding.scope);
         if (previous?.alias) {
@@ -597,16 +605,16 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   const localTablesByFunction = new Map();
   const tablesWithFilteredTargets = new Set();
   const parsedSlots = new WeakMap();
-  const declarationAt = (name, file, location) => dispatchDeclarations.get(name)?.findLast(p =>
-    p.file === file && compareLocation(location, p.declaration) > 0 && (!p.scope.end || compareLocation(location, p.scope.end) < 0) &&
+  const declarationsIn = (file, name) => dispatchDeclarations.get(file)?.get(name);
+  const declarationAt = (name, file, location) => declarationsIn(file, name)?.findLast(p =>
+    compareLocation(location, p.declaration) > 0 && (!p.scope.end || compareLocation(location, p.scope.end) < 0) &&
     (!p.typeToCheck || isTypedefAt(file, p.typeToCheck.v, p.typeToCheck)));
   const targetKind = (name, file, location, functionId) => {
     const local = declarationAt(name, file, location);
     if (local && !local.isFunction) return 'object';
     if ((!local || local.fileScope) && byId.get(functionId)?.params.includes(name)) return 'object';
     if (local || (byName.has(name) && !resolveCallee(name, file).startsWith('ext::'))) return 'function';
-    const declared = dispatchDeclarations.get(name)?.some(p => p.isFunction && p.isHeader && p.fileScope &&
-      p.file !== file && includesHeader(file, p.file));
+    const declared = [...headerPrototypes.get(name) || []].some(header => header !== file && includesHeader(file, header));
     return declared ? 'function' : 'unknown';
   };
   for (const fill of pendingFieldInitializers) {
@@ -635,8 +643,14 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   }
   const realTableLocations = new Set(fnptrTablesList.map(t => `${t.file}:${t.line}:${t.name}`));
   if (dispatchPolicy === 'expand') {
-    for (const bindings of dispatchDeclarations.values()) {
-      for (const binding of bindings) {
+    // 间接调用的候选次序由全局表的登记次序决定：按名字首次出现的先后处理，同名的按文件先后。
+    const bindingsByName = new Map();
+    for (const byName of dispatchDeclarations.values()) for (const [name, bindings] of byName) {
+      if (!bindingsByName.has(name)) bindingsByName.set(name, []);
+      bindingsByName.get(name).push(bindings);
+    }
+    for (const bindings of bindingsByName.values()) for (const group of bindings) {
+      for (const binding of group) {
         if (binding.isFunction || binding.hasBraceInit || binding.isExtern || binding.isParam) continue;
         const declKey = `${binding.file}:${binding.declaration.line}:${binding.declaration.v}`;
         if (realTableLocations.has(declKey)) continue;
@@ -719,7 +733,7 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
       const byFnName = localTablesByFunction.get(entry.functionId);
       if (!byFnName.has(entry.name)) byFnName.set(entry.name, []);
       // 同名局部数组即便全由运行时回调初始化，也会遮蔽外层表。
-      const binding = dispatchDeclarations.get(entry.name)?.find(p => p.declaration === raw.declaration);
+      const binding = declarationsIn(entry.file, entry.name)?.find(p => p.declaration === raw.declaration);
       byFnName.get(entry.name).push({ entry: (matchedSlots || candidateSlots || entry.synthetic) ? entry : null, declaration: raw.declaration, end: (binding?.scope || raw.scope).end });
     } else if (entry.isStatic) {
       if (!staticTablesByFile.has(entry.file)) staticTablesByFile.set(entry.file, new Map());
