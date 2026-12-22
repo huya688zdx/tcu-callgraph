@@ -84,7 +84,7 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 | `cg_project` / `cg_projects` | 当前工程身份 / 最近工程列表 |
 | `cg_page` | 用户页面当前视图：入口、深度、模式、选中项、是否回看历史 |
 | `cg_tree` | 文件树（目录层级 + 每文件函数清单） |
-| `cg_search` | 按函数名搜索，拿函数 id |
+| `cg_search` | 按函数名搜索，拿函数 id。返回 `results`、`total`、`truncated` 和 `nextOffset`，画布上已隐藏的函数带 `hidden` |
 | `cg_detect_tasks` | 服务端扫源码找 TASK 周期 / コール順 建议（带证据，不落库） |
 | `cg_view` | 取视图：带坐标的节点 + 路由后的连线 + 分组框（与界面同一份数据） |
 | `cg_node` / `cg_source` | 查看函数详情或源码。按函数 ID 查询时附带上游 TASK / ISR 入口与调用链 |

@@ -7555,19 +7555,24 @@ export const server = http.createServer(async (req, res) => {
 
     if (u.pathname === '/api/search') {
       const q = u.searchParams.get('q') || '';
-      const list = search(MODEL, q, 40);
-      return json(
-        res,
-        list.map((f) => ({
-          id: f.id,
-          name: f.name,
-          file: f.file,
-          line: f.line,
-          isStatic: f.isStatic,
-          inCount: (MODEL._index.inAdj.get(f.id) || []).length,
-          outCount: (MODEL._index.outAdj.get(f.id) || []).length,
-        }))
-      );
+      // 界面只取前 40 条。MCP 带 offset 查询，需要知道总数、有没有列完、哪些在画布上隐藏了。
+      const paged = u.searchParams.has('offset');
+      const offset = Math.max(0, Math.trunc(Number(u.searchParams.get('offset'))) || 0);
+      const limit = paged ? Math.max(1, Math.min(200, Math.trunc(Number(u.searchParams.get('limit'))) || 40)) : 40;
+      const found = search(MODEL, q, paged ? Infinity : limit);
+      const results = found.slice(offset, offset + limit).map((f) => ({
+        id: f.id,
+        name: f.name,
+        file: f.file,
+        line: f.line,
+        isStatic: f.isStatic,
+        inCount: (MODEL._index.inAdj.get(f.id) || []).length,
+        outCount: (MODEL._index.outAdj.get(f.id) || []).length,
+        ...(paged && overlay.deleted.nodes[f.id] && { hidden: true }),
+      }));
+      if (!paged) return json(res, results);
+      const nextOffset = offset + results.length < found.length ? offset + results.length : null;
+      return json(res, { results, total: found.length, truncated: nextOffset !== null, nextOffset });
     }
 
     if (u.pathname === '/api/view') {

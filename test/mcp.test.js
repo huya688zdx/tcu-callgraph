@@ -575,9 +575,10 @@ test('e2e：initialize → tools/call 全链路，写操作带 actor=ai，SVG �
       headers: { 'Content-Type': 'application/json' },
       body: rpc('tools/call', { name: 'cg_search', arguments: { q: 'main' } }, 2),
     });
-    const searchPayload = JSON.parse((await search.json()).result.content[0].text);
-    assert.ok(Array.isArray(searchPayload) && searchPayload.length > 0, '应搜到 main');
-    const mainId = searchPayload.find((f) => f.name === 'main')?.id || searchPayload[0].id;
+    const { results: found, total, truncated } = JSON.parse((await search.json()).result.content[0].text);
+    assert.ok(found.length > 0, '应搜到 main');
+    assert.equal(truncated, total > found.length);
+    const mainId = found.find((f) => f.name === 'main')?.id || found[0].id;
 
     const ann = await fetch(base + '/mcp', {
       method: 'POST',
