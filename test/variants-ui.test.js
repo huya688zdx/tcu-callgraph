@@ -57,10 +57,12 @@ test('界面：车型选择、分组搜索、回车选车型和添加窗口', as
   assert.deepEqual(rows.filter(r => !r.same).map(r => r.name), ['Cal_GetFillTime', 'Cal_GetShiftPoint']);
   assert.equal(await ev(`const c=$$('#results .vtag').map(x=>[x.textContent, x.style.background]); return new Set(c.filter(x=>x[0]==='Z144').map(x=>x[1])).size * 10 + new Set(c.map(x=>x[1])).size`), 13, '同一车型同色，不同车型异色');
 
-  // 回车先让用户选车型，不直接取第一个。
+  // 回车先让用户选是哪一份，不直接取第一个；写明车型、完整路径和行号。
   await ev(`$('#search').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
-  assert.deepEqual(await ev(`return $$('#ctxMenu button').map(b=>b.textContent)`), ['A88T · calib/cal_fill.c', 'Z144 · calib/cal_fill.c', 'Z155 · calib/cal_fill.c']);
-  await ev(`$$('#ctxMenu button')[2].click()`);
+  await page.waitFor(`document.querySelectorAll('#definitionModal.show [data-pick-definition]').length === 3`);
+  assert.deepEqual(await ev(`return $$('[data-pick-definition]').map(b=>[$('.vtag',b).textContent, $('.definition-path',b).textContent])`),
+    ['A88T', 'Z144', 'Z155'].map(v => [v, `vehicle/${v}/calib/cal_fill.c:1`]));
+  await ev(`$$('[data-pick-definition]')[2].click()`);
   assert.match(await ev(`return $('#ctxMenu .title').textContent`), /Cal_GetFillTime · Z155/);
   await ev(`(await import('/lib/ctxmenu.js')).hideMenu();`);
 

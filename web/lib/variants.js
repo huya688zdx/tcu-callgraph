@@ -37,11 +37,16 @@ export const variantCaption = node => (node?.variant === undefined ? '' : node.v
 export const nameHtml = (name, node) => [esc(name), variantTag(node)].filter(Boolean).join(' ');
 export const locationHtml = node => `${variantTag(node)}${esc(nodePlace(node))}:${esc(node.line ?? '')}`;
 
+/** 同名定义不止一份时，名字后面必须写出是哪一份：能区分开的路径和行号。 */
+export const namesakePlace = node => (node?.namesakes > 1 && node.file ? `${nodePlace(node)}:${node.line ?? ''}` : '');
+
 /** 文件属于哪些车型，按目录归属判断；不论名字是否需要区分。 */
 export function variantsOfFile(file) {
   const path = String(file || '') + '/';
   return dimensions().flatMap(d => d.values.filter(v => v.directories.some(dir => path.startsWith(dir + '/'))).map(v => v.value).slice(0, 1));
 }
+
+export const sameDimension = (a, b) => dimensionOf(a) === dimensionOf(b);
 
 /** 文件属于同一维度里的另一个取值，不会和 labels 一起进构建。 */
 export const conflictsWith = (file, labels) => variantsOfFile(file).some((own) => {

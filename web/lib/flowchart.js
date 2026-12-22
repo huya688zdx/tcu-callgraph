@@ -126,6 +126,8 @@ function refreshControls() {
     }
     ui.crumbs.append(part);
   }
+  // 几份同名函数的流程图标题一样，写明画的是哪个文件里的那一份。
+  if (graph) ui.crumbs.append(Object.assign(document.createElement('small'), { textContent: `${graph.fn.file}:${graph.fn.line}` }));
 }
 
 async function loadChart() {
@@ -233,7 +235,8 @@ function followCall(event) {
   ui.calls.replaceChildren(heading, ...node.callees.map(callee => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = callee.name;
+    const twin = node.callees.some(other => other !== callee && other.name === callee.name);
+    button.textContent = callee.name + (twin ? ` · ${callee.file}:${callee.line}` : '');
     button.addEventListener('click', () => follow(callee));
     return button;
   }));

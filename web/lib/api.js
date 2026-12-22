@@ -73,9 +73,10 @@ const guardWrite = (name) => {
 export const api = {
   /** 取子图：root 为空时由服务端挑选入口函数；at>0 时渲染历史某一刻的状态 */
   view({ root, roots, up = 1, down = 1, group = true, groupMode = group ? 'file' : 'flat', vars, hiddenVars, expansions = [], at = 0, previous = null,
-    preview = false, variant, empty = false, useSnapshot = false, canvas = '', signal }) {
+    preview = false, picker = false, variant, empty = false, useSnapshot = false, canvas = '', signal }) {
     const q = new URLSearchParams({ down, up, group: groupMode === 'flat' ? '0' : '1', groupMode });
     if (preview) q.set('preview', '1');
+    if (picker) q.set('picker', '1');
     if (variant) q.set('variant', variant);
     if (canvas) q.set('canvas', canvas);
     if (empty) q.set('empty', '1');
@@ -165,7 +166,12 @@ export const api = {
   /** 互斥的车型目录：列出维度与取值；value 为 null 表示看全部 */
   variants: () => get('/api/variants').catch(() => null),
   setVariant: (dimension, value) => post('/api/variants', { dimension, value }),
-  search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
+  /** 搜索函数：{ list, total }，all 为真时不设上限 */
+  search: (q, { all = false } = {}) => get(`/api/search?detail=1${all ? '&all=1' : ''}&q=` + encodeURIComponent(q)),
+  /** 一个名字的全部定义；某一份定义的源码；构建配置之外的源文件（带名字时在其中查找） */
+  definitions: (name) => get('/api/definitions?name=' + encodeURIComponent(name)),
+  definitionSource: (id) => get('/api/definitions?id=' + encodeURIComponent(id)),
+  definitionsOutside: (name = '') => get('/api/definitions/outside?q=' + encodeURIComponent(name), { timeout: ANALYSIS_TIMEOUT }),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {
     const query = new URLSearchParams({ id, version, expandMacros: expandMacros ? '1' : '0',

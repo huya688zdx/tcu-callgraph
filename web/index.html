@@ -304,7 +304,7 @@
   .variant-picker { display: inline-flex; flex-wrap: wrap; gap: 6px; }
   .variant-picker[hidden] { display: none; }
   #results li.same-name { margin-left: 8px; padding: 3px 8px; border-left: 2px solid #E3E1D8; border-radius: 0 7px 7px 0; }
-  #results li.same-name .fn { overflow: hidden; color: #888780; font-size: 11.5px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+  #results li.same-name .fn { color: #888780; font-size: 11.5px; font-weight: 400; overflow-wrap: anywhere; }
   #results li.outside .fn, #results li.outside .meta, .edge-item.outside > span { opacity: .66; }
 
   #results { list-style: none; margin: 0; padding: 0; }
@@ -365,8 +365,33 @@
   .chip.callee-chip { background: #E6F1FB; color: #0C447C; }
   .function-pick-target { margin-top: 12px; padding: 0 10px; border: 1px solid #B8D6EF; border-radius: 8px; background: #F0F7FD; }
   .function-pick-target .function-pick { border: 0; }
+  .function-pick-group.unlinked .function-pick { cursor: default; }
+  .function-pick-group.unlinked .function-pick-info { flex: 1; }
   .function-pick-context { padding: 8px 0 3px; overflow-wrap: anywhere; }
   .function-pick-group .function-pick:last-child { border-bottom: 0; }
+  #definitionModal { width: min(680px, calc(100vw - 24px)); }
+  #definitionFilter { width: 100%; margin-bottom: 8px; }
+  .definition-list { list-style: none; margin: 0; padding: 0; outline: none; }
+  .definition-list li:not(.empty) { border-bottom: 1px solid #EEEDE8; }
+  .definition-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .definition-row [data-pick-definition] { flex: 1; min-width: 0; height: auto; min-height: 34px; padding: 5px 8px; border: 0; background: none; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .definition-row [data-pick-definition]:hover, .definition-row [data-pick-definition]:focus-visible { background: #E6F1FB; }
+  .definition-path { color: #5F5E5A; }
+  .definition-path b { color: #0C447C; font-weight: 700; }
+  .definition-row [data-definition-source] { flex: none; font-size: 12px; }
+  .definition-list pre { max-height: 240px; margin: 0 0 8px; padding: 8px 10px 8px 0; overflow: auto; border-radius: 6px; background: #F7F6F2; font-size: 12px; line-height: 1.5; }
+  .definition-list pre span::before { content: attr(data-line); display: inline-block; width: 4em; margin-right: 10px; color: #B4B2A9; text-align: right; }
+  .definition-outside:not(:empty), .search-note, .tree-outside { margin-top: 10px; color: #854707; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+  .definition-outside ul, .tree-outside ul, .search-note ul { margin: 4px 0 6px; padding-left: 18px; }
+  #results li.search-note, #results li.search-note:hover { background: none; cursor: default; }
+  #results li.search-note ul li { padding: 0; cursor: default; }
+  .tree-outside summary { cursor: pointer; }
+  .manual-node-known { color: #854707; font-size: 12px; line-height: 1.6; }
+  .manual-node-known[hidden] { display: none; }
+  .peer-place { color: #5F5E5A; }
+  #ambiguousName { height: 24px; padding: 0 8px; border-color: #E8C48F; background: #FBF2E5; color: #854707; font-size: 12px; }
+  #ambiguousName[hidden] { display: none; }
+  .flowchart-crumbs small { align-self: center; color: #888780; overflow-wrap: anywhere; }
   .call-group-heading { margin: 8px 0 4px; font-size: 12px; font-weight: 600; }
   .call-group-heading.in { color: #854707; }
   .call-group-heading.out { color: #0C447C; }
@@ -1955,7 +1980,7 @@
 <div id="app">
   <header>
     <div class="top-row">
-      <div class="brand"><span data-i18n="app.title">TCU 调用关系图 · ELK</span><small id="rootName"></small></div>
+      <div class="brand"><span data-i18n="app.title">TCU 调用关系图 · ELK</span><small id="rootName"></small> <button id="ambiguousName" type="button" hidden></button></div>
       <button id="projectBtn" title="切换工程" data-i18n-title="btn.project" data-i18n="timeline.kindProject">工程</button>
       <span id="compareSummary" hidden></span>
       <button id="gitCompareRefresh" type="button" hidden data-i18n="git.refresh">检测到新代码改动 · 重新计算待导入函数</button>
@@ -2126,12 +2151,27 @@
           <option value="modified" data-i18n="status.modified">変更</option>
         </select>
       </label>
+      <div id="manualNodeKnown" class="manual-node-known" role="status" hidden><span></span>
+        <button type="button" data-i18n="manual.pickKnown">选择已有的定义…</button></div>
       <div id="manualNodeError" class="manual-node-error" role="alert" hidden></div>
       <div class="manual-node-actions">
         <button id="manualNodeCancel" type="button" data-i18n="common.cancel">取消</button>
         <button id="manualNodeSubmit" type="submit" class="primary" data-i18n="manual.submitBtn">添加并加入画布</button>
       </div>
     </form>
+  </div>
+
+  <div id="definitionModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="definitionTitle">
+    <div class="modal-head">
+      <h2 id="definitionTitle"></h2>
+      <button class="modal-close" type="button" data-i18n-aria-label="common.close" aria-label="关闭">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="definitionMessage" class="detail-meta" role="status"></p>
+      <input id="definitionFilter" type="search" data-i18n-ph="definition.filter" data-i18n-aria-label="definition.filter" placeholder="按路径或车型筛选…" hidden>
+      <ul id="definitionList" class="definition-list" tabindex="-1"></ul>
+      <div id="definitionOutside" class="definition-outside"></div>
+    </div>
   </div>
 
   <div id="flowchartModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="flowchartTitle">

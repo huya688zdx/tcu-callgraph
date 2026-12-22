@@ -12,6 +12,7 @@ import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, pushHistory, undo, redo } from './lib/history.js';
 import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
 import { loadVariants, variantCaption } from './lib/variants.js';
+import { chooseDefinition } from './lib/definitions.js';
 import { renderLabelPanel, deleteSelectedLabel } from './lib/label-panel.js';
 import { buildSVG } from './lib/svg.js';
 import { buildPNG, saveExport } from './lib/export.js';
@@ -91,6 +92,7 @@ function recordViewEvent(op = 'view.snapshot') {
     .catch((error) => console.warn(t('app.viewEventFailed'), error));
 }
 
+let ambiguousNames = [];
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
   const startedSelected = state.selected;
@@ -185,6 +187,8 @@ async function loadView(rootId, opts = {}) {
     : '';
   if (data.truncated && !data.comparison) els.rootName.textContent += ` · ${t('compare.truncated')}`;
   els.rootName.title = els.rootName.textContent;
+  ambiguousNames = [...new Set([...(incremental ? ambiguousNames : []), ...data.ambiguousNames || []])];
+  syncAmbiguousName();
   syncTreeSelection(state.roots);
   renderVars();
   const keepCam = !fitOnLoad && Boolean(priorView?.nodes.length);
@@ -216,6 +220,23 @@ async function loadView(rootId, opts = {}) {
   await savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
   return seq === viewSeq ? data : undefined;
 }
+
+/** 旧画布里只存了名字、工程里却有几份定义的入口：不替用户取第一份，留一个按钮请他指明。 */
+const ambiguousName = document.getElementById('ambiguousName');
+function syncAmbiguousName() {
+  const [name] = ambiguousNames;
+  ambiguousName.hidden = !name;
+  if (name) ambiguousName.textContent = t('definition.pending', { name });
+}
+ambiguousName?.addEventListener('click', () => {
+  const [name] = ambiguousNames;
+  void chooseDefinition(name, { pick: async (id) => {
+    ambiguousNames = ambiguousNames.filter(other => other !== name);
+    try { await (state.view?.nodes.length ? hooks.addFunction(id) : loadView(id, { recordOp: 'view.snapshot' })); }
+    catch (error) { reportCanvasError(error); }
+  } });
+});
+document.addEventListener('callgraph:langchange', syncAmbiguousName);
 
 // 面板与交互模块通过钩子回调入口，避免循环依赖
 hooks.loadView = loadView;
