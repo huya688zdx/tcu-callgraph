@@ -67,9 +67,65 @@
   .tx:disabled { color: var(--ink3); text-decoration: none; }
   .spin { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: ax-spin .9s linear infinite; }
 }
+
+/* ---------- 指代：函数=方块加括号，变量=菱形，源码=尖括号加点状下划线，路径=箭头连着，网页=实线下划线加外跳箭头 ---------- */
+.ax {
+  .sym { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 5px; margin-bottom: 1px; border-radius: 4px; background: var(--node-bg); font: 13px/22px var(--mono); white-space: nowrap; vertical-align: bottom; }
+  .sym:hover { background: var(--node-bg); box-shadow: 0 0 0 1px var(--node-line); }
+  .mk { display: inline-block; flex: none; width: 8px; height: 8px; border: 1px solid var(--node-line); background: var(--paper); }
+  .mk.on { background: var(--node); }
+  .mk.var { width: 7px; height: 7px; rotate: 45deg; }
+  .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tag { flex: none; font: 600 12px/20px var(--mono); color: var(--ink2); }
+  .tag.x { color: var(--edit); }
+  .sym.pl { height: 20px; padding: 0; margin: 0; background: none; font-size: 12px; line-height: 20px; }
+  .sym.pl:hover { box-shadow: none; }
+  .sym.pl:hover .nm { text-decoration: underline; text-underline-offset: 3px; }
+  /* 表格里按单词换行，不省略，也不用底色 */
+  .sym.cell { display: inline; height: auto; padding: 0; margin: 0; background: none; font-size: 12px; line-height: 20px; white-space: normal; vertical-align: baseline; }
+  .sym.cell:hover { box-shadow: none; }
+  .sym.cell:hover .nmw { text-decoration: underline; text-underline-offset: 3px; }
+  .sym.cell :is(.mk, .tag) { margin-right: 5px; }
+
+  .src { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 22px; margin-bottom: 1px; font: 13px/22px var(--mono); color: var(--act); vertical-align: bottom; }
+  .src .ai-icon { flex: none; }
+  .src .tag { color: inherit; font-size: inherit; }
+  .src .tag.x { color: var(--edit); }
+  .src .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-decoration: underline dotted var(--act-line); text-underline-offset: 4px; }
+  .src:hover .f { text-decoration-style: solid; }
+  .src.open { background: var(--spot); border-radius: 3px; }
+  .src.cell { display: inline-block; height: auto; margin: 0; font-size: 12px; line-height: 20px; white-space: normal; vertical-align: baseline; }
+  .src.cell .ai-icon { display: inline; vertical-align: -1px; margin-right: 4px; }
+  .src.cell .tag { margin-right: 4px; }
+  .src.cell .f { overflow: visible; }
+  .ibk { display: inline-block; max-width: 100%; white-space: nowrap; }
+
+  .way .hop { display: inline-flex; align-items: center; max-width: 100%; white-space: nowrap; }
+  .way .arw { flex: none; margin: 0 5px; color: var(--node-line); font: 600 14px/22px var(--ui); }
+  .way .go { height: 22px; margin-left: 6px; color: var(--live); font-size: 12px; vertical-align: bottom; }
+  .way .go[aria-pressed=true] { font-weight: 600; }
+  a { color: var(--act); text-decoration: underline; text-underline-offset: 3px; }
+  a .ai-icon { display: inline; vertical-align: -1px; margin-left: 3px; }
+  .pc { padding: 1px 4px; border: 0; border-radius: 3px; background: var(--wash); color: inherit; font: .93em var(--mono); }
+  /* 标点不单独落到下一行 */
+  .nb { white-space: nowrap; }
+}
+
+#aiDrawer .copying { position: fixed; left: -9999px; width: 600px; }
+
 @keyframes ax-spin { to { rotate: 1turn; } }
-@media (pointer: coarse) { .ax .ib { min-width: 36px; min-height: 36px; } }
+@media (pointer: coarse) {
+  .ax .ib { min-width: 36px; min-height: 36px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .ax *, .ax *::before, .ax *::after { animation: none !important; transition: none !important; }
   .ax .spin { border-style: dotted; border-right-color: currentColor; }
+}
+/* 高对比度：状态靠形状和边框，不靠底色 */
+@media (forced-colors: active) {
+  .ax {
+    .mk { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
+    .mk.on { background: CanvasText; }
+    .sym:not(.cell), .pc { border: 1px solid; }
+  }
 }
