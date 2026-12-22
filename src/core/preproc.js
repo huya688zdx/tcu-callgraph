@@ -5,7 +5,7 @@
  * - 保留各分支并标注 condition；明确恒假分支不修改宏表
  */
 
-import { lex, collectArgs } from './lexer.js';
+import { lex, collectArgs, makeToken } from './lexer.js';
 import { createBalancer } from './branches.js';
 
 const DIRECTIVE = /^#\s*([A-Za-z_]+)\s*([\s\S]*)$/;
@@ -375,7 +375,8 @@ export function preprocess(tokens, macros, file, {
   };
   let assembly = false;
   let spliced = false;
-  const conditioned = token => state.cond ? { ...token, cond: state.cond } : token;
+  const conditioned = token => state.cond
+    ? makeToken(token.t, token.v, token.s, token.e, token.line, token.col, state.cond, token.macroOrigins) : token;
   /**
    * 花括号藏在宏里的写法要先展开，否则数不清括号，也看不到宏生成的函数：
    * BEGIN / END、TASK_ENTRY(x) ... TASK_EXIT，以及文件作用域的 DEFINE_ISR(x, y)。
@@ -418,8 +419,8 @@ export function preprocess(tokens, macros, file, {
     let dir = m[1].toLowerCase();
     let rest = m[2].trim();
     // 汇编区间的文本不是 C：#asm / #endasm 与 #pragma asm / #pragma endasm
-    const asm = /^(?:pragma\s+)?(end_?)?asm\b/i.exec(dir + ' ' + rest);
-    if (asm && (dir !== 'pragma' || /^(?:end_?)?asm\s*$/i.test(rest))) {
+    const asm = dir === 'pragma' ? /^(end_?)?asm\s*$/i.exec(rest) : /^(end_?)?asm$/.exec(dir);
+    if (asm) {
       assembly = !asm[1] && tokens.some((t, i) => i > k && t.t === 'preproc' && /^#\s*(?:pragma\s+)?end_?asm\b/i.test(t.v));
       continue;
     }
@@ -581,7 +582,7 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
     for (let i = 0; i < body.length; i++) {
       const tk = body[i];
       if (plan[i] < 0) {
-        out.push({ t: tk.t, v: tk.v, s: tk.s, e: tk.e, line, col, cond, macroOrigins });
+        out.push(makeToken(tk.t, tk.v, tk.s, tk.e, line, col, cond, macroOrigins));
         continue;
       }
       const arg = fullArgs()[plan[i]] || [];
@@ -590,8 +591,7 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
         const isCallee = j === arg.length - 1 && t.t === 'id' && body[i + 1]?.v === '(' &&
           (j === 0 || arg[j - 1].v === '.' || arg[j - 1].v === '->');
         const origins = t.macroOrigins || NO_ORIGINS;
-        out.push({ t: t.t, v: t.v, s: t.s, e: t.e, line, col, cond: cond ?? t.cond,
-          macroOrigins: isCallee ? [...macroOrigins, ...origins] : origins });
+        out.push(makeToken(t.t, t.v, t.s, t.e, line, col, cond ?? t.cond, isCallee ? [...macroOrigins, ...origins] : origins));
       }
     }
     return out;
@@ -600,7 +600,7 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
     const rest = from.slice(m.params ? m.params.length : 0);
     const joined = [];
     for (let r = 0; r < rest.length; r++) {
-      if (r > 0) joined.push({ t: 'op', v: ',', line: siteTok.line, col: siteTok.col, cond: siteTok.cond });
+      if (r > 0) joined.push(makeToken('op', ',', siteTok.s, siteTok.e, line, col, cond, undefined));
       for (const tok of rest[r]) joined.push(tok);
     }
     return joined;
@@ -626,16 +626,12 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
         const left = out.length > operandStart ? out.pop() : null;
         const first = rightTokens[0];
         const value = (left?.v || '') + first.v;
-        out.push({
-          t: left ? (lex(value)[0]?.t || left.t) : first.t,
-          v: value, line: siteTok.line, col: siteTok.col, cond: siteTok.cond, macroOrigins,
-        });
+        out.push(makeToken(left ? (lex(value)[0]?.t || left.t) : first.t, value, first.s, first.e, line, col, cond, macroOrigins));
         tail = 1;
       }
       for (let j = tail; j < rightTokens.length; j++) {
         const t = rightTokens[j];
-        out.push({ ...t, line: siteTok.line, col: siteTok.col,
-          cond: siteTok.cond ?? t.cond, macroOrigins: t.macroOrigins || [] });
+        out.push(makeToken(t.t, t.v, t.s, t.e, line, col, cond ?? t.cond, t.macroOrigins || NO_ORIGINS));
       }
       i++;
       continue;
@@ -644,27 +640,14 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
     if (tk.v === '#' && body[i + 1] && (m.params.includes(body[i + 1].v) || isVa(body[i + 1].v))) {
       const targetName = body[i + 1].v;
       const argToks = isVa(targetName) ? vaTokens() : (args[m.params.indexOf(targetName)] || []);
-      out.push({
-        t: 'str',
-        v: `"${stringifyTokens(argToks)}"`,
-        line: siteTok.line,
-        col: siteTok.col,
-        cond: siteTok.cond,
-        macroOrigins,
-      });
+      out.push(makeToken('str', `"${stringifyTokens(argToks)}"`, tk.s, tk.e, line, col, cond, macroOrigins));
       i++;
       continue;
     }
 
     if (isVa(tk.v)) {
       for (const t of vaTokens(body[i + 1]?.v === '##' ? args : fullArgs())) {
-        out.push({
-          ...t,
-          line: siteTok.line,
-          col: siteTok.col,
-          cond: siteTok.cond ?? t.cond,
-          macroOrigins: [...macroOrigins, ...(t.macroOrigins || [])],
-        });
+        out.push(makeToken(t.t, t.v, t.s, t.e, line, col, cond ?? t.cond, [...macroOrigins, ...(t.macroOrigins || [])]));
       }
       continue;
     }
@@ -676,12 +659,12 @@ function substitute(m, args, siteTok, fullArgs = () => args) {
         const t = a[j];
         const isCallee = body[i + 1]?.v === '(' && j === a.length - 1 && t.t === 'id' &&
           (a.length === 1 || ['.', '->'].includes(a[j - 1]?.v));
-        out.push({ ...t, line: siteTok.line, col: siteTok.col, cond: siteTok.cond ?? t.cond,
-          macroOrigins: isCallee ? [...macroOrigins, ...(t.macroOrigins || [])] : t.macroOrigins || [] });
+        out.push(makeToken(t.t, t.v, t.s, t.e, line, col, cond ?? t.cond,
+          isCallee ? [...macroOrigins, ...(t.macroOrigins || [])] : t.macroOrigins || NO_ORIGINS));
       }
       continue;
     }
-    out.push({ ...tk, line: siteTok.line, col: siteTok.col, cond: siteTok.cond ?? tk.cond, macroOrigins });
+    out.push(makeToken(tk.t, tk.v, tk.s, tk.e, line, col, cond ?? tk.cond, macroOrigins));
   }
   return out;
 }
@@ -716,10 +699,8 @@ export function expandSeq(tokens, macros, depth = 0, seen = new Set(), onExpand)
     let body;
     if (m.params === null) {
       onExpand?.(m, tk, tk);
-      body = m.body.map(b => ({
-        ...b, line: tk.line, col: tk.col, cond: tk.cond ?? b.cond,
-        macroOrigins: [...(tk.macroOrigins || []), m.name],
-      }));
+      const origins = [...(tk.macroOrigins || []), m.name];
+      body = m.body.map(b => makeToken(b.t, b.v, b.s, b.e, tk.line, tk.col, tk.cond ?? b.cond, origins));
     } else {
       const [args, next] = collectArgs(tokens, i + 1);
       onExpand?.(m, tk, tokens[next - 1]);
