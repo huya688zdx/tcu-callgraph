@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { collectEnumValues, findFunctions, scanCalls } from '../extract.js';
-import { lex } from '../lexer.js';
+import { lex, makeToken } from '../lexer.js';
 import { expandSeq, fileMacroScope, preprocess } from '../preproc.js';
 import { detectVariants, exclusive, outlineSource, splitWorlds, variantIndex } from '../variants.js';
 import { dependencyStamp } from './clang-config.js';
@@ -102,7 +102,7 @@ function skeletonTokens({ skeleton }) {
   const tokens = [];
   for (let i = 0; i < skeleton.length; i += 2) {
     const v = skeleton[i], line = skeleton[i + 1];
-    tokens.push(v === null ? { t: 'punct', v: ';', line, col: 1, s: 0, e: 0 } : { t: 'preproc', v, line, col: 1, s: 0, e: 0 });
+    tokens.push(makeToken(v === null ? 'punct' : 'preproc', v ?? ';', 0, 0, line, 1, undefined, undefined));
   }
   return tokens;
 }

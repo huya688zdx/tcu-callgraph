@@ -6,8 +6,9 @@
  */
 
 import { ANNOTATIONS, annotationStartAt, declaresParams, functionHeader, macroLike, matchOpenBack, qualifierBefore } from './function-header.js';
+import { isUnlikelyBody } from './branches.js';
 import { evaluationRanks } from './call-sequence.js';
-import { collectArgs, lex } from './lexer.js';
+import { collectArgs, lex, makeToken } from './lexer.js';
 import { expandSeq } from './preproc.js';
 import { HDR_EXT } from './source-files.js';
 
@@ -192,7 +193,7 @@ function preferCompiled(fns, tokens) {
   fns.forEach((fn, i) => {
     if (!first.has(fn.name)) { first.set(fn.name, i); return; }
     const at = first.get(fn.name);
-    if (tokens[fns[at].bodyStart].unlikely && !tokens[fn.bodyStart].unlikely) [fns[at], fns[i]] = [fn, fns[at]];
+    if (isUnlikelyBody(tokens[fns[at].bodyStart]) && !isUnlikelyBody(tokens[fn.bodyStart])) [fns[at], fns[i]] = [fn, fns[at]];
   });
   return fns;
 }
@@ -1516,7 +1517,9 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
         const value = arg.slice(arg.findIndex(t => t.v === ':') + 1);
         if (tokens[next]?.v !== '(' || value.length !== 1) { scanCalls(value, ctx, out, macroChain); continue; }
         // 选中的函数名和后面的实参拼成调用；实参只在下面统一扫描一次。
-        const call = [{ ...value[0], line: tk.line, col: tk.col }, { t: 'punct', v: '(' }, { t: 'punct', v: ')' }];
+        const { t, v, s, e, cond, macroOrigins } = value[0];
+        const call = [makeToken(t, v, s, e, tk.line, tk.col, cond, macroOrigins),
+          ...['(', ')'].map(paren => makeToken('punct', paren, e, e, tk.line, tk.col, cond, undefined))];
         scanCalls(call, ctx, out, macroChain);
       }
       if (tokens[next]?.v === '(') chainedArgs.set(next, null);
@@ -1609,7 +1612,8 @@ export function scanCalls(tokens, ctx, out, macroChain = []) {
         const call = tokens[i + 1]?.v === '(' ? collectArgs(tokens, i + 1) : null;
         const next = call?.[0] ? call[1] : i + 1;
         if (m.tentative) {
-          const body = m.body.map(t => ({ ...t, line: tk.line, col: tk.col, cond: tk.cond, macroOrigins: [...(tk.macroOrigins || []), tk.v] }));
+          const origins = [...(tk.macroOrigins || []), tk.v];
+          const body = m.body.map(t => makeToken(t.t, t.v, t.s, t.e, tk.line, tk.col, tk.cond, origins));
           scanUndecided(tk.v, i, next, [...body, ...tokens.slice(i + 1, next)]);
           i = next - 1;
           continue;

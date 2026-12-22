@@ -12,11 +12,16 @@
  * 配平之后，后续所有按括号计数的代码都不必再关心条件编译和残缺源码。
  */
 
+import { makeToken } from './lexer.js';
 import { declaresParams, functionHeader, matchOpenBack } from './function-header.js';
 
 const CLOSER = { '(': ')', '[': ']', '{': '}' };
 const NOT_CALL = new Set(['if', 'for', 'while', 'switch', 'catch']);
 const ASM = new Set(['asm', '__asm', '__asm__', '_asm', '__ASM']);
+
+/** 位于不太可能编译的分支里的函数体，以左花括号 token 为键。 */
+const unlikelyBodies = new WeakSet();
+export const isUnlikelyBody = brace => unlikelyBodies.has(brace);
 
 /** 函数头或替换它的宏展开结果是完整的：没有花括号，圆括号成对。 */
 function selfContained(tokens) {
@@ -44,8 +49,7 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
 
   const synthetic = (v) => {
     const prev = out.at(-1);
-    if (prev) out.push({ t: 'punct', v, s: prev.e, e: prev.e, line: prev.line, col: prev.col + prev.e - prev.s,
-      ...(prev.cond && { cond: prev.cond }), synthetic: true });
+    if (prev) out.push(makeToken('punct', v, prev.e, prev.e, prev.line, prev.col + prev.e - prev.s, prev.cond, undefined));
   };
   const open = (tok, extra) => {
     top = { v: tok.v, tok, seq: ++seq, up: top, fn: top?.fn ?? null, asm: !!top?.asm, data: !!top?.data, ...extra };
@@ -134,9 +138,10 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
         const asm = out.slice(header.start, out.indexOf(header.nameTok, header.start)).some(t => ASM.has(t.v));
         const col = headerColumn(header);
         // 供提取阶段在同名的几份定义里挑选。
-        const brace = outer < 0 ? tok : { ...tok, unlikely: true };
-        out.push(brace);
-        return open(brace, { fn: true, col, asm });
+        if (outer >= 0) unlikelyBodies.add(tok);
+        else unlikelyBodies.delete(tok); // 同一份 token 会按不同构建配置重复处理
+        out.push(tok);
+        return open(tok, { fn: true, col, asm });
       }
     } else if (top.fn && prev?.v === ')') {
       resync();
@@ -229,7 +234,7 @@ export function createBalancer(out, { macroAt = null, expand = null, eager = fal
         for (const tok of all) out.splice(at(tok), 1);
         result.tok = kept;
       } else {
-        for (const tok of pending) out.splice(at(tok) + 1, 0, { ...tok, v: '}', s: tok.e, col: tok.col + 1, synthetic: true });
+        for (const tok of pending) out.splice(at(tok) + 1, 0, makeToken('punct', '}', tok.e, tok.e, tok.line, tok.col + 1, tok.cond, undefined));
       }
     }
     if (result !== undefined) top = result;

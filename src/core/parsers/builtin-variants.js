@@ -8,6 +8,7 @@
  * 表由各头文件的求值记录（run）拼成。记录里留着求值时问过的每个宏和当时的答案，答案不变结果就不变：
  * 增量解析凭它只对受影响的头文件重新求值，拼出的表与从头求值完全相同。
  */
+import { makeToken } from '../lexer.js';
 import { evalPreprocExpr, fileMacroScope, includeGuard, preprocess } from '../preproc.js';
 
 const IDENTIFIER = /[A-Za-z_$\u0080-\uffff][\w$\u0080-\uffff]*/g;
@@ -371,7 +372,7 @@ export function directivesOf(tokens) {
   const directives = [];
   for (const token of tokens) {
     if (token.t === 'preproc') directives.push(token);
-    else if (directives.at(-1)?.v !== ';') directives.push({ t: 'punct', v: ';', line: token.line, col: 1, s: 0, e: 0 });
+    else if (directives.at(-1)?.v !== ';') directives.push(makeToken('punct', ';', 0, 0, token.line, 1, undefined, undefined));
   }
   return directives;
 }
