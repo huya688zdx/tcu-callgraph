@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +10,7 @@ import { selectedBuildProfile } from './build-profile-options.js';
 import { decodeSource, listSourceFiles } from './index.js';
 import { externalDependenciesCurrent } from './parsers/clang-config.js';
 import { addScheduleBytes, isScheduleFile, listScheduleFiles } from './tcu-schedule.js';
+import { removeTempDir } from './temp-dir.js';
 
 const run = promisify(execFile);
 const sourceExtension = /\.(c|h)$/i;
@@ -852,7 +853,7 @@ async function analyzeGitSnapshot(repo, before, after, metadata, compareOptions,
     if (!changes.length) comparison.summary = emptySummary();
     return { ...comparison, git: metadata };
   } finally {
-    await rm(temporary, { recursive: true, force: true, maxRetries: 3 });
+    await removeTempDir(temporary);
   }
 }
 

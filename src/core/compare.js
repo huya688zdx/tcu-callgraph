@@ -11,6 +11,7 @@ import { buildDataflowIndex, dataflowFor } from './dataflow.js';
 import { getParser } from './parsers/registry.js';
 import { fingerprint } from './parsers/builtin-comparison.js';
 import { nodeTaskPeriods, periodLabels, taskPeriods, withTaskPeriods } from './task-periods.js';
+import { removeTempDir } from './temp-dir.js';
 
 export { fingerprint };
 
@@ -202,7 +203,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
         const parserOptions = resolveBuildProfileOptions(projectPath, parserId, options.parserOptions, files, profile, cacheDir);
         model = await buildIndex(projectPath, sources, null, { parserId, parserOptions });
       } finally {
-        if (cacheDir) fs.rmSync(cacheDir, { recursive: true, force: true });
+        if (cacheDir) await removeTempDir(cacheDir);
       }
     }
     model.scheduleConfig = readScheduleFiles(schedules);
