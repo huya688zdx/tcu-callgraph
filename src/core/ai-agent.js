@@ -10,6 +10,7 @@ import { aiTranslator } from './ai-messages.js';
 import { evidenceForTool } from '../../web/lib/ai-source-evidence.js';
 import { MAX_CODE_ATTACHMENT_CHARS, sanitizeCodeAttachments } from '../../web/lib/ai-code-attachments.js';
 import { estimateTokens, IMAGE_TOKENS, MESSAGE_TOKENS, tokenWeight } from '../../web/lib/ai-tokens.js';
+import { renderToolOutput } from './ai-tool-view.js';
 export { estimateTokens };
 
 const VALID_TOOL_MODES = new Set(['auto', 'tools', 'prompt']);
@@ -137,59 +138,6 @@ function scrubSecret(text, apiKey) {
   let out = String(text || '');
   if (apiKey) out = out.replaceAll(apiKey, '***');
   return out;
-}
-
-/** 保持工具返回始终为合法 JSON，按字段裁剪大文本，避免硬切片破坏 JSON 结构。 */
-function clipToolOutput(output, maxChars = 12000) {
-  let text = JSON.stringify(output);
-  if (text.length <= maxChars) return text;
-  if (output?.action === 'inspect' && Array.isArray(output.nodes)) {
-    const { nodes, groups, containers, edges, ...summary } = output;
-    const clipped = { ...summary, truncated: true, nodes: [], groups: [], containers: [], edges: [] };
-    let remaining = maxChars - JSON.stringify(clipped).length;
-    for (const [key, items] of Object.entries({ nodes, groups, containers, edges })) {
-      for (const item of items || []) {
-        const size = JSON.stringify(item).length + (clipped[key].length ? 1 : 0);
-        if (size > remaining) break;
-        clipped[key].push(item);
-        remaining -= size;
-      }
-    }
-    return JSON.stringify(clipped);
-  }
-  // 裁剪工具结果时保留车型选择所需的目录前缀。
-  const vehicleChoice = {
-    ...(output?.needsVehicleChoice === true ? { needsVehicleChoice: true } : {}),
-    ...(Array.isArray(output?.pathBranches) ? {
-      pathBranches: output.pathBranches.map(branch => ({ prefix: typeof branch === 'string' ? branch : branch?.prefix })),
-    } : {}),
-  };
-  if (output && typeof output === 'object' && !Array.isArray(output)) {
-    const clone = { ...output, ...vehicleChoice, truncated: true };
-    if (typeof clone.source === 'string' && clone.source.length > 2000) {
-      const budget = Math.max(800, maxChars - (text.length - clone.source.length) - 120);
-      clone.source = clone.source.slice(0, budget) + '\n/* ...truncated */';
-      text = JSON.stringify(clone);
-      if (text.length <= maxChars) return text;
-    }
-    for (const key of Object.keys(clone)) {
-      if (key === 'pathBranches') continue;
-      if (Array.isArray(clone[key]) && clone[key].length > 12) {
-        clone[key] = clone[key].slice(0, 12);
-      } else if (typeof clone[key] === 'string' && clone[key].length > 1000) {
-        clone[key] = clone[key].slice(0, 1000) + '…';
-      }
-    }
-    text = JSON.stringify(clone);
-    if (text.length <= maxChars) return text;
-  }
-  const preview = {
-    ok: output?.ok !== false,
-    truncated: true,
-    ...vehicleChoice,
-  };
-  const budget = Math.max(200, maxChars - JSON.stringify(preview).length - 120);
-  return JSON.stringify({ ...preview, preview: text.slice(0, budget) });
 }
 
 /** 直连模型可用的画布工具。 */
@@ -1992,7 +1940,11 @@ async function runTurn({
         ...(evidence.length ? { evidence } : {}), ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
 
       const layoutBudget = Math.max(12000, Math.min(72000, config.contextWindow * 2));
-      const clipped = clipToolOutput(cleanOutput, call.name === 'arrange_canvas' ? layoutBudget : 12000);
+      const hint = tr('more.' + call.name);
+      const clipped = renderToolOutput(call.name, cleanOutput, {
+        maxChars: call.name === 'arrange_canvas' ? layoutBudget : Math.max(12000, Math.min(40000, Math.floor(config.contextWindow / 4))),
+        hint: hint.startsWith('more.') ? tr('more.other') : hint,
+      });
       if (callStyle === 'tool_calls' && activeMode === 'tools') {
         messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: clipped });
       } else if (callStyle === 'function_call' && activeMode === 'tools') {
