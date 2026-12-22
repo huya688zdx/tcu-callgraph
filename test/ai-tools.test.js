@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { launchServer } from '../scripts/lib/server.mjs';
+import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { quickGitHunks } from '../src/core/git-compare.js';
 import { mergeChats, sanitizeChats } from '../src/core/ai-chats.js';
 import { localizeToolError, TOOL_ERROR_TEMPLATES } from '../src/core/ai-errors.js';
@@ -13,40 +12,6 @@ import { searchSources } from '../src/core/ai-source-search.js';
 import { distinguishingSegment, nearMisses, variantLens } from '../src/core/ai-variants.js';
 
 const cjk = /[\u4e00-\u9fff]/;
-
-/** 启动服务和一个按脚本返回工具调用的模型，run 返回模型收到的工具结果。 */
-async function toolBench(t, files) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-ai-tools-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
-  for (const [rel, text] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    fs.writeFileSync(path.join(dir, rel), text);
-  }
-  let calls = [], requests = [];
-  const llm = http.createServer(async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const body = JSON.parse(raw);
-    requests.push(body);
-    const message = body.messages.at(-1).role === 'tool' || !calls.length ? { content: '完成。' }
-      : { tool_calls: calls.map(([name, args], i) => ({ id: 'c' + i, type: 'function', function: { name, arguments: JSON.stringify(args) } })) };
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message }] }));
-  });
-  await new Promise(resolve => llm.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => llm.close(resolve)));
-  const srv = await launchServer({ target: dir });
-  t.after(srv.close);
-  const post = (route, body) => fetch(srv.baseUrl + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  await post('/api/ai/config', { baseUrl: 'http://127.0.0.1:' + llm.address().port, model: 'mock', toolMode: 'tools' });
-  const run = async (next, options = {}) => {
-    calls = next; requests = [];
-    const events = (await (await post('/api/ai/chat', { prompt: '请检查', ...options })).text()).trim().split('\n').map(JSON.parse);
-    const outputs = (requests.at(-1)?.messages || []).filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
-    return { events, outputs, requests };
-  };
-  return { dir, srv, post, run };
-}
 
 const vehicles = Object.fromEntries(['Z144', 'Z155', 'A88T'].flatMap((name, i) => [
   [`vehicle/${name}/calib/cal_shift.c`, `int g_CalMode${i};\nint Cal_GetShiftPoint(int x)\n{\n    return x + ${i};\n}\n`],
