@@ -118,3 +118,16 @@ test('标签页隐藏期间的重绘不占用位图内存，回到前台后画�
     out.push(seen.every((v, i) => Math.abs(v - fresh[i]) < 9)); return out;`);
   assert.deepEqual(sizes, [true, 0, true]);
 });
+
+test('删除还没存完就按撤销，做完后照样恢复', async (t) => {
+  const ctx = await open(t);
+  if (!ctx) return;
+  const { page, run } = ctx;
+  await run(`await T.hooks.loadView(['main.c::main'], { up: 0, down: 1 }); T.stopCamAnim(); T.fit(); T.selectNode('main.c::main');
+    const { api } = await import('/lib/api.js'), report = api.reportPage; api.reportPage = async (...a) => { await new Promise(r => setTimeout(r, 1500)); return report(...a); };`);
+  const size = await run('return T.state.view.nodes.length');
+  await page.pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+  await page.waitFor(`T.state.view.nodes.length === ${size - 1}`);
+  await page.pressKey({ key: 'z', code: 'KeyZ', vk: 90, modifiers: 2 });
+  await page.waitFor(`T.state.view.nodes.length === ${size}`, { timeoutMs: 15000 });
+});
