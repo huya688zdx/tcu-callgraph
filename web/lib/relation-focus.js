@@ -85,6 +85,24 @@ export function classifySelectionRelations(view, selId, scene = null) {
   return { edgeRoles, nodeRoles, activeBoxes };
 }
 
+/**
+ * 走在同一段上的角色。调用方和被调用的线共用干线时，一条会把另一条完全盖住，绘制时把这几种颜色错开并排。
+ * 返回从一侧到另一侧的角色次序，没有共用时为空。
+ */
+export function sharedRoles(edgeRoles) {
+  const lanes = new Map(), shared = new Set();
+  for (const [e, role] of edgeRoles) for (let i = 1; i < (e.points?.length || 0); i++) {
+    const a = e.points[i - 1], b = e.points[i], axis = a[0] === b[0] ? 0 : 1;
+    if (a[axis] !== b[axis]) continue; // 斜线
+    const lo = Math.min(a[1 - axis], b[1 - axis]), hi = Math.max(a[1 - axis], b[1 - axis]), key = axis + ':' + Math.round(a[axis]);
+    const lane = lanes.get(key);
+    if (!lane) { lanes.set(key, [{ role, lo, hi }]); continue; }
+    for (const other of lane) if (other.role !== role && Math.min(hi, other.hi) - Math.max(lo, other.lo) > 1) shared.add(role).add(other.role);
+    lane.push({ role, lo, hi });
+  }
+  return ['in', 'both', 'neutral', 'out'].filter((role) => shared.has(role));
+}
+
 const ROLE_STATE = { in: 'caller', out: 'callee', both: 'both', neutral: 'neutral' };
 const edgeId = (e) => `${e.from}->${e.to}:${e.line}`;
 
@@ -121,6 +139,7 @@ export function focusModel(scene, s) {
     if (id == null || !scene.node(id)) return null;
     let item = nodes.get(id);
     if (!item) nodes.set(id, item = { state });
+    if (state === 'ai') item.ai = true; // 别的状态会盖过它，单独记下来才能并存
     else if (NODE_STATES[state].rank > NODE_STATES[item.state].rank) item.state = state;
     return extra ? Object.assign(item, extra) : item;
   };

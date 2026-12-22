@@ -1,6 +1,6 @@
 /**
  * 函数框右下角的常驻小标签（车型 / 变体），画布与三种 SVG 导出共用文字、位置和颜色（无 DOM 依赖）。
- * 右下角专门留给它：左上角是状态标记，右上角是周期与 NEW，副标题不受影响。
+ * 右下角专门留给它：左上角是状态标记，右上角是周期与 NEW。标签挂在下边框外，只压住框内 2px，不碰函数名和副标题。
  */
 export const TAG_COLORS = { fill: '#FFFFFF', border: '#7A6A3C', ink: '#5B4B1E' };
 
@@ -12,7 +12,7 @@ export function nodeTag(node) {
 
 export function nodeTagBox(node, textWidth, size) {
   const h = size * 1.35, w = Math.min(node.w * 0.6, textWidth + size * 0.9);
-  return { x: node.x + node.w - w - 5, y: node.y + node.h - h * 0.55, w, h };
+  return { x: node.x + node.w - w - 5, y: node.y + node.h - 2, w, h };
 }
 
 export function nodeTagSvg(node, escape, measure) {

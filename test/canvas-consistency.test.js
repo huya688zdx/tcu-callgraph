@@ -56,6 +56,28 @@ test('撤销、删除、换入口之后，原来那个函数的文件框不会�
   assert.equal((await now()).scope, null);
 });
 
+test('缩到不画标签的比例时标签点不到也拖不动，缩略比例下只剩用户放的标签', async (t) => {
+  const ctx = await open(t);
+  if (!ctx) return;
+  const { run } = ctx;
+  const seen = await run(`${demo}
+    T.state.view.edges[2].labels = [{ id: 'a0', preset: 'task', text: 'TASK:10ms', border: '#2C2C2A', color: '#2C2C2A', dx: 0, dy: 0 }];
+    const texts = (fn) => { const out = [], P = CanvasRenderingContext2D.prototype, f = P.fillText; P.fillText = function (s, ...a) { out.push(s); return f.call(this, s, ...a); }; fn(); P.fillText = f; return out; };
+    const hits = () => T.state.view.edges.map(e => { const r = e._lbs?.[0]?.rect; return Boolean(r && T.labels.hitLabel({ x: r.x + r.w / 2, y: r.y + r.h / 2 })); });
+    const out = {};
+    for (const k of [1, 0.36, 0.15]) for (const id of [null, 'a']) {
+      T.cam.k = k; T.selectNode(id);
+      const drawn = texts(() => T.draw({ repaint: true }));
+      out[k + (id ? ' 选中' : '')] = [hits(), drawn.some(s => s.includes('TASK:10ms')), drawn.filter(s => /^(コール順)?\\d+$/.test(s)).length];
+    }
+    return out;`);
+  assert.deepEqual(seen, {
+    1: [[true, true, true], true, 3], '1 选中': [[true, true, true], true, 3],
+    0.36: [[false, false, true], true, 0], '0.36 选中': [[true, true, true], true, 3],
+    0.15: [[false, false, false], false, 0], '0.15 选中': [[false, false, false], false, 0],
+  });
+});
+
 test('像素比变化而窗口尺寸不变时，下一次重绘就换成新的位图尺寸', async (t) => {
   const ctx = await open(t);
   if (!ctx) return;

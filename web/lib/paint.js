@@ -11,7 +11,7 @@ import { mixHex } from './relation-focus.js';
 import { createNamer } from './short-name.js';
 import { nodeTag, nodeTagBox, TAG_COLORS } from './node-tag.js';
 import {
-  NODE_STATES, LOD, pixel, baseLineWidth, baseArrow, markRadius, CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, RECENT_COLOR,
+  NODE_STATES, LOD, pixel, BASE_LINE, BASE_ARROW, markRadius, CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, RECENT_COLOR,
 } from './visual-states.js';
 
 export function roundRect(ctx, x, y, w, h, r) {
@@ -120,17 +120,20 @@ export function namePlan(scene, k) {
 
 /**
  * 标题的位置和文字。标题只能用框自己留出的空间：宽不超过框，高不压到里面的第一层内容。
- * 缩得很小时目录名改为骑在上边框上的小标签，外层优先，互相重叠的不画。绘制和点击共用这一份。
+ * 缩得很小时目录名改为骑在边框上的小标签，外层优先；上边框的左端被外层占了就往右让，再不行放到下边框，
+ * 都放不下而它又是唯一的下级时，并进外层的标签写成「vehicle/A88T」。绘制和点击共用这一份。
  */
 export function titlePlan(scene, k) {
   return planOf(scene, 'title', k, (at) => {
     const out = new Map(), { view } = scene;
     const overview = 20 * at < 6.5;
-    if (!overview) for (const g of view.groups || []) {
-      const size = Math.min(20, Math.max(12, 11 / at));
-      out.set(g, { text: fitText(String(g.label), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
+    for (const g of view.groups || []) {
+      // 缩小后字占满标题栏；再小就读不出来了，由选中时的文件标签补上（见 fileTags）。
+      const size = Math.min(overview ? 24 : 20, Math.max(12, 11 / at));
+      if (size * at >= 4.8) out.set(g, { text: fitText(String(g.label), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
     }
-    const room = headRoom(view), placed = [];
+    const { room, parents, children } = nesting(view), placed = [];
+    const free = (box) => !placed.some((p) => meets(box, p));
     for (const c of [...(view.containers || [])].sort((a, b) => a.depth - b.depth)) {
       if (overview && c.root) continue; // 工程名在工具栏里已有，把位置让给目录名
       const wanted = overview ? 10 / at : Math.min(22, Math.max(12, 11 / at), Math.max(12, ((room.get(c) ?? 32) - 6) / 1.4));
@@ -138,19 +141,29 @@ export function titlePlan(scene, k) {
       const text = fitText(String(c.label), size, c.w - 12 - size, 600);
       const w = textWidth(text, size, 600) + size, h = size * 1.4;
       const box = { text, size, x: c.x + 6, y: overview ? c.y - h / 2 : c.y + 4, w, h };
-      if (overview) {
-        if (c.w * at < 40 || placed.some((p) => box.x < p.x + p.w && p.x < box.x + box.w && box.y < p.y + p.h && p.y < box.y + box.h)) continue;
-        placed.push(box);
-      }
-      out.set(c, box);
+      if (!overview) { out.set(c, box); continue; }
+      if (c.w * at < 24) continue;
+      const top = (x) => ({ ...box, x }), foot = (x) => ({ ...box, x, y: c.y + c.h - h / 2 }), right = c.x + c.w - w - 6;
+      const spots = [box, ...placed.filter((p) => meets(box, p)).map((p) => top(p.x + p.w + 3 / at)).filter((b) => b.x <= right), top(right),
+        ...[foot(c.x + 6), foot(right)].filter((b) => !scene.nodesIn({ left: b.x, top: b.y, right: b.x + w, bottom: b.y + h }).length)];
+      const spot = spots.find(free);
+      const cut = text !== String(c.label) && text.length < 4; // 只剩一两个字母的不如并进外层
+      if (spot && !cut) { placed.push(spot); out.set(c, spot); continue; }
+      const parent = parents.get(c), outer = out.get(parent);
+      if (!outer || children.get(parent) !== 1) continue;
+      const joined = `${outer.text}/${c.label}`, wide = textWidth(joined, outer.size, 600) + outer.size, before = { ...outer };
+      Object.assign(outer, { text: joined, w: wide });
+      if (outer.x + wide > parent.x + parent.w || placed.some((p) => p !== outer && meets(outer, p))) Object.assign(outer, before);
     }
     return out;
   });
 }
 
-/** 容器顶边到里面第一层内容的距离。 */
-function headRoom(view) {
-  const byId = new Map((view.containers || []).map((c) => [c.id, c])), room = new Map();
+const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** 目录之间的包含关系。room：容器顶边到里面第一层内容的距离；children：直接下级（目录和文件）的个数。 */
+function nesting(view) {
+  const byId = new Map((view.containers || []).map((c) => [c.id, c])), room = new Map(), parents = new Map(), children = new Map();
   const root = (view.containers || []).find((c) => c.root);
   for (const b of [...(view.groups || []), ...(view.containers || [])]) {
     if (b.root) continue;
@@ -158,10 +171,43 @@ function headRoom(view) {
     const id = String(b.id);
     for (let at = id.lastIndexOf('/'); at > 0 && !parent; at = id.lastIndexOf('/', at - 1)) parent = byId.get(id.slice(0, at));
     parent ||= root;
-    if (!parent || b.y < parent.y) continue;
-    room.set(parent, Math.min(room.get(parent) ?? Infinity, b.y - parent.y));
+    if (!parent) continue;
+    parents.set(b, parent);
+    children.set(parent, (children.get(parent) || 0) + 1);
+    if (b.y >= parent.y) room.set(parent, Math.min(room.get(parent) ?? Infinity, b.y - parent.y));
   }
-  return room;
+  return { room, parents, children };
+}
+
+/**
+ * 整图预览里文件标题小得读不出来：给相关函数所在的文件挂一个按屏幕大小写字的标签，放不下的不画。
+ * files 按重要程度排好序；taken 是不能盖住的矩形（目录标签、相关函数、连线标签），visible 为看得见的范围。
+ * others(rect) 判断有没有盖住无关的函数；给了它就允许离边框远一些，宁可远一点也不盖住别的文件里的函数。
+ */
+export function fileTags(files, taken, k, visible, others = null) {
+  const out = new Map(), used = [...taken], size = 9.5 / k, h = size * 1.35;
+  for (const g of files) {
+    const text = fitText(String(g.label), size, 150 / k), w = textWidth(text, size) + size * 0.9;
+    const row = (y) => [0, 1, 0.33, 0.67].map((at) => [g.x + (g.w - w) * at, y]), sides = (y) => [[g.x - w, y], [g.x + g.w, y]];
+    const spots = [...row(g.y + 13 - h), ...row(g.y + g.h),
+      ...(others ? [...sides(g.y), ...sides(g.y + g.h - h), ...row(g.y + 13 - h * 2.1), ...row(g.y + g.h + h * 1.1), ...row(g.y + 13 - h * 3.2), ...row(g.y + g.h + h * 2.2)] : [])]
+      .map(([x, y]) => ({ text, size, x, y, w, h }))
+      .filter((box) => box.x >= visible.left && box.y >= visible.top && box.x + w <= visible.right && box.y + h <= visible.bottom && !used.some((b) => meets(box, b)));
+    const spot = (others && spots.find((box) => !others(box))) || spots[0];
+    if (spot) { used.push(spot); out.set(g, spot); }
+  }
+  return out;
+}
+
+export function drawFileTag(ctx, tag) {
+  roundRect(ctx, tag.x, tag.y, tag.w, tag.h, tag.h / 4);
+  ctx.fillStyle = mixHex(THEME.bg, THEME.container.stroke, 0.5);
+  ctx.fill();
+  ctx.fillStyle = '#0C447C';
+  ctx.font = `500 ${tag.size}px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(tag.text, tag.x + tag.w / 2, tag.y + tag.h / 2 + tag.size * 0.05);
 }
 
 /** behind：正在往已有画面的后面垫，先描边后填色，叠出来的上下关系才和正常画时一样。 */
@@ -236,8 +282,7 @@ export class EdgeBatch {
   }
 
   /** back：两端函数框外框的厚度，箭头相应后退，不被外框盖住尖端。 */
-  add(e, back = { from: 0, to: 0 }) {
-    const pts = e.points;
+  add(e, back = { from: 0, to: 0 }, pts = e.points) {
     if (!pts || pts.length < 2) return;
     if (isDataEdge(e)) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
     else tracePath(this.solid ||= new Path2D(), pts);
@@ -325,7 +370,7 @@ export function batchEdges(edges, inkOf = edgeInk) {
   return [...batches].sort(([a], [b]) => Number(a === THEME.edge.added) - Number(b === THEME.edge.added));
 }
 
-export function strokeBatch(ctx, ink, batch, { width, arrow, casing = 0, band = null, k, area }) {
+export function strokeLines(ctx, ink, batch, { width, casing = 0, band = null, k, area }) {
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'butt';
   if (band) {
@@ -338,16 +383,27 @@ export function strokeBatch(ctx, ink, batch, { width, arrow, casing = 0, band = 
     ctx.lineWidth = width + casing * 2;
     batch.stroke(ctx, area, k);
   }
-  ctx.strokeStyle = ctx.fillStyle = ink;
+  ctx.strokeStyle = ink;
   ctx.lineWidth = width;
   batch.stroke(ctx, area, k);
+}
+
+export function strokeHeads(ctx, ink, batch, { arrow, k }) {
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+  ctx.strokeStyle = ctx.fillStyle = ink;
   batch.heads(ctx, arrow);
   batch.crosses(ctx, k);
 }
 
+export function strokeBatch(ctx, ink, batch, options) {
+  strokeLines(ctx, ink, batch, options);
+  strokeHeads(ctx, ink, batch, options);
+}
+
 /** 底图的普通连线。 */
 export function drawPlainEdges(ctx, batches, k, area) {
-  for (const [ink, batch] of batches) strokeBatch(ctx, ink, batch, { width: baseLineWidth(k), arrow: baseArrow(k), k, area });
+  for (const [ink, batch] of batches) strokeBatch(ctx, ink, batch, { width: BASE_LINE, arrow: BASE_ARROW, k, area });
 }
 
 // ---------------- 函数框 ----------------
@@ -425,7 +481,9 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
   ctx.font = `500 ${name.size}px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const top = y + (subtitle ? h / 2 - 8 : h / 2) - (name.lines.length - 1) * name.size * 0.51;
+  // 右下角有标签时两行名称略微上移，下伸的笔画不碰标签。
+  const tag = k >= 0.35 && nodeTag(n), lift = tag && name.lines.length > 1 ? 1.5 : 0;
+  const top = y + (subtitle ? h / 2 - 8 : h / 2) - lift - (name.lines.length - 1) * name.size * 0.51;
   name.lines.forEach((line, i) => ctx.fillText(line, cx, top + i * name.size * 1.02, w - 4));
   const caption = subtitle ? period || nodeSubtitle(n) : '';
   if (subtitle) {
@@ -454,22 +512,25 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
     }
   }
   // 副标题里已经写了车型时不再重复；缩小到副标题隐藏后由它补上。
-  const tag = nodeTag(n);
-  if (tag && k >= 0.35 && !caption.includes(tag)) drawTag(ctx, n, tag, k);
+  if (tag && !caption.includes(tag)) drawTag(ctx, n, tag, k);
 }
 
 // ---------------- 状态外框与标记 ----------------
 
 const inkOf = (ink) => (ink === 'selected' ? THEME.node.selected : ink === 'hover' ? THEME.node.hover : ink === 'manual' ? THEME.edge.manual : ink);
 
-/** 外框的尺寸（世界单位）：gap 留缝、ring 线宽、halo 晕、reach 总外扩量。 */
+/** AI 强调和别的状态同时存在：在那个状态的外框之外再加一圈紫色，两种信息都看得见。 */
+const alsoAi = (item) => Boolean(item.ai) && item.state !== 'ai';
+
+/** 外框的尺寸（世界单位）：gap 留缝、ring 线宽、extra 外加的 AI 圈、halo 晕、reach 总外扩量。 */
 export function frameSize(box, item, k) {
   const style = NODE_STATES[item.state], p = pixel(k);
   const ring = (item.quiet ? 1.2 : item.hover && style.rank > 1 ? style.ring + 0.8 : style.ring) * p;
   // 缩到几像素时仍给选中框留一个看得见的最小尺寸。
   const grow = style.plate ? Math.max(0, 14 * p - box.w, 9 * p - box.h) / 2 : 0;
   const gap = grow + (style.gap || 0) * p;
-  return { gap, ring, halo: (style.halo || (item.hover ? 5 : 0)) * p, reach: gap + ring };
+  const extra = alsoAi(item) ? 1.8 * p : 0;
+  return { gap, ring, extra, halo: (extra ? NODE_STATES.ai.halo : style.halo || (item.hover ? 5 : 0)) * p, reach: gap + ring + extra };
 }
 
 const outline = (ctx, box, offset, radius) =>
@@ -480,13 +541,19 @@ export function drawHalo(ctx, box, item, k, radius) {
   const { halo, reach } = frameSize(box, item, k);
   if (!halo) return;
   outline(ctx, box, reach + halo / 2, radius);
-  ctx.strokeStyle = hexToRgba(inkOf(NODE_STATES[item.state].ink), 0.2);
+  ctx.strokeStyle = alsoAi(item) ? hexToRgba(NODE_STATES.ai.ink, 0.3) : hexToRgba(inkOf(NODE_STATES[item.state].ink), 0.2);
   ctx.lineWidth = halo;
   ctx.stroke();
 }
 
 export function drawFrame(ctx, box, item, k, radius) {
-  const style = NODE_STATES[item.state], { gap, ring, reach } = frameSize(box, item, k);
+  const style = NODE_STATES[item.state], { gap, ring, extra, reach } = frameSize(box, item, k);
+  if (extra) {
+    outline(ctx, box, gap + ring + extra / 2, radius);
+    ctx.strokeStyle = NODE_STATES.ai.ink;
+    ctx.lineWidth = extra;
+    ctx.stroke();
+  }
   outline(ctx, box, gap + ring / 2, radius);
   if (style.gap) { ctx.fillStyle = '#FFFFFF'; ctx.fill(); }
   ctx.strokeStyle = inkOf(style.ink);
@@ -552,7 +619,7 @@ function drawDisc(ctx, x, y, r, ink, mark, text = '') {
   ctx.fillText(text, x, y + r * 0.08);
 }
 
-/** 左上角标记；AI 分步的序号排在关系标记右边，两者可以并存。 */
+/** 左上角标记；AI 标记或分步的序号排在关系标记右边，两者可以并存。 */
 export function drawMarks(ctx, n, item, k) {
   const style = NODE_STATES[item.state], r = markRadius(n, k);
   let x = n.x + r * 0.15;
@@ -562,7 +629,7 @@ export function drawMarks(ctx, n, item, k) {
     drawDisc(ctx, x, y, r, inkOf(style.ink), style.mark, style.mark === 'text' ? item.text || style.text : '');
     x += r * 2.1;
   }
-  if (item.step) drawDisc(ctx, x, y, r, NODE_STATES.ai.ink, 'text', String(item.step));
+  if (item.step || alsoAi(item)) drawDisc(ctx, x, y, r, NODE_STATES.ai.ink, 'text', String(item.step || NODE_STATES.ai.text));
   if (item.recent && k >= 0.35) {
     const size = Math.max(9, 7 / k), w = size * 2.7, h = size * 1.5;
     roundRect(ctx, n.x + n.w - w - 2, n.y - h / 2, w, h, h / 2);
@@ -576,44 +643,29 @@ export function drawMarks(ctx, n, item, k) {
   }
 }
 
-/** 选中名牌的各段文字：框里的名称写不全时补全名，再加调用方 / 被调用的个数。 */
-export function plateSegments(n, counts, k, name) {
-  const out = [];
-  if (k < LOD.name || (name && !name.full) || k < 0.4) out.push({ text: nodeName(n) + (n.kind === 'var' ? '' : '()'), ink: THEME.node.selected });
+/** 名牌的大小与各段文字：框里认不出完整名称时补全名，再加调用方 / 被调用的个数。maxWidth 为能占的最大宽度（世界单位）。 */
+export function plateContent(n, counts, k, name, maxWidth) {
+  const p = pixel(k), size = 11 * p, pad = 5 * p, segments = [];
   for (const [role, sign, ink] of [['in', '↑', CALLER_COLOR], ['out', '↓', CALLEE_COLOR], ['both', '↕', BIDIR_COLOR], ['neutral', '•', NEUTRAL_COLOR]]) {
-    if (counts?.[role]) out.push({ text: sign + counts[role], ink });
+    if (counts?.[role]) segments.push({ text: sign + counts[role], ink });
   }
-  return out;
+  const measure = (s) => textWidth(s.text, size, 600) + pad * 2;
+  const named = k < LOD.name || !name?.full;
+  if (named) {
+    const room = Math.min(260 * p, maxWidth) - segments.reduce((sum, s) => sum + measure(s), 0) - pad * 2;
+    segments.unshift({ text: fitText(nodeName(n) + (n.kind === 'var' ? '' : '()'), size, room, 600), ink: THEME.node.selected });
+  }
+  const widths = segments.map(measure);
+  return { segments, size, widths, named, w: widths.reduce((a, b) => a + b, 0), h: 16 * p };
 }
 
-/**
- * 名牌贴在选中框上沿：带全名时在框外，只有计数时压住右上角。avoid 为其它强调对象，
- * 依次试上左、上右、下左、下右，取压住对象最少的一处。outside：外圈还有动态虚线，整块让到外面。
- */
-export function plateBox(n, segments, k, offset, area, avoid = [], outside = false) {
-  const p = pixel(k), size = 11 * p, h = 16 * p, pad = 5 * p;
-  const widths = segments.map((s) => textWidth(s.text, size, 600) + pad * 2);
-  const w = widths.reduce((a, b) => a + b, 0), named = segments[0]?.ink === THEME.node.selected, clear = named || outside;
-  const top = n.y - offset - (clear ? h + p : h * 0.62), bottom = n.y + n.h + offset + (clear ? p : -h * 0.38);
-  const left = n.x - offset, right = n.x + n.w + offset - w;
-  const spots = named ? [[left, top], [right, top], [left, bottom], [right, bottom]] : [[right, top], [right, bottom]];
-  let best = null, bestCost = Infinity;
-  for (const [i, [sx, y]] of spots.entries()) {
-    const x = Math.max(area.left + 8 * p, Math.min(sx, area.right - w - 8 * p));
-    const cost = avoid.reduce((sum, b) => sum + Number(x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h), 0) + i * 0.1 +
-      Number(y < area.top + 4 * p || y + h > area.bottom - 4 * p) * 100 + Number(!clear && y === top && Boolean(canvasPeriodBadge(n)));
-    if (cost < bestCost) { bestCost = cost; best = { x, y, w, h, size, widths }; }
-  }
-  return best;
-}
-
-export function drawPlate(ctx, segments, box) {
-  let { x } = box;
-  const { y, h, size, widths } = box, r = h * 0.28;
+export function drawPlate(ctx, { segments, size, widths, w, h }, at) {
+  let { x } = at;
+  const { y } = at, r = h * 0.28;
   ctx.font = `600 ${size}px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  roundRect(ctx, x - size * 0.12, y - size * 0.12, box.w + size * 0.24, h + size * 0.24, r * 1.3);
+  roundRect(ctx, x - size * 0.12, y - size * 0.12, w + size * 0.24, h + size * 0.24, r * 1.3);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
   segments.forEach((s, i) => {

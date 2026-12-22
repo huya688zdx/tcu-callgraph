@@ -5,7 +5,9 @@ import { sceneOf, segmentDistance } from '../web/lib/scene-index.js';
 import { coverPlan } from '../web/lib/layer-cache.js';
 import { createNamer } from '../web/lib/short-name.js';
 import { NODE_STATES, EDGE_STATES } from '../web/lib/visual-states.js';
-import { classifySelectionRelations, focusModel } from '../web/lib/relation-focus.js';
+import { classifySelectionRelations, focusModel, sharedRoles } from '../web/lib/relation-focus.js';
+import { placePlate } from '../web/lib/plate.js';
+import { nodeTagBox } from '../web/lib/node-tag.js';
 import { applySelection, escapeLayer, nextTrunkPick, nextEndpointPick } from '../web/lib/selection-state.js';
 import { offscreenHints, placeHints, exitPoint } from '../web/lib/offscreen-hints.js';
 
@@ -227,6 +229,7 @@ test('连线、多选、两点追踪、AI、新加入与落点各自推导，选
   const ai = model(view, { aiOverlay: { action: 'highlight', nodeIds: ['down', 'other'], edgeKeys: ['up->sel:1'] }, selected: 'sel' });
   assert.equal(ai.nodes.get('other').state, 'ai');
   assert.equal(ai.nodes.get('down').state, 'callee', '用户点选的关系优先于 AI 标记');
+  assert.ok(ai.nodes.get('down').ai && !ai.nodes.get('up').ai, 'AI 标记另外记下，与关系标记并存');
   assert.equal(ai.edges.get(e).state, 'relation');
   assert.ok(ai.edges.get(e).band, '线上仍叠加荧光带');
   const steps = model(view, { presentation: { activeIndex: 1, steps: [{ nodeIds: ['up'] }, { nodeIds: ['sel', 'down'], edgeKeys: ['sel->down'] }] } });
@@ -236,6 +239,7 @@ test('连线、多选、两点追踪、AI、新加入与落点各自推导，选
   assert.equal(model(view, { linkFrom: view.nodes[0], hover: 'down' }).nodes.get('down').state, 'drop');
   const box = model(view, { ctxBox: { kind: 'file', id: 'a/x.c' } });
   assert.deepEqual([box.kind, box.dim, box.nodes.size], ['box', false, 0]);
+  assert.equal(model(view, { ctxBox: { kind: 'file', id: 'a/x.c', of: 'up' } }).kind, 'none', '函数带出的框只是变量范围，不算选中');
   // 已经不在画布上的选中项不应让整张图退淡
   assert.equal(model(view, { selected: 'gone' }).dim, false);
 });
@@ -329,4 +333,32 @@ test('伸出屏幕的关系在穿出位置给出提示：贴边、不重叠、�
       column.forEach((h, i) => assert.ok(!i || h.y >= column[i - 1].y + column[i - 1].h, '同一侧重叠'));
     }
   }
+});
+
+test('名牌总在看得见的范围里，有空位时不压任何障碍', () => {
+  const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  for (let seed = 1; seed <= 200; seed++) {
+    const r = random(seed), area = { left: 0, top: 0, right: 800, bottom: 500 }, frame = { x: r.int(680), y: r.int(450), w: 120, h: 44 };
+    const size = { w: 60 + r.int(160), h: 16 }, near = Array.from({ length: r.int(4) }, () => ({ x: frame.x - 80 + r.int(260), y: frame.y - 40 + r.int(120), w: 40, h: 14, cost: 5 }));
+    const at = placePlate(frame, size, area, near, { gap: 1, straddle: r.next() < 0.5 });
+    assert.ok(at.x >= 0 && at.y >= 0 && at.x + at.w <= 800 && at.y + at.h <= 500);
+    assert.ok(!near.some((b) => meets(at, b)), `种子 ${seed}`);
+  }
+});
+
+test('共用干线的角色和车型标签的位置', () => {
+  const line = (...points) => ({ points });
+  assert.deepEqual(sharedRoles([[line([0, 0], [0, 90]), 'in'], [line([0, 40], [0, 200]), 'out']]), ['in', 'out']);
+  assert.deepEqual(sharedRoles([[line([0, 0], [0, 40]), 'in'], [line([0, 40], [0, 200]), 'out'], [line([5, 0], [5, 90]), 'both']]), [], '只是首尾相接或平行的不算');
+  assert.deepEqual(sharedRoles([[line([0, 0], [0, 90]), 'in'], [line([0, 0], [0, 90]), 'in']]), [], '同一种颜色叠在一起没有关系');
+  const node = { x: 0, y: 0, w: 140, h: 44 }, tag = nodeTagBox(node, 30, 16);
+  assert.ok(tag.y >= node.h - 2 && tag.x + tag.w <= node.w, '车型标签挂在框外，不压第二行名称');
+});
+
+test('不同关系的屏外小签分别计数，只有同一个函数既调用又被调用才写成互相', () => {
+  const to = (id, role, y) => ({ id, role, name: id, points: [[400, 250], [400, y], [2000, y]] }), camera = { x: 0, y: 0, k: 1 }, view = { w: 800, h: 500 };
+  const only = (links) => offscreenHints(links, camera, view, () => false).map((h) => [h.role, h.counts]);
+  assert.deepEqual(only([to('a', 'in', 300), to('b', 'in', 301), to('c', 'out', 302)]), [['mixed', { in: 2, out: 1 }]]);
+  assert.deepEqual(only([to('a', 'in', 300), to('a', 'out', 301)]), [['both', { both: 1 }]]);
+  assert.deepEqual(only([to('a', 'out', 300), to('b', 'out', 301)]), [['out', { out: 2 }]]);
 });

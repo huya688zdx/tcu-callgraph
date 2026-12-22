@@ -127,7 +127,8 @@ test('各状态在灰度下仍能分开：选中框明显重于其它外框，�
   const ctx = await open(t);
   if (!ctx) return;
   const { run } = ctx;
-  await run(demo);
+  // 文件框拉高一些：缩到很小时文件名标签挂在框的下边，不要落进量描边的范围。
+  await run(`${demo} T.state.view.groups[0].h = 900;`);
   const shot = `const at = (wx, wy) => { const { cam, els } = T, d = devicePixelRatio, [r, g, b, a] = els.ctx.getImageData(Math.floor((wx * cam.k + cam.x) * d), Math.floor((wy * cam.k + cam.y) * d), 1, 1).data; const m = a / 255; const mix = c => c * m + 246 * (1 - m); return { r: mix(r), g: mix(g), b: mix(b), gray: 0.3 * mix(r) + 0.59 * mix(g) + 0.11 * mix(b) }; };
     // 从框的左边中部向外量，统计深色像素的厚度
     const weight = (id) => { const n = T.state.view.nodes.find(n => n.id === id); let sum = 0; for (let i = 0; i < 8; i++) sum += Math.max(0, 225 - at(n.x + 30, n.y + n.h + (i + 0.5) / T.cam.k).gray); return Math.round(sum); };`;

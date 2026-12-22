@@ -32,6 +32,7 @@ import {
   viewHeaderObstacles,
   orderLabeledEdges,
   clampLabelCenter,
+  rectsOverlap,
   midAnchor,
   nextConnNumber,
   freeConnNumbers,
@@ -43,10 +44,12 @@ const layouts = new WeakMap();
 /** 标签中心离折线最远这么多（避让时允许的上限），再加半个标签宽就是可能相碰的范围。 */
 const LABEL_REACH = 104;
 
-/** 当前画面上真正画出来的标签：看不见的标签不能抢走点击。由 render.js 每次重绘时更新。 */
-let shown = { edges: null, hidden: false };
-export function setShownLabels(edges, hidden) { shown = { edges, hidden }; }
-const isShown = (edge) => !shown.hidden && (!shown.edges || shown.edges.has(edge));
+/**
+ * 当前画面上真正画出来的标签 [{ item, text, size, rect }]：命中测试只看这一份，看不见的标签不能抢走点击，
+ * 缩小后放大显示的标签按看到的大小点。由 render.js 每次重绘时更新。
+ */
+let shown = { view: null, boxes: [] };
+export function setShownLabels(view, boxes) { shown = { view, boxes }; }
 
 /** 文字宽度：用画布测量，和真正绘制时的字体保持一致 */
 const measure = (text, font = LABEL_FONT) => textWidth(String(text || ''), font, 600);
@@ -195,10 +198,10 @@ export function labelLayout(view = state.view, reuse = false, only = null) {
 /** 命中最上层的标签（标签画在节点之上，所以倒序找）；优先命中当前已选连线的标签，防止共线处被别的标签抢走点击。 */
 export function hitLabel(p, view = state.view) {
   let best = null;
-  for (const item of layouts.get(view)?.items || labelLayout(view)) {
-    const { rect: r } = item;
+  if (shown.view !== view) return null;
+  for (const { item, rect: r } of shown.boxes) {
     // 不向外放宽：标签常常离线只有两像素，放宽后会点不到旁边的线。
-    if (p.x < r.x || p.x > r.x + r.w || p.y < r.y || p.y > r.y + r.h || !isShown(item.edge)) continue;
+    if (p.x < r.x || p.x > r.x + r.w || p.y < r.y || p.y > r.y + r.h) continue;
     if (!best || best.edge !== state.selectedEdge || item.edge === state.selectedEdge) best = item;
   }
   return best;
@@ -210,19 +213,58 @@ function compactText(label) {
   return /(\d+)\s*$/.exec(labelText(label))?.[1] || labelText(label);
 }
 
-/** 画出给定的标签。k 为缩放比，selectedKeys 判断哪些标签处于选中状态。 */
-export function drawEdgeLabels(ctx, items, k, isSelected = null) {
-  if (k < LOD.name) return;
-  const compact = k < LOD.label;
+const overviewBoxes = new WeakMap();
+/**
+ * 当前缩放下要画的标签，以及画多大、写什么。edges 为焦点对象的连线，null 表示没有焦点；titles 为框标题的矩形。
+ *   50% 以上      全部按原大小
+ *   20%–50%       有焦点时相关的标签放大到能读；没有焦点时只画用户自己放的，自动算出的调用顺序省去
+ *   20% 以下      不画
+ */
+export function labelBoxes(scene, items, k, edges, titles) {
+  if (k < LOD.name) return [];
+  const full = ({ label, rect }) => ({ text: labelText(label), size: LABEL_FONT, rect });
+  if (edges) {
+    const near = items.filter((item) => edges.has(item.edge));
+    return k < LOD.label ? enlarge(scene, near, k, titles, (item) => readable(item, k)) : near.map((item) => ({ item, ...full(item) }));
+  }
+  const stamp = `${scene.geomRev}/${k < LOD.label ? k : 'full'}`, saved = overviewBoxes.get(scene);
+  if (saved?.items === items && saved.stamp === stamp) return saved.boxes;
+  let boxes;
+  if (k >= LOD.label) boxes = items.map((item) => ({ item, ...full(item) }));
+  // 放大后找不到空位时保持原大小，至少看得出这条线上有标签。
+  else boxes = enlarge(scene, items.filter(({ label }) => !label.auto), k, titles, full);
+  overviewBoxes.set(scene, { items, stamp, boxes });
+  return boxes;
+}
+
+/** 缩小时保住能读的字号，底框相应放大。grow 为 -1 / 0 / 1：朝左（上）、四周、朝右（下）放大。 */
+function readable({ label, rect: r }, k, growX = 0, growY = 0) {
+  const text = compactText(label), size = Math.max(LABEL_FONT, Math.min(r.h * 1.15, 9 / k)), w = textWidth(text, size, 600) + size, h = size * 1.5;
+  return { text, size, rect: { x: r.x + (r.w - w) / 2 * (1 - growX), y: r.y + (r.h - h) / 2 * (1 - growY), w, h } };
+}
+
+const GROW = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+/** 逐个放大，朝不压住函数框、标题和别的标签的方向长；都不行时用 fallback。 */
+function enlarge(scene, items, k, titles, fallback) {
+  const rects = [...items.map((item) => item.rect), ...titles], taken = rectGrid(rects);
+  const clear = (r, self) => !scene.nodesIn({ left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }).length &&
+    !taken.query(r.x, r.y, r.x + r.w, r.y + r.h).some((i) => i !== self && rectsOverlap(r, rects[i]));
+  return items.map((item, i) => {
+    const [gx, gy] = GROW.find((grow) => clear(readable(item, k, ...grow).rect, i)) || [];
+    if (gx === undefined) return { item, ...fallback(item) };
+    const big = readable(item, k, gx, gy);
+    taken.insert(i, big.rect.x, big.rect.y, big.rect.x + big.rect.w, big.rect.y + big.rect.h);
+    rects[i] = big.rect;
+    return { item, ...big };
+  });
+}
+
+/** 画出 labelBoxes 给出的标签。isSelected 判断哪些标签处于选中状态。 */
+export function drawEdgeLabels(ctx, boxes, k, isSelected = null) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
-  for (const { edge, label, rect: placed } of items) {
-    const text = compact ? compactText(label) : labelText(label);
-    const size = compact ? Math.max(LABEL_FONT, Math.min(placed.h * 1.15, 9 / k)) : LABEL_FONT;
-    // 缩小时保住能读的字号，底框以原中心为准相应放大。
-    const w = compact ? textWidth(text, size, 600) + size : placed.w, h = compact ? size * 1.5 : placed.h;
-    const rect = compact ? { x: placed.x + (placed.w - w) / 2, y: placed.y + (placed.h - h) / 2, w, h } : placed;
+  for (const { item: { edge, label }, text, size, rect } of boxes) {
     const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2 + size * 0.04;
     const selected = isSelected?.(`${edgeKey(edge)}#${label.id}`);
     if (label.border || selected) {

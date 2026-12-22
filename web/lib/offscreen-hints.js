@@ -73,9 +73,13 @@ export function offscreenHints(links, camera, view, visible, limit = 8) {
     for (let i = 1; i < spots.length; i++) spots[i] = Math.max(spots[i], spots[i - 1] + step);
     for (let i = spots.length - 1, max = to; i >= 0; i--, max -= step) if (step) spots[i] = Math.min(spots[i], max);
     groups.forEach((g, i) => {
-      const ids = [...new Set(g.map((l) => l.id))];
-      const roles = new Set(g.map((l) => l.role));
-      hints.push({ side, along: spots[i], ids, names: ids.map((id) => g.find((l) => l.id === id).name), role: roles.size > 1 ? 'both' : g[0].role });
+      // 同一个函数既调用又被调用才是「互相」；几个不同的函数合在一个签里时，各种关系分别计数。
+      const roles = new Map();
+      for (const l of g) roles.set(l.id, roles.has(l.id) && roles.get(l.id) !== l.role ? 'both' : l.role);
+      const ids = [...roles.keys()], counts = {};
+      for (const role of roles.values()) counts[role] = (counts[role] || 0) + 1;
+      const kinds = Object.keys(counts);
+      hints.push({ side, along: spots[i], ids, names: ids.map((id) => g.find((l) => l.id === id).name), role: kinds.length > 1 ? 'mixed' : kinds[0], counts });
     });
   }
   return hints;

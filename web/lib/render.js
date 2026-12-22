@@ -14,19 +14,23 @@
 import { t } from '../i18n.js';
 import { els, state, cam, THEME, hexToRgba, FONT, edgeKey } from './state.js';
 import { edgePoints } from './geometry.js';
-import { drawEdgeLabels, labelLayout, setShownLabels } from './edge-labels.js';
+import { drawEdgeLabels, labelBoxes, labelLayout, setShownLabels } from './edge-labels.js';
 import { flowPulseColor, mergeFlowStreams } from './flow-geometry.js';
 import { edgeDirection } from './edge-flow.js';
-import { mixHex, roleColor, focusModel } from './relation-focus.js';
+import { mixHex, roleColor, focusModel, sharedRoles } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
 import { Layer } from './layer-cache.js';
 import { pickedBox } from './selection-state.js';
 import { exitPoint, offscreenHints, placeHints } from './offscreen-hints.js';
-import { NODE_STATES, EDGE_STATES, DIM, LOD, pixel, baseLineWidth, baseArrow, focusArrow, AI_COLOR, RECENT_COLOR } from './visual-states.js';
+import { placePlate } from './plate.js';
+import { periodBadgeBox, canvasPeriodBadge } from './period-text.js';
+import {
+  NODE_STATES, EDGE_STATES, DIM, LOD, pixel, BASE_LINE, BASE_ARROW, focusArrow, markRadius, AI_COLOR, RECENT_COLOR, NEUTRAL_COLOR,
+} from './visual-states.js';
 import {
   offscreenCanvas, roundRect, textWidth, fitText, nodeName, namePlan, titlePlan, appearanceStamp,
-  drawBoxBody, drawBoxTitle, batchEdges, edgeInk, strokeBatch, drawPlainEdges, EdgeBatch,
-  drawNodeBody, drawHalo, drawFrame, frameSize, drawMarks, plateSegments, plateBox, drawPlate,
+  drawBoxBody, drawBoxTitle, fileTags, drawFileTag, batchEdges, edgeInk, strokeBatch, strokeLines, strokeHeads, drawPlainEdges, EdgeBatch,
+  drawNodeBody, drawHalo, drawFrame, frameSize, drawMarks, plateContent, drawPlate,
 } from './paint.js';
 
 const EFFECT_FRAME_MS = 32; // 约 30fps，流动平滑且核显占用极低
@@ -108,7 +112,7 @@ function paintOver(ctx, scene, area, k) {
   for (const n of scene.nodesIn(area)) drawNodeBody(ctx, n, k, { names, comparing });
 }
 
-const paintLabels = (ctx, labels, area, k) => drawEdgeLabels(ctx, labels.filter((item) => boxVisible(item.rect, area)), k);
+const paintLabels = (ctx, boxes, area, k) => drawEdgeLabels(ctx, boxes.filter(({ rect }) => boxVisible(rect, area)), k);
 
 /** 按需更新位图：返回 update(name)，只有真正要合成的那几张才会去画。 */
 function layerUpdater(scene, labels, content, { x, y, width, height, dpr }) {
@@ -444,9 +448,10 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   if (!v?.nodes.length) { drawNotice(v ? t('canvas.noFunctions') : '…'); return; }
 
   const { k } = cam;
-  const labels = labelLayout(v, geometryUnchanged || cameraOnly, labelsOf);
   const focus = focusModel(scene, state);
-  setShownLabels(focus.labelEdges, !focus.labelEdges && k < LOD.label);
+  const titles = titlePlan(scene, k);
+  const labels = labelBoxes(scene, labelLayout(v, geometryUnchanged || cameraOnly, labelsOf), k, focus.labelEdges, titles.values());
+  setShownLabels(v, labels);
 
   // 有焦点时底图整体退淡，相关的框在两层之间补回原样，函数框始终压在框的底色上。
   // 镜头对齐到整像素：平移后旧位图可以原样搬，文字也不会忽清忽虚。
@@ -466,7 +471,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
     if (layers[name].patched) settle();
     world();
   };
-  const labelsOn = labels.length && !focus.labelEdges && k >= LOD.label;
+  const labelsOn = labels.length && !focus.labelEdges;
   // 内容刚变的那一帧（缩放、拖动、换图）尽量直接画：连续变化时位图每帧都作废，先画再搬只会多花时间。
   // 停下来之后由 settle() 补建位图，悬停和点选从那时起只做合成。
   const direct = repaint || content !== lastContent;
@@ -500,15 +505,16 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
 
   effectCamera = { x: origin.x / dpr, y: origin.y / dpr, k, dpr };
   drawFocusEdges(ctx, scene, focus, area, k);
-  const titles = titlePlan(scene, k);
-  for (const g of lit.files) drawBoxTitle(ctx, g, false, titles.get(g));
+  const emphasis = focusNodes(scene, focus, area), near = focus.labelEdges ? labels.filter(({ rect }) => boxVisible(rect, area)) : [];
+  const { tags, plate } = captions(scene, focus, lit.files, near, titles, viewport(W, H, -8), k);
+  for (const { n, item } of emphasis) drawHalo(ctx, n, item, k, corner(n)); // 晕先画，不罩住标题和旁边的函数框
+  for (const g of lit.files) drawBoxTitle(ctx, g, false, tags.has(g) ? null : titles.get(g));
   for (const c of lit.dirs) if (titles.has(c)) drawBoxTitle(ctx, c, true, titles.get(c));
   drawPreviews(ctx, k);
-  drawFocusNodes(ctx, scene, focus, area, k);
-  if (focus.labelEdges?.size) {
-    const items = labels.filter((item) => focus.labelEdges.has(item.edge) && boxVisible(item.rect, area));
-    drawEdgeLabels(ctx, items, k, (key) => (state.multiSelection?.labels ? state.multiSelection.labels.has(key) : state.selectedLabel === key));
-  }
+  drawFocusNodes(ctx, scene, emphasis, k);
+  drawEdgeLabels(ctx, near, k, (key) => (state.multiSelection?.labels ? state.multiSelection.labels.has(key) : state.selectedLabel === key));
+  for (const tag of tags.values()) drawFileTag(ctx, tag);
+  if (plate) drawPlate(ctx, plate, plate.at);
   if (focus.box) drawSelectedBox(ctx, scene, focus.box, titles, k);
   drawHandles(ctx, k, dpr);
 
@@ -519,12 +525,23 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   scheduleDraw();
 }
 
+/** 横竖各段都平移同样的距离，拐角仍然对得上；两个端点只横移不前后移，箭头仍抵着函数框。 */
+function shiftPath(pts, by) {
+  const out = pts.map(([x, y]) => [x + by, y + by]);
+  for (const [end, next] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
+    const along = pts[end][0] === pts[next][0] ? 1 : 0;
+    out[end][along] = pts[end][along];
+  }
+  return out;
+}
+
 /** 需要强调的线：同一样式合成一批，共用干线只出现一条。 */
 function drawFocusEdges(ctx, scene, focus, area, k) {
   if (!focus.edges.size) return;
   const p = pixel(k), groups = new Map(), streams = [];
   const animate = !prefersReducedMotion();
   const back = (id) => (focus.nodes.has(id) ? frameSize(scene.node(id), focus.nodes.get(id), k).reach : 0);
+  const lanes = focus.relations ? sharedRoles(focus.relations.edgeRoles) : [];
   for (const [e, item] of focus.edges) {
     const pts = edgePoints(e);
     if (pts.length < 2 || !pathVisible(pts, area)) continue;
@@ -533,40 +550,46 @@ function drawFocusEdges(ctx, scene, focus, area, k) {
       : item.state === 'ai' || item.state === 'recent' || item.state === 'hover' ? null : THEME.node.selected);
     let ink = edgeInk(e, accent);
     if (item.quiet) ink = mixHex(THEME.bg, ink, item.state === 'trace' ? 0.55 : 0.4);
-    const width = Math.max(baseLineWidth(k), (style.width ? style.width + (item.strong ? 1 : 0) : 1.8) * p);
-    const key = [style.rank + (item.strong ? 0.5 : item.quiet ? -0.5 : 0), ink, width, item.band || ''].join('|');
+    const width = Math.max(BASE_LINE, (style.width ? style.width + (item.strong ? 1 : 0) : 1.8) * p);
+    // 指向选中函数的箭头排在最后画，和出去的线挤在一起时仍然看得见。
+    const key = [style.rank + (item.strong ? 0.5 : item.quiet ? -0.5 : 0) + (item.role === 'in' ? 0.1 : 0), ink, width, item.band || ''].join('|');
     let group = groups.get(key);
     if (!group) groups.set(key, group = { rank: Number(key.split('|')[0]), ink, width, band: item.band, casing: (style.casing || 0) * p, batch: new EdgeBatch() });
-    group.batch.add(e, { from: back(e.from), to: back(e.to) });
+    const lane = lanes.indexOf(item.role), shift = lane < 0 ? 0 : (lane - (lanes.length - 1) / 2) * focusArrow(k, 2.2) * 0.8;
+    const path = shift ? shiftPath(pts, shift) : pts;
+    group.batch.add(e, { from: back(e.from), to: back(e.to) }, path);
     if (animate && item.flow && !item.quiet && e.change !== 'deleted' && (item.played || THEME.edge.selPulse)) {
       const color = item.band === AI_COLOR ? AI_COLOR : ink;
       // 双向的线两头都有箭头，来回同时流动只会添乱；用户主动播放时才分两侧流动。
       const direction = edgeDirection(e), both = direction === 'both', offset = both ? 2.5 : 0;
-      if (direction === 'forward' || (both && item.played)) streams.push({ pts, color, offset });
-      if (direction === 'reverse' || (both && item.played)) streams.push({ pts: pts.toReversed(), color, offset });
+      if (direction === 'forward' || (both && item.played)) streams.push({ pts: path, color, offset });
+      if (direction === 'reverse' || (both && item.played)) streams.push({ pts: path.toReversed(), color, offset });
     }
   }
-  for (const { ink, width, band, casing, batch } of [...groups.values()].sort((a, b) => a.rank - b.rank)) {
-    strokeBatch(ctx, ink, batch, { width, arrow: Math.max(baseArrow(k), focusArrow(k, width / p)), casing, band, k, area });
-  }
+  const ordered = [...groups.values()].sort((a, b) => a.rank - b.rank);
+  for (const { ink, width, band, casing, batch } of ordered) strokeLines(ctx, ink, batch, { width, casing, band, k, area });
+  // 箭头统一放在所有线之上：同一个接口有进有出时，进来的箭头不会被出去的线盖掉。
+  for (const { ink, width, batch } of ordered) strokeHeads(ctx, ink, batch, { arrow: Math.max(BASE_ARROW, focusArrow(k, width / p)), k });
   for (const stream of mergeFlowStreams(streams)) effects.push({ kind: 'stream', ...stream });
 }
 
-/** 需要强调的函数框：先外框、再本体、最后标记，弱的先画，选中的压在最上面。 */
-function drawFocusNodes(ctx, scene, focus, area, k) {
-  if (!focus.nodes.size) return;
+const corner = (n) => (n.kind === 'var' ? 3 : 8);
+
+/** 画面内需要强调的函数框，弱的在前。 */
+const focusNodes = (scene, focus, area) => [...focus.nodes].map(([id, item]) => ({ n: scene.node(id), item }))
+  .filter(({ n }) => boxVisible(n, area))
+  .sort((a, b) => NODE_STATES[a.item.state].rank - NODE_STATES[b.item.state].rank);
+
+/** 外框 → 本体 → 标记。选中框缩得很小时比函数框大得多，所以它的外框最先画，不盖住紧挨着的相关函数。 */
+function drawFocusNodes(ctx, scene, list, k) {
+  if (!list.length) return;
   const names = k >= LOD.name ? namePlan(scene, k) : null, comparing = Boolean(scene.view.comparison);
   const p = pixel(k), now = performance.now(), reduced = prefersReducedMotion();
-  const list = [...focus.nodes].map(([id, item]) => ({ n: scene.node(id), item }))
-    .filter(({ n }) => boxVisible(n, area))
-    .sort((a, b) => NODE_STATES[a.item.state].rank - NODE_STATES[b.item.state].rank);
-  const corner = (n) => (n.kind === 'var' ? 3 : 8);
-  for (const { n, item } of list) drawHalo(ctx, n, item, k, corner(n));
+  for (const { n, item } of list) if (item.state === 'selected') drawFrame(ctx, n, item, k, corner(n));
   for (const { n, item } of list) {
-    const radius = corner(n);
-    const reach = drawFrame(ctx, n, item, k, radius);
+    const radius = corner(n), { reach } = frameSize(n, item, k);
+    if (item.state !== 'selected') drawFrame(ctx, n, item, k, radius);
     drawNodeBody(ctx, n, k, { names, comparing, recent: item.recent, framed: true });
-    drawMarks(ctx, n, item, k);
     if (item.armed) {
       const gap = reach + 3 * p;
       effects.push({ kind: 'box', box: { x: n.x - gap, y: n.y - gap, w: n.w + gap * 2, h: n.h + gap * 2 }, radius: radius + gap, color: THEME.node.selected });
@@ -574,15 +597,81 @@ function drawFocusNodes(ctx, scene, focus, area, k) {
     if (item.recent && !reduced && now < state.recent.rippleUntil) {
       effects.push({ kind: 'ripple', box: n, started: state.recent.started, dur: state.recent.rippleDur || RECENT_RIPPLE_MS });
     }
-    if (item.state === 'selected') {
-      const segments = plateSegments(n, focus.counts, k, names?.get(n));
-      if (segments.length) {
-        const others = list.filter((o) => o.n !== n && Math.abs(o.n.y - n.y) < 90 * p).map((o) => o.n);
-        // 可拖动时外面还有一圈动态虚线，名牌让到虚线之外。
-        drawPlate(ctx, segments, plateBox(n, segments, k, reach + (item.armed ? 5 * p : 0), area, others, item.armed));
-      }
-    }
   }
+  for (const { n, item } of list) drawMarks(ctx, n, item, k);
+}
+
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const inflate = (b, by) => ({ x: b.x - by, y: b.y - by, w: b.w + by * 2, h: b.h + by * 2 });
+
+/** 选中函数的名牌：内容和位置。visible 为看得见的范围；函数自己不在画面里时没有名牌。 */
+function platePlan(scene, focus, labels, titles, ownTag, visible, k) {
+  const { selected: n } = focus, item = n && focus.nodes.get(n.id);
+  if (!n || !boxVisible(n, visible)) return null;
+  const p = pixel(k), content = plateContent(n, focus.counts, k, k >= LOD.name ? namePlan(scene, k).get(n) : null, visible.right - visible.left);
+  if (!content.segments.length) return null;
+  // 可拖动时外面还有一圈动态虚线，名牌让到虚线之外。
+  const frame = inflate(n, frameSize(n, item, k).reach + (item.armed ? 5 * p : 0)), reach = 90 * p + content.w;
+  const nearby = { left: n.x - reach, right: n.x + n.w + reach, top: n.y - 90 * p, bottom: n.y + n.h + 90 * p };
+  const obstacles = labels.map(({ rect }) => ({ ...rect, cost: 5 }));
+  if (ownTag) obstacles.push({ ...ownTag, cost: 5 });
+  // 拖动时每帧都要重算，只避开相关的函数，不为其余的重建索引。
+  for (const o of state.dragNode ? [...focus.nodes.keys()].map((id) => scene.node(id)) : scene.nodesIn(nearby)) {
+    const other = o !== n && focus.nodes.get(o.id);
+    if (other) obstacles.push({ ...inflate(o, Math.max(frameSize(o, other, k).reach, NODE_STATES[other.state].mark ? markRadius(o, k) * 0.9 : 0)), cost: 3 });
+    else if (o !== n) obstacles.push({ x: o.x, y: o.y, w: o.w, h: o.h, cost: 0.8 });
+  }
+  // 进出这个函数的箭头和引线。许多线共用一个接口，每个接口只算一次。
+  const ports = new Map(), arrow = focusArrow(k, 2.2) + 3 * p;
+  for (const [e, role] of focus.relations.edgeRoles) for (const [at, next] of [[e.points?.[0], e.points?.[1]], [e.points?.at(-1), e.points?.at(-2)]]) {
+    if (!next || (at === e.points[0] ? e.from : e.to) !== n.id) continue;
+    const reachOut = frameSize(n, item, k).reach + arrow, dx = Math.sign(next[0] - at[0]), dy = Math.sign(next[1] - at[1]), half = arrow * 0.6;
+    const box = { x: Math.min(at[0], at[0] + dx * reachOut) - (dx ? 0 : half), y: Math.min(at[1], at[1] + dy * reachOut) - (dy ? 0 : half),
+      w: dx ? reachOut : half * 2, h: dy ? reachOut : half * 2 };
+    const key = [at[0], at[1], dx, dy].join(), cost = role === 'out' ? 2 : 6;
+    if (cost > (ports.get(key)?.cost || 0)) ports.set(key, { ...box, cost });
+  }
+  obstacles.push(...ports.values());
+  for (const e of focus.relations.edgeRoles.keys()) for (let i = 1; i < (e.points?.length || 0); i++) {
+    const [ax, ay] = e.points[i - 1], [bx, by] = e.points[i];
+    if (obstacles.length < 400) obstacles.push({ x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(ax - bx) + 0.1, h: Math.abs(ay - by) + 0.1, cost: 0.15 });
+  }
+  for (const [box, title] of titles) if (boxVisible(box, nearby)) {
+    const pill = title.h !== 26 || !scene.view.groups?.includes(box);
+    const rect = pill ? title : { x: title.x + 12, y: title.y + 4, w: textWidth(title.text, title.size), h: 18 };
+    obstacles.push({ ...rect, cost: box.id === n.group ? (ownTag ? 0 : 5) : pill ? 1.5 : 1 });
+  }
+  if (canvasPeriodBadge(n)) {
+    const badge = periodBadgeBox(n, n.w * 0.6, 10.5);
+    if (badge) obstacles.push({ ...badge, cost: 1 });
+  }
+  return { ...content, at: placePlate(frame, content, visible, obstacles, { gap: p, straddle: !content.named && !item.armed }) };
+}
+
+/**
+ * 选中函数的名牌，和相关文件的名称标签。文件标题小得读不出来，或者被选中框盖住时才用标签写出名称。
+ * 选中函数自己的文件最先占位，然后是名牌，其它文件有空位才写。
+ */
+function captions(scene, focus, files, labels, titles, visible, k) {
+  const frames = files.length ? [...focus.nodes].map(([id, item]) => { const n = scene.node(id); return inflate(n, frameSize(n, item, k).reach); }) : [];
+  const small = files.filter((g) => {
+    const title = titles.get(g);
+    if (!title || title.size * k < 6.5) return true;
+    const text = { x: title.x + 12, y: title.y + title.h / 2 - title.size * 0.4, w: textWidth(title.text, title.size), h: title.size * 0.8 };
+    return frames.some((b) => overlaps(b, text));
+  });
+  const own = small.find((g) => g.id === focus.selected?.group);
+  if (!small.length) return { tags: new Map(), plate: platePlan(scene, focus, labels, titles, null, visible, k) };
+  const inFiles = new Set();
+  for (const id of focus.nodes.keys()) inFiles.add(scene.node(id).group);
+  const taken = [...labels.map(({ rect }) => rect), ...(scene.view.containers || []).filter((c) => titles.has(c)).map((c) => titles.get(c))];
+  for (const [id, item] of focus.nodes) { const n = scene.node(id); taken.push(inflate(n, Math.max(frameSize(n, item, k).reach, markRadius(n, k)))); }
+  const covers = (b) => scene.nodesIn({ left: b.x, top: b.y, right: b.x + b.w, bottom: b.y + b.h }).length > 0;
+  // 拖动时每帧都要重算，不为查无关的函数重建索引。
+  const first = fileTags(own ? [own] : [], taken, k, visible, state.dragNode ? null : covers), plate = platePlan(scene, focus, labels, titles, first.get(own), visible, k);
+  taken.push(...first.values());
+  if (plate) taken.push(plate.at);
+  return { plate, tags: new Map([...first, ...fileTags(small.filter((g) => g !== own && inFiles.has(g.id)), taken, k, visible)]) };
 }
 
 /** 点选的文件框 / 目录：描深边框、标题反白。不退淡其它内容，它只是右侧变量的范围。 */
@@ -726,13 +815,14 @@ function drawHints(ctx, scene, focus, size) {
   }
   if (links.length) list = offscreenHints(links, camera, size, (id) => onScreen(scene.node(id)));
   if (!list.length) return;
-  const text = (hint) => hint.names.length > 1 ? `${hint.names.length}` : fitText(hint.names[0], 11, 150, 600);
   const sign = { in: '↑', out: '↓', both: '↕', neutral: '•', selected: '◎' };
-  const caption = (hint) => `${sign[hint.role]} ${text(hint)}`;
+  const caption = (hint) => hint.names.length === 1 ? `${sign[hint.role]} ${fitText(hint.names[0], 11, 150, 600)}`
+    : hint.role === 'mixed' ? Object.keys(sign).filter((role) => hint.counts[role]).map((role) => sign[role] + hint.counts[role]).join(' ')
+    : `${sign[hint.role]} ${hint.names.length}`;
   hints = placeHints(list, (hint) => textWidth(caption(hint), 11, 600) + 28, size);
   ctx.textBaseline = 'middle';
   for (const hint of hints) {
-    const ink = hint.role === 'selected' ? THEME.node.selected : roleColor(hint.role), cy = hint.y + hint.h / 2;
+    const ink = hint.role === 'selected' ? THEME.node.selected : hint.role === 'mixed' ? NEUTRAL_COLOR : roleColor(hint.role), cy = hint.y + hint.h / 2;
     roundRect(ctx, hint.x, hint.y, hint.w, hint.h, hint.h / 2);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
@@ -793,7 +883,7 @@ function captureBoxImage(box, { padding = 28, maxDim = 1280, quality = 0.85 } = 
     ctx.setTransform(scale, 0, 0, scale, -area.left * scale, -area.top * scale);
     paintUnder(ctx, scene, area, scale);
     paintOver(ctx, scene, area, scale);
-    if (scale >= LOD.label) paintLabels(ctx, labelLayout(v), area, scale);
+    paintLabels(ctx, labelBoxes(scene, labelLayout(v), scale, null, titlePlan(scene, scale).values()), area, scale);
     const dataUrl = off.toDataURL('image/jpeg', quality);
     return dataUrl.startsWith('data:image/') ? { dataUrl, width: outW, height: outH } : null;
   } catch {
@@ -809,16 +899,26 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
   batch.add(e);
   const style = selected ? EDGE_STATES[traceColor ? 'trace' : 'selected'] : related ? EDGE_STATES.relation : null;
   const accent = traceColor || (selected ? THEME.node.selected : related && relationMeta?.role ? roleColor(relationMeta.role) : null);
-  const width = style ? Math.max(baseLineWidth(k), (style.width + (relationMeta?.emphasized ? 1 : 0)) * p) : baseLineWidth(k);
+  const width = style ? Math.max(BASE_LINE, (style.width + (relationMeta?.emphasized ? 1 : 0)) * p) : BASE_LINE;
   ctx.save();
   if (dimmed) ctx.globalAlpha = DIM.under;
-  strokeBatch(ctx, edgeInk(e, accent), batch, { width, arrow: style ? focusArrow(k, width / p) : baseArrow(k), casing: (style?.casing || 0) * p,
+  strokeBatch(ctx, edgeInk(e, accent), batch, { width, arrow: style ? focusArrow(k, width / p) : BASE_ARROW, casing: (style?.casing || 0) * p,
     band: state.recent?.edges.has(edgeKey(e)) ? RECENT_COLOR : null, k,
     area: { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity } });
   ctx.restore();
 }
 
+/** 当前点选下名牌、文件标签、连线标签各在哪里。只读，供核对它们有没有互相遮挡。 */
+function captionPlan() {
+  const v = state.view, scene = sceneOf(v), focus = focusModel(scene, state), { k } = cam, dpr = window.devicePixelRatio || 1;
+  const W = els.cv.width / dpr, H = els.cv.height / dpr, area = viewport(W, H), titles = titlePlan(scene, k);
+  const labels = labelBoxes(scene, labelLayout(v), k, focus.labelEdges, titles.values()).filter(({ rect }) => boxVisible(rect, area));
+  const files = (v.groups || []).filter((g) => focus.boxes?.has(g.id) && boxVisible(g, area));
+  return { focus, titles, labels, ...captions(scene, focus, files, labels, titles, viewport(W, H, -8), k) };
+}
+
 export {
+  captionPlan,
   resize,
   draw,
   viewport,
