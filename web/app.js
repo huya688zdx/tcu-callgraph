@@ -6,6 +6,7 @@ import { applyI18n, t } from './i18n.js';
 import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
+import { shortNames } from './lib/scope-diff.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, pushHistory, undo, redo } from './lib/history.js';
@@ -23,7 +24,7 @@ import { clearDataflow } from './lib/df.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
-import { bookmarkBinding, bookmarkBindingAt, canvasStatus, catchUp, installBinding, recheckBinding, rememberBinding, reviseBookmark } from './lib/bookmarks.js';
+import { bookmarkBinding, bookmarkBindingAt, canvasStatus, missingText, catchUp, installBinding, recheckBinding, rememberBinding, reviseBookmark } from './lib/bookmarks.js';
 import { canvasId, claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
@@ -170,7 +171,10 @@ async function loadView(rootId, opts = {}) {
   els.groupMode.checked = state.group;
   els.layoutGroupSelect.value = state.groupMode;
   const visibleVars = new Set(data.nodes.filter((node) => node.kind === 'var').map((node) => node.id));
-  state.vars = new Set([...(snapshot?.vars ?? vars)].filter((id) => visibleVars.has(id)));
+  // 当前代码里没有的不是用户移走的：留在范围里，书签不会因此变成「未保存」，更新时也不会抹掉它们
+  state.missing = state.at ? [] : data.missing || [];
+  const gone = new Set(state.missing);
+  state.vars = new Set([...(snapshot?.vars ?? vars)].filter((id) => visibleVars.has(id) || gone.has(id)));
   state.hiddenVars = new Set(snapshot?.hiddenVars ?? hiddenVars);
   // 请求期间旧画布仍可交互；安装新视图时清除可能重新创建的旧双点查询。
   if (state.pairFlow) clearPairFlow({ paint: false });
@@ -180,7 +184,7 @@ async function loadView(rootId, opts = {}) {
   stopCamAnim();
   state.view = data;
   syncFlowchart();
-  state.expansions = data.expansions || [];
+  state.expansions = [...data.expansions || [], ...expansions.filter(({ root }) => gone.has(root))];
   syncComparison(data.comparison);
   state.roots = data.roots ?? (data.root ? [data.root] : roots);
   state.root = data.root || state.roots[0] || null;
@@ -243,6 +247,7 @@ async function loadView(rootId, opts = {}) {
   pushHistory();
   hooks.syncBookmarkBadge?.();
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
+  if (rebind && gone.size) toast(missingText(), { duration: 9000, canvasOnly: true });
   if (opts.recordOp) recordViewEvent(opts.recordOp);
   // 查找完成时立即保存范围，避免紧接着刷新还读到定时上报前的旧入口。
   await savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
@@ -289,6 +294,14 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
     .map((id) => ({ root: id, up: 0, down: 0 }))];
   return loadView(state.roots, { incremental: true, selectAdded: true, expansions,
     addVars: varIds, recordOp: 'view.snapshot' });
+};
+/** 用户确认不要那些找不到的函数了：从画布范围里去掉，和移出别的函数一样是一次可撤销的改动。 */
+hooks.removeMissing = () => {
+  if (state.at || canvasAction || !state.missing.length) return;
+  const gone = new Set(state.missing), rest = (ids) => ids.filter((id) => !gone.has(id));
+  const roots = rest(state.roots), expansions = state.expansions.filter(({ root }) => !gone.has(root)), vars = rest([...state.vars]);
+  return loadView(roots, { incremental: true, expansions, vars, hiddenVars: [...state.hiddenVars], recordOp: 'view.snapshot',
+    empty: !roots.length && !expansions.length });
 };
 hooks.removeFunction = (id) => removeFunctions([id]);
 hooks.removeFunctions = removeFunctions;
@@ -557,6 +570,7 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   state.selectedLabel = null;
   state.roots = [];
   state.expansions = [];
+  state.missing = [];
   state.root = null;
   state.at = 0;
   hideBar();
@@ -592,6 +606,8 @@ async function postDelete(body) {
 
 const clearButton = document.getElementById('clearCanvas');
 const emptyGuide = document.getElementById('canvasEmptyGuide');
+const emptyGuideTitle = document.getElementById('canvasEmptyTitle');
+const emptyGuideHint = document.getElementById('canvasEmptyHint');
 const emptyGuideCompare = document.getElementById('emptyGuideCompare');
 const selectBar = document.getElementById('multiSelectBar');
 const selectCount = document.getElementById('multiSelectCount');
@@ -611,6 +627,10 @@ function syncCanvasControls() {
   if (buildConfigBtn) buildConfigBtn.disabled = parserBusy || !!state.at || !!state.view?.comparison;
   els.resetLayout.disabled = !!state.at;
   emptyGuide.hidden = !!state.view?.nodes.length || !!state.view?.comparison;
+  // 范围里的函数都找不到时画布也是空的，但不能说成还没加过函数
+  const gone = state.missing.length > 0;
+  emptyGuideTitle.textContent = t(gone ? 'canvas.missingTitle' : 'canvas.emptyTitle');
+  emptyGuideHint.textContent = gone ? t('canvas.missingHint', { names: shortNames(state.missing) }) : t('canvas.emptyHint');
   emptyGuideCompare.disabled = !!state.at;
   const count = state.multiSelection?.kind === 'nodes' ? state.multiSelection.nodes.size : 0;
   selectBar.hidden = !count || !canEditCanvas();
@@ -621,6 +641,7 @@ function syncCanvasControls() {
 }
 
 document.addEventListener('cg:canvas-selection', syncCanvasControls);
+document.addEventListener('callgraph:langchange', syncCanvasControls);
 document.addEventListener('cg:review-mode', () => {
   syncBookmarkBadge();
   syncCanvasControls();

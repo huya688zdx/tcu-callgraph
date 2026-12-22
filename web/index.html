@@ -974,6 +974,8 @@
   }
   .bm-summary > span:first-child { flex: 1 1 16em; min-width: 0; }
   .bm-summary b { display: block; font-size: 13px; }
+  .bm-missing { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #7A3E06; }
+  .bm-missing span { flex: 1 1 16em; }
   .bm-summary[data-status=unsaved], .bm-summary[data-status=changed] { background: #FFF7ED; border-color: #F3D3A6; color: #7A3E06; }
   .bm-summary[data-status=review] { background: #FAEEDA; border-color: #EF9F27; color: #633806; }
   #bookmarkModal button:disabled, #timelineModal button:disabled { opacity: .45; cursor: default; }
@@ -2069,7 +2071,7 @@
     <canvas id="cv" tabindex="-1"></canvas>
     <section id="canvasEmptyGuide" aria-labelledby="canvasEmptyTitle" hidden>
       <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">当前画布为空</h2>
-      <p data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>
+      <p id="canvasEmptyHint" data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>
       <div class="canvas-guide-actions">
         <button id="emptyGuideSearch" class="primary" type="button" data-i18n="canvas.emptySearch">🔍 搜索函数</button>
         <button id="emptyGuideCompare" type="button" data-i18n="canvas.emptyCompare">⚖️ 工程比较</button>

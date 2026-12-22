@@ -9,11 +9,8 @@ const modeOf = (scope) => scope.groupMode ?? (scope.group === false ? 'flat' : '
 export const modeLabel = (scope) => t(MODE_LABEL[modeOf(scope)]);
 const missingFrom = (from, to) => [...from].filter((id) => !to.has(id));
 
-function listed(key, ids) {
-  if (!ids.length) return '';
-  const names = ids.slice(0, NAMES_MAX).map((id) => id.split('::').pop()).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
-  return t(key, { n: ids.length, names });
-}
+export const shortNames = (ids) => ids.slice(0, NAMES_MAX).map((id) => id.split('::').pop()).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
+const listed = (key, ids) => (ids.length ? t(key, { n: ids.length, names: shortNames(ids) }) : '');
 
 /** before 可以直接传绑定里的 baseFingerprint（它就是范围的 JSON）。没有差别时返回空串。 */
 export function describeChange(before, after) {

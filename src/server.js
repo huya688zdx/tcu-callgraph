@@ -2578,6 +2578,11 @@ async function buildView(
     }
   }
 
+  // 画布范围里有、当前代码里没有的函数和变量（改了名、换了分支）：告诉页面，免得当成用户移走的
+  const known = (id) => model._index.byId.has(id) || model._df?.byId.has(id) || !!viewOverlay.manualNodes?.[id];
+  const missing = COMPARISON ? [] : [...new Set([...roots, ...(varSel.expansions || []).map((s) => remapLegacyExt(s.root, model)),
+    ...wantVars])].filter((id) => id && !known(id));
+
   if (!clean.length) {
     if (varSel.preview) return { nodes: [], edges: [], projectId, truncated, ...recommendations([], []),
       ...(COMPARISON ? { comparison: comparisonInfo() } : {}) };
@@ -2586,7 +2591,7 @@ async function buildView(
       : emptyCanvasView(groupMode);
     assertCurrent();
     return { ...emptyLayout, root: g.root, roots, groupMode,
-      empty: true, projectId, expansions: cleanExpansions, comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: 0, truncated } : null };
+      empty: true, projectId, expansions: cleanExpansions, missing, comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: 0, truncated } : null };
   }
 
   // 数据流（按需展开）：把相关的函数也拉进视图，否则只有连线看不到两端
@@ -2693,7 +2698,7 @@ async function buildView(
       e.label = labels[0];
     }
   }
-  return { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, truncated, layoutEngine: 'elk', projectId, macroNameMode,
+  return { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, missing, truncated, layoutEngine: 'elk', projectId, macroNameMode,
     ...(!roots.length && !cleanExpansions.length ? { empty: true } : {}),
     comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: laid.nodes.length, truncated } : null };
 }

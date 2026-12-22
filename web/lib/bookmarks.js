@@ -10,7 +10,7 @@ import { bindingFor, currentViewScope, hasContent, isBookmarkDirty, scopeFingerp
 import { hooks } from './hooks.js';
 import { claimDraft, flushDrafts, loadBookmarks, orphanCanvas } from './drafts.js';
 import { openModal, closeModal, confirmDialog, wireModals, esc } from './modal.js';
-import { describeChange, modeLabel } from './scope-diff.js';
+import { describeChange, modeLabel, shortNames } from './scope-diff.js';
 
 const btn = document.getElementById('bookmarkBtn');
 const listEl = document.getElementById('bookmarkList');
@@ -121,6 +121,9 @@ export async function recheckBinding() {
   }
 }
 
+/** 范围里有、当前代码里没有的函数和变量，写成一句话 */
+export const missingText = () => t('canvas.missing', { n: state.missing.length, names: shortNames(state.missing) });
+
 const NAMES_MAX = 8;
 const nameList = (ids) => ids.slice(0, NAMES_MAX).map((id) => id.split('::').at(-1)).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
 
@@ -228,6 +231,13 @@ async function render() {
       detach.title = t('bookmark.detachHint', { name: bm.name });
       actions.append(detach);
       summaryEl.append(actions);
+    }
+    if (state.missing.length && !readOnly) {
+      const line = document.createElement('div');
+      line.className = 'bm-missing bm-summary-actions';
+      line.append(Object.assign(document.createElement('span'), { textContent: missingText() }),
+        actionButton(t('canvas.missingRemove'), (el) => void write(el, 'bookmark.openFailed', async () => { await hooks.removeMissing(); return ''; })));
+      summaryEl.append(line);
     }
   }
   let rows, drafts;
