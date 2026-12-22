@@ -17,7 +17,7 @@ import { HDR_EXT, listSourceFiles, decodeSource } from '../source-files.js';
 import { buildBuiltinDataflow } from './builtin-dataflow.js';
 import { definitionsOf, fingerprint, macroDiff } from './builtin-comparison.js';
 import { macroContexts } from './builtin-variants.js';
-import { detectProjectVariants, isHostSimFile, isTestFile, linkVariables, nodeWorlds, splitWorlds, variableId, variantIndex } from '../variants.js';
+import { detectProjectVariants, exclusive, isHostSimFile, isTestFile, linkVariables, nodeWorlds, splitWorlds, variableId, variantIndex } from '../variants.js';
 
 function outerLoopRanges(tokens) {
   const ranges = [];
@@ -47,6 +47,7 @@ function headerResolver(paths, space) {
       else suffixes.set(suffix, [rel]);
     }
   }
+  const found = new Map();
   return ({ file, target, resolved }, worlds = space.mask(file)) => {
     if (resolved !== undefined) return resolved ? [resolved] : [];
     const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
@@ -55,8 +56,12 @@ function headerResolver(paths, space) {
     if (paths.has(normalized)) return [normalized];
     const matches = suffixes.get(normalized) || [];
     if (matches.length < 2 || space.none) return matches.length === 1 ? matches : [];
-    const fit = matches.filter(rel => space.mask(rel) & worlds);
-    return fit.every((a, i) => fit.every((b, j) => i >= j || !(space.mask(a) & space.mask(b)))) ? fit : [];
+    const key = `${worlds}\0${normalized}`;
+    if (!found.has(key)) {
+      const fit = matches.filter(rel => space.mask(rel) & worlds);
+      found.set(key, exclusive(space, fit.map(rel => ({ file: rel }))) ? fit : []);
+    }
+    return found.get(key);
   };
 }
 
@@ -262,8 +267,8 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
     (Array.isArray(parserOptions?.defines) && parserOptions.defines.length > 0),
   );
 
-  // 构建配置已经选定文件和宏时只区分剩余的同名定义，不再另猜宏的取值。
-  const variants = parserOptions?.variants !== undefined ? parserOptions.variants
+  // 构建配置选定的文件会一起编译，不再划分变体；只给了宏时仍区分同名定义，但不另猜宏的取值。
+  const variants = activeSet ? null : parserOptions?.variants !== undefined ? parserOptions.variants
     : detectProjectVariants(files, { headerOnly: !pruneInactive });
   const space = variantIndex(variants);
 
@@ -634,18 +639,24 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   /** 把世界按「哪些候选同时存在」分组，每组各选一个；候选都与变体无关时恰为一组。 */
   const perWorld = (candidates, worldsOf, worlds, choose) => {
     if (space.none) return [{ item: choose(candidates), worlds }];
+    const masks = candidates.map(item => worldsOf(item) & worlds);
     const groups = new Map();
-    let open = candidates.reduce((mask, item) => mask | worldsOf(item), 0n) & worlds;
-    while (open) {
+    let taken = 0n, open = 0n, disjoint = true;
+    for (const mask of masks) { if (taken & mask) disjoint = false; taken |= mask; }
+    // 各车型一份、互不重叠是最常见的情形，不必逐组求交。
+    if (disjoint) return candidates.flatMap((item, i) => (masks[i] ? [{ item: choose([item]), worlds: masks[i] }] : []));
+    for (open = taken; open;) {
       const world = open & -open;
-      const present = candidates.filter(item => worldsOf(item) & world);
-      const same = candidates.reduce((mask, item) => mask & (worldsOf(item) & world ? worldsOf(item) : ~worldsOf(item)), open);
+      const present = candidates.filter((item, i) => masks[i] & world);
+      const same = masks.reduce((mask, own) => mask & (own & world ? own : ~own), open);
       const item = choose(present);
       groups.set(item, (groups.get(item) || 0n) | same);
       open &= ~same;
     }
     return [...groups].map(([item, mask]) => ({ item, worlds: mask }));
   };
+  // 各车型互斥的外部定义对任何产品文件都给出同一结果，按名字和世界记住。
+  const exclusiveLinks = new Map();
   /**
    * 一个名字在调用者可能处于的各个世界里链接到哪个定义。
    * 通常只有一个；公共代码调用各车型都有的函数时每个车型一个，没有构建配置就不替用户挑。
@@ -653,12 +664,13 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
   const resolveCallees = (name, fromFile, sourceFile, worlds = space.mask(fromFile)) => {
     const all = byName.get(name);
     if (!all) return [{ id: `ext::${name}`, worlds }];
-    const local = all.find((f) => f.file === fromFile) ||
-      (sourceFile && sourceFile !== fromFile && all.find(f => f.file === sourceFile));
+    const local = byId.get(`${fromFile}::${name}`) || (sourceFile && byId.get(`${sourceFile}::${name}`));
     if (local) return [{ id: local.id, worlds }];
     const visibleStatic = f => f.isStatic && headerPaths.has(f.file) && includesHeader(fromFile, f.file);
     if (all.length === 1) return [{ id: !all[0].isStatic || visibleStatic(all[0]) ? all[0].id : `ext::${name}`, worlds,
       ...(fnWorlds(all[0]) & worlds ? {} : { foreign: true }) }];
+    const key = space.none || isTestFile(fromFile) || isHostSimFile(fromFile) ? null : `${worlds}\0${name}`;
+    if (key && exclusiveLinks.has(key)) return exclusiveLinks.get(key);
     const linkable = all.filter(f => !f.isStatic || visibleStatic(f));
     const statics = new Set(linkable.filter(f => f.isStatic));
     if (!linkable.length) return [{ id: `ext::${name}`, worlds }];
@@ -670,10 +682,14 @@ function buildBuiltinIndex(root, sourceFiles = null, scan = null, parserOptions 
       const real = candidates.filter(f => !isTestFile(f.file) && (isHostSimFile(fromFile) || !isHostSimFile(f.file)));
       if (real.length) candidates = real;
     }
-    return perWorld(candidates, fnWorlds, foreign ? space.all : worlds, (present) => {
+    let chosen = false;
+    const links = perWorld(candidates, fnWorlds, foreign ? space.all : worlds, (present) => {
+      chosen ||= present.length > 1;
       const visible = present.filter(f => statics.has(f));
       return pickDefinition(visible.length ? visible : present, fromFile);
     }).map(({ item, worlds: mask }) => ({ id: item.id, worlds: mask, ...(foreign ? { foreign } : {}) }));
+    if (key && !chosen && !all.some(f => f.isStatic)) exclusiveLinks.set(key, links);
+    return links;
   };
   const linksInProject = (name, file) => resolveCallees(name, file).some(({ id }) => !id.startsWith('ext::'));
 

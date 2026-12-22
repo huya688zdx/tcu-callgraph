@@ -671,7 +671,8 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
       throw new Error('Clang AST 未找到当前工程的编译单元');
     }
     // 编译数据库已经给出文件和搜索目录；没有数据库时按车型排列头文件目录，避免取到别的车型的同名头文件。
-    const variants = options.variants !== undefined ? options.variants
+    // 按构建配置严格编译时，给定的文件就是一次构建，不再划分。
+    const variants = database && options.strictCompileCommands ? null : options.variants !== undefined ? options.variants
       : detectProjectVariants(found.filter(f => f.isHeader || selected.has(f.rel)), { headerOnly: !database });
     const space = variantIndex(variants);
     for (const unit of units) {

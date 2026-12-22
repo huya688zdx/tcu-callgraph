@@ -213,12 +213,11 @@ export function detectVariants(files, outline, { headerOnly = true } = {}) {
   const publicNames = dir => collect(namesIn, dir, 'defined');
   /** 某个目录直接调用只在另一取值里定义的函数，说明两者会链接在一起，是模块而不是变体。 */
   const crossReferences = (parent, values) => {
-    const names = new Set();
-    const prefixes = values.map(value => pathOf(parent, value) + '/');
-    for (const prefix of prefixes) for (const name of collect(callsIn, prefix.slice(0, -1), 'called')) {
+    const names = new Set(), members = new Set(values);
+    const valueOf = rel => (rel.startsWith(parent) ? rel.slice(parent.length, rel.indexOf('/', parent.length)) : null);
+    for (const value of values) for (const name of collect(callsIn, pathOf(parent, value), 'called')) {
       const owners = definitionsOf(name);
-      if (owners.length && !owners.some(rel => rel.startsWith(prefix)) &&
-          owners.every(rel => prefixes.some(other => rel.startsWith(other)))) names.add(name);
+      if (owners.length && !names.has(name) && owners.every((rel) => { const owner = valueOf(rel); return owner !== value && members.has(owner); })) names.add(name);
     }
     return names.size;
   };
@@ -396,9 +395,13 @@ export function variantIndex(variants) {
     stride *= values.length;
   });
 
-  const byDir = new Map(), byKey = new Map(), byMask = new Map();
+  const byFile = new Map(), byDir = new Map(), byKey = new Map(), byMask = new Map();
   const locate = (file) => {
-    const dir = file.slice(0, Math.max(0, file.lastIndexOf('/')));
+    let place = byFile.get(file);
+    if (!place) byFile.set(file, place = locateDir(file.slice(0, Math.max(0, file.lastIndexOf('/')))));
+    return place;
+  };
+  const locateDir = (dir) => {
     if (byDir.has(dir)) return byDir.get(dir);
     const found = [];
     for (let end = dir.indexOf('/'); ; end = dir.indexOf('/', end + 1)) {
@@ -512,7 +515,14 @@ export function countCalls(edges) {
 export const relationKey = (space, node, id) => (!space.none && node && space.size(node.file) ? `~${node.name}` : id);
 
 /** 同名候选能否视为一个符号在不同变体里的实现。 */
-export const exclusive = (space, nodes) => nodes.every((a, i) => nodes.every((b, j) => i >= j || !(nodeWorlds(space, a) & nodeWorlds(space, b))));
+export function exclusive(space, nodes) {
+  let taken = 0n;
+  return nodes.every((node) => {
+    const worlds = nodeWorlds(space, node), free = !(taken & worlds);
+    taken |= worlds;
+    return free;
+  });
+}
 
 /** 按名字登记（任务、调度表）时的目标：本文件优先，其次同一构建里可链接的外部定义；仍有歧义则不猜。 */
 export function linkTargets(space, candidates, file) {
