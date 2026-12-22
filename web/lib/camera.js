@@ -182,6 +182,17 @@ function focusBox(box, pad = 90, { keepZoom = true } = {}) {
   });
 }
 
+/** 重新排版后让共同节点留在屏幕上原来的位置，取各自位移的中位数。 */
+function holdCommon(before, after) {
+  const old = new Map(before.map(node => [node.id, node]));
+  const common = after.filter(node => old.has(node.id));
+  if (!common.length) return;
+  for (const axis of ['x', 'y']) {
+    const shifts = common.map(node => old.get(node.id)[axis] - node[axis]).sort((a, b) => a - b);
+    cam[axis] += shifts[Math.floor(shifts.length / 2)] * cam.k;
+  }
+}
+
 /** 新增内容超出视口时平移，沿用当前缩放比例。 */
 function revealAdded(nodes, edges) {
   const vp = getSafeViewport(0);
@@ -208,4 +219,4 @@ function revealAdded(nodes, edges) {
   };
   animateCam({ x: shift(x0, x1, cam.x, vp.left, W), y: shift(y0, y1, cam.y, vp.top, H), k }, 300);
 }
-export { getSafeViewport, contentBounds, fit, zoomLimits, constrainCam, stopCamAnim, stepCam, animateCam, panCam, zoomCam, boxInViewport, focusBox, revealAdded };
+export { getSafeViewport, contentBounds, fit, zoomLimits, constrainCam, stopCamAnim, stepCam, animateCam, panCam, zoomCam, boxInViewport, focusBox, holdCommon, revealAdded };

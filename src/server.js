@@ -25,6 +25,7 @@ import { traceToTasks } from './core/task-trace.js';
 import { readChangeQuery, changesPage } from './core/mcp-changes.js';
 import { analysisJob, analysisModel } from './core/analysis-jobs.js';
 import { takeOpenThread } from './core/open-thread.js';
+import { canvasGraph, createCanvasMemory } from './core/canvas-memory.js';
 import { factsCachePath } from './core/data-dir.js';
 import { createMcpServer } from './mcp.js';
 import {
@@ -132,6 +133,8 @@ const reviewWriteResult = () => reviewingPage(pageState)
 
 // 单库多工程：所有状态按 project_id 隔离，见 docs/superpowers/specs/2026-10-22-persistence-design.md
 const store = openStore();
+const canvasMemory = createCanvasMemory(store);
+const viewLayouts = new WeakMap(); // 视图 → 产生它的排版，供页面实际显示之后保存
 const modelCacheKeys = new WeakMap();
 const analysisPending = new WeakMap();
 const configuredParser = () => store.getSetting('parser.active', 'builtin');
@@ -184,6 +187,7 @@ function trackWrite(promise) {
   cacheWrites.add(write);
 }
 if (process.connected) process.once('disconnect', async () => {
+  try { canvasMemory.flush(); } catch { /* 下次打开时少一张预览 */ }
   // 刚解析完就关闭时让缓存写完，下次才不用重来；主进程最多等 2 秒。
   if (cacheWrites.size) await Promise.race([Promise.all(cacheWrites), new Promise(resolve => setTimeout(resolve, 1500))]);
   process.exit(0);
@@ -2584,8 +2588,14 @@ async function buildView(
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
   const positions = COMPARISON ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
-  const laid = await layoutElk(clean, viewEdges, { group, groupMode, rootLabel: ROOT_LABEL, previous });
+  const layoutOptions = { group, groupMode, rootLabel: ROOT_LABEL };
+  const ordinary = !COMPARISON && viewOverlay === overlay;
+  const graph = ordinary ? canvasGraph(clean, viewEdges, layoutOptions) : null;
+  const last = varSel.restore && ordinary && !previous ? canvasMemory.layout(projectId) : null;
+  if (last && last.graph !== graph && last.laid.groupMode === groupMode) previous = last.laid;
+  const laid = last?.graph === graph ? last.laid : await layoutElk(clean, viewEdges, { ...layoutOptions, previous });
   assertCurrent();
+  const arrangement = ordinary ? { graph, laid: structuredClone({ ...laid, groupMode }) } : null;
   applyArrangedPositions(laid, positions, groupMode, previous);
 
   // 合并标注 + 变更状态
@@ -2608,9 +2618,11 @@ async function buildView(
       e.label = labels[0];
     }
   }
-  return { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, truncated, layoutEngine: 'elk', projectId, macroNameMode,
+  const view = { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, truncated, layoutEngine: 'elk', projectId, macroNameMode,
     ...(!roots.length && !cleanExpansions.length ? { empty: true } : {}),
     comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: laid.nodes.length, truncated } : null };
+  if (arrangement) viewLayouts.set(view, arrangement);
+  return view;
 }
 
 // ---- MCP（AI 访问）----
@@ -2647,16 +2659,36 @@ function readRawBody(req, limit = 4 * 1024 * 1024) {
   });
 }
 
-await openTarget(target, { first: true });
+// ---- 启动 ----
+// 端口先开，工程在后台打开。页面立刻可以显示上次的画布和真实进度；依赖模型的接口一律等工程就绪后再回答，
+// 不返回半成品。页面侧见 web/lib/startup.js。
+const startup = { ready: false, phase: 'scan', done: 0, total: 0, error: null, startedAt: Date.now() };
+const opening = openTarget(target, { first: true, onProgress: progress => Object.assign(startup, { done: 0, total: 0 }, progress) })
+  .then(() => { startup.ready = true; });
+opening.catch((error) => {
+  startup.error = String(error?.message || error);
+  console.error('[启动] 工程未能打开：', error);
+  process.send?.({ failed: startup.error });
+  process.exitCode = 1;
+  // 留出时间让页面取到原因。
+  setTimeout(() => process.exit(1), 400);
+});
+
+function startupState(withCanvas) {
+  const { startedAt, ...state } = startup;
+  const abs = path.resolve(target), project = PROJECT || store.getProjectByPath(abs);
+  return { ...state, elapsedMs: Date.now() - startedAt, project: { name: project?.name || path.basename(abs), path: abs },
+    ...(withCanvas && !startup.ready && project && { canvas: canvasMemory.view(project.id), page: store.getSetting('ui.last-view.' + project.id) }) };
+}
+/** 静态文件、启动进度和推送通道与工程内容无关，工程打开之前就能回答。 */
+const servedWhileOpening = pathname => pathname === '/api/startup' || pathname === '/api/stream' ||
+  !(pathname.startsWith('/api/') || pathname === '/mcp');
 
 // 回调是 async：/mcp 端点里要 await body 读取；其他端点不受影响（同步 return 路径不变）
 export const server = http.createServer(async (req, res) => {
   if (!/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(req.headers.host || '')) {
     return json(res, { ok: false, error: 'forbidden host' }, 403);
   }
-  // 请求体可能稍后才读完，工程身份必须在进入请求时固定。
-  req.projectId = PROJECT.id;
-  req.sessionRevision = sessionRevision;
   // 畸形请求目标（如 "//["）会让 new URL 抛异常，必须挡在 try 内，
   // 否则异常冒泡成未捕获异常，整个进程退出
   let u;
@@ -2668,8 +2700,17 @@ export const server = http.createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('bad request');
   }
+  if (!startup.ready && !servedWhileOpening(u.pathname)) {
+    await opening.catch(() => {});
+    if (res.destroyed) return;
+    if (!startup.ready) return json(res, { ok: false, error: startup.error }, 503);
+  }
+  // 请求体可能稍后才读完，工程身份必须在进入请求时固定。
+  req.projectId = PROJECT?.id;
+  req.sessionRevision = sessionRevision;
 
   try {
+    if (u.pathname === '/api/startup') return json(res, startupState(u.searchParams.get('canvas') === '1'));
     if (req.method === 'GET' && req.headers['x-callgraph-session'] !== undefined && !currentSession(req)) {
       return sessionConflict(res);
     }
@@ -7469,13 +7510,19 @@ export const server = http.createServer(async (req, res) => {
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
-      const varSel = { want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      // 页面主画布的请求：show 会成为下次打开时的预览，restore 是打开工程后的第一张，沿用上次的排版。
+      const canvas = u.searchParams.get('canvas');
+      const varSel = { restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
       if (COMPARISON && at > 0) return bad(res, '比较视图不支持回看普通工程历史');
       const reviewSnapshot = at > 0 && useSnapshot ? store.viewAt(PROJECT.id, at) : undefined;
       const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view : { ...view, reviewSnapshot };
       const viewOverlay = at > 0 ? store.overlayAt(PROJECT.id, at) : overlay;
+      const reply = (view) => {
+        if (canvas && !COMPARISON && !at && !varSel.preview) canvasMemory.remember(PROJECT.id, view, viewLayouts.get(view));
+        return json(res, withReviewSnapshot(view));
+      };
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
@@ -7488,23 +7535,21 @@ export const server = http.createServer(async (req, res) => {
         return json(res, withReviewSnapshot(view));
       }
       if (emptyRequested && !roots.length && !expansions.length && !varSel.want.length) {
-        return json(res, withReviewSnapshot({
-          ...emptyCanvasView(groupMode), ...(COMPARISON ? { comparison: comparisonInfo() } : {}),
-        }));
+        return reply({ ...emptyCanvasView(groupMode), ...(COMPARISON ? { comparison: comparisonInfo() } : {}) });
       }
       if (!roots.length) {
         if (COMPARISON) return json(res, await buildView(COMPARISON.roots, 0, 0, group, null, varSel, viewOverlay, previous));
         if (expansions.length) {
-          return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+          return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
         }
         if (emptyRequested) {
-          return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+          return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
         }
         if (!MODEL.functions.length && !MODEL.headerSymbols?.length) {
           if (varSel.want.length) {
-            return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+            return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
           }
-          return json(res, withReviewSnapshot(emptyCanvasView(groupMode)));
+          return reply(emptyCanvasView(groupMode));
         }
         // 默认：入度为 0 的入口函数（如 main / ISR）；单文件模式优先该文件
         const pool = MODEL.focusFile
@@ -7515,12 +7560,9 @@ export const server = http.createServer(async (req, res) => {
           .filter((f) => !(MODEL._index.inAdj.get(f.id) || []).length)
           .sort((a, b) => deg(b.id) - deg(a.id));
         const pick = entries[0] || [...pool].sort((a, b) => deg(b.id) - deg(a.id))[0] || MODEL.functions[0] || MODEL.headerSymbols?.[0];
-        return json(
-          res,
-          withReviewSnapshot(await buildView([pick.id], up, down, group, df, varSel, viewOverlay, previous))
-        );
+        return reply(await buildView([pick.id], up, down, group, df, varSel, viewOverlay, previous));
       }
-      return json(res, withReviewSnapshot(await buildView(roots, up, down, group, df, varSel, viewOverlay, previous)));
+      return reply(await buildView(roots, up, down, group, df, varSel, viewOverlay, previous));
     }
 
     if (u.pathname === '/api/trace-to-task' && req.method === 'GET') {
@@ -8253,6 +8295,7 @@ server.once('listening', () => {
   const actual = server.address().port;
   console.log(`[服务] http://localhost:${actual}`);
   if (process.send) process.send({ ready: true, port: actual });
+  opening.then(() => process.send?.({ opened: true }), () => {});
 });
 
 if (PORT === 0) {
@@ -8280,3 +8323,7 @@ server.on('error', (err) => {
 });
 
 if (PORT !== 0) server.listen(PORT, '127.0.0.1');
+
+// 被其他模块导入时，导入完成仍表示工程已经打开。
+await opening.catch(() => {});
+await statsPending;
