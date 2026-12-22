@@ -187,6 +187,10 @@ async function loadView(rootId, opts = {}) {
   if (rebind) {
     state.activeBookmark = opts.binding;
     installCanvas(opts.canvas, { created: opts.created ?? (opts.binding === null && !opts.canvas && !opts.draft), browsed: opts.browsed });
+    if (left) leaveCanvas(left, { discard: opts.discard });
+    // 画布上已经是这份内容，草稿里的那份就是多余的
+    if (opts.draft) claimDraft(opts.draft);
+    else if (opts.canvas) dropDraft(leavingCanvas());
   }
   state.hoverRelation = null;
   state.selected = data.nodes.some((node) => node.id === selected) ? selected : null;
@@ -239,14 +243,9 @@ async function loadView(rootId, opts = {}) {
   hooks.syncBookmarkBadge?.();
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
   if (opts.recordOp) recordViewEvent(opts.recordOp);
-  if (left) await leaveCanvas(left, { discard: opts.discard }).catch((error) => toast(error.message));
   // 查找完成时立即保存范围，避免紧接着刷新还读到定时上报前的旧入口。
   await savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
   if (seq !== viewSeq) return;
-  // 画布上已经是这份内容，草稿里的那份就是多余的
-  if (rebind && (opts.draft || opts.canvas)) {
-    void (opts.draft ? claimDraft(opts.draft) : dropDraft(leavingCanvas())).catch((error) => console.warn(error));
-  }
   return data;
 }
 
@@ -513,6 +512,13 @@ hooks.openDraft = (draft, bookmark) => {
   bookmarkEpoch++;
   pendingVarChoices.clear();
   return openCanvas(draft.scope, { draft, binding: bookmark ? bookmarkBindingAt(bookmark, draft) : null });
+};
+
+/** 从提示里回到刚离开的那份画布；它可能已经被打开、保存或放弃了，那就没有可回的。 */
+hooks.reopenDraft = async (canvas) => {
+  const { list, drafts } = await loadBookmarks();
+  const draft = drafts.find((d) => d.canvas === canvas);
+  if (draft) return hooks.openDraft(draft, list.find((b) => b.id === draft.bookmarkId));
 };
 
 /** 换工程后整体重载：解析结果、文件树、变量清单、视图全变了 */

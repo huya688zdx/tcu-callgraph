@@ -20,7 +20,7 @@ import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
-import { canvasFields, isOnScreen, leaveCanvas, leavingCanvas } from './drafts.js';
+import { canvasFields, flushDrafts, hasUnsentDrafts, isOnScreen, leaveCanvas, leavingCanvas, unsentDraft } from './drafts.js';
 import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
@@ -284,7 +284,7 @@ export function acceptRestoredRevision(revision) {
 /** 本窗口的画布不再是最近画布：说明原因，把没保存的改动存成草稿，由用户决定何时换过去。 */
 let refusedAt = 0;
 function pageRefused(revision) {
-  const keep = () => { const canvas = leavingCanvas(); if (canvas.unsaved) void leaveCanvas(canvas).catch((error) => console.warn(error)); };
+  const keep = () => { const canvas = leavingCanvas(); if (canvas.unsaved) { leaveCanvas(canvas); void sendDrafts().catch(() => {}); } };
   if (refusedAt === revision) { keep(); return; }
   refusedAt = revision;
   const projectId = state.view.projectId;
@@ -335,12 +335,31 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
   void loadStats().catch(() => {});
 }
 
-/** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。 */
+/** 草稿存不下时说一次：是哪一份、为什么、怎么回去；存下了也说一声。重试由定时存档带着做。 */
+let draftStuck = false;
+async function sendDrafts() {
+  const draft = unsentDraft();
+  try {
+    await flushDrafts();
+    if (draftStuck) toast(t('bookmark.draftStored'));
+    draftStuck = false;
+  } catch (error) {
+    if (!draft || error.status === 409) throw error; // 只是多余的还没删掉，或正在切工程，不用惊动用户
+    const reason = error instanceof TypeError ? t('live.offline') : /locked|busy/i.test(error.message) ? t('live.storeBusy') : error.message;
+    if (!draftStuck) toast(t('bookmark.draftWaiting', { name: draft.name || t('bookmark.unnamed'), error: reason }), { duration: 12000,
+      actionLabel: t('bookmark.draftReturn'), onAction: () => { hideToast(); hooks.reopenDraft(draft.canvas)?.catch((failure) => toast(failure.message)); } });
+    draftStuck = true;
+    throw error;
+  }
+}
+
+/** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。没送出的草稿排在前面，存下之前旧画布不能被盖掉。 */
 export function savePage(force = false) {
+  if (hasUnsentDrafts() && !pendingSave) queueSave();
   if (restoring || reviewTransition() || applyingCompose || (pendingCompose && !state.at) || !state.view?.projectId ||
       (!state.at && state.view.reviewSnapshot !== undefined) ||
       (!state.view.empty && !hasContent()) ||
-      (!force && isInteracting())) return Promise.resolve();
+      (!force && isInteracting())) return pendingSave ?? Promise.resolve();
   const page = {
     projectId: state.view.projectId,
     comparisonId: state.view.comparison?.id ?? null,
@@ -365,25 +384,28 @@ export function savePage(force = false) {
   };
   const sig = JSON.stringify(page);
   if (sig !== queuedPage?.sig && (queuedPage || sig !== (reportingSig ?? lastSig))) queuedPage = { page, sig };
-  if (!pendingSave && queuedPage) {
-    pendingSave = Promise.resolve().then(async () => {
-      while (queuedPage) {
-        const next = queuedPage;
-        queuedPage = null;
-        if (next.sig === lastSig) continue;
-        reportingSig = next.sig;
-        try {
-          const result = await api.reportPage(next.page);
-          if (result?.code === 'stale') pageRefused(result.revision);
-          if (!result?.ok) throw new Error(result?.error || t('live.saveFailed'));
-          lastSig = next.sig;
-        } catch (error) {
-          if (!queuedPage) throw error;
-        }
-      }
-    }).finally(() => { pendingSave = null; reportingSig = null; });
-  }
+  if (!pendingSave && queuedPage) queueSave();
   return pendingSave ?? Promise.resolve();
+}
+
+function queueSave() {
+  pendingSave = Promise.resolve().then(async () => {
+    do {
+      const next = queuedPage;
+      queuedPage = null;
+      reportingSig = next?.sig;
+      try {
+        if (hasUnsentDrafts()) await sendDrafts();
+        if (!next || next.sig === lastSig) continue;
+        const result = await api.reportPage(next.page);
+        if (result?.code === 'stale') pageRefused(result.revision);
+        if (!result?.ok) throw new Error(result?.error || t('live.saveFailed'));
+        lastSig = next.sig;
+      } catch (error) {
+        if (!queuedPage) throw error;
+      }
+    } while (queuedPage);
+  }).finally(() => { pendingSave = null; reportingSig = null; });
 }
 hooks.savePage = () => savePage(true).catch(() => {});
 setInterval(() => {

@@ -21,6 +21,8 @@ export const hooks = {
   syncComparison: () => {},
   /** 打开书签，有草稿就打开草稿；{ discard: true } 放弃草稿，回到书签保存的样子 */
   applyBookmark: async () => {},
-  /** 打开没有书签可归的草稿 */
+  /** 打开指定的一份草稿，第二个参数是它所属的书签 */
   openDraft: async () => {},
+  /** 按画布编号回到刚离开的那份草稿 */
+  reopenDraft: async () => {},
 };

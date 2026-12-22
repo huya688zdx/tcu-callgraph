@@ -4,7 +4,6 @@
  * 离开一份画布时把它存下来，再打开时摆回画布并删掉存档。
  * 同一份改动要么在画布上、要么在草稿里，不留两份，否则保存之后旧的那份会冒出来。
  */
-import { t } from '../i18n.js';
 import { api, clientId } from './api.js';
 import { cam, currentViewScope, isUnsaved, scopeFingerprint, state } from './state.js';
 
@@ -46,29 +45,57 @@ export function leavingCanvas(canvas = { ...currentViewScope(), cam: { ...cam } 
   const { cam: camera, ...scope } = structuredClone(canvas);
   const unsaved = isUnsaved(scope);
   state.canvas.left = unsaved ? canvasPrint(scope) : null;
-  return { canvas: canvasId(scope), bookmarkId: bm?.id ?? 0, name: bm?.name, scope, cam: camera,
+  return { projectId: state.view?.projectId, canvas: canvasId(scope), bookmarkId: bm?.id ?? 0, name: bm?.name, scope, cam: camera,
     baseFingerprint: bm?.baseFingerprint, baseRevision: bm?.revision, unsaved, inherited: isInherited(scope) };
+}
+
+/**
+ * 还没送到服务端的草稿操作，按先后排队，后发的删除不能抢先。
+ * 最近画布只有一份，旧画布的改动没存下之前不能让新画布盖上去，所以存最近画布之前总要先送完这里的；
+ * 送不出去就留着，下一次定时存档再试。每条都带着自己的工程，切了工程也送得对地方。
+ */
+const outbox = [];
+let sending = null;
+export const hasUnsentDrafts = () => outbox.length > 0;
+/** 最早一份还没存下的改动，提示用户时说明是哪一份 */
+export const unsentDraft = () => outbox.find(({ save }) => save)?.draft ?? null;
+
+export function flushDrafts() {
+  sending ??= (async () => {
+    while (outbox.length) {
+      const [{ save, draft }] = outbox;
+      const result = await (save ? api.saveDraft : api.deleteDraft)(draft);
+      // 内容本身不合规的再试也没用，不能让它一直挡着后面的
+      if (result?.ok || result?.status === 400) outbox.shift();
+      if (!result?.ok) throw Object.assign(new Error(result?.error), { status: result?.status });
+    }
+  })().finally(() => { sending = null; });
+  return sending;
 }
 
 /**
  * 离开一份画布：有没保存的改动就存成草稿；没有、或用户不要了，就清掉它早先留下的样子。
  * 接来后没动过的画布可能还在别的窗口手里，那边的存档更新，不能盖也不能按编号删。
+ * 换上新画布的同一步就排进队，后面接着存最近画布时送出，次序不会错。
  */
-export async function leaveCanvas({ inherited, unsaved, ...canvas }, { discard = false } = {}) {
-  if (discard || !unsaved) return dropDraft({ ...canvas, exact: inherited });
-  const result = await api.saveDraft({ ...canvas, ifAbsent: inherited });
-  if (!result?.ok) throw new Error(t('bookmark.draftFailed', { error: result?.error || '' }));
+export function leaveCanvas({ inherited, unsaved, ...canvas }, { discard = false } = {}) {
+  if (discard || !unsaved) dropDraft({ ...canvas, exact: inherited });
+  else outbox.push({ save: true, draft: { ...canvas, ifAbsent: inherited, updatedAt: Date.now() } });
 }
 
-export const dropDraft = ({ canvas, bookmarkId, scope, exact }) => api.deleteDraft({ canvas, bookmarkId, scope, exact });
+export function dropDraft({ projectId, canvas, bookmarkId, scope, exact }) {
+  outbox.push({ draft: { projectId, canvas, bookmarkId, scope, exact } });
+}
 
-/** 草稿已经摆到画布上：存档可能刚被别的窗口更新过，内容对得上才删。 */
-export const claimDraft = (draft) => dropDraft({ ...draft, exact: true });
+/** 草稿已经摆到画布上，或用户不要它了：存档可能刚被别的窗口更新过，内容对得上才删。 */
+export const claimDraft = (draft) => dropDraft({ projectId: state.view?.projectId, ...draft, exact: true });
 
-/** 书签和草稿取自同一时刻，最近的草稿在前。画布上的这一份不算草稿。 */
+/** 书签和草稿取自同一时刻，最近的草稿在前；还在路上的也算，画布上的这一份不算。 */
 export async function loadBookmarks() {
   const result = await api.bookmarks();
+  const waiting = outbox.filter(({ save, draft }) => save && draft.projectId === state.view?.projectId).map(({ draft }) => draft).reverse();
+  const drafts = [...waiting, ...result.drafts || []].filter((d, index, all) => all.findIndex((o) => o.canvas === d.canvas) === index);
   const here = scopeFingerprint(currentViewScope()), bookmarkId = state.activeBookmark?.id ?? 0;
-  return { ...result, drafts: (result.drafts || []).filter((d) => !isOnScreen(d.canvas) &&
+  return { ...result, drafts: drafts.filter((d) => !isOnScreen(d.canvas) &&
     (state.at || d.bookmarkId !== bookmarkId || scopeFingerprint(d.scope) !== here)) };
 }

@@ -2744,7 +2744,7 @@ export const server = http.createServer(async (req, res) => {
         ((req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) || req.headers['sec-fetch-site'] === 'cross-site')) {
       return json(res, { ok: false, error: 'forbidden origin' }, 403);
     }
-    if (COMPARISON && ((req.method === 'POST' && /^\/api\/(overlay|delete|layout|orphans\/purge|bookmarks|drafts|session|restore|labels|mcp-task-labels)/.test(u.pathname)) ||
+    if (COMPARISON && ((req.method === 'POST' && /^\/api\/(overlay|delete|layout|orphans\/purge|bookmarks|session|restore|labels|mcp-task-labels)/.test(u.pathname)) ||
         u.pathname === '/api/session/export')) {
       return json(res, { ok: false, error: '比较视图仅供查看，请退出比较后编辑普通工程' }, 409);
     }
@@ -7076,11 +7076,14 @@ export const server = http.createServer(async (req, res) => {
       }
     }
 
-    // 没保存的画布改动：离开画布时存，重新打开、存进书签或用户放弃时删
+    // 没保存的画布改动：离开画布时存，重新打开、存进书签或用户放弃时删。
+    // 按草稿自己的工程存取，不看当前是哪个工程：切工程时还在路上的草稿不能丢，更不能落进新工程。
     if (['/api/drafts', '/api/drafts/delete'].includes(u.pathname) && req.method === 'POST') {
-      if (!guardWrite(req, res)) return;
+      if (!guardLocalJson(req, res)) return;
       let p;
       try { p = await readJson(req, res); } catch { return; }
+      const projectId = Number(p.projectId ?? req.headers['x-callgraph-project'] ?? PROJECT.id);
+      if (!store.getProject(projectId)) return bad(res, '没有这个工程');
       const removing = u.pathname.endsWith('/delete');
       const id = p.bookmarkId ?? 0;
       if (!Number.isInteger(id) || id < 0) return bad(res, 'bookmarkId 必须是非负整数');
@@ -7088,9 +7091,9 @@ export const server = http.createServer(async (req, res) => {
       try {
         if (p.scope !== undefined || !removing) normalizeExpansions(p.scope.expansions);
       } catch { return bad(res, 'scope 必须是画布范围'); }
-      const result = store.transaction(() => (removing ? { removed: dropDraft(PROJECT.id, p) } : { draft: parkDraft(PROJECT.id, p) }));
+      const result = store.transaction(() => (removing ? { removed: dropDraft(projectId, p) } : { draft: parkDraft(projectId, p) }));
       if (!removing || result.removed) {
-        broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id, clientId: req.headers['x-callgraph-client'] });
+        broadcastChange('bookmark.draft', 'user', { projectId, clientId: req.headers['x-callgraph-client'] });
       }
       return json(res, { ok: true, ...result });
     }

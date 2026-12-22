@@ -8,7 +8,7 @@ import { getLang, t } from '../i18n.js';
 import { api } from './api.js';
 import { bindingFor, currentViewScope, hasContent, isBookmarkDirty, scopeFingerprint, state } from './state.js';
 import { hooks } from './hooks.js';
-import { claimDraft, loadBookmarks, orphanCanvas } from './drafts.js';
+import { claimDraft, flushDrafts, loadBookmarks, orphanCanvas } from './drafts.js';
 import { openModal, closeModal, confirmDialog, wireModals, esc } from './modal.js';
 import { describeChange, modeLabel } from './scope-diff.js';
 
@@ -281,8 +281,8 @@ async function render() {
     open.disabled = remove.disabled = readOnly;
     wireOpen(row, open, () => hooks.openDraft(draft, rows.find((b) => b.id === draft.bookmarkId)));
     remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
-      const result = await claimDraft(draft);
-      if (!result?.ok) throw new Error(result?.error);
+      claimDraft(draft);
+      await flushDrafts();
       return t('bookmark.draftDiscarded');
     }));
   });

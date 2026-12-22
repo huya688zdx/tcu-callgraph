@@ -83,23 +83,26 @@ export async function openWorkspace(t, { bookmarks = true } = {}) {
 async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } = {}) {
   const br = await launchCdp({ url: 'about:blank', width, height });
   await br.send('Page.enable');
-  // 记下在途请求，用来等页面真正静下来；hold 指定的接口收到回复后先扣住。
+  // 记下在途请求，用来等页面真正静下来；hold 指定的接口收到回复后先扣住，stall 指定的先不发出，failing 指定的断网。
   await br.send('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.setItem('callgraph.language', '${language}');
     window.alerts = []; window.alert = (text) => window.alerts.push(text);
-    window.requests = { open: 0, at: 0, hold: null, held: [], failed: [] };
+    window.requests = { open: 0, at: 0, hold: null, stall: null, failing: null, held: [], failed: [] };
     const send = window.fetch;
     window.fetch = async (url, init) => {
       const route = String(url).split('?')[0], log = window.requests;
       log.open++; log.at = performance.now();
+      const wait = async () => {
+        log.open--;
+        await new Promise((release) => log.held.push(release));
+        log.open++;
+      };
       try {
+        if (log.stall === route) await wait();
+        if (log.failing === route) throw new TypeError('Failed to fetch');
         const response = await send(url, init);
         if (init?.method === 'POST' && !response.ok) log.failed.push(route + ' ' + response.status);
-        if (log.hold === route) {
-          log.open--;
-          await new Promise((release) => log.held.push(release));
-          log.open++;
-        }
+        if (log.hold === route) await wait();
         return response;
       } finally { log.open--; log.at = performance.now(); }
     };` });
@@ -198,9 +201,11 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
       await settle();
     },
     hold: (route) => br.evaluate(`window.requests.hold = ${JSON.stringify(route)}`),
+    stall: (route) => br.evaluate(`window.requests.stall = ${JSON.stringify(route)}`),
+    failing: (route) => br.evaluate(`window.requests.failing = ${JSON.stringify(route)}`),
     held: () => br.waitFor('window.requests.held.length', { interval: 20 }),
     release: async () => {
-      await br.evaluate('window.requests.hold = null; window.requests.held.splice(0).forEach((release) => release())');
+      await br.evaluate('window.requests.hold = window.requests.stall = null; window.requests.held.splice(0).forEach((release) => release())');
       await settle();
     },
     /** 画布属于哪个书签、有没有未保存改动、范围：'换挡 r1 * | 入口 / 加入 / 分组' */
