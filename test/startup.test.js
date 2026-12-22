@@ -4,16 +4,15 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { launchCdp } from '../scripts/lib/cdp.mjs';
+import { tempDir } from './fixtures/temp-dir.js';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 
 /** 足够大的工程，保证服务监听之后还要解析一阵。 */
 function largeProject(t, files = 500) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-startup-'));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const { dir: base, opened } = tempDir(t, 'cg-startup-');
   const root = path.join(base, 'src');
   for (let i = 0; i < files; i++) {
     const dir = path.join(root, `m${i % 20}`);
@@ -22,16 +21,19 @@ function largeProject(t, files = 500) {
       `void Fn${i}_${k}(int x)\n{\n    int r = x;\n    Fn${i}_${k + 1}(r);\n    Fn${(i + 1) % files}_0(r + ${k});\n}\n`).join('\n'));
   }
   fs.writeFileSync(path.join(root, 'main.c'), 'void Fn0_0(int);\nint main(void)\n{\n    Fn0_0(1);\n    return 0;\n}\n');
-  return { root, db: path.join(base, 'cg.db') };
+  return { root, db: path.join(base, 'cg.db'), opened };
 }
 
-async function start(t, { root, db }, entry = 'src/launch.js') {
+async function start({ root, db, opened }, entry = 'src/launch.js') {
   const child = fork(path.join(REPO, entry), [root, '0'], { cwd: REPO, env: { ...process.env, CALLGRAPH_DB: db }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   const messages = [], exit = once(child, 'exit');
   let log = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { log += data; });
   child.on('message', message => messages.push(message));
-  t.after(async () => { if (child.exitCode === null && child.signalCode === null) { child.kill(); await exit; } });
+  opened(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exit;
+  });
   const until = async (key) => {
     while (!messages.some(message => key in message)) {
       const [event] = await Promise.race([once(child, 'message'), exit.then(() => ['exit'])]);
@@ -53,7 +55,7 @@ test('端口先开：页面与进度立即可用，依赖工程的接口等解�
   for (const entry of ['src/launch.js', 'src/server.js']) {
     fs.rmSync(project.db, { force: true });
     fs.rmSync(project.db.replace('.db', '.parse.db'), { force: true });
-    const srv = await start(t, project, entry);
+    const srv = await start(project, entry);
     const first = (await srv.get('/api/startup?canvas=1')).body;
     assert.equal(first.ready, false, '此时工程还没有打开');
     assert.equal(first.canvas, undefined, '第一次打开没有上次的画布');
@@ -84,7 +86,7 @@ test('端口先开：页面与进度立即可用，依赖工程的接口等解�
 
 test('重开后显示上次的画布，内容没变时沿用原排版，图变了才重排', async (t) => {
   const project = largeProject(t, 60);
-  let srv = await start(t, project);
+  let srv = await start(project);
   await srv.until('opened');
   const id = (await srv.get('/api/project')).body.id;
   const base = await srv.post('/api/view?up=0&down=1&canvas=show', { projectId: id, roots: ['main.c::main'] });
@@ -97,7 +99,7 @@ test('重开后显示上次的画布，内容没变时沿用原排版，图变�
   await srv.get('/api/view?root=m1/f1.c::Fn1_0&up=0&down=1');
   await srv.stop();
 
-  srv = await start(t, project);
+  srv = await start(project);
   const { canvas } = (await srv.get('/api/startup?canvas=1')).body;
   // 工程小，读到时可能已经就绪，那时不再附带预览。
   if (canvas) assert.deepEqual(canvas, grown, '只记主画布，不含别处查询的视图');
@@ -106,14 +108,14 @@ test('重开后显示上次的画布，内容没变时沿用原排版，图变�
   await srv.stop();
 
   fs.appendFileSync(path.join(project.root, 'm0/f0.c'), '\nvoid Extra(void)\n{\n    Fn0_3(0);\n}\n');
-  srv = await start(t, project);
+  srv = await start(project);
   const same = await srv.post('/api/view?up=0&down=1&canvas=restore', { projectId: id, roots: ['main.c::main'], expansions });
   assert.deepEqual(same, grown, '改动不涉及画布上的函数');
   await srv.stop();
 
   const file = path.join(project.root, 'm0/f0.c');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Fn0_4(r);', 'Fn0_4(r);\n    Renamed(r);'));
-  srv = await start(t, project);
+  srv = await start(project);
   const changed = await srv.post('/api/view?up=0&down=2&canvas=restore', { projectId: id, roots: ['main.c::main'], expansions });
   assert.notDeepEqual(changed.edges, grown.edges);
   assert.match(srv.log(), /重新提取 1 个文件/);
@@ -122,7 +124,7 @@ test('重开后显示上次的画布，内容没变时沿用原排版，图变�
 
 test('工程打不开时说明原因并以失败退出，等待中的请求不会悬空', async (t) => {
   const project = largeProject(t, 1);
-  const srv = await start(t, { ...project, root: path.join(project.root, 'missing') });
+  const srv = await start({ ...project, root: path.join(project.root, 'missing') });
   const waiting = srv.get('/api/stats').catch(() => null);
   assert.match((await srv.until('failed')).failed, /路径不存在/);
   const reply = await waiting;
@@ -135,14 +137,14 @@ test('页面先画上次的画布并标明状态，就绪后原位换成正式�
   const project = largeProject(t);
   const open = async (srv, probe) => {
     const page = await launchCdp({ url: 'about:blank', width: 1200, height: 800, timeoutMs: 60000 });
-    t.after(() => page.close());
+    project.opened(() => page.close());
     await page.send('Page.enable');
     if (probe) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: probe });
     await page.send('Page.navigate', { url: srv.url });
     await page.waitFor(`(async () => { const { state } = await import('/lib/state.js'); return !!state.view && document.getElementById('openingBar').hidden; })()`, { timeoutMs: 60000 });
     return page;
   };
-  let srv = await start(t, project);
+  let srv = await start(project);
   let page = await open(srv);
   await page.evaluate(`(async () => {
     const { hooks } = await import('/lib/hooks.js'), { cam } = await import('/lib/state.js');
@@ -155,7 +157,7 @@ test('页面先画上次的画布并标明状态，就绪后原位换成正式�
 
   // 让服务有解析可做，预览才会停留。
   for (let i = 0; i < 20; i++) for (const name of fs.readdirSync(path.join(project.root, `m${i}`))) fs.appendFileSync(path.join(project.root, `m${i}`, name), '\n/* 改动 */\n');
-  srv = await start(t, project);
+  srv = await start(project);
   page = await open(srv, `document.addEventListener('DOMContentLoaded', async () => {
     window.seen = [];
     const { state, cam } = await import('/lib/state.js');

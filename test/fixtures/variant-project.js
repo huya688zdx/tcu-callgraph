@@ -241,7 +241,7 @@ export function modularProject(seed) {
 
 export function writeProject(files, t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-variants-'));
-  t?.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t?.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   for (const [rel, text] of files) {
     const target = path.join(dir, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });

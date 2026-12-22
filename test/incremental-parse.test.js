@@ -5,7 +5,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { buildIndex, loadModel, scanSources } from '../src/core/index.js';
 import { builtinParser } from '../src/core/parsers/builtin-parser.js';
@@ -14,6 +13,7 @@ import { collectFacts } from '../src/core/parsers/builtin-facts.js';
 import { decodeFacts, encodeFacts } from '../src/core/parsers/builtin-facts-codec.js';
 import { poolSize } from '../src/core/parsers/extract-pool.js';
 import { pack, unpack } from '../src/core/pack.js';
+import { tempDir } from './fixtures/temp-dir.js';
 
 const random = (seed) => {
   let a = seed >>> 0;
@@ -83,9 +83,9 @@ const encodings = {
 };
 
 function makeWorkspace(t, r) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-incremental-'));
+  const { dir: base, opened } = tempDir(t, 'cg-incremental-');
   const root = path.join(base, 'src'), cache = new FactsCache(path.join(base, 'x.parse.db'));
-  t.after(() => { cache.close(); fs.rmSync(base, { recursive: true, force: true }); });
+  opened(() => cache.close());
   const files = new Map();
   // 同名头文件分在两个车型目录里，后缀匹配有歧义；增删其中一个会改变别的文件的 include 结果。
   const names = ['common/a.h', 'common/b.h', 'common/c.h', 'veh/x/cfg.h', 'veh/y/cfg.h', 'zeta/z.h'];
@@ -124,7 +124,7 @@ function makeWorkspace(t, r) {
     if (save) result.save();
     return result;
   };
-  return { root, cache, files, write, remove, edits, load };
+  return { root, cache, files, write, remove, edits, load, opened };
 }
 
 const comparable = ({ _index, generatedAt, elapsedMs, parserId, parserName, ...model }) => model;
@@ -293,7 +293,7 @@ test('改动解析代码、换选项或缓存损坏时不沿用旧事实', async
   const file = path.join(path.dirname(space.root), 'broken.parse.db');
   fs.writeFileSync(file, 'not a database, but long enough to be read as a header page');
   const rebuilt = new FactsCache(file);
-  t.after(() => rebuilt.close());
+  space.opened(() => rebuilt.close());
   assert.equal(rebuilt.files('scope', 'stamp'), null, '损坏的库直接重建');
   rebuilt.save('scope', 'old', new Map([['files', new Uint8Array()]]), new Set());
   assert.equal(rebuilt.files('scope', 'new'), null, '解析代码变过，旧事实作废');

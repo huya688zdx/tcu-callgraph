@@ -5,13 +5,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { loadModel, rebuildIndex, scanSources } from '../src/core/index.js';
 import { builtinParser } from '../src/core/parsers/builtin-parser.js';
 import { FactsCache } from '../src/core/parsers/facts-cache.js';
 import { projectModel, variantIndex } from '../src/core/variants.js';
 import { random } from './fixtures/variant-project.js';
+import { tempDir } from './fixtures/temp-dir.js';
 import { editableProject } from './fixtures/vehicle-edits.js';
 
 const comparable = ({ _index, generatedAt, elapsedMs, parserId, parserName, ...model }) => model;
@@ -19,10 +19,10 @@ const assertSame = (actual, expected, message) => assert.deepEqual(comparable(ac
 
 /** 临时工程目录和它的增量缓存。sync 只写内容变过的文件，像编辑器保存那样。 */
 function workspace(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-vehicles-')), root = path.join(base, 'src');
+  const { dir: base, opened } = tempDir(t, 'cg-vehicles-'), root = path.join(base, 'src');
   fs.mkdirSync(root);
   const cache = new FactsCache(path.join(base, 'x.parse.db'));
-  t.after(() => { cache.close(); fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  opened(() => cache.close());
   let files = new Map(), clock = 1_700_000_000;
   return {
     root,
