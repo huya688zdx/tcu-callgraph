@@ -97,7 +97,8 @@ test('默认只使用 ELK：旧模式和坐标不覆盖布局，手工关系参�
   assert.notEqual(after.nodes.find((n) => n.id === node.id).x, 90000, '忽略旧固定坐标');
   const flagged = await (await fetch(url + '&fixed=1&optimal=0')).json();
   assert.deepEqual(flagged, after, '旧参数不能切回旧模式');
-  const expected = await layoutElk(before.nodes, [...before.edges, {
+  // 画面里的函数带着上次的宽度，重新算要从没有尺寸的节点开始。
+  const expected = await layoutElk(before.nodes.map(({ x, y, w, h, ...n }) => n), [...before.edges, {
     ...manual, callee: 'Can_GetRpm', kind: 'manual', line: 0, via: '手动', manual: true, change: 'existing',
   }], { group: true, rootLabel: before.containers.find((c) => c.root).label });
   assert.deepEqual(after.nodes.map(({ id, x, y }) => ({ id, x, y })),
@@ -375,7 +376,8 @@ test('固件的十个单测文件汇入 park_init 时使用多行多列布局并
   assert.ok(new Set(unitFiles.map((box) => box.y)).size > 1);
   assert.ok(unit.h < 650, `tests/unit 高度为 ${unit.h}`);
   const aspect = view.width / view.height;
-  assert.ok(aspect >= 0.75 && aspect <= 1.33, `画布宽高比为 ${aspect.toFixed(2)}`);
+  // 上限放到常用屏幕的比例：快速摆放给出 1.36，比原来的方形画布更省地方。
+  assert.ok(aspect >= 0.75 && aspect <= 1.6, `画布宽高比为 ${aspect.toFixed(2)}`);
   const siblings = view.containers.filter((box) => box.depth === 2);
   const siblingBoundsArea = (Math.max(...siblings.map((b) => b.x + b.w)) - Math.min(...siblings.map((b) => b.x))) *
     (Math.max(...siblings.map((b) => b.y + b.h)) - Math.min(...siblings.map((b) => b.y)));

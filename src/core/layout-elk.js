@@ -18,6 +18,8 @@ const NODE_GAP = 18;
 const LAYER_GAP = 36;
 // 从这个数起由 placement.js 摆放：按同一套走线得分，20 个以上的图它几乎总是更好，摆放只要几毫秒。
 const FAST_FROM = 21;
+// 从这个数起，ELK 的分层候选之外再加上快速摆放的结果一起比；更小的图分层布局已经够紧凑。
+const COMPARE_FROM = 8;
 // 函数不多时布线便宜，几种偏好各布一次按实际走线取优：估价看不出的交叉平均少一成半。再大就只布一次。
 const TAKES = [{}, { hub: 0 }, { below: 300, side: 400 }], TAKES_TO = 60;
 // 交叉处换面的收尾按线数增长很快，线太多时省去。
@@ -1247,6 +1249,8 @@ async function elkLayout(sized, edges, group) {
   const [downView, ...buViews] = await Promise.all([downTask, ...buTasks]);
   consider(downView);
   for (const cand of buViews) consider(cand);
+  // 分层布局容易拉成长条。快速摆放的结果同样要守住调用顺序和数据流向才参与比较；一条长链不折行。
+  if (group && edges.length && sized.length >= COMPARE_FROM && !isChain(sized, edges)) for (const tune of TAKES) consider(routeCandidate(placeCanvas(sized, edges, { group, tune })));
   if (!Number.isFinite(score)) {
     // ELK 极窄通道偶尔压住节点。保留几何候选，用避障网格重建全部边再校验。
     for (const candidate of [baseline, downView, ...buViews]) {
