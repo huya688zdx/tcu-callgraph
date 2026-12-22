@@ -429,12 +429,13 @@ function rectIntersectsSegment(rect, a, b, pad = EDGE_HIT_PAD) {
   return t0 <= t1;
 }
 
-function pathEdgeHitCount(rect, paths, pad = EDGE_HIT_PAD) {
+/** 超过 limit 就不必数完：调用方只关心是否比当前最优更差。 */
+function pathEdgeHitCount(rect, paths, pad = EDGE_HIT_PAD, limit = Infinity) {
   let count = 0;
   for (const pts of paths || []) {
     if (!Array.isArray(pts)) continue;
     for (let i = 1; i < pts.length; i++) {
-      if (rectIntersectsSegment(rect, pts[i - 1], pts[i], pad)) count++;
+      if (rectIntersectsSegment(rect, pts[i - 1], pts[i], pad) && ++count > limit) return count;
     }
   }
   return count;
@@ -474,6 +475,7 @@ function findLabelRect({
   const escapeLimit = manual ? maxDist : ESCAPE_MAX_DIST;
   let best = null;
   let bestScore = null;
+  let bestClean = false;
 
   function evaluate(center, meta, path, limit, preferencePenalty) {
     const distance = distToPolyline(center, path);
@@ -493,8 +495,6 @@ function findLabelRect({
     const headerHits = headers.filter((h) => rectsOverlap(rect, h, HEADER_PAD));
     let headerArea = 0;
     for (const h of headerHits) headerArea += overlapArea(rect, h);
-    const otherEdgeHits = pathEdgeHitCount(rect, otherPaths, EDGE_HIT_PAD);
-    const ownEdgeHits = meta.onLine ? 0 : pathEdgeHitCount(rect, [pts], EDGE_HIT_PAD);
     const surfaceClearance = Math.max(0, distance - (meta.halfPerp ?? 0));
     let overhang = 0;
     if (meta.host) {
@@ -509,26 +509,33 @@ function findLabelRect({
       : label?.preset === 'task'
       ? (meta.arcPos ?? 0) * 0.08
       : Math.abs((meta.arcPos ?? totalArc / 2) - totalArc / 2) * 0.08;
+    // 当前最优已经什么都不碰时，后来的位置只能靠更近取胜；不更近就不必再数下面几项。
+    const cost = surfaceClearance + alongCost + preferencePenalty;
+    if (bestClean && cost >= bestScore.at(-1)) return { nodeHits, headerHits };
+    // 评分逐项比较，前几项已经更差的位置不必再数交叉连线，这是整段里最贵的一步。
+    const head = [Number(nodeHits.length > 0), nodeArea, nodeTitleArea, nodeHits.length ? -nodeTitleGap : 0,
+      overlapCount(rect, others, LABEL_GAP), Number(headerHits.length > 0), headerArea];
+    const worse = bestScore ? head.findIndex((value, i) => value !== bestScore[i]) : -1;
+    if (worse >= 0 && head[worse] > bestScore[worse]) return { nodeHits, headerHits };
+    const edgeLimit = bestScore && worse < 0 ? bestScore[7] : Infinity;
+    const otherEdgeHits = pathEdgeHitCount(rect, otherPaths, EDGE_HIT_PAD, edgeLimit);
+    if (otherEdgeHits > edgeLimit) return { nodeHits, headerHits };
+    const ownEdgeHits = meta.onLine ? 0 : pathEdgeHitCount(rect, [pts], EDGE_HIT_PAD);
     // 按优先级逐项比较：节点、已有标签、文件/目录标题、交叉连线，其次是溢出短段与贴线距离。
     const score = [
-      Number(nodeHits.length > 0),
-      nodeArea,
-      nodeTitleArea,
-      nodeHits.length ? -nodeTitleGap : 0,
-      overlapCount(rect, others, LABEL_GAP),
-      Number(headerHits.length > 0),
-      headerArea,
+      ...head,
       otherEdgeHits,
       ownEdgeHits,
       Number(distance > maxDist + 1e-6),
       Number(overhang > 0.5),
       Math.round(overhang),
-      surfaceClearance + alongCost + preferencePenalty,
+      cost,
     ];
     const firstDifference = bestScore && score.findIndex((value, i) => value !== bestScore[i]);
     if (!bestScore || (firstDifference >= 0 && score[firstDifference] < bestScore[firstDifference])) {
       best = rect;
       bestScore = score;
+      bestClean = score.every((value, i) => value === 0 || i === score.length - 1);
     }
     return { nodeHits, headerHits };
   }
