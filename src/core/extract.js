@@ -142,12 +142,14 @@ export function findFunctions(tokens, file) {
     for (let h = header; h; h = h.alt) {
       const owner = [...classes.map(c => c.name).filter(Boolean), ...(h.scope ? [h.scope] : [])].join('::');
       let token = h.nameTok, name = h.name;
-      if (!h.typed) {
+      // } END_TEST START_TEST(next) {：前一个定义的收尾宏不是返回类型。
+      const types = tokens.slice(h.start, tokens.indexOf(token, h.start));
+      if (!h.typed || (types.every(t => t.t === 'id' && macroLike(t.v)) && wrappedName(tokens, h))) {
         const constructor = owner.split('::').at(-1) === name.replace('~', '') || h.scope || name.startsWith('operator');
         const wrapped = constructor ? null : wrappedName(tokens, h);
         // 类体里的无类型函数头只可能是构造函数；块注释宏、标签一类写法不算定义。
         if (wrapped) ({ token, name } = wrapped);
-        else if (!constructor && classes.length) continue;
+        else if (!constructor && classes.length && !h.macroTyped) continue;
       }
       definitions.unshift({ header: h, token, name: owner ? owner + '::' + name : name });
     }
