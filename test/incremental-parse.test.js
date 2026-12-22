@@ -12,6 +12,7 @@ import { builtinParser } from '../src/core/parsers/builtin-parser.js';
 import { FactsCache } from '../src/core/parsers/facts-cache.js';
 import { collectFacts } from '../src/core/parsers/builtin-facts.js';
 import { decodeFacts, encodeFacts } from '../src/core/parsers/builtin-facts-codec.js';
+import { poolSize } from '../src/core/parsers/extract-pool.js';
 import { pack, unpack } from '../src/core/pack.js';
 
 const random = (seed) => {
@@ -164,6 +165,16 @@ const project = (t, files) => {
   for (const [rel, text] of Object.entries(files)) space.write(rel, text);
   return space;
 };
+
+test('提取线程数受源码量、核数和空闲内存共同限制', () => {
+  const MB = 1024 * 1024, GB = 1024 * MB;
+  assert.equal(poolSize(100 * MB, 16, 32 * GB), 8);
+  assert.equal(poolSize(100 * MB, 8, 32 * GB), 4);
+  assert.equal(poolSize(100 * MB, 8, 1.2 * GB), 2);
+  assert.equal(poolSize(100 * MB, 8, 0.3 * GB), 1);
+  assert.equal(poolSize(2 * MB, 8, 32 * GB), 1);
+  assert.equal(poolSize(0, 1, 32 * GB), 1);
+});
 
 test('只重新提取受影响的文件', async (t) => {
   const space = project(t, {

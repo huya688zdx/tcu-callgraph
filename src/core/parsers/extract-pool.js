@@ -8,10 +8,12 @@ import { CHUNK_BYTES, chunked, decodeFacts, decodeOutline, encodeMacros } from '
 const MAX_THREADS = 8;
 /** 每个线程都要重新加载和预热解析代码，约合两三兆源码的提取时间。源码不多时单线程更快。 */
 const BYTES_PER_THREAD = 3 * 1024 * 1024;
+/** 每个线程有自己的堆，实测各多占 150 到 300 MB，再留一倍余量。内存紧张时少开几个，换页比单线程还慢。 */
+const MEMORY_PER_THREAD = 512 * 1024 * 1024;
 
-export function poolSize(bytes, cores = os.availableParallelism()) {
+export function poolSize(bytes, cores = os.availableParallelism(), memory = os.freemem()) {
   // 超线程的逻辑核成对共用运算单元，实测超过一半以后反而变慢。
-  const size = Math.min(MAX_THREADS, Math.ceil(cores / 2), Math.floor(bytes / BYTES_PER_THREAD));
+  const size = Math.min(MAX_THREADS, Math.ceil(cores / 2), Math.floor(bytes / BYTES_PER_THREAD), Math.floor(memory / MEMORY_PER_THREAD));
   return size > 1 ? size : 1;
 }
 
