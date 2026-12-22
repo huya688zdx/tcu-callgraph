@@ -449,7 +449,7 @@ test('浏览器延迟书签保存回复时保留当前画布绑定', async t => 
   });
 });
 
-test('助手停靠时留出真实画布，窄窗里点名字切到画布看见它，能回到原文且保留草稿', async t => {
+test('助手停靠时留出真实画布，窄窗里从卡片切到画布看见它，能回到原文且保留草稿', async t => {
   try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
   const srv = await launchServer();
   t.after(srv.close);
@@ -479,6 +479,8 @@ test('助手停靠时留出真实画布，窄窗里点名字切到画布看见�
   await width(390);
   await br.evaluate(`document.querySelector('#aiPromptInput').value = '尚未发送';
     document.querySelector('[data-ai-sym]').click()`);
+  assert.deepEqual(await br.evaluate("[aiDrawer.classList.contains('show'), __cg.aiOverlay]"), [true, null], '先打开卡片，看得到是哪一个');
+  await br.evaluate("document.querySelector('.card [data-card=mark]').click()");
   await br.waitFor(`(async () => {
     const { state, cam } = await import('/lib/state.js');
     const n = state.view.nodes.find(item => item.id === state.aiOverlay?.nodeIds[0]);

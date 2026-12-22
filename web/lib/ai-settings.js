@@ -8,8 +8,8 @@ import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, sanitizeCodeAttachments } from './ai-code-attachments.js';
 import { createAnswers } from './ai-answers.js';
+import { createCards } from './ai-card.js';
 import { createCanvasLink } from './ai-canvas-link.js';
-import { DEF } from './ai-defaults.js';
 import { createFind } from './ai-find.js';
 import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay.js';
 import { createPopovers } from './ai-popover.js';
@@ -22,15 +22,20 @@ import { describeUsage, estimateFiles, estimateHistory, estimateImages, estimate
 import { createFigures } from './ai-figure.js';
 import { plainText, questionScope, readableQuestion, titleOf } from './ai-history.js';
 import { hydrateIcons } from './ai-icons.js';
+import { markCanvas } from './ai-refs.js';
 import { h } from './ai-dom.js';
+import { listView } from './ai-list-view.js';
 import { createLogs, runWord } from './ai-log.js';
+import { createRelations } from './ai-relations.js';
 import { fromSaved, selectionKey, summarizeContext } from './ai-scope.js';
+import { createSourceViews } from './ai-source-view.js';
 import { settleSteps } from './ai-steps.js';
 import { createThread } from './ai-thread.js';
 import { createThreads } from './ai-threads.js';
 import { estimateTokens, historyMessageChars, historyMessageLimit } from './ai-tokens.js';
 import { createUndo } from './ai-undo.js';
 import { formatTokens, usageBody } from './ai-usage.js';
+import { createWindow } from './ai-window.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { locateBox } from './locate.js';
@@ -364,12 +369,14 @@ function updateChatControls() {
 /** 内容变高了：位置稍后重新量，读者选了「跟着看」才滚到底。 */
 const grew = () => talk.places.changed(true);
 
+const popovers = createPopovers({ panel: drawer, thread: messagesEl });
 /** 回答的正文和里面能点的名字、源码、路径。 */
 const answers = createAnswers({
-  thread: messagesEl, panel: drawer, messages: () => activeThread().messages, report: setChatStatus, onGrow: grew, steady: run => talk.hold(run),
-  markSymbol: (id, el) => link.markOne(id, originOf(el)), markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
+  thread: messagesEl, panel: drawer, popovers, messages: () => activeThread().messages, report: setChatStatus, onGrow: grew, steady: run => talk.hold(run),
+  openCard: (el, found) => cards.open(el, found), openWindow: (place, at) => sources.open(place, at), openList: (spec, at) => openList(spec, at),
+  markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
   onPeek: () => talk.places.changed(),
-  onCanvasChange: () => figures.syncCanvas(),
+  onCanvasChange: () => { figures.syncCanvas(); cards.refresh(); if (lower.el) markCanvas(lower.el); },
   onWidth: () => logs.fit(),
 });
 
@@ -377,27 +384,41 @@ const answers = createAnswers({
 
 const singlePane = window.matchMedia('(max-width: 900px)');
 /** 从哪个对话、第几问、哪个控件点出来的。 */
-const originOf = el => ({ threadId: activeChatId, turn: Number(el.closest('[data-turn]')?.dataset.turn) || 0, el });
+const originOf = (el) => {
+  const at = lower.el?.contains(el) ? lower.origin() || el : el; // 窗口里点的，算作点开窗口的那一处
+  return { threadId: activeChatId, turn: Number(at.closest('[data-turn]')?.dataset.turn) || 0, el: at };
+};
 
 const link = createCanvasLink({
   single: singlePane, about: answers.about, known: answers.known, report: setChatStatus,
   showCanvas: revealCanvas, openAssistant: () => void showDrawer(), backToText,
 });
 
+/* ---------- 正文下方的窗口：源码、两款车对照、完整清单；点名字打开的卡片 ---------- */
+
+const lower = createWindow({ panel: document.getElementById('aiPaneChat'), dock: document.getElementById('aiDock'), thread: messagesEl, shift: change => talk.places.take(change), onClick: answers.onClick });
+const sources = createSourceViews({
+  win: lower, read: body => api.aiSource({ ...body, language: getLang() }), twins: answers.namesakes, async tagOf(file) { await answers.known([file]); return answers.about(file).tag; }, excerpts: answers.excerpts, cited: answers.cited, wasRead: answers.wasRead, copy: text => void copyText(text), popovers,
+});
+const openList = (spec, at) => { popovers.close(); lower.open(listView(lower, spec), at); };
+const relations = createRelations({ list: api.aiList, about: answers.about });
+const cards = createCards({
+  popovers, twins: answers.namesakes, single: () => singlePane.matches, api: { source: body => api.aiSource({ ...body, language: getLang() }), list: api.aiList },
+  act: {
+    mark: (id, el) => link.markOne(id, originOf(el)), marked: id => isMarked(overlayKey([id])),
+    add: (id, el) => link.addAndMark({ action: 'highlight', kind: 'one', key: overlayKey([id]), nodeIds: [id], edgeKeys: [], origin: originOf(el) }),
+    attach: ({ id, name, kind, file, line }) => composer.attach({ kind: 'node', id, name, nodeKind: kind, file, line }), attached: id => composer.pinned.some(item => item.id === id), focusInput: () => composer.input.focus({ preventScroll: true }),
+    openList: (kind, item, at) => openList(relations.of(kind, item), at), openSource: ({ file, tag, line }, at) => sources.open({ file, tag, line }, at), compare: (name, id, at) => sources.compare(name, id, null, at), copy: text => void copyText(text),
+  },
+});
+
 const figures = createFigures({
-  thread: messagesEl, about: answers.about, onNames: answers.onNames, link, originOf, onResize: () => talk.places.changed(),
-  /** 现在的工程里每个任务怎样到达这个函数，一页一页取完。 */
-  async tracePaths(id) {
-    const paths = [];
-    for (let offset = 0; offset !== null;) {
-      const result = await api.traceToTasks(id, { offset, limit: DEF.page });
-      if (!result?.ok) throw new Error(result?.error);
-      for (const { path, edges } of result.upstreamChains) {
-        if (path.length > 1) paths.push({ ids: path, edgeKeys: edges.map(edge => edge.edgeKey), possible: edges.some(edge => edge.inferred || (edge.kind === 'fnptr' && edge.resolution !== 'exact')) });
-      }
-      offset = result.nextOffset;
-    }
-    return paths;
+  thread: messagesEl, about: answers.about, onNames: answers.onNames, link, originOf, onResize: () => talk.places.changed(), openList: (spec, at) => openList(spec, at), relations,
+  /** 现在的工程里每个任务怎样到达这个函数。 */
+  async readPaths(id) {
+    const answer = await api.aiList({ kind: 'paths', id });
+    if (!answer?.ok) throw new Error(answer?.error || t('common.requestFailed'));
+    return answer.items.map(({ path, edgeKeys, cert }) => ({ ids: path, edgeKeys, possible: cert === 'maybe' }));
   },
 });
 
@@ -415,7 +436,7 @@ const madeBy = (box, step, to) => (to === 'fig' ? figures.find(box, step) : box.
 const logs = createLogs({
   thread: messagesEl, about: answers.about, onNames: answers.onNames, say, onResize: () => talk.places.changed(),
   keyOf: box => `${box.dataset.of || activeChatId} ${box.dataset.turn}`, onLine: () => runState.paint(),
-  markSymbol: (id, el) => link.markOne(id, originOf(el)),
+  openCard: (el, id) => { const item = answers.about(id); cards.open(el, { one: item, list: [item], count: 1 }); },
   hasMade: (box, step, to) => Boolean(madeBy(box, step, to)),
   showMade(box, step, to) {
     const el = madeBy(box, step, to);
@@ -426,7 +447,6 @@ const logs = createLogs({
 
 /* ---------- 对话正文 ---------- */
 
-const popovers = createPopovers({ panel: drawer, thread: messagesEl });
 const undo = createUndo({ onChange: (id) => { post.refresh(messagesEl, id); talk.places.refresh(); } });
 /** 助手加进画布的、检查出问题的那几个，整组标出来。 */
 const marks = {
@@ -454,7 +474,7 @@ const talk = createThread({
   act: { edit: message => prefillPrompt(message.text), copy: copyText, openImage: image => openImageLightbox(image.dataUrl, image.label) },
   marked: () => { const at = state.aiOverlay?.origin; return at?.threadId === activeChatId && at.el?.isConnected && at.el !== messagesEl && messagesEl.contains(at.el) ? at.el : null; },
 });
-answers.onNames(() => { post.namesChanged(messagesEl); if (threads.isOpen) threads.render(); });
+answers.onNames(() => { post.namesChanged(messagesEl); cards.refresh(); if (threads.isOpen) threads.render(); });
 /** 从搜索结果进来以后，在正文里标出每一处命中。 */
 const find = createFind({
   root: messagesEl, wrap: messagesEl.parentElement, reach: talk.reach, onChange: () => talk.places.pause(find.active),
@@ -810,6 +830,7 @@ function renderThreadMessages({ preserveStatus = false, keep = false } = {}) {
   answers.reset();
   answers.unring(); // 替换消息 DOM 不会触发 mouseout。
   popovers.close();
+  if (!keep) lower.close();
   const th = activeThread();
   unseen.delete(th.id);
   updateChatControls();
@@ -1942,6 +1963,7 @@ document.addEventListener('cg:project-changed', () => {
   closeSettings();
   find.end();
   answers.forget();
+  lower.close();
   undo.clear();
   talk.forget();
   popovers.close();
@@ -2044,7 +2066,7 @@ if (drawer) drawer.addEventListener('keydown', (e) => {
   if (lightboxEl && !lightboxEl.hidden) { closeImageLightbox(); return; }
   if (popovers.close(true) || threads.close(true) || closeSettings(true)) return;
   // 一次收一层，最后才是画布上的标记。Esc 从不收起助手：多按一下就把正在读的回答关掉了。
-  if (answers.closeSource() || find.end()) return;
+  if (answers.closeSource() || lower.step() || find.end()) return;
   clearAiOverlay();
 });
 drawer.addEventListener('keydown', (e) => {

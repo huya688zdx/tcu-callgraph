@@ -12,8 +12,9 @@ import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
 import { nameEl, settleNames, shortName } from './ai-names.js';
 import { isMarked, overlayKey, tourKey } from './ai-overlay.js';
+import { periodWords } from './ai-list-view.js';
 import { onCanvas, sourceEl, symbolEl } from './ai-refs.js';
-import { periodText } from './period-text.js';
+import { titled } from './ai-relations.js';
 import { state } from './state.js';
 
 const bare = id => id.replace(/^var::/, '');
@@ -21,10 +22,10 @@ const unique = list => [...new Set(list)];
 
 /**
  * about(id)：名字、种类、车型标记、所在周期。link：画布联动。originOf(元素)：在对话的哪里。
- * tracePaths(id)：现在的工程里通向 id 的全部任务路径。onResize()：内容高度变了。
+ * readPaths(id)：现在的工程里通向 id 的全部任务路径。openList(清单, 元素)：在下方窗口里列出全部。relations：见 ai-relations.js。onResize()：内容高度变了。
  */
-export function createFigures({ thread, about, onNames, link, originOf, tracePaths, onResize }) {
-  const modes = new Map(); // 第几问、哪张图 → 'closed' | 'list' | 'all' | 'tree'，重画对话后保持
+export function createFigures({ thread, about, onNames, link, originOf, readPaths, openList, relations, onResize }) {
+  const modes = new Map(); // 第几问、哪张图 → 'closed' | 'list' | 'tree'，重画对话后保持
   const cards = new WeakMap(); // 元素 → { figure, paint, sync }
 
   /* ---------- 名字 ---------- */
@@ -46,8 +47,8 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
   const plainName = (figure, id) => { const item = itemOf(figure, id); return shortName(item.name, 34) + (item.kind === 'var' ? '' : '()'); };
   /** 标题里的名字，宽度变化时自己重取写法。used：同一行里别的字占掉的宽度。 */
   const nameIn = (figure, id, options) => { const item = itemOf(figure, id); return h('span.mono', null, nameEl(item.name, { call: item.kind !== 'var', px: 12, ...options })); };
-  /** 「谁调用了 {name}」：名字用等宽字，其余照译文的语序。 */
-  const titled = (key, figure, id) => t(key, { name: '\n' }).split('\n').flatMap((part, i) => (i ? [nameIn(figure, id, { px: 13, used: 150 }), part] : [part]));
+  const titleWith = (key, figure, id) => { const item = itemOf(figure, id); return titled(key, item.name, { call: item.kind !== 'var', px: 13, used: 150 }); };
+  const periodsOf = ids => { const all = ids.flatMap(id => about(id).periods || []); return periodWords(all, { full: true }); };
 
   /* ---------- 先列哪几条 ---------- */
 
@@ -75,8 +76,8 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
   const arrow = () => h('span.arw', { 'aria-hidden': 'true' }, '→');
   const tagEls = tags => (tags.length ? h('span.tags', null, tags.map(tag => h('span.tag', null, tag))) : null);
 
-  /** 一条路径一行。whole：每一层都写；否则只写两端，中间有几层点开看。几款车合写时 group 有多条。 */
-  function pathRow(figure, group, whole) {
+  /** 一条路径一行。whole：每一层都写；否则只写两端，中间有几层点开看。几款车合写时 group 有多条。tagged：别处已经写明车型时不写。 */
+  function pathRow(figure, group, whole, { tagged = true, more = null } = {}) {
     const [{ ids }] = group, at = i => group.map(path => path.ids[i]), all = group.flatMap(path => path.ids), tag = tagsOf(figure, all);
     // 都通向同一个函数时标题里已经有它，这里写到直接调用它的那一个。
     const end = figure.kind === 'call' && figure.sink && figure.paths.length > 1 && ids.length > 2 ? ids.length - 2 : ids.length - 1;
@@ -86,7 +87,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     const write = (full) => {
       // 只隔着一层时写「1 层」省不下地方，直接写出来。
       const hops = full ? ids.map((_, i) => i) : end < 3 ? Array.from({ length: end + 1 }, (_, i) => i) : [0, end];
-      put(line, apart ? null : tagEls(tag), hops.map((i, n) => h('span.hop', null, n ? arrow() : null,
+      put(line, apart || !tagged ? null : tagEls(tag), hops.map((i, n) => h('span.hop', null, n ? arrow() : null,
         n && i - hops[n - 1] > 1 ? [h('button.tx.mid', { type: 'button', title: t('ai.fig.betweenHint', { names: ids.slice(1, end).map(id => plainName(figure, id)).join(' → ') }),
           onclick: () => { write(true); settleNames(line); line.querySelectorAll('.sym')[1]?.focus({ preventScroll: true }); onResize(); } }, t('ai.fig.between', { n: end - 1 })), arrow()] : null,
         name(i))));
@@ -94,16 +95,17 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     write(whole);
     const maybe = group.some(path => path.possible);
     const mark = { action: 'highlight', kind: figure.kind === 'flow' ? 'data' : 'path', nodeIds: unique(all), edgeKeys: unique(group.flatMap(path => path.edgeKeys)), from: ids[0], to: ids.at(-1) };
-    return h('div.kr', null, line, maybe ? maybeEl('ai.fig.maybeHint') : null, h('span.grow'), figure.paths.length > 1 ? markButton(mark) : null);
+    const row = h('div.kr', null, line, maybe ? maybeEl('ai.fig.maybeHint') : null, h('span.grow'), more, figure.paths.length > 1 ? markButton(mark) : null);
+    row.querySelectorAll('.mark').forEach(syncMark);
+    return row;
   }
   const maybeEl = hint => h('span.maybe', { title: t(hint) }, icon('help', true), t('ai.fig.maybe'));
 
   function accessRow(figure, role, ids) {
     const [id] = ids, line = figure.sites.get([id, figure.variable, role].join('\n')), item = itemOf(figure, id);
-    const periods = periodText(ids.flatMap(one => about(one).periods || []));
     return h('div.kr.acc', null, h('span.role', null, t(role === 'writers' ? 'ai.fig.write' : 'ai.fig.read')),
       h('span.flow', null, tagEls(tagsOf(figure, ids)), nameButton(figure, ids, { max: 30, tag: false })), h('span.grow'),
-      ids.length === 1 && line ? siteEl(item, line) : null, h('span.pd', null, periods));
+      ids.length === 1 && line ? siteEl(item, line) : null, h('span.pd', null, periodsOf(ids)));
   }
 
   /** 调用或读写的位置：写出文件名和行号，点了就地展开源码。 */
@@ -137,7 +139,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       const item = itemOf(figure, row.id);
       return [edge ? h('div.lk', { 'data-from': edge.from, 'data-to': edge.to }, branch ? [before(i, depth - 1), guide('.v')] : [before(i, depth), guide('.v.dn')], sites(figure, edge)) : null,
         h('div.fr', { 'data-row': row.id }, branch ? [before(i, depth - 1), guide('.t' + (continues(rows, i, depth) ? '.v' : '.end'))] : before(i, depth),
-          nameButton(figure, [row.id], { tag: !tag, state: true, used: depth * 14 + 62 }), h('span.inf', null, cycle || (edge ? '' : periodText(item.periods))))];
+          nameButton(figure, [row.id], { tag: !tag, state: true, used: depth * 14 + 62 }), h('span.inf', null, cycle || (edge ? '' : periodWords(item.periods, { full: true }))))];
     });
   }
 
@@ -145,8 +147,16 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
 
   function markButton(overlay) {
     const key = overlayKey(overlay.nodeIds, overlay.edgeKeys);
-    const button = iconButton('target', t('ai.mark.mark'), () => link.toggle({ ...overlay, key, origin: originOf(button) }), { class: 'mark', 'data-overlay-key': key, 'aria-pressed': 'false' });
+    const button = iconButton('target', t('ai.mark.mark'), () => link.toggle({ ...overlay, key, origin: originOf(button) }), { class: 'mark', 'data-overlay-key': key });
+    syncMark(button);
     return button;
+  }
+  /** 单独一条标着没有。图里和清单窗口里的都一样。 */
+  function syncMark(button) {
+    const pressed = isMarked(button.dataset.overlayKey);
+    button.setAttribute('aria-pressed', String(pressed));
+    button.title = button.ariaLabel = t(pressed ? 'ai.mark.unmark' : 'ai.mark.mark');
+    button.closest('.kr')?.classList.toggle('live', pressed);
   }
   const overlayOf = figure => ({
     action: 'highlight', kind: figure.kind === 'call' ? 'path' : 'data', key: figure.key, nodeIds: figure.nodes, edgeKeys: figure.edgeKeys, variable: figure.variable,
@@ -160,15 +170,42 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
   function titleOf(figure) {
     const { kind, scope, sink, source, paths } = figure, only = scope.length === 1 ? bare(scope[0]) : null, asked = id => id && bare(id) === only;
     if (kind === 'tour') return t('ai.mark.tour');
-    if (kind === 'data') return asked(figure.variable) ? t('ai.fig.access') : titled('ai.fig.accessOf', figure, figure.variable);
+    if (kind === 'set') return t('ai.list.changes');
+    if (kind === 'data') return asked(figure.variable) ? t('ai.fig.access') : titleWith('ai.fig.accessOf', figure, figure.variable);
     if (kind === 'flow') return t('ai.fig.flow');
-    if (paths.length > 1 && sink) return asked(sink) ? t('ai.fig.callers') : titled('ai.fig.callersOf', figure, sink);
-    if (paths.length > 1 && source) return asked(source) ? t('ai.fig.callees') : titled('ai.fig.calleesOf', figure, source);
+    if (paths.length > 1 && sink) return asked(sink) ? t('ai.fig.callers') : titleWith('ai.fig.callersOf', figure, sink);
+    if (paths.length > 1 && source) return asked(source) ? t('ai.fig.callees') : titleWith('ai.fig.calleesOf', figure, source);
     return t(paths.length > 1 ? 'ai.fig.calls' : 'ai.fig.path');
   }
-  const countOf = ({ kind, writers, readers, paths, cut, tour }) => (kind === 'data' ? t('ai.fig.rw', { w: writers.length, r: readers.length })
+  const countOf = ({ kind, writers, readers, paths, cut, tour, total }) => (kind === 'set' ? t('ai.list.n.fn', { n: total }) : kind === 'data' ? t('ai.fig.rw', { w: writers.length, r: readers.length })
     : kind === 'tour' ? t('ai.fig.steps', { n: tour.steps.length })
       : paths.length > 1 ? t(cut ? 'ai.fig.pathsCut' : 'ai.fig.paths', { n: paths.length }) : '');
+
+  /* ---------- 查看全部：下方的清单窗口，和这里同样的行 ---------- */
+
+  const PATHS = { unit: 'path', groups: ['tag', 'period', 'file', 'none'], sorts: ['period', 'name'] };
+  /** 这张图里的每条路径。一条可以在原处逐层画开，看每个调用位置。 */
+  function pathItems(figure) {
+    return figure.paths.map((path) => {
+      const last = itemOf(figure, path.ids.at(figure.sink && path.ids.length > 2 ? -2 : -1)), names = path.ids.map(id => itemOf(figure, id).name), tag = oneTag(figure, path.ids);
+      return { figure, path, name: last.name, tag, file: last.file, periods: about(path.ids[0]).periods || [], cert: path.possible ? 'maybe' : 'sure', text: [...names, tag, last.file].join(' ') };
+    });
+  }
+  const pathRowIn = (item, { group, opened, redraw }) => {
+    const { figure, path } = item, key = path.ids.join(), open = opened.has(key), steps = figure.kind === 'call' && path.ids.length > 2;
+    const toggle = steps ? h('button.tx.quiet', { type: 'button', 'aria-expanded': String(open), onclick: () => { if (open) opened.delete(key); else opened.add(key); redraw(); } }, t(open ? 'ai.fig.less' : 'ai.list.steps')) : null;
+    const one = open && drawingsOf({ chains: [{ kind: 'call', possible: path.possible, edgeKeys: path.edgeKeys, steps: path.ids.map(id => ({ id })) }], whole: true }).drawings[0];
+    return h('div.lp', null, pathRow(figure, [path], false, { tagged: group !== 'tag' || !item.tag || item.cert === 'maybe', more: toggle }), one ? h('div.figb', null, treeRows({ ...figure, rows: one.rows, nodes: one.nodes })) : null);
+  };
+  const pathList = figure => ({ ...PATHS, title: titleOf(figure), row: pathRowIn, notes: figure.current ? [{ kind: '', nodes: () => t('ai.fig.current') }] : [], items: pathItems(figure) });
+  /** 工程里通向它的任务比回答带来的多：向工程要全部。 */
+  const taskList = figure => ({ ...PATHS, title: titleOf(figure), row: pathRowIn, notes: [{ kind: '', nodes: () => t('ai.fig.current') }],
+    async load() {
+      const paths = await readPaths(figure.sink);
+      return { items: pathItems({ ...figure, paths, source: null, steps: new Map() }) };
+    } });
+  const accessList = figure => ({ title: titleOf(figure), unit: 'place', groups: ['role', 'tag', 'period', 'file', 'none'], sorts: ['period', 'name', 'place'],
+    items: ['writers', 'readers'].flatMap(role => figure[role].map((id) => { const item = itemOf(figure, id), line = figure.sites.get([id, figure.variable, role].join('\n')); return { ...item, lines: line ? [line] : [], write: role === 'writers', cert: 'sure', periods: item.periods || [] }; })) });
 
   /** 只有一条路径、又收着时，写明是从哪到哪、哪款车。 */
   const endsOf = (figure) => {
@@ -183,45 +220,32 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     const set = (next) => { modes.set(place, next); paint(); onResize(); };
 
     function body() {
-      if (figure.kind === 'tour') return null;
+      if (['tour', 'set'].includes(figure.kind)) return null;
       if (figure.rows && (tour || mode === 'tree')) return h('div.figb', null, treeRows(figure));
       if (figure.kind === 'data') {
-        const all = mode === 'all' && { writers: figure.writers.map(id => [id]), readers: figure.readers.map(id => [id]) };
-        const { writers, readers } = all || keyAccess(figure), n = figure.writers.length + figure.readers.length, cut = !all && n >= DEF.access.from;
-        return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? writers.slice(0, DEF.access.w) : writers).map(ids => accessRow(figure, 'writers', ids)),
+        const { writers, readers } = keyAccess(figure), n = figure.writers.length + figure.readers.length, cut = n >= DEF.access.from;
+        return h('div.figk', null, (cut ? writers.slice(0, DEF.access.w) : writers).map(ids => accessRow(figure, 'writers', ids)),
           (cut ? readers.slice(0, DEF.access.r) : readers).map(ids => accessRow(figure, 'readers', ids)));
       }
-      const groups = mode === 'all' ? figure.paths.map(path => [path]) : keyPaths(figure), cut = mode !== 'all' && groups.length >= DEF.paths.from;
-      return h('div.figk', { class: mode === 'all' ? 'all' : null }, (cut ? groups.slice(0, DEF.paths.keep) : groups).map(group => pathRow(figure, group, figure.paths.length === 1)));
+      const groups = keyPaths(figure), cut = groups.length >= DEF.paths.from;
+      return h('div.figk', null, (cut ? groups.slice(0, DEF.paths.keep) : groups).map(group => pathRow(figure, group, figure.paths.length === 1)));
     }
-    /** 还有多少没列出来。工程里通向这个函数的任务比回答带来的多时，向工程要全部。 */
-    function rest() {
-      if (figure.kind === 'data') { const n = figure.writers.length + figure.readers.length; return n >= DEF.access.from ? t('ai.fig.viewAccess', { n }) : ''; }
-      if (figure.kind === 'tour') return '';
-      if (figure.tasks) return t('ai.fig.viewTasks', { n: figure.tasks });
+    /** 没有全部列出来时，旁边写明总数，点开是下方的清单。 */
+    function whole() {
+      if (figure.kind === 'set') return [t('ai.fig.viewSet', { n: figure.total }), relations.changes];
+      if (figure.kind === 'data') { const n = figure.writers.length + figure.readers.length; return n >= DEF.access.from ? [t('ai.fig.viewAccess', { n }), () => accessList(figure)] : null; }
+      if (figure.kind === 'tour') return null;
+      if (figure.tasks) return [t('ai.fig.viewTasks', { n: figure.tasks }), () => taskList(figure)];
       const groups = keyPaths(figure);
-      return groups.length >= DEF.paths.from || groups.length < figure.paths.length ? t('ai.fig.viewPaths', { n: figure.paths.length }) : '';
-    }
-    async function viewAll(button) {
-      if (figure.tasks) {
-        button.disabled = true;
-        button.lastChild.textContent = t('ai.fig.loading');
-        const paths = await tracePaths(figure.sink).catch(() => null);
-        if (paths?.length) {
-          const chains = paths.map(({ ids, edgeKeys, possible }) => ({ kind: 'call', edgeKeys, possible, steps: ids.map(id => ({ id })) }));
-          const [full] = drawingsOf({ chains, whole: true }).drawings;
-          Object.assign(figure, { rows: full.rows, paths: full.paths, nodes: full.nodes, edgeKeys: full.edgeKeys, cut: full.cut, tasks: 0, current: true });
-          figure.key = el.dataset.fig = overlayKey(full.nodes, full.edgeKeys);
-        } else figure.failed = true;
-      }
-      set('all');
+      return groups.length >= DEF.paths.from || groups.length < figure.paths.length ? [t('ai.fig.viewPaths', { n: figure.paths.length }), () => pathList(figure)] : null;
     }
 
     function actions(on) {
       const out = [], act = (key, label, onclick, attrs = {}) => out.push(h('button.tx', { type: 'button', 'data-fb': key, onclick, ...attrs }, h('span', null, label)));
-      const all = figure.nodes.length, more = mode === 'all' ? '' : rest();
-      if (more) act('l', more, event => void viewAll(event.currentTarget), { class: 'all' });
-      else if (mode === 'all') act('l', t('ai.fig.less'), () => set('list'));
+      const all = figure.nodes.length, more = whole();
+      if (more) act('l', more[0], event => openList(more[1](), event.currentTarget), { class: 'all', 'aria-haspopup': 'dialog' });
+      // 直接调用它的函数比路径上看得到的多：给出全部，候选单独成组。
+      if (figure.kind === 'call' && figure.callers > new Set(figure.paths.map(path => path.ids.at(-2))).size) act('c', t('ai.fig.viewCallers', { n: figure.callers }), event => openList(relations.of('callers', itemOf(figure, figure.sink), { later: true }), event.currentTarget), { class: 'all', 'aria-haspopup': 'dialog' });
       if (figure.rows && figure.nodes.length <= DEF.tree && !tour) act('s', t(mode === 'tree' ? 'ai.fig.sitesOff' : 'ai.fig.sites'), () => set(mode === 'tree' ? 'list' : 'tree'), { 'aria-pressed': String(mode === 'tree') });
       if (on) act('h', live ? t('ai.mark.unmark') : on === all ? t('ai.mark.mark') : t('ai.fig.markSome', { n: on }), () => link.toggle({ ...overlayOf(figure), origin: originOf(el) }),
         { class: 'can', 'data-overlay-key': figure.key, 'aria-pressed': String(live), title: on < all ? t('ai.mark.absentHere', { n: all - on }) : null });
@@ -250,12 +274,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
         row.classList.toggle('cur', Boolean(step?.has(row.dataset.row)));
       }
       for (const row of el.querySelectorAll('.lk')) row.classList.toggle('on', (live || Boolean(step?.has(row.dataset.from) && step.has(row.dataset.to))) && onCanvas(row.dataset.from) && onCanvas(row.dataset.to));
-      for (const button of el.querySelectorAll('.mark')) {
-        const pressed = isMarked(button.dataset.overlayKey);
-        button.setAttribute('aria-pressed', String(pressed));
-        button.title = button.ariaLabel = t(pressed ? 'ai.mark.unmark' : 'ai.mark.mark');
-        button.closest('.kr').classList.toggle('live', pressed);
-      }
+      el.querySelectorAll('.mark').forEach(syncMark);
       const old = el.querySelector(':scope > .ai-chain-actions'), focus = old?.contains(document.activeElement) && document.activeElement.dataset.fb;
       const next = mode === 'closed' ? null : actions(on);
       if (old && next) old.replaceWith(next); else if (next) el.append(next); else old?.remove();
@@ -266,11 +285,10 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       mode = now();
       tour = Boolean(figure.tour) && state.aiOverlay?.kind === 'tour' && isMarked(tourKey(figure.tour));
       const count = countOf(figure) || (mode === 'closed' && figure.paths ? endsOf(figure) : ''), title = h('span.ti', null, figure.version ? h('span.tag', null, t('ai.fig.' + figure.version)) : null, h('b', null, titleOf(figure)), count ? h('span.mut', null, count) : null);
-      const fixed = figure.kind === 'tour';
+      const fixed = ['tour', 'set'].includes(figure.kind);
       put(el, fixed ? h('div.ai-chain-title', null, title) : h('button.ai-chain-title', { type: 'button', 'data-fb': 't', 'aria-expanded': String(mode !== 'closed'), onclick: () => set(mode === 'closed' ? 'list' : 'closed') }, title, icon('chevron', true)));
       if (mode !== 'closed') {
-        el.append(...[figure.same ? h('p.mut', null, t('ai.fig.same')) : figure.current ? h('p.mut', null, t('ai.fig.current')) : null,
-          figure.failed ? h('p.mut', null, t('ai.fig.failed', { n: figure.paths.length })) : null, body()].filter(Boolean));
+        el.append(...[figure.same ? h('p.mut', null, t('ai.fig.same')) : null, body()].filter(Boolean));
       }
       sync();
       if (focus) (el.querySelector(`[data-fb="${focus}"]`) || el.querySelector('.ai-chain-title')).focus({ preventScroll: true });
@@ -295,6 +313,9 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
     return step?.total > new Set(drawing.paths.map(path => path.ids[0])).size ? step.total : 0;
   }
 
+  /** 直接调用它的一共几个，追踪它的那一步数过。 */
+  const callersOf = (drawing, tools = []) => (drawing.kind === 'call' && drawing.sink ? tools.findLast(tool => (tool.op || tool.name) === 'trace_upstream' && tool.ids?.length === 1 && tool.ids[0] === drawing.sink && tool.callers)?.callers || 0 : 0);
+
   /** 把 message 的图画进 box，已有的换掉。scope 是这一问的对象，turn 用来记住展开状态。 */
   function render(box, message, { scope = [], turn = 0 } = {}) {
     const { drawings, steps } = drawingsOf(message), presentation = message.presentation?.steps?.length ? message.presentation : null;
@@ -303,15 +324,18 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       const { id } = chain.steps[i];
       return step.at ? [[(isVar(step.id) ? [id, step.id, 'writers'] : [step.id, id, 'readers']).join('\n'), step.at]] : [];
     })));
-    const figures = drawings.map(drawing => ({ ...drawing, scope, steps, sites: lines, tasks: moreTasks(drawing, message.tools), key: overlayKey(drawing.nodes, drawing.edgeKeys) }));
+    const figures = drawings.map(drawing => ({ ...drawing, scope, steps, sites: lines, tasks: moreTasks(drawing, message.tools), callers: callersOf(drawing, message.tools), key: overlayKey(drawing.nodes, drawing.edgeKeys) }));
     if (!figures.length && presentation) figures.push({ kind: 'tour', nodes: [], edgeKeys: [], scope, steps, key: 'tour' });
+    // 查过还没提交的改动：结果是一组函数，没有可画的路径。指定了提交区间的不给，现在列出来的会是别的。
+    const git = (message.tools || []).findLast(tool => tool.name === 'get_git_changes' && tool.count > 0 && !tool.query);
+    if (git) figures.push({ kind: 'set', total: git.count, nodes: [], edgeKeys: [], scope, steps, key: 'changes' });
     box.querySelector(':scope > .figs')?.remove();
     if (!figures.length) return null;
     // 导览挂在经过它最多的那张图上；那张图先展开，「逐步看」才看得见。
     const stops = new Set((presentation?.steps || []).flatMap(step => step.nodeIds || [])), passed = figure => figure.nodes.filter(id => stops.has(id)).length;
     const host = presentation && [...figures].sort((a, b) => passed(b) - passed(a))[0];
     if (host) host.tour = presentation;
-    const first = host ? [host] : choose(figures, scope);
+    const first = [...host ? [host] : choose(figures.filter(figure => figure.kind !== 'set'), scope), ...figures.filter(figure => figure.kind === 'set')];
     for (const figure of figures) {
       figure.first = first.includes(figure);
       figure.name = () => `${[titleOf(figure)].flat().map(part => part.textContent ?? part).join('')} ${countOf(figure)}`.trim();
@@ -320,7 +344,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
   }
 
   const each = (run) => { for (const el of thread.querySelectorAll('.ai-chain-card')) { const card = cards.get(el); if (card) run(card); } };
-  document.addEventListener('cg:ai-overlay-changed', () => each(card => card.sync()));
+  document.addEventListener('cg:ai-overlay-changed', () => { each(card => card.sync()); document.querySelectorAll('.low-win .mark').forEach(syncMark); });
   document.addEventListener('callgraph:langchange', () => each(card => card.paint()));
   onNames(keys => each(({ figure, paint }) => { if (figure.nodes.some(id => keys.has(id))) paint(); }));
 
@@ -332,6 +356,7 @@ export function createFigures({ thread, about, onNames, link, originOf, tracePat
       return [...box.querySelectorAll('.figs .ai-chain-card')].find((el) => {
         const { kind, nodes, tour } = cards.get(el).figure;
         if (op === 'present_logic') return Boolean(tour);
+        if (op === 'get_git_changes') return kind === 'set';
         return (op === 'inspect_dataflow' ? kind !== 'call' : kind === 'call') && nodes.some(id => ids.includes(id));
       });
     },

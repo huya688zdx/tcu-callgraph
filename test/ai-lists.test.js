@@ -74,6 +74,19 @@ test('读写清单和数字：变量还没分析时先答其余的；通向一�
   assert.deepEqual([paths.items[0].cert, paths.items[0].edgeKeys.length, paths.items[0].tag], ['sure', 3, 'x222']);
 });
 
+test('追踪和间接调用的步骤写明没有确认的部分：几个只是候选、哪一处不知道是谁、跨周期只是推断', async t => {
+  const { run } = await toolBench(t, { ...files(), 'common/race.c': 'extern int g_Slip;\nint Race_Fast(void) { return g_Slip; }\nvoid Task_1ms(void)\n{\n    Race_Fast();\n}\n' });
+  const step = async (name, args) => (await run([[name, args]])).events.find(event => event.type === 'tool_end');
+  const traced = await step('trace_upstream', { functions: [tab('Tab_A')] });
+  assert.deepEqual([traced.callers, traced.uncertain], [2, [{ cert: 'maybe', count: 1, via: ['s_Tab[g_Slip]'] }]]);
+  assert.deepEqual([(await step('trace_upstream', { functions: [X] })).callers, (await step('trace_upstream', { functions: [X] })).uncertain], [1, undefined]);
+  assert.deepEqual((await step('inspect_indirect_calls', { function: tab('Tab_Hook') })).uncertain, [{ cert: 'unknown', from: tab('Tab_Hook'), file: 'common/tab.c', line: 19, via: ['(*s_Hook)'] }]);
+  assert.deepEqual((await step('inspect_dataflow', { target: 'g_Slip' })).uncertain, [{ cert: 'inferred', kind: 'race' }]);
+  assert.equal((await step('inspect_dataflow', { target: 'g_Unused' })).uncertain, undefined);
+  const { outputs } = await run([['trace_upstream', { functions: [tab('Tab_A')] }]]);
+  assert.equal(JSON.stringify(outputs).includes('_step'), false, '给界面的事实不发给模型');
+});
+
 test('几百个调用者一次给全，数字和清单一致', async t => {
   const n = 640;
   const { post } = await toolBench(t, { 'lib.c': 'int Lib_Pop(int x) { return x; }\n', 'use.c': Array.from({ length: n }, (_, i) => `void Use_${i}(void) { Lib_Pop(${i}); }`).join('\n') + '\n' });

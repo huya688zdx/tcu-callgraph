@@ -139,13 +139,15 @@ function tableShape({ head, align, rows }) {
   const sum = narrow => head.reduce((total, _, i) => total + (narrow && i === into ? 0 : align[i] === 'right' ? (narrow ? 36 : 46) : word(i)), 0);
   return { into, name: into < 0 ? -1 : name, style: `--mw:${Math.round(sum(false))}px;--mn:${Math.round(sum(true))}px` };
 }
+/** 一行表格的各格。shape：窄时位置那一列写到名字下面。 */
+function rowCells({ align, shape }, cells, tag, ctx) {
+  const line = new Set(cells.map(plainCell)), write = cell => inline(cell, speak(ctx, { row: line }), true);
+  return cells.map((cell, i) => h(tag, { class: [{ right: 'num', center: 'mid' }[align[i]], i === shape?.into && 'locc'].filter(Boolean).join(' ') || null, scope: tag === 'th' ? 'col' : null },
+    write(cell), tag === 'td' && i === shape?.name ? h('span.loc2', null, write(cells[shape.into])) : null));
+}
 function tableEl(block, ctx) {
   const { align, rows } = block, shape = tableShape(block);
-  const row = (cells, tag) => {
-    const line = new Set(cells.map(plainCell));
-    return h('tr', null, cells.map((cell, i) => h(tag, { class: [{ right: 'num', center: 'mid' }[align[i]], i === shape.into && 'locc'].filter(Boolean).join(' ') || null, scope: tag === 'th' ? 'col' : null },
-      inline(cell, speak(ctx, { row: line }), true), tag === 'td' && i === shape.name ? h('span.loc2', null, inline(cells[shape.into], speak(ctx, { row: line }), true)) : null)));
-  };
+  const row = (cells, tag) => h('tr', null, rowCells({ align, shape }, cells, tag, ctx));
   const names = block.head.map(plainCell).filter(Boolean).join(t('ai.prose.comma'));
   const wrap = h('div.ai-table-wrap', { tabindex: 0, role: 'region', 'aria-label': t('ai.prose.table', { columns: names }) },
     h('table.ai-md-table', { style: shape.style }, h('thead', null, row(block.head, 'th')), h('tbody', null, rows.map(cells => row(cells, 'td')))));
@@ -164,19 +166,43 @@ const isData = block => block.items.length > 1 && block.items.every(({ blocks: [
   return ['code', 'ref'].includes(part?.type) && Boolean(readRef(part.text));
 });
 const unfolded = new WeakSet();
+const latest = new WeakMap(); // 元素 → 它现在的内容，边写边点「查看全部」时用
+/** 上面最近的标题，当作清单的名字。 */
+function headingOf(el) {
+  for (let at = el.previousElementSibling; at; at = at.previousElementSibling) if (at.matches('h3, h4')) return at.textContent;
+  return '';
+}
+/** 正文里的表格和清单原样放进清单窗口，多出搜索、分组和排序。 */
+function listSpec(el, { type, head, align, rows, items }, ctx) {
+  const tagIn = (text) => { const tags = new Set(refsIn(text).map(item => ctx.book.find(readRef(item.text), ctx.scope)?.one?.tag).filter(Boolean)); return tags.size === 1 ? [...tags][0] : ''; };
+  const grouped = list => (new Set(list.map(item => item.tag).filter(Boolean)).size > 1 ? ['none', 'tag'] : ['none']);
+  if (type === 'table') {
+    const list = rows.map(cells => ({ cells, text: cells.map(plainCell).join(' '), tag: tagIn(cells.join(' ')) })), tags = new Set(list.map(item => item.tag));
+    // 车型单独写成一格的行，也归到那款车。
+    for (const item of list) item.tag ||= item.cells.map(plainCell).find(cell => cell && tags.has(cell)) || '';
+    const shape = tableShape({ head, align, rows });
+    return { title: headingOf(el) || t('ai.list.table'), unit: 'row', items: list, groups: grouped(list),
+      table: { head, align, plain: plainCell, style: `min-width:${/--mw:([^;]+)/.exec(shape.style)[1]}`, cells: item => rowCells({ align }, item.cells, 'td', ctx) } };
+  }
+  const list = items.map(item => ({ item, name: plainCell(item.blocks[0].lines[0]), text: plainCell(item.raw || item.blocks[0].lines.join(' ')), tag: tagIn(item.raw || item.blocks[0].lines.join(' ')) }));
+  return { title: headingOf(el) || t('ai.list.items'), unit: 'item', items: list, groups: grouped(list), sorts: ['none', 'name'], row: ({ item }) => h('div.lr.md', null, h('span', null, [...itemEl(item, ctx).childNodes])) };
+}
 const FOLDS = { table: ['ai.prose.allRows', DEF.rows], list: ['ai.prose.allItems', DEF.rows], code: ['ai.prose.allLines', DEF.code] };
 const rowsOf = (el, type) => [...(type === 'list' ? el : el.querySelector(type === 'code' ? 'code' : 'tbody')).children].filter(row => !row.matches('.rest'));
 /**
  * 收起多出来的几项。边写边收：第 keep 项以后的直接算进总数，写完发现不够多再接在后面，看见过的不会消失。
- * 展开就在原处；「查看全部」只从这里出来，以后换成单独的清单窗口也只改这里。
+ * 「查看全部」打开下方的清单窗口，对话不变长；代码没有分组和搜索可言，就在原处展开。
  */
 function fold(el, block, ctx, live = false) {
   const { type } = block, [label, { from, keep }] = FOLDS[type], rows = rowsOf(el, type), n = rows.length;
   const long = n > keep && (live || n >= from) && (type !== 'list' || isData(block)), cut = long && !unfolded.has(el);
   rows.forEach((row, i) => { row.hidden = cut && i >= keep; });
+  latest.set(el, block);
   const old = el.querySelector(':scope > .all, :scope > .rest > .all');
   if (!long) { (old?.closest('.rest') || old)?.remove(); return; }
+  const openList = type !== 'code' && ctx.openList;
   const button = old || h('button.tx.all', { type: 'button', onclick: () => {
+    if (openList) { openList(listSpec(el, latest.get(el), ctx), button); return; }
     if (unfolded.has(el)) unfolded.delete(el); else unfolded.add(el);
     fold(el, block, ctx, live);
     ctx.onGrow?.();
@@ -184,7 +210,7 @@ function fold(el, block, ctx, live = false) {
   // 边写边数时只改数字，不换节点。
   const words = cut ? t(label, { n }) : t('ai.prose.fewer');
   if (button.firstChild) button.firstChild.data = words; else button.append(words);
-  button.setAttribute('aria-expanded', String(!cut));
+  if (openList) button.setAttribute('aria-haspopup', 'dialog'); else button.setAttribute('aria-expanded', String(!cut));
   if (!old) el.append(type === 'list' ? h('li.rest', null, button) : button);
 }
 const plainCell = cell => inlineParts(cell).map(part => part.text ?? part.parts?.map(inner => inner.text || '').join('') ?? '').join('');

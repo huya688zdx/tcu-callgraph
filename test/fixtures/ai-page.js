@@ -2,9 +2,9 @@ import { launchCdp, resolveChromePath } from '../../scripts/lib/cdp.mjs';
 import { taskId, threeVehicles, toolBench } from './ai-tool-bench.js';
 
 /** 真实页面和服务，模型的回复换成测试一条条送入的事件。 */
-export async function eventPage(t, { threads, width = 1400, height = 900 } = {}) {
+export async function eventPage(t, { threads, files = threeVehicles(), prepare, width = 1400, height = 900 } = {}) {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return null; }
-  const bench = await toolBench(t, threeVehicles());
+  const bench = await toolBench(t, files, { prepare });
   await bench.post('/api/page', { roots: [taskId('x223')], up: 0, down: 3 });
   if (threads) await bench.post('/api/ai/chats', { activeId: threads[0].id, threads });
   const browser = await launchCdp({ url: bench.srv.baseUrl, width, height });

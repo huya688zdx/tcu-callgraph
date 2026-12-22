@@ -82,6 +82,19 @@ export function relationList(model, { kind, id }, { lens = variantLens(model), h
   return { total: items.length, items: items.slice(0, MAX_ITEMS).map(item => ({ ...item, periods: periodsFor(model, item.id) })), ...(items.length > MAX_ITEMS && { truncated: true }), unknown };
 }
 
+/**
+ * 查过调用关系以后没有确认的部分，写在回答的结论下面：
+ * { cert: 'unknown', from, file, line, via } 有一处调用不知道是谁；{ cert: 'maybe', count, via } 有几个只是候选、经哪几张表。
+ */
+export function uncertainCallers(model, id, { hidden = () => false, isCall = () => true } = {}) {
+  const node = nodeOf(model, id);
+  if (!node) return { total: 0, uncertain: [] };
+  const { items, unknown } = readers.callers(model, { distinguish: () => null }, node, { hidden, shown: (edge, other) => isCall(edge) && !hidden(other) }), maybe = items.filter(item => item.cert === 'maybe');
+  return { total: items.length, uncertain: [...unknownSites(unknown.filter(site => site.from)), ...(maybe.length ? [{ cert: 'maybe', count: maybe.length, via: unique(maybe.map(item => item.via).filter(Boolean)).slice(0, 4) }] : [])] };
+}
+/** 不知道调用了谁的几处，最多列 4 处，总数写在第一处上。 */
+export const unknownSites = sites => sites.slice(0, 4).map(({ from, caller, file, line, expr }, i) => ({ cert: 'unknown', from: from || caller, file, line, via: expr ? [expr] : [], ...(!i && sites.length > 1 && { count: sites.length }) }));
+
 /** 函数卡上写在各关系旁边的数字。 */
 export function relationCounts(model, id, kinds, options = {}) {
   const lens = { distinguish: () => null }, out = {};

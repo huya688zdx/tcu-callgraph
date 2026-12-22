@@ -51,8 +51,15 @@ test('标出不移动镜头、不改选中项；看不见时才移过去，移�
   await press('previous');
   assert.deepEqual([await marked(), await ev("document.querySelector('.go').getAttribute('aria-pressed')")], [[TASK, MAIN, CALC], 'true']);
   assert.equal((await bar())[1], 'camera text off', '没有更早的了');
-  await ev(`${sym}[1].click(); ${sym}[1].click()`);
-  assert.deepEqual([await marked(), await bar()], [null, null], '同一个名字再点一次就取消');
+  // 再点一次收起卡片，标记还在；Esc 先收卡片，再取消标记。
+  await ev(`${sym}[1].click()`);
+  assert.deepEqual([await marked(), await ev("Boolean(document.querySelector('.card'))")], [[TASK, MAIN, CALC], false]);
+  await ev(`${sym}[1].focus(); ${sym}[1].click()`);
+  const esc = () => page.browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
+  await esc();
+  assert.deepEqual([await marked(), await ev("Boolean(document.querySelector('.card'))"), await ev(`document.activeElement === ${sym}[1]`)], [[MAIN], false, true]);
+  await esc();
+  assert.deepEqual([await marked(), await bar()], [null, null]);
 
   // 移出视野以后再点，镜头过去；回到原画面恢复位置和比例。
   await ev("import('/lib/state.js').then(async m => { Object.assign(m.cam, { x: -9000, y: -9000, k: 0.8 }); (await import('/lib/render.js')).draw(); })");

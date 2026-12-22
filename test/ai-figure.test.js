@@ -47,10 +47,15 @@ test('调用路径：三款车同名的合写一行，点开各是各的；调�
   await ask([['trace_upstream', { functions: [SAT] }]], SAT);
   assert.deepEqual(await read(), { title: '谁调用了它3 条路径', rows: ['x222 x223 x251 Task_10ms() Shift_Main() Shift_Calc()'], acts: ['查看全部 3 条路径', '看调用位置', '在画布上标出 4 个'] });
   await press('l');
-  assert.deepEqual((await read()).rows, VEHICLES.map(v => `${v} Task_10ms() Shift_Main() Shift_Calc()`));
+  // 全部列在下方的窗口里，按车型分开，对话不变长。
+  const listed = () => ev("[...document.querySelectorAll('#aiListWin :is(.lg b, .kr)')].map(el => el.matches('b') ? el.textContent : [...el.querySelectorAll('.nm')].map(name => name.textContent).join(' '))");
+  assert.deepEqual(await listed(), VEHICLES.flatMap(v => [v, 'Task_10ms() Shift_Main() Shift_Calc()']));
+  assert.equal((await read()).rows.length, 1);
+  await ev("document.querySelectorAll('#aiListWin .kr .quiet')[1].click()");
+  assert.deepEqual(await ev("[...document.querySelectorAll('#aiListWin .figb > *')].map(el => [...el.querySelectorAll('.nm, .f')].map(part => part.textContent).join(' '))"), ['Task_10ms()', 'os.c:5', 'Shift_Main()', 'shift.c:11', 'Shift_Calc()', 'shift.c:7', 'Lib_Sat()']);
 
-  await ev(`${card()}.querySelectorAll('.kr')[1].querySelector('.mark').click()`);
-  assert.deepEqual([await marked(), await ev(`[...${card()}.querySelectorAll('.kr.live')].length`), await ev("[...document.querySelectorAll('#aiOverlayFloat .who > *')].map(el => el.textContent).filter(Boolean)")],
+  await ev("document.querySelectorAll('#aiListWin .kr')[1].querySelector('.mark').click()");
+  assert.deepEqual([await marked(), await ev("[...document.querySelectorAll('#aiListWin .kr.live')].length"), await ev("[...document.querySelectorAll('#aiOverlayFloat .who > *')].map(el => el.textContent).filter(Boolean)")],
     [[TASK, MAIN, CALC, SAT], 1, ['x223', 'Task_10ms()', 'Lib_Sat()']]);
   await press('h');
   assert.equal((await marked()).length, 10, '整张图换掉单独那一条');
@@ -62,12 +67,16 @@ test('调用路径：三款车同名的合写一行，点开各是各的；调�
   const { rows } = await read();
   assert.deepEqual(rows.slice(0, 7), ['x222 Task_10ms() 10 ms', 'os.c:5', 'x222 Shift_Main()', 'shift.c:11', 'x222 Shift_Calc()', 'shift.c:7', 'Lib_Sat()']);
   assert.equal(rows.at(-1), 'Lib_Sat() 上面已展开', '公共函数只画一次，每个来源都看得到');
+  // 图里的调用位置在下方窗口里看；窗口开着清单时放在它上面，退回还是那份清单。
   await ev(`${card()}.querySelectorAll('.lk .src')[4].click()`);
-  await browser.waitFor("document.querySelector('.figs .ex .cl.on')");
-  assert.deepEqual(await ev("[document.querySelector('.figs .ex .cl.on').textContent.trim(), document.querySelector('.figs .ex .exf .sym').dataset.aiSym]"), ['11    Shift_Calc(1);', MAIN]);
+  await browser.waitFor("document.querySelector('#aiSourceWin .cl.on')");
+  assert.deepEqual(await ev("[document.querySelector('#aiSourceWin .cl.on').textContent.trim(), document.querySelector('#aiSourceWin .p').textContent]"), ['11    Shift_Calc(1);', 'x223shift.c:11']);
+  for (const id of ['aiListWin', '']) {
+    await browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
+    assert.equal(await ev("document.querySelector('.low-win')?.id ?? ''"), id);
+  }
 
   // 重开对话看到的和刚答完时一样。
-  await browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
   await press('s');
   const live = await ev("document.querySelector('.figs').innerHTML");
   await browser.send('Page.reload');
@@ -98,12 +107,12 @@ test('工程里的任务比回答带来的多时写明总数，点「查看全�
   const first = await page.read();
   assert.deepEqual([first.title, first.rows.length, first.rows[0], first.acts[0]], ['谁调用了它4 条路径', 3, 'Task_T0() 2 层 Mid_C()', '查看全部 9 个任务的路径']);
   await page.press('l');
-  await page.browser.waitFor("document.querySelectorAll('.figs .kr').length === 9");
-  const all = await page.read();
-  assert.deepEqual([all.title, all.rows.toSorted()], ['谁调用了它9 条路径', Array.from({ length: 9 }, (_, i) => `Task_T${i}() 2 层 Mid_C()`)]);
+  await page.browser.waitFor("document.querySelectorAll('#aiListWin .kr').length === 9");
+  const rows = () => page.ev("[...document.querySelectorAll('#aiListWin .kr .flow')].map(el => [...el.querySelectorAll('.nm, .mid')].map(part => part.textContent).join(' '))");
+  assert.deepEqual([await page.ev("document.querySelector('#aiListWin .cnt').textContent"), await rows()], ['9 条', Array.from({ length: 9 }, (_, i) => `Task_T${i}() 2 层 Mid_C()`)], '按周期排');
   // 收起的层点开写全，不离开这一行。
-  await page.ev("document.querySelectorAll('.figs .kr')[1].querySelector('.mid').click()");
-  assert.match((await page.read()).rows[1], /^Task_T\d\(\) Mid_A\(\) Mid_B\(\) Mid_C\(\) Lib_X\(\)$/);
+  await page.ev("document.querySelectorAll('#aiListWin .kr')[1].querySelector('.mid').click()");
+  assert.match((await rows())[1], /^Task_T\d\(\) Mid_A\(\) Mid_B\(\) Mid_C\(\) Lib_X\(\)$/);
 });
 
 test('旧对话：没有行号的写明没有记录，已经删掉的函数按当时的名字显示；任何文字都不当成标记；窄窗不溢出', async t => {

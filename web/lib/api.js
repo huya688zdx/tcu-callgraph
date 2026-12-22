@@ -154,7 +154,6 @@ export const api = {
   /** 函数、变量、文件和目录一起找，每类最多 limit 个，附各类的总数。 */
   aiSearch: (q, limit) => get('/api/search?' + new URLSearchParams({ q, kinds: 'fn,var,file,dir', limit })),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
-  traceToTasks: (id, { offset = 0, limit = 50 } = {}) => get(`/api/trace-to-task?id=${encodeURIComponent(id)}&offset=${offset}&limit=${limit}`),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {
     const query = new URLSearchParams({ id, version, expandMacros: expandMacros ? '1' : '0',
       projectId, comparisonId: comparisonId ?? '' });

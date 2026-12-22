@@ -30,9 +30,9 @@ const spinner = () => h('i.spin', { 'aria-hidden': 'true' });
 /**
  * thread：消息的滚动容器。about(id)：名字和车型标记。keyOf(消息元素)：哪个对话的第几问，记住展开状态用。
  * hasMade(消息元素, 步骤, 去处)、showMade(...)：这一步的结果在下面有没有图或改动，点了带读者过去。
- * markSymbol(id, 元素)：标在画布上。say(文字)：读屏播报。onLine()：正在做的事换了。onResize()：内容高度变了。
+ * openCard(元素, 编号)：打开这个函数的卡片。say(文字)：读屏播报。onLine()：正在做的事换了。onResize()：内容高度变了。
  */
-export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, markSymbol, say, onLine, onResize }) {
+export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, openCard, say, onLine, onResize }) {
   const opened = new Map(); // 哪一问展开着
   const logs = new WeakMap(); // 元素 → 记录
   const itemsOf = ids => ids.map(about);
@@ -82,7 +82,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, m
   }
   const reasonEl = ({ text, candidates = [], tail }) => h('p', null, text, candidates.map((id) => {
     const item = about(id);
-    return h('button.vb1', { type: 'button', title: id, 'data-ai-sym': id, onclick: event => markSymbol(id, event.currentTarget) }, item.tag || item.file.split('/').pop() || item.name);
+    return h('button.vb1', { type: 'button', title: id, 'data-ai-sym': id, onclick: event => openCard(event.currentTarget, id) }, item.tag || item.file.split('/').pop() || item.name);
   }), tail);
 
   /* ---------- 一条回答的记录 ---------- */

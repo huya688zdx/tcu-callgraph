@@ -55,11 +55,14 @@ const sanitizeStep = (step) => {
       file: text(step?.file, MAX_ID), range,
       // 执行中就保存的步骤不会再有结果。
       outcome: step?.outcome === 'run' ? 'stop' : oneOf(step?.outcome, OUTCOMES),
-      ...Object.fromEntries(['count', 'shown', 'total', 'files', 'tables', 'writes', 'reads', 'ms'].map(key => [key, counted(step?.[key])])),
+      ...Object.fromEntries(['count', 'shown', 'total', 'files', 'tables', 'callers', 'writes', 'reads', 'ms'].map(key => [key, counted(step?.[key])])),
       kinds: listOf(step?.kinds, 4, kind => text(kind, 24)), reach: idsOf(step?.reach, 8), candidates: idsOf(step?.candidates, 8),
       branches: listOf(step?.branches, 8, branch => text(branch, 200)),
       parts: listOf(step?.parts, 8, part => part && typeof part === 'object' && present({ query: text(part.query, 200),
         errorCode: oneOf(part.errorCode, ERROR_CODES), candidates: idsOf(part.candidates, 8), count: counted(part.count) })),
+      // 没有确认的调用和推断：结论下面写明。
+      uncertain: listOf(step?.uncertain, 6, item => oneOf(item?.cert, ['unknown', 'maybe', 'inferred']) && present({ cert: item.cert, from: idsOf([item.from], 1)?.[0], file: text(item.file, MAX_ID), line: counted(item.line),
+        via: listOf(item.via, 4, name => text(name, 120)), count: counted(item.count), kind: text(item.kind, 24) })),
       effect: Object.keys(effect).length ? effect : undefined,
       errorCode: oneOf(step?.errorCode, ERROR_CODES), error: text(step?.error, 240), remark: text(step?.remark, 240),
       pending: step?.pending === true, reviewing: step?.reviewing === true, repeated: step?.repeated === true,

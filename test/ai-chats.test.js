@@ -21,7 +21,8 @@ const steps = [
   { fallback: '已改用普通对话方式' },
   { name: 'read_source', ok: true, access: 'read', target: 'a.c', summary: '已读', callId: 'c0#2', group: 2, op: 'read_source', ids: [], file: 'vehicle/x223/app/shift.c', range: [4, 8],
     outcome: 'part', shown: 5, total: 90, ms: 0, repeated: true },
-  { name: 'trace_upstream', ok: true, access: 'read', summary: '', op: 'trace_upstream', action: 'both', ids: [id('A')], query: 'B', names: ['B', 'C'], outcome: 'some', count: 2, total: 1, reach: [id('T')],
+  { name: 'trace_upstream', ok: true, access: 'read', summary: '', op: 'trace_upstream', action: 'both', ids: [id('A')], query: 'B', names: ['B', 'C'], outcome: 'some', count: 2, total: 1, reach: [id('T')], callers: 57,
+    uncertain: [{ cert: 'unknown', from: id('T'), file: 'a.c', line: 9, via: ['s_Hook'], count: 2 }, { cert: 'maybe', via: ['s_Tab[i]'], count: 12 }, { cert: 'inferred', kind: 'race' }],
     parts: [{ query: 'B', errorCode: 'ambiguous', candidates: [id('B')], count: 3 }, { query: 'C', errorCode: 'notFound' }] },
   { name: 'inspect_dataflow', ok: true, access: 'read', summary: '', ids: ['var::g'], outcome: 'none', writes: 0, reads: 0, pending: true },
   { name: 'get_git_changes', ok: true, access: 'read', summary: '', ids: [], outcome: 'ok', count: 0, files: 0 },
@@ -55,7 +56,7 @@ test('新字段逐个往返：保存、读入、再保存内容不变', () => {
 test('无效值和超长 ID 去掉，不会变成指向别处的内容', () => {
   const long = 'd/'.repeat(200) + 'a.c::f';
   const [step] = saved([{ role: 'assistant', text: '', tools: [{ name: 'x', ids: [long, id('A'), 5, null], candidates: [long], outcome: 'exploded', errorCode: 'weird', count: -1, shown: 1.5, total: '9',
-    range: [1], reach: 'x', parts: [null, 7, { query: 'q', errorCode: 'bad' }], effect: { added: 0, stolen: 5 }, ms: NaN, fixedBy: {}, pending: 'yes', kinds: {} }] }])[0].tools;
+    range: [1], reach: 'x', parts: [null, 7, { query: 'q', errorCode: 'bad' }], effect: { added: 0, stolen: 5 }, ms: NaN, fixedBy: {}, pending: 'yes', kinds: {}, uncertain: [null, { cert: 'sure', count: 1 }] }] }])[0].tools;
   assert.deepEqual(stored(step), { name: 'x', ok: true, summary: '', ids: [id('A')], parts: [{ query: 'q' }] });
   const [m] = saved([{ role: 'user', text: '', mode: 'root', imageCount: 1e9, sentContext: [{ icon: '<b>', name: 'n', kind: 'evil', path: 5 }], stopped: true, readComplete: true }]);
   assert.deepEqual(stored(m), { role: 'user', text: '', imageCount: 8, sentContext: [{ icon: 'fn', name: 'n' }] });

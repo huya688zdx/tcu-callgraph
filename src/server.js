@@ -4,7 +4,7 @@ import path from 'node:path';
 import { mergeChats, sanitizeChats } from './core/ai-chats.js';
 import { localizeToolError, toolErrorCode } from './core/ai-errors.js';
 import { canvasEffect, mergeEffects } from './core/ai-tool-outcome.js';
-import { LIST_KINDS, relationCounts, relationList } from './core/ai-lists.js';
+import { LIST_KINDS, relationCounts, relationList, uncertainCallers, unknownSites } from './core/ai-lists.js';
 import { describeNames, periodsOf, searchObjects } from './core/ai-lookup.js';
 import { lineDiff } from './core/line-diff.js';
 import { searchSources } from './core/ai-source-search.js';
@@ -1402,6 +1402,9 @@ async function readMcpSource(q, { analysisWait } = {}) {
   };
 }
 
+/** 关系清单里不列用户移除了的节点，也不列没有调用证据的边。 */
+const shownRelations = () => ({ hidden: node => Boolean(!COMPARISON && overlay.deleted.nodes[node]), isCall: isCallEvidence });
+
 /** 首次变量分析尚未完成，此时查不到变量不等于没有。 */
 const variablesMissing = () => !COMPARISON && !MODEL._df && MODEL.source !== 'dot';
 
@@ -1410,7 +1413,7 @@ const SOURCE_VIEW_LINES = 400;
  * 助手回答里点开的源码：带未提交的旧行和所在函数。
  * 只读当前工程已索引的文件，与外部程序的访问级别无关，所以不走 /api/source。
  */
-async function readSourceView({ id, file, from, to, line, version }) {
+async function readSourceView({ id, file, from, to, line, version, old: before }) {
   if (id?.startsWith('var::') && variablesMissing()) await ensureAnalysis(MODEL);
   const comparison = COMPARISON, notFound = message => Object.assign(new Error(message), { errorCode: 'notFound' });
   const has = side => id ? side._index.byId.has(id) : side.files?.some(entry => entry.rel === file);
@@ -1436,6 +1439,13 @@ async function readSourceView({ id, file, from, to, line, version }) {
   const base = comparison ? (other.files?.some(entry => entry.rel === rel) ? await readIndexedSourceBytes(other, rel, comparison) : null)
     : await readHeadFile(model.root, rel);
   const old = base && split(base);
+  // 只看改动以前的全文：行号是当时的，不再逐行比较。
+  if (before === true && !node) {
+    if (!old) throw notFound(`无法找到函数源码：${rel}`);
+    const top = Math.min(Math.max(1, whole(from) || 1), Math.max(1, old.length)), end = Math.min(old.length, Math.max(top, whole(to) || Infinity), top + SOURCE_VIEW_LINES - 1);
+    return { file: rel, from: top, to: end, total: old.length, lines: old.slice(top - 1, end), old: true, functions: [], enclosing: null };
+  }
+  const hunks = old && lineDiff(old, lines);
   const at = whole(line) || (node ? node.line : first);
   const shown = model.functions.filter(fn => fn.file === rel && !fn.external && fn.line <= last && (fn.endLine || fn.line) >= first)
     .map(fn => ({ id: fn.id, name: fn.name, line: fn.line, end: fn.endLine || fn.line }));
@@ -1444,7 +1454,7 @@ async function readSourceView({ id, file, from, to, line, version }) {
     functions: shown, enclosing: shown.find(fn => fn.line <= at && fn.end >= at) ?? null,
     // 没有基准时不出现 changes，界面不能说「没有改动」。
     ...(old && { base: comparison ? (traceVersion === 'before' ? 'after' : 'before') : 'HEAD',
-      changes: lineDiff(old, lines).filter(({ b: [index, count] }) => index < last && index + Math.max(1, count) >= first)
+      changeTotal: hunks.length, changes: hunks.filter(({ b: [index, count] }) => index < last && index + Math.max(1, count) >= first)
         .map(({ a, b }) => ({ line: b[0] + 1, count: b[1], oldLine: a[0] + 1, old: old.slice(a[0], a[0] + Math.min(a[1], SOURCE_VIEW_LINES)), ...(a[1] > SOURCE_VIEW_LINES && { oldCount: a[1] }) })) }) };
 }
 
@@ -2852,7 +2862,7 @@ export const server = http.createServer(async (req, res) => {
           const [a, b] = await Promise.all([p.a, p.b].map(id => view({ id })));
           const diff = lineDiff(a.lines, b.lines).map(part => ({ aLine: a.from + part.a[0], aCount: part.a[1], bLine: b.from + part.b[0], bCount: part.b[1] }));
           body = { a, b, diff, differing: diff.reduce((n, part) => n + Math.max(part.aCount, part.bCount), 0) };
-        } else if (text(p.id) || text(p.file)) body = await view({ id: text(p.id), file: text(p.file)?.replace(/\\/g, '/'), from: p.from, to: p.to, line: p.line, version: p.version });
+        } else if (text(p.id) || text(p.file)) body = await view({ id: text(p.id), file: text(p.file)?.replace(/\\/g, '/'), from: p.from, to: p.to, line: p.line, version: p.version, old: p.old });
         else return bad(res, localizeToolError('请传函数 id，或同时传 file、startLine、endLine', p.language));
         if (PROJECT.id !== projectId || COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
         return json(res, { ok: true, projectId: PROJECT.id, ...body });
@@ -2883,7 +2893,7 @@ export const server = http.createServer(async (req, res) => {
       // 变量要等首次变量分析。只要数字时先答其余的，页面随后带 waitVariables 再问。
       if (needsVariables && !model._df && MODEL.source !== 'dot' && (!counted || p.waitVariables === true)) await ensureAnalysis(model).catch(() => {});
       if (!currentSession(req)) return sessionConflict(res);
-      const options = { hidden: node => Boolean(!COMPARISON && overlay.deleted.nodes[node]), isCall: isCallEvidence };
+      const options = shownRelations();
       if (counted) return json(res, { ok: true, projectId: PROJECT.id, counts: relationCounts(model, id, model._df ? counted : counted.filter(kind => !['access', 'uses'].includes(kind)), options), ...(needsVariables && !model._df && { variablesPending: true }) });
       const list = relationList(model, { kind: p.kind, id }, options);
       if (!list) return json(res, { ok: false, errorCode: 'notFound', error: localizeToolError(`无法找到函数源码：${id}`, p.language) }, 404);
@@ -4414,7 +4424,10 @@ export const server = http.createServer(async (req, res) => {
             .filter(id => side._index.byId.has(id)).map(id => trace(side, version, id)));
           const pathBranches = sides.flatMap(([version, side]) => summarizeVehicleBranches(side, resolved)
             .map(branch => COMPARISON ? { ...branch, traceVersion: version } : branch));
+          // 只问一个函数时写明一共几个直接调用者、哪些没有确认，界面据此给出清单。
+          const callers = resolved.length === 1 && direction !== 'down' && !COMPARISON ? uncertainCallers(MODEL, resolved[0], shownRelations()) : null;
           return {
+            ...(callers && { _step: { facts: { callers: callers.total, uncertain: callers.uncertain } } }),
             ok: true,
             direction,
             functions: resolved,
@@ -4771,6 +4784,7 @@ export const server = http.createServer(async (req, res) => {
           });
 
           return {
+            _step: { facts: { uncertain: unknownSites(matchedCalls.filter(call => call.resolution === 'unresolved')) } },
             ok: true,
             ...(targetFnIds.size && { functions: [...targetFnIds] }),
             indirectCalls: matchedCalls.slice(0, limit),
@@ -5435,7 +5449,10 @@ export const server = http.createServer(async (req, res) => {
               steps: [toChainStep(e.from), { ...toChainStep(e.to, 'var'), ...(e.line > 0 && { at: e.line }) }],
             });
           }
+          // 不同周期的任务同时读写、又没有找到保护：会不会真的撞上只是推断，没有运行记录。
+          const across = !COMPARISON && targetNode?.kind === 'var' ? withTaskPeriods([targetNode], MODEL)[0]?.crossPeriod : null;
           return {
+            ...(across && !across.protected && { _step: { facts: { uncertain: [{ cert: 'inferred', kind: 'race' }] } } }),
             ok: true,
             target: targetId,
             targetName: targetNode?.name || targetId,

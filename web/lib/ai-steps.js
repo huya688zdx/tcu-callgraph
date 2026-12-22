@@ -69,7 +69,7 @@ export function resultOf(step, subs = []) {
       return step.reach?.length ? { text: t('ai.res.tasks', { n: total || step.reach.length }), to: 'fig' } : { text: n ? t('ai.res.callers', { n }) : '', to: 'fig' };
     case 'trace_downstream': return { text: t('ai.fig.paths', { n }), to: 'fig' };
     case 'inspect_dataflow': return { text: step.writes === undefined ? t('ai.res.flow', { n }) : t('ai.fig.rw', { w: step.writes, r: step.reads }), to: 'fig' };
-    case 'get_git_changes': return { text: n ? t('ai.res.git', { n, files: step.files || 0 }) : t('ai.res.noChange') };
+    case 'get_git_changes': return { text: n ? t('ai.res.git', { n, files: step.files || 0 }) : t('ai.res.noChange'), to: 'fig' };
     case 'inspect_indirect_calls': return { text: t('ai.res.indirect', { n: n || 0, tables: step.tables || 0 }) };
     case 'diagnose_canvas': return { text: n ? t('ai.res.issues', { n }) : t('ai.res.noIssues') };
     case 'present_logic': return { text: t('ai.fig.steps', { n }), to: 'fig' };

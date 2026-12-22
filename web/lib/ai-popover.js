@@ -7,17 +7,28 @@ import { icon } from './ai-icons.js';
 
 /** 弹层离边缘多远，离按钮多远；再矮就不好用了。 */
 const EDGE = 8, GAP = 4, LEAST = 120;
+/** 内容多的弹层：上下都没有这么高时先把点的那一行移到顶上；还不够就盖住输入区。 */
+const ROOM = 300, TOP = 36;
 const FOCUSABLE = 'button:not(:disabled), input, select';
 
 /** panel：整个助手。thread：正文的滚动容器。 */
 export function createPopovers({ panel, thread }) {
-  let open = null; // { el, at, above, host }
+  let open = null; // { el, at, above, host, roomy, y }，y：为了腾地方滚动以前的位置
 
   function place() {
-    const { el, at, above, host } = open, inText = thread.contains(host);
+    const { el, at, above, roomy } = open;
     el.style.maxHeight = 'none';
-    const need = el.offsetHeight, from = at.getBoundingClientRect(), limit = (inText ? thread : panel).getBoundingClientRect(), base = host.getBoundingClientRect();
-    const below = limit.bottom - from.bottom - GAP - 2, over = from.top - limit.top - GAP - 2, up = above || (need > below && over > below);
+    const need = el.offsetHeight, text = thread.getBoundingClientRect();
+    if (roomy && thread.contains(at) && open.y === undefined) {
+      const { top, bottom } = at.getBoundingClientRect(), enough = Math.min(need, ROOM);
+      if (Math.max(text.bottom - bottom, top - text.top - TOP) < enough) {
+        open.y = thread.scrollTop;
+        thread.scrollTop += top - text.top - TOP;
+        if (text.bottom - at.getBoundingClientRect().bottom < enough) { panel.append(el); open.host = panel; }
+      }
+    }
+    const { host } = open, inText = thread.contains(host), from = at.getBoundingClientRect(), limit = (inText ? thread : panel).getBoundingClientRect(), base = host.getBoundingClientRect();
+    const below = limit.bottom - from.bottom - GAP - 2, over = from.top - limit.top - GAP - 2 - (inText ? TOP : 0), up = above || (need > below && over > below && open.y === undefined);
     const height = Math.min(need, Math.max(LEAST, up ? over : below)), right = limit.right - base.left - el.offsetWidth - (inText ? 2 * EDGE : EDGE);
     el.style.maxHeight = `${height}px`;
     el.style.left = `${Math.max(limit.left - base.left + EDGE, Math.min(from.left - base.left, right))}px`;
@@ -27,10 +38,11 @@ export function createPopovers({ panel, thread }) {
   /** back：焦点回到打开它的按钮。没有打开的弹层时返回 false，Esc 留给别的层。 */
   function close(back = false) {
     if (!open) return false;
-    const { el, at, onClose } = open;
+    const { el, at, onClose, y } = open;
     open = null;
     el.remove();
     at.setAttribute('aria-expanded', 'false');
+    if (back && y !== undefined) thread.scrollTop = y;
     if (back && at.isConnected) at.focus({ preventScroll: true });
     onClose?.();
     return true;
@@ -40,8 +52,8 @@ export function createPopovers({ panel, thread }) {
   });
 
   return {
-    /** at：打开它的按钮，再点一次就是关。host：放进哪个元素，默认整个助手；above：总是往上开。 */
-    open(at, body, { host = panel, label, menu = false, above = false, wide = false, id = null, onClose } = {}) {
+    /** at：打开它的按钮，再点一次就是关。host：放进哪个元素，默认整个助手；above：总是往上开；roomy：内容多，地方不够时滚动正文腾出来，关掉再滚回去。 */
+    open(at, body, { host = panel, label, menu = false, above = false, wide = false, roomy = false, id = null, onClose } = {}) {
       const same = open?.at === at;
       close();
       if (same) return null;
@@ -50,7 +62,7 @@ export function createPopovers({ panel, thread }) {
       if (!host.closest('.ax')) el.classList.add('ax');
       host.append(el);
       at.setAttribute('aria-expanded', 'true');
-      open = { el, at, above, host, onClose };
+      open = { el, at, above, host, roomy, onClose };
       place();
       // 没有能点的也要接住焦点，Esc 才关得掉它。
       (el.querySelector(FOCUSABLE) || el).focus({ preventScroll: true });
@@ -67,6 +79,7 @@ export function createPopovers({ panel, thread }) {
     place: () => { if (open) place(); },
     isOpen: at => Boolean(open) && (!at || open.at === at),
     get el() { return open?.el || null; },
+    get at() { return open?.at || null; },
   };
 }
 

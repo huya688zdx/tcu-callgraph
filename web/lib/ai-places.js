@@ -176,6 +176,17 @@ export function createPlaces({ root, wrap, outline, ruler, turns, reach, fit, wa
       changed();
       return out;
     },
+    /** 正文的高度和位置是有意一起变的（下面打开了窗口、滚过去看点开的那一行）：做完以后就以那时的位置为准。 */
+    take(change) {
+      change();
+      if (!root.clientHeight) return;
+      fit();
+      seen = root.clientHeight;
+      const y = root.scrollTop, at = [...root.querySelectorAll(':scope > .ai-msg.user')].findLast(el => el.offsetTop <= y + 8);
+      following = false;
+      anchor = at ? { n: Number(at.dataset.turn), off: y - at.offsetTop, y } : null;
+      changed();
+    },
     pause(on) { paused = on; here(); },
     get following() { return following; },
     get current() { return current; },

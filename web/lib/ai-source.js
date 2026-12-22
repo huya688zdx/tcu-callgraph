@@ -1,12 +1,12 @@
 /**
  * 点回答里的源码位置，就在那句话下面展开源码：读到哪里不变，Esc 收起后焦点和滚动位置都回到原处。
- * 可以同时展开几处，每次只收最后一处。同名的文件和函数在同一个框里先选是哪一个，不替读者猜。
+ * 可以同时展开几处，每次只收最后一处。同名的文件在同一个框里先选是哪一个，不替读者猜。
  */
 import { t } from '../i18n.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { settleNames } from './ai-names.js';
 import { codeLine } from './ai-prose.js';
-import { onCanvas, symbolEl } from './ai-refs.js';
+import { symbolEl } from './ai-refs.js';
 
 const AROUND = 4, STEP = 10;
 const baseOf = path => path.split('/').pop();
@@ -33,10 +33,10 @@ export function codeRows({ from, lines, changes = [] }, line = 0, end = 0) {
  * thread：滚动的容器。
  * read({ file, from, to }) 取源码，返回 { ok, from, lines, total, changes, enclosing, excerpt, error }。
  * wasRead(button, line)：回答时读过这一行没有，说不准时返回 null。
- * openSymbol(id, 点的位置)：选定了是哪一个函数。openWindow：另有大窗口时给出按钮。
+ * openWindow(文件, 行, 末行, 点的位置)：在下方窗口里看。
  * onResize()：展开、收起或读到源码后内容高度变了。
  */
-export function createSourcePeek({ thread, read, wasRead = () => null, openSymbol, openWindow, onResize = () => {} }) {
+export function createSourcePeek({ thread, read, wasRead = () => null, openWindow, onResize = () => {} }) {
   let open = []; // { at 被点的位置, box 展开的框, el 插进正文的元素, before / after 展开前后的滚动位置 }
 
   /** 展开在这句话所在的块后面；列表项里排在文字之后、下一级列表之前。 */
@@ -91,7 +91,7 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openSymbo
     const more = iconButton('chevron', t('ai.source.down', { n: STEP }), () => wider(0, STEP));
     put(item.box, h('div.exh', null, tag ? h('span.tag', null, tag) : null,
       h('span.el', { title: file }, baseOf(file)), range, h('span.grow'), less, more,
-      openWindow ? iconButton('large', t('ai.source.large'), () => { close(item); openWindow(file, line, end, item.at); }) : null,
+      iconButton('large', t('ai.source.large'), () => { close(item); openWindow(file, line, end, item.at); }),
       iconButton('remove', t('ai.source.close'), () => close(item))), body, foot);
 
     async function load(edge) {
@@ -120,8 +120,7 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openSymbo
 
   function choose(item, { list, count }, pick) {
     const rows = list.map(entry => h('button.pick', { type: 'button', onclick: () => pick(entry) },
-      entry.tag ? h('span.tag', null, entry.tag) : null, h('span.el', { title: entry.id }, entry.file + (entry.line ? `:${entry.line}` : '')),
-      entry.kind === 'file' ? null : h('span.mut', null, t(onCanvas(entry.id) ? 'ai.ref.onCanvas' : 'ai.ref.offCanvas'))));
+      entry.tag ? h('span.tag', null, entry.tag) : null, h('span.el', { title: entry.file }, entry.file)));
     put(item.box, h('div.exh', null, h('span', null, t('ai.source.choose', { n: count })), h('span.grow'),
       iconButton('remove', t('ai.source.close'), () => close(item))),
     h('div.exc', { role: 'group' }, rows, count > list.length ? h('p', null, t('ai.source.moreNames', { n: count - list.length })) : null));
@@ -144,7 +143,6 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openSymbo
       const place = { file: at.dataset.file, tag: at.dataset.tag, line: Number(at.dataset.line) || 0, end: Number(at.dataset.end) || 0 };
       if (place.file) { showSource(fresh, place); return; }
       choose(fresh, at.ref, (entry) => {
-        if (at.dataset.aiSym) { close(fresh); openSymbol(entry.id, at); return; }
         showSource(fresh, { ...place, file: entry.file, tag: entry.tag });
         box.querySelector('.exc').focus({ preventScroll: true }); // 刚才的按钮没了，焦点留在框里，Esc 才收得起来
       });

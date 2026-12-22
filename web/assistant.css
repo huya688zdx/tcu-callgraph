@@ -194,7 +194,7 @@
   > .ai-msg.assistant + .ai-msg.user, > .ai-summary + .ai-msg.user { border-top: 1px solid var(--line); }
   > .ai-msg.assistant { padding-bottom: 28px; }
   > .ai-msg.assistant.last { box-sizing: border-box; min-height: var(--rest, 0); }
-  > .ai-msg > * { max-width: 680px; }
+  > .ai-msg > :not(.pop) { max-width: 680px; }
   > .ai-omitted { margin: 0; padding: 10px var(--pad); color: var(--ink3); font-size: 12px; }
 
   .q { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -329,7 +329,7 @@
 
   .foot { display: flex; align-items: center; gap: 6px; padding: 3px 4px 4px; cursor: default; }
   .foot .ib { color: var(--ink3); }
-  .seg { display: inline-flex; flex: none; gap: 2px; }
+  .seg { gap: 2px; }
   .seg button { width: auto; height: 24px; padding: 0 7px; border: 0; border-radius: var(--r); background: none; color: var(--ink2); font-size: 12px; }
   .seg button:hover:not(:disabled) { background: var(--ground); }
   .seg button[aria-pressed=true] { background: var(--wash); color: var(--ink); }
@@ -571,6 +571,124 @@
   .cl.on, .cl.on > i { background: var(--spot); }
   .cl.on > i { color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--spot-line); }
 }
+
+/* ---------- 正文和输入区之间的窗口：源码、对照、完整清单，同一个位置 ---------- */
+#aiDrawer .winbig > .body { flex: 0 0 0; overflow: hidden; }
+.ax .seg { display: inline-flex; flex: none; }
+.ax.low-win {
+  display: flex; flex: none; flex-direction: column; box-sizing: border-box; height: 44%; min-height: 140px; max-height: 520px; border-top: 1px solid var(--line2); background: var(--paper);
+  &#aiListWin { height: 58%; max-height: 640px; }
+  &.big { flex: 1; height: auto; max-height: none; }
+
+  .swh { display: flex; flex: none; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 12px; }
+  .swh > .ib:first-child { margin-left: -8px; }
+  .swh .ib { flex: none; width: 28px; height: 28px; color: var(--ink3); }
+  .swh b { font-weight: 600; }
+  .swh .p { display: flex; gap: 6px; min-width: 0; overflow: hidden; font: 13px/20px var(--mono); }
+  .cnt { flex: none; font-size: 12px; white-space: nowrap; }
+  /* 下拉由 ui-select.js 换成按钮，原来的 select 只留着保存值 */
+  .fsel-btn { height: 26px; min-height: 26px; padding: 0 8px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); color: var(--ink2); font: 12px/20px var(--ui); white-space: nowrap; }
+  .fsel-btn:hover { border-color: var(--ink3); }
+  .swh .fsel { flex: none; }
+  .swh .fsel-btn { color: var(--ink); font: 600 12px/20px var(--mono); }
+
+  .sw2 { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 6px; }
+  .sw2 .b { height: 24px; }
+  .sw2 .seg { border: 1px solid var(--line2); border-radius: var(--r); overflow: hidden; }
+  .sw2 .seg button { height: 22px; padding: 0 8px; color: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .sw2 .seg button + button { border-left: 1px solid var(--line2); }
+  .sw2 .seg button:hover { background: var(--ground); }
+  .sw2 .seg button[aria-pressed=true] { background: var(--ink2); color: #FFFFFF; }
+  .sw2 .seg button:focus-visible { outline-offset: -2px; }
+  .find { flex: 1 1 110px; min-width: 0; height: 26px; margin: 0; padding: 0 8px; }
+  .find input { height: 22px; font-size: 13px; }
+
+  .swn { display: flex; flex: none; gap: 6px; margin: 0; padding: 0 12px 5px; color: var(--ink3); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+  .swn > .ai-icon { flex: none; margin-top: 3px; }
+  .swn > span { min-width: 0; }
+  .swn b { font-weight: 600; color: var(--ink); }
+  .swn:is(.fail, .doubt) { color: var(--ink2); }
+  .swn.warn { color: var(--edit); }
+  .swn.fail :is(.ai-icon, b) { color: var(--bad); }
+  .swn :is(.src, .sym) { height: 18px; margin: 0; font-size: 12px; line-height: 18px; }
+
+  .swc { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 4px 0; border-top: 1px solid var(--line); font: 13px/20px var(--mono); overflow-anchor: none; scrollbar-width: thin; }
+  .swc:focus-visible { outline-offset: -2px; }
+  .swc > p { margin: 6px 12px; font: 13px/20px var(--ui); }
+
+  /* 两款车对照：宽时并排，窄时先左后右，行首写明是哪一款 */
+  .dl { display: flex; min-width: max-content; white-space: pre; tab-size: 4; }
+  .dl .dc { display: flex; flex: 1; }
+  .dl i { flex: none; width: 36px; padding-right: 10px; color: var(--ink3); font-style: normal; text-align: right; user-select: none; }
+  .dl .side { flex: none; width: 40px; padding-left: 6px; font: 600 12px/20px var(--mono); }
+  .cmp > .dl:not(.w, .da, .db) { padding-left: 40px; }
+  .dl.da:not(.w) { background: #EAF0F7; }
+  .dl.db:not(.w) { background: #FBF0DC; }
+  .dl.w { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-width: 0; }
+  .dl.w .dc { overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .dl.w .dc + .dc { border-left: 1px solid var(--line); }
+  .dl.w.da .dc:first-child { background: #EAF0F7; }
+  .dl.w.db .dc:last-child { background: #FBF0DC; }
+  .dl.w .gap { background: var(--ground) !important; }
+  .dl.hdr { position: sticky; z-index: 1; top: -4px; border-bottom: 1px solid var(--line); background: var(--paper); }
+  .fold { display: block; width: 100%; padding: 1px 12px 1px 50px; background: var(--ground); color: var(--ink3); font: 12px/18px var(--ui); }
+  .fold:hover { color: var(--act); }
+
+  /* 清单：名字在左，位置和周期靠右；放不下时位置移到第二行 */
+  .lst { padding: 0 12px 8px; font: 13px/20px var(--ui); }
+  .lst > p { margin: 10px 0; }
+  .lg { position: sticky; z-index: 1; top: 0; display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; background: var(--paper); font-size: 12px; }
+  .lg b { font-weight: 600; }
+  .lg > .ai-icon { color: var(--ink3); rotate: -90deg; }
+  .lg[aria-expanded=true] > .ai-icon { rotate: 0deg; }
+  .lr { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 28px; border-bottom: 1px solid var(--line); font-size: 12px; }
+  .lr > .sym { flex: 0 1 auto; }
+  .lr .via { min-width: 0; max-width: 45%; overflow: hidden; font-family: var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+  .lr > .loc { display: flex; flex: none; align-items: center; margin-left: auto; }
+  .site { display: inline-flex; align-items: center; gap: 4px; }
+  .loc .src { height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
+  .lr .pd { flex: none; min-width: 48px; padding-left: 8px; color: var(--ink3); text-align: right; }
+  .lr.md { padding: 3px 0; font-size: 13px; }
+  .lp { border-bottom: 1px solid var(--line); }
+  .lp .quiet { flex: none; min-height: 24px; font-size: 12px; }
+  .lst th { position: sticky; z-index: 1; top: 0; background: var(--paper); }
+  .lst th button { display: inline-flex; align-items: center; gap: 3px; min-height: 22px; color: inherit; font-size: 12px; text-align: inherit; white-space: normal; }
+  .lst .lgc { padding: 0; border: 0; }
+  .lst .ai-md-table { font-size: 13px; }
+}
+
+/* ---------- 点名字打开的卡片 ---------- */
+.ax .pop.card {
+  display: flex; flex-direction: column; width: 400px; padding: 0; overflow: hidden;
+
+  .cbody { display: flex; flex-direction: column; min-height: 0; padding: 10px 12px; overflow-y: auto; scrollbar-width: thin; }
+  .cbody > * { flex: none; }
+  .vs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 8px; }
+  .vs .b { height: 24px; }
+  .vb1 { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); font: 600 12px/18px var(--mono); }
+  .vb1:hover { border-color: var(--ink3); }
+  .vb1[aria-pressed=true] { border-color: var(--act); background: var(--act-bg); box-shadow: 0 0 0 1px var(--act); }
+  .ful { font: 600 14px/20px var(--mono); overflow-wrap: anywhere; }
+  .cmeta { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 2px 0 6px; color: var(--ink2); font-size: 12px; line-height: 20px; }
+  .pth { min-width: 0; overflow-wrap: anywhere; }
+  .rel { display: flex; flex-wrap: wrap; gap: 0 16px; margin-bottom: 8px; font-size: 12px; line-height: 22px; }
+  .rel .spin { width: 9px; height: 9px; }
+  .cc { flex: 1 1 auto; min-height: 58px; max-height: 188px; margin: 0 -12px; padding: 4px 0; border-block: 1px solid var(--line); overflow: auto; font: 12px/19px var(--mono); scrollbar-width: thin; }
+  .cc > p { margin: 2px 12px; font: 12px/20px var(--ui); }
+  .cc.acc { padding: 4px 12px; font-family: var(--ui); }
+  .cc.acc > p { margin: 4px 0; }
+  .vr { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; font-size: 12px; }
+  .pickl { margin: 0 -12px; }
+  .pickl .vr { padding: 0 12px; }
+  .pickl .vr:is(:hover, :focus-visible) { outline-offset: -2px; background: var(--act-bg); }
+  .role { flex: none; min-width: 16px; color: var(--ink3); }
+  .wh { flex: none; margin-left: auto; color: var(--ink3); }
+  .wh .src { height: 20px; margin: 0; font-size: 12px; line-height: 20px; }
+  .acts { gap: 6px; margin-top: 10px; }
+  .acts .tx { padding: 0 4px; }
+  .acts > .ib { margin-left: auto; }
+  .b.live { border-color: var(--live-line); background: var(--live-bg); color: var(--live); }
+}
 /* ---------- 执行记录：始终一行，点开后每一步都在；对象写不下时移到第二行，结果始终在右端成一列 ---------- */
 .ax.ai-log {
   margin: 0 0 8px; font-size: 12px;
@@ -646,8 +764,8 @@
 }
 
 /* ---------- 回答下面的调用路径和读写关系：没有外框，标题一行，下面几条关键的 ---------- */
-.ax.figs {
-  margin-top: 18px;
+.ax.figs { margin-top: 18px; }
+.ax:is(.figs, .low-win) {
 
   .ai-chain-card + .ai-chain-card { margin-top: 6px; }
   .ai-chain-card.live { box-shadow: inset 2px 0 var(--live-line); padding-left: 10px; }
@@ -669,7 +787,6 @@
 
   /* 一条路径、一处读写一行 */
   .figk { font-size: 12px; }
-  .figk.all { max-height: 320px; overflow: auto; scrollbar-width: thin; border-block: 1px solid var(--line); }
   .kr { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; }
   .flow { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; }
   .hop { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
@@ -706,6 +823,8 @@
 }
 @container ax (max-width: 379px) {
   .ax.figs .kr .pd { display: none; }
+  .ax.low-win .cname { display: none; }
+  .ax.low-win .cnt { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
   .ax .r1 ~ :is(.more, .acts) { margin-left: 0; }
   .ax.dock .chipsrow { flex-wrap: wrap; }
   .ax.dock .chipsrow > .all { margin-left: 0; }

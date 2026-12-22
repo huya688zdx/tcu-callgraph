@@ -229,7 +229,7 @@ export function toolOutcome(name, args, result, { identify, access = 'read', cli
     file: facts.file ?? call.file, range: facts.range, outcome,
     count: outcome === 'dup' && parts.length === 1 ? parts[0].count : facts.count,
     shown: facts.shown, total: facts.total, files: facts.files, tables: facts.tables, kinds: facts.kinds,
-    reach: facts.reach, writes: facts.writes, reads: facts.reads, pending: Boolean(facts.pending),
+    reach: facts.reach, callers: facts.callers, uncertain: facts.uncertain, writes: facts.writes, reads: facts.reads, pending: Boolean(facts.pending),
     candidates: idList(candidates.length ? candidates : spread.filter(Boolean), LIMITS.candidates),
     branches: branches.map(branch => clean(branch.prefix)).slice(0, LIMITS.candidates),
     // 只有一个名字且全部失败时，顶层字段已经说清楚。

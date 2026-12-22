@@ -69,12 +69,12 @@ test('同名的函数和文件标出是哪一个；这一问没有限定车型�
   assert.deepEqual((await refs()).slice(0, 5), [['x223', 'Shift_Calc()', true], ['×3', 'Task_10ms()', null], ['×3', 'Shift_Main()', null], ['', 'shift.c:6', null], ['×3', 'shift.c:7', null]]);
   // 点开先选，选了才标出来；画布上正好有 x223 也不替读者选。标出不改画布的选中项。
   await browser.evaluate("document.querySelectorAll('.ai-msg-text .sym')[2].click()");
-  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ex .pick')].map(b => [b.children[0].textContent, b.children[1].textContent, b.children[2].textContent])"),
-    [['x222', 'vehicle/x222/app/shift.c:9', '不在画布上'], ['x223', FILE + ':9', '在画布上'], ['x251', 'vehicle/x251/app/shift.c:9', '不在画布上']]);
-  assert.equal(await browser.evaluate('__cg.aiOverlay'), null);
-  await browser.evaluate("document.querySelectorAll('.ex .pick')[1].click()");
+  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.card .pickl .vr')].map(b => [b.children[1].textContent, b.children[2].title, b.children[2].textContent, b.children[3].textContent])"),
+    [['x222', 'vehicle/x222/app/shift.c', 'app/shift.c:9', '不在画布上'], ['x223', FILE, 'app/shift.c:9', '在画布上'], ['x251', 'vehicle/x251/app/shift.c', 'app/shift.c:9', '不在画布上']]);
+  assert.deepEqual(await browser.evaluate("[__cg.aiOverlay, document.querySelectorAll('.card .cl, .card .rel').length]"), [null, 0], '没有选定以前不给源码');
+  await browser.evaluate("document.querySelectorAll('.card .pickl .vr')[1].click()");
   assert.deepEqual(await browser.evaluate('[__cg.aiOverlay.nodeIds, __cg.selected.node]'), [[shiftId('x223', 'Shift_Main')], null]);
-  assert.equal(await browser.evaluate("document.querySelectorAll('.ex').length"), 0);
+  assert.equal(await browser.evaluate("document.querySelector('.card [aria-pressed=true]').textContent"), 'x223');
 });
 
 test('源码就地展开：引用的行、未提交的旧行、所在函数；Esc 逐个收起，焦点和位置还原，不关助手', async t => {
