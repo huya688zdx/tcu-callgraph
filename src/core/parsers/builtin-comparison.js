@@ -4,6 +4,7 @@ import { lex } from '../lexer.js';
 import { fingerprint } from '../source-fingerprint.js';
 import { expandSeq } from '../preproc.js';
 import { analysisSources } from './builtin-dataflow.js';
+import { splitWorlds, variableId, variantsOf } from '../variants.js';
 
 export { fingerprint };
 const unionKeys = (a, b) => new Set([...a.keys(), ...b.keys()]);
@@ -47,10 +48,9 @@ function localTarget(node) {
 function functionWrites(fn, model, id, findMacros) {
   const { reads, writes } = model._df.fnAccess.get(id) || {};
   if (!writes?.size) return new Map();
-  const byName = (records) => new Map([...records].map(([varId, rec]) => {
-    const variable = model._df.byId.get(varId);
-    return [variable.name, { varId, rec, variable }];
-  }));
+  // 公共函数读写的同名变量在各车型里各是一个。
+  const byName = (records) => Map.groupBy([...records].map(([varId, rec]) => ({ varId, rec, variable: model._df.byId.get(varId) })),
+    ({ variable }) => variable.name);
   const readNames = byName(reads), writeNames = byName(writes);
   const callees = model._index.outAdj.get(id) || [];
   const results = new Map(), locals = new Map();
@@ -60,13 +60,12 @@ function functionWrites(fn, model, id, findMacros) {
     if (!node) return;
     const ref = reference(node);
     if (ref) {
-      const read = readNames.get(ref.name);
       if (locals.has(ref.name)) {
         for (const local of locals.get(ref.name)) {
           inputs.push(...local.inputs);
           localEffects.add(local);
         }
-      } else if (read?.rec.lines.has(lineOf(node))) {
+      } else for (const read of readNames.get(ref.name) || []) if (read.rec.lines.has(lineOf(node))) {
         inputs.push({ id: read.varId, field: accessFields(read.rec, read.variable).includes('') ? '' : ref.field });
       }
       for (let part = node; part; part = part.childForFieldName('argument')) {
@@ -109,15 +108,16 @@ function functionWrites(fn, model, id, findMacros) {
   function record(target, operation, guards, sources, indirect = false) {
     const ref = reference(target);
     if (!ref || locals.has(ref.name)) return;
-    const write = writeNames.get(ref.name);
-    if (!write?.rec.lines.has(lineOf(target)) || (indirect && !write.rec.indirect)) return;
-    if (ref.field && !write.rec.fields.has(ref.field) && !write.rec.indirect) return;
-    if (!ref.field && !write.rec.whole && !write.rec.indirect) return;
-    const field = write.variable.containsUnion || write.rec.indirect ? '' : ref.field;
-    if (!results.has(write.varId)) results.set(write.varId, new Map());
-    const fields = results.get(write.varId);
-    if (!fields.has(field)) fields.set(field, []);
-    fields.get(field).push(effect(operation, guards, sources));
+    for (const write of writeNames.get(ref.name) || []) {
+      if (!write.rec.lines.has(lineOf(target)) || (indirect && !write.rec.indirect)) continue;
+      if (ref.field && !write.rec.fields.has(ref.field) && !write.rec.indirect) continue;
+      if (!ref.field && !write.rec.whole && !write.rec.indirect) continue;
+      const field = write.variable.containsUnion || write.rec.indirect ? '' : ref.field;
+      if (!results.has(write.varId)) results.set(write.varId, new Map());
+      const fields = results.get(write.varId);
+      if (!fields.has(field)) fields.set(field, []);
+      fields.get(field).push(effect(operation, guards, sources));
+    }
   }
 
   function visit(node, guards, shadowed) {
@@ -233,7 +233,8 @@ function mergeDefinitions(target, definitions) {
   }
 }
 
-export async function definitionsOf(model, findMacros, prevDefs = null, { retainByFile = true } = {}) {
+export async function definitionsOf(model, macrosIn, prevDefs = null, { retainByFile = true } = {}) {
+  const space = variantsOf(model);
   const { sources, failedFiles } = analysisSources(model);
   if (failedFiles) throw new Error('部分源码读取失败，无法完成工程比较');
   const parser = await getParser();
@@ -242,8 +243,9 @@ export async function definitionsOf(model, findMacros, prevDefs = null, { retain
   const previousFiles = prevDefs?._byFile;
   const accesses = retainByFile || previousFiles ? fileAccessSummary(model) : null;
   for (const f of sources) {
+    const findMacros = text => macrosIn(text, f.rel);
     const sig = accesses && createHash('sha256').update(JSON.stringify([
-      f.src, f.expanded, accesses.get(f.rel), [...findMacros(f.src)].sort(),
+      f.src, f.expanded, ...(f.alternatives ? [f.alternatives] : []), accesses.get(f.rel), [...findMacros(f.src)].sort(),
     ])).digest('hex');
     let file = previousFiles?.get(f.rel);
     if (!file || file.sig !== sig) {
@@ -255,12 +257,22 @@ export async function definitionsOf(model, findMacros, prevDefs = null, { retain
         const rawDefs = collectDefinitions(rawTree.rootNode);
         file.other = fingerprint(rawDefs.other.join('\n'));
         const collect = definitions => definitions.map(d => {
-          const id = d.kind === 'fn' ? `${f.rel}::${d.name}` : d.isStatic ? `var::${f.rel}::${d.name}` : `var::${d.name}`;
+          const id = d.kind === 'fn' ? `${f.rel}::${d.name}` : variableId(space, { ...d, file: f.rel });
           return [id, { text: d.text, value: fingerprint(d.text), isExtern: d.isExtern }];
         });
         mergeDefinitions(file.raw, collect(rawDefs.definitions));
         if (expandedTree === rawTree) file.expanded = file.raw;
         else mergeDefinitions(file.expanded, collect(collectDefinitions(expandedTree.rootNode).definitions));
+        // 公共函数在任何一个车型下的展开变了都算展开变化。
+        for (const text of f.alternatives || []) {
+          const tree = parser.parse(text);
+          try {
+            for (const [id, d] of collect(collectDefinitions(tree.rootNode).definitions)) {
+              const main = file.expanded.get(id);
+              if (main && main.value !== d.value) file.expanded.set(id, { ...main, value: fingerprint(main.value + ' ' + d.value) });
+            }
+          } finally { tree.delete(); }
+        }
         const rawFunctions = collectFunctions(rawTree.rootNode);
         const expandedFunctions = expandedTree === rawTree ? rawFunctions : collectFunctions(expandedTree.rootNode);
         for (const [name, fn] of rawFunctions) {
@@ -294,13 +306,20 @@ export function macroDiff(beforeModel, afterModel) {
   const newMacros = new Map(afterModel.macros.map((m) => [macroKey(m), m]));
   const signature = (macro) => macro && fingerprint(JSON.stringify(macro.params) + ' ' + macro.raw);
   const macroChanges = [...unionKeys(oldMacros, newMacros)].filter(key => signature(oldMacros.get(key)) !== signature(newMacros.get(key)));
-  const before = new Map(beforeModel.macros.map(m => [m.name, m]));
-  const after = new Map(afterModel.macros.map(m => [m.name, m]));
-  const names = new Set(macroChanges.map(key => (newMacros.get(key) || oldMacros.get(key)).name));
+  // 各车型的同名宏各比各的：每组世界一张按名字查的表，没有变体时只有一张。
+  const space = variantsOf(afterModel);
+  const changed = macroChanges.map(key => newMacros.get(key) || oldMacros.get(key));
+  const parts = splitWorlds(space.all, new Set([...beforeModel.macros, ...afterModel.macros].map(m => space.mask(m.file))));
+  const tableOf = (macros, part) => new Map(macros.filter(m => space.mask(m.file) & part)
+    .sort((a, b) => space.size(a.file) - space.size(b.file)).map(m => [m.name, m]));
+  const tables = parts.map(part => ({ part, before: tableOf(beforeModel.macros, part), after: tableOf(afterModel.macros, part) }));
+  const names = new Set(changed.map(macro => macro.name));
   const numeric = (body) => /^[+-]?\s*(?:0[xX][\da-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?)$/.test(body.replace(/[()]/g, '').trim());
-  const macroDetails = [...names].map(name => {
-    const a = before.get(name), b = after.get(name);
-    return { id: 'macro::' + name, name, file: (b || a).file, before: a?.raw ?? null, after: b?.raw ?? null,
+  const macroDetails = [...new Map(changed.map(m => [`${space.tag(m.file)}\0${m.name}`, m])).values()].map(({ name, file: at }) => {
+    const { before, after } = tables.find(({ part }) => part & space.mask(at));
+    const a = before.get(name), b = after.get(name), variant = space.tag(at);
+    return { id: `macro::${variant ? variant + '::' : ''}${name}`, name, file: (b || a).file, ...(variant ? { variant } : {}),
+      before: a?.raw ?? null, after: b?.raw ?? null,
       isNumeric: [a, b].filter(Boolean).every(m => m.params === null && numeric(m.raw)) };
   });
   const references = (definition, macros) => {
@@ -322,14 +341,21 @@ export function macroDiff(beforeModel, afterModel) {
     const refs = references(definition, macros);
     return new Set([...refs].filter(name => names.has(name)));
   };
-  const macrosIn = text => new Set([...used(text, before), ...used(text, after)]);
-  const changedExpansion = (definition) => {
-    const candidates = macrosIn(definition);
-    if (!candidates.size) return candidates;
-    const tokens = lex(definition);
-    const expanded = (macros) => JSON.stringify(expandSeq(tokens, macros).map(t => [t.t, t.v]));
-    const current = expanded(after);
-    return new Set([...candidates].filter(name => current !== expanded({ get: key => key === name ? before.get(key) : after.get(key) })));
+  // 一段定义只看它所在车型的宏；公共代码逐车型查看。
+  const visible = file => (file === undefined || space.none ? tables : tables.filter(({ part }) => part & space.mask(file)));
+  const macrosIn = (text, file) => new Set(visible(file).flatMap(({ before, after }) => [...used(text, before), ...used(text, after)]));
+  const changedExpansion = (definition, file) => {
+    const tokens = lex(definition), found = new Set();
+    for (const { before, after } of visible(file)) {
+      const candidates = new Set([...used(definition, before), ...used(definition, after)]);
+      if (!candidates.size) continue;
+      const expanded = (macros) => JSON.stringify(expandSeq(tokens, macros).map(t => [t.t, t.v]));
+      const current = expanded(after);
+      for (const name of candidates) {
+        if (current !== expanded({ get: key => key === name ? before.get(key) : after.get(key) })) found.add(name);
+      }
+    }
+    return found;
   };
   return { macroChanges, macroDetails, macrosIn, changedExpansion };
 }

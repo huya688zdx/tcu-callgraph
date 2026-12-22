@@ -674,10 +674,10 @@ async function getOrBuildFlowchart(projectId, model, fn, opts = {}) {
     const models = [model, otherFn ? otherModel : null].map((item, i) => {
       if (!item) return null;
       if (previous[i]?.deref() === item._index) return undefined;
-      const { root, parserId, files, includes, functions, externals, edges, headerSymbols,
+      const { root, parserId, files, includes, functions, externals, edges, headerSymbols, variants,
         externalHeaders, buildDefines, macroArgs, compilationUnits, pruneInactive, includeDirs,
         includeOptions, forcedIncludes, macroIncludes, languageStandard, workingDirectory, _sourceFiles, _sourceBuffers } = item;
-      return analysisModel({ root, parserId, files, includes, functions, externals, edges, headerSymbols,
+      return analysisModel({ root, parserId, files, includes, functions, externals, edges, headerSymbols, variants,
         externalHeaders, buildDefines, macroArgs, compilationUnits, pruneInactive, includeDirs,
         includeOptions, forcedIncludes, macroIncludes, languageStandard, workingDirectory, _sourceFiles, _sourceBuffers });
     });

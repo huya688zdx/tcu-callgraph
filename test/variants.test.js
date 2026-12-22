@@ -6,6 +6,8 @@ import { taskPeriods, withTaskPeriods } from '../src/core/task-periods.js';
 import { traceToTasks } from '../src/core/task-trace.js';
 import { dataflowFor, listGlobals, sharedVariables } from '../src/core/dataflow.js';
 import { pairDataflow } from '../src/core/pair-dataflow.js';
+import { compareProjects } from '../src/core/compare.js';
+import { buildFlowchart } from '../src/core/flowchart.js';
 import { detectVariants, outlineSource, projectModel, variantIndex } from '../src/core/variants.js';
 import { LAYOUTS, modularProject, random, variantProject, writeProject } from './fixtures/variant-project.js';
 
@@ -265,6 +267,47 @@ test('随机多车型工程：变量读写只连到本车型的定义', async (t
       assert.equal(describe(`seed=${seed} ${world.label}`, touching, project.readers(world)), '');
     }
   }
+});
+
+const cfg = (id, fn, gears = id + 5) => `#ifndef VEH_CFG_H\n#define VEH_CFG_H\n#define VEH_ID ${id}\n#define VEH_GEARS ${gears}\n#define VEH_STEP(x) ${fn}((x), VEH_GEARS)\n#endif`;
+const vehicleFiles = (name, id, fn) => ({
+  [`vehicle/${name}/inc/veh_cfg.h`]: cfg(id, fn),
+  [`vehicle/${name}/ctrl.c`]: `#include "veh_cfg.h"\nint g_mode = ${id};\nint Veh_Main(int x) { g_mode = VEH_GEARS; return VEH_STEP(x); }`,
+});
+const comparable = {
+  'lib/lib.c': 'int Lib_A(int x, int y) { return x; }\nint Lib_B(int x, int y) { return y; }', 'inc/shared.h': 'extern int g_mode;',
+  'app/run.c': '#include "veh_cfg.h"\n#include "shared.h"\nint App_Run(int x) { return Veh_Main(x) + g_mode; }\nint App_Step(int x) { return VEH_STEP(x); }',
+  ...vehicleFiles('Z144', 1, 'Lib_A'), ...vehicleFiles('Z155', 2, 'Lib_B'),
+};
+
+test('比较：只改一个车型的宏，只有这个车型和用到它的公共函数受影响', async (t) => {
+  const after = { ...comparable, 'vehicle/Z144/inc/veh_cfg.h': cfg(1, 'Lib_A', 9) };
+  const sides = [comparable, comparable, after].map(files => writeProject(project(files), t));
+  const result = await compareProjects(...sides);
+  assert.deepEqual(result.macroDetails.map(m => [m.id, m.variant, m.before, m.after]), [['macro::Z144::VEH_GEARS', 'Z144', '6', '9']]);
+  const macro = result.model.functions.filter(fn => fn.macroImpact).map(fn => fn.id).sort();
+  assert.deepEqual(macro, ['app/run.c::App_Step', 'vehicle/Z144/ctrl.c::Veh_Main']);
+  assert.ok(result.model.functions.find(fn => fn.id === 'vehicle/Z155/ctrl.c::Veh_Main').change === 'existing');
+});
+
+test('比较：新增一个车型目录时，已有车型的变量和调用保持不变', async (t) => {
+  const { 'vehicle/Z155/ctrl.c': ctrl, 'vehicle/Z155/inc/veh_cfg.h': header, ...before } = comparable;
+  const sides = [comparable, before, comparable].map(files => writeProject(project(files), t));
+  const result = await compareProjects(...sides);
+  const by = change => [...result.model.functions, ...result.model.variables].filter(n => n.change === change).map(n => n.id).sort();
+  assert.deepEqual(by('added'), ['var::@Z155::g_mode', 'vehicle/Z155/ctrl.c::Veh_Main']);
+  assert.deepEqual(by('deleted'), []);
+  const added = result.model.edges.filter(e => e.change === 'added' && e.kind !== 'var').map(e => `${e.from}->${e.to}`).sort();
+  assert.deepEqual(added, ['app/run.c::App_Run->vehicle/Z155/ctrl.c::Veh_Main', 'app/run.c::App_Step->lib/lib.c::Lib_B', 'vehicle/Z155/ctrl.c::Veh_Main->lib/lib.c::Lib_B']);
+});
+
+test('流程图按函数所在车型取宏，公共函数列出每个车型的被调函数', async (t) => {
+  const model = await buildIndex(writeProject(project(comparable), t));
+  const callees = async id => (await buildFlowchart(model, model._index.byId.get(id))).nodes.flatMap(n => n.callees.map(c => [c.id, c.variant]));
+  assert.deepEqual(await callees('vehicle/Z144/ctrl.c::Veh_Main'), [['lib/lib.c::Lib_A', undefined]]);
+  assert.deepEqual(await callees('vehicle/Z155/ctrl.c::Veh_Main'), [['lib/lib.c::Lib_B', undefined]]);
+  assert.deepEqual(await callees('app/run.c::App_Run'), [['vehicle/Z144/ctrl.c::Veh_Main', 'Z144'], ['vehicle/Z155/ctrl.c::Veh_Main', 'Z155']]);
+  assert.deepEqual((await callees('app/run.c::App_Step')).map(([id]) => id).sort(), ['lib/lib.c::Lib_A', 'lib/lib.c::Lib_B']);
 });
 
 test('公共调度表和任务注册登记的函数，各车型的实现都是任务入口', async (t) => {
