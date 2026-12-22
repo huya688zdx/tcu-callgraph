@@ -1932,7 +1932,8 @@ function clearChainHover(nodeId) {
 
 function renderChainCards(box, chains) {
   if (!Array.isArray(chains) || !chains.length) return;
-  const txtEl = box.querySelector('.ai-msg-text');
+  // 流式回复会分批送来链路，接在已有卡片之后才能保持模型给出的先后。
+  let previous = [...box.querySelectorAll(':scope > .ai-chain-card')].at(-1) || box.querySelector('.ai-msg-text');
   for (const chain of chains.slice(0, 6)) {
     const steps = Array.isArray(chain?.steps) ? chain.steps : [];
     if (!steps.length) continue;
@@ -2008,9 +2009,9 @@ function renderChainCards(box, chains) {
       body.appendChild(nodeBtn);
     });
     card.append(head, body);
-    const anchor = txtEl?.nextSibling || null;
-    if (anchor) box.insertBefore(card, anchor);
+    if (previous) previous.after(card);
     else box.appendChild(card);
+    previous = card;
   }
   syncOverlayButtons(box);
 }

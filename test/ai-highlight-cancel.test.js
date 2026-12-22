@@ -73,6 +73,8 @@ test('助手高亮可以再点取消、按 Esc 取消、在画布提示条上取
     return JSON.stringify([state.view.nodes, state.view.edges.map(e => e.points), state.view.groups, state.roots,
       state.expansions, state.activeBookmark, state.selected, history.stack.length, history.idx]);
   })()`);
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.ai-chain-title')].map(el => el.textContent.split(' ').at(-1))"),
+    ['初始化', '只有入口'], '链路卡片按模型给出的顺序排列');
   const camera = () => page.evaluate('JSON.stringify(window.__cg.cam)');
   const plain = await pixels(), before = await saved(), at = await camera();
 
