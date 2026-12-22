@@ -268,6 +268,19 @@ test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、�
     samePlace({ ...a, x: a.x + shown.x - half.x }, b);
     await pressKey({ key: 'Home', code: 'Home', vk: 36 });
     await settle();
+    // 缩略图压住刚点的方框时让到左边，画面仍不动。
+    const map = await evaluate(`(() => { const r = document.getElementById('flowchartMap').getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
+    const low = await box('while (level');
+    await mouse('mouseWheel', a.left + 30, a.top + 60, { deltaX: low.x + low.w - map.x - 40, deltaY: low.y + low.h / 2 - map.y - 40 });
+    await settle();
+    a = await view();
+    const covered = await box('while (level');
+    await press(covered.x + covered.w / 2, covered.y + covered.h / 2);
+    await settle();
+    samePlace(a, await view(), 0.01);
+    assert.ok(await evaluate(`document.getElementById('flowchartMap').getBoundingClientRect().right`) < covered.x);
+    await pressKey({ key: 'Home', code: 'Home', vk: 36 });
+    await settle();
   });
 
   await t.test('点分支一次走到目标，可以退回原处', async () => {

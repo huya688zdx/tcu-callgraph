@@ -5,7 +5,7 @@ import { saveExport } from './export.js';
 import { state, THEME } from './state.js';
 import { deletedEdgeMarkSvg } from '/core/labels.js';
 import { captureView, centreNode, isVisible, keepInside, openingView, overview, READABLE, remaining, resumeView,
-  reveal, sameNode, zoomAround, zoomLimits } from './flowchart-view.js';
+  reveal, sameNode, screenBox, zoomAround, zoomLimits } from './flowchart-view.js';
 
 const branchColors = { ON: ['#dcfce7', '#15803d'], OFF: ['#fef3c7', '#b45309'] };
 
@@ -369,6 +369,13 @@ function slideLayer(svg) {
   return true;
 }
 
+/** 缩略图平时在右下角；刚选中的方框被它压住时换到左下角，画面不动。 */
+function clearMapFrom(box) {
+  ui.map.classList.remove('left');
+  const map = mapBox();
+  if (map && box.x + box.w > map.x && box.x < map.x + map.w && box.y + box.h > map.y && box.y < map.y + map.h) ui.map.classList.add('left');
+}
+
 function drawCamera() {
   const svg = ui.canvas.firstElementChild;
   if (!svg || !graph) return;
@@ -529,6 +536,7 @@ function select(node, { edge = null, pad = 12, avoid } = {}) {
   drawSelection();
   if (!node) return;
   const from = goal(), to = keepInside(reveal(from, node, size, { pad, avoid }), graph, size);
+  clearMapFrom(screenBox(node, to));
   if (to.x !== from.x || to.y !== from.y) { mode = 'free'; glideTo(to, null, 80); }
 }
 
