@@ -164,6 +164,21 @@ test('别的车型改了宏，自己的取值没变，结果也可能要变', as
   assert.deepEqual(calls(literal.model, 'common/app.c::App'), [], '取值仍各不相同，但都只是数');
 });
 
+test('公共头文件的条件用到排在后面的车型头文件，各车型取值相同时也要算对', async (t) => {
+  const files = {
+    'common/lib.c': 'int Lib_A(int x) { return x; }\nint Lib_B(int x) { return x; }\n',
+    'common/app.c': '#include "sel.h"\nint App(int x) { return STEP(x) + Veh_Main(x); }\n',
+    'common/sel.h': '#include "veh.h"\n#if VEH_ID == 2\n#define PICK 1\n#endif\n',
+    'common/top.h': '#if PICK\n#define STEP Lib_A\n#else\n#define STEP Lib_B\n#endif\n',
+  };
+  for (const v of ['Z144', 'Z155']) Object.assign(files, { [`vehicle/${v}/veh.h`]: '#define VEH_ID 2\n', [`vehicle/${v}/ctrl.c`]: '#include "veh.h"\nint Veh_Main(int x) { return x; }\n' });
+  const step = built => built.edges.filter(e => e.from === 'common/app.c::App' && e.callee.startsWith('Lib_')).map(e => [e.callee, ...e.variants || []]).sort();
+  const { model, next } = await steps(t, files);
+  assert.deepEqual(step(model), [['Lib_A']]);
+  assert.deepEqual(step((await next({ 'vehicle/Z155/veh.h': '#define VEH_ID 3\n' })).model), [['Lib_A', 'Z144'], ['Lib_B', 'Z155']]);
+  assert.deepEqual(step((await next({ 'vehicle/Z144/veh.h': '#define VEH_ID 3\n' })).model), [['Lib_B']]);
+});
+
 test('车型的叫法随新目录改变时，没有改过的公共文件不留下旧标签', async (t) => {
   const files = { 'common/app.c': '#include "veh.h"\n#if VEH_ID == 1\nint Only(int x) { return x; }\n#endif\nint App(int x) { return Veh_Main(x); }\n' };
   for (const [i, v] of ['a1', 'b2'].entries()) {

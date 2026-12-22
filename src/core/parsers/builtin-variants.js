@@ -396,8 +396,9 @@ export function watchView(view, asked = new Set()) {
 export function settleMacros(space, headers, tokensOf) {
   const table = new VariantMacros(space, headers);
   const used = new Map(headers.map(({ rel }) => [rel, []]));
+  const holds = (rel, { worlds, asked }) => asked.every(([name, answer]) => table.answer(name, worlds, rel) === answer);
   const evaluate = ({ rel, runs = [] }, worlds) => {
-    const done = used.get(rel), fits = run => run.worlds === worlds && run.asked.every(([name, answer]) => table.answer(name, worlds, rel) === answer);
+    const done = used.get(rel), fits = run => run.worlds === worlds && holds(rel, run);
     let run = done.find(fits);
     if (run) return run;
     run = runs.find(fits);
@@ -417,7 +418,8 @@ export function settleMacros(space, headers, tokensOf) {
       if (table.put(header.rel, runs)) changed = true;
     }
     if (!changed) break;
-    pending = headers.filter(({ conditions }) => conditions.some(name => table.isSplit(name)));
+    // 第一轮求值时后面的头文件还没有登记，即使各车型取值都一样，当时的答案也可能已经不对。
+    pending = headers.filter(({ rel }) => !table.runsOf(rel).every(run => holds(rel, run)));
   }
   return { table, runs: used };
 }
