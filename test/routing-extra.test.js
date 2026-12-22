@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { routeEdges, pathBlockedByNodes, pathCrossesBody, routeOverlapConflicts } from '../src/core/routing.js';
-import { mergeSharedRoutes } from '../src/core/layout-metrics.js';
+import { improveEdgeRoutes } from '../src/core/route-board.js';
 
 test('共线中点可以推翻旧面提示和旧折线，手工钉面及第三方框仍有效', () => {
   const nodes = [{ id: 'a', x: 0, y: 80, w: 80, h: 40 }, { id: 'b', x: 320, y: 70, w: 100, h: 60 }];
@@ -10,12 +10,13 @@ test('共线中点可以推翻旧面提示和旧折线，手工钉面及第三�
   assert.deepEqual(e.points, [[80, 100], [320, 100]]);
   const detour = [[40, 80], [40, 30], [370, 30], [370, 70]];
   e.points = structuredClone(detour);
-  mergeSharedRoutes({ nodes, edges: [e] });
+  improveEdgeRoutes({ nodes, edges: [e] }, [e]);
   assert.deepEqual(e.points, [[80, 100], [320, 100]]);
   const box = { id: 'third.c', x: 150, y: 60, w: 70, h: 100 };
   e.points = structuredClone(detour);
-  mergeSharedRoutes({ nodes, edges: [e], groups: [box] });
-  assert.deepEqual(e.points, detour);
+  improveEdgeRoutes({ nodes, edges: [e], groups: [box] }, [e]);
+  assert.deepEqual([e.points[0], e.points.at(-1)], [detour[0], detour.at(-1)], '直线被第三方框挡住时仍从上方绕行');
+  assert.ok(e.points.length === 4 && !pathCrossesBody(e.points, box));
   e.fromSide = 'top';
   routeEdges(nodes, [e]);
   assert.deepEqual(e.points[0], [40, 80]);

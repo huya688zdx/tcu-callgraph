@@ -251,7 +251,7 @@ function findPath(starts, goals, turn, floor, limit) {
  *   - turn: 每个弯的价；floor: 走一个像素最少要付的价
  *   - limit: 只要比它便宜的路，没有就返回 null
  *   - lines: 另加的坐标线 [横线的 y, 竖线的 x]
- *   - price: 在标好长度的网格上改价
+ *   - price: 在标好长度的网格上改价，见 RouteIndex.price
  *   - clashes: 这条路压住了哪些不许压的线段 [axis, at, lo, hi]；返回 null 表示再怎么让都躲不开
  * @returns {{start, goal, points, cost, area}} area 是找过的范围 [minX, maxX, minY, maxY]
  */

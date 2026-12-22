@@ -3,8 +3,9 @@ import { createRequire } from 'node:module';
 import { tarjan } from './index.js';
 import { numberedCallLabel } from './labels.js';
 import { periodLabels } from './task-periods.js';
-import { textWidth, routeScore, directoryWhitespace, improveEdgeRoutes, mergeSharedRoutes, RouteBoard } from './layout-metrics.js';
-import { edgeStyleKey, routeEdges, routeOverlapConflicts, straightConnection, shortPortDeficit, nearFacing, pathCrossesBody, portAt } from './routing.js';
+import { textWidth, routeScore, directoryWhitespace } from './layout-metrics.js';
+import { routeView, settleView, repairView } from './route-board.js';
+import { edgeStyleKey, routeOverlapConflicts, portAt } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
 const require = createRequire(import.meta.url);
 const ELK = require('elkjs/lib/elk.bundled.js');
@@ -382,50 +383,6 @@ export function validLayout(view) {
     return !barriers.crossed(pts, a.group, b.group, true) && !obstacles.pathBlocked(pts, obstacles.number(e.from), obstacles.number(e.to)) &&
       !obstacles.crossesBody(pts);
   }) && !routeOverlapConflicts(view.edges).length;
-}
-
-// 端点所属框及其祖先允许进出，其余框只取最外层作障碍。需绕行的同组边一起布线。
-function avoidSiblingBoxes(board, subset) {
-  const { view, boxes, routes, numbers, obstacles } = board, pairs = new Map();
-  for (const edge of subset) {
-    if (!edge.points?.length) continue;
-    const a = obstacles.get(edge.from).group, b = obstacles.get(edge.to).group, key = JSON.stringify(a < b ? [a, b] : [b, a]);
-    if (!pairs.has(key)) pairs.set(key, { a, b, edges: [] });
-    if ((!edge.custom && board.conflict(edge)) || boxes.crossed(edge.points, a, b, true)) pairs.get(key).edges.push(edge);
-  }
-  for (const { a, b, edges } of pairs.values()) {
-    if (!edges.length) continue;
-    const trials = edges.map((e) => ({ ...e, points: e.points.map((p) => [...p]) }));
-    const inside = view.nodes.filter((n) => !boxes.boxes.length || n.group === a || n.group === b);
-    for (const e of edges) routes.replace(numbers.get(e), []);
-    routeEdges([...inside, ...boxes.outerBoxes(a, b).map((box) => ({ ...box, id: Symbol(box.id) }))], trials,
-      { layoutDirection: view.layoutDirection, groupDirections: board.directions, optimizeFaces: true, routes });
-    trials.forEach((trial, i) => board.move(edges[i], trial.blocked ? edges[i].points : trial.points));
-  }
-}
-
-function finishRoutes(board, subset) {
-  if (!subset.length) return;
-  avoidSiblingBoxes(board, subset);
-  mergeSharedRoutes(board.view, subset, board);
-  // 当不同文件对争用同一端口时，固定其余边单独重试，只接受异色重合长度下降的路线。
-  for (const { e } of subset.map((e) => ({ e, conflict: board.conflict(e) })).filter(({ conflict }) => conflict)
-    .sort((a, b) => b.conflict - a.conflict)) {
-    const before = e.points, conflict = board.conflict(e);
-    if (!conflict) continue;
-    avoidSiblingBoxes(board, [e]);
-    if (board.conflict(e) >= conflict) board.move(e, before);
-  }
-}
-
-/** 跨文件的线才值得为减少拐点换面 */
-const acrossFiles = (board) => (e) => board.obstacles.get(e.from)?.file !== board.obstacles.get(e.to)?.file;
-
-function finalizeCandidate(view) {
-  const board = new RouteBoard(view);
-  improveEdgeRoutes(view, view.edges, acrossFiles(board), false, board);
-  finishRoutes(board, view.edges);
-  return fitRoutedBounds(view);
 }
 
 /** 保护基准布局已成立的同级调用顺序与跨顶层容器数据流向，源码行号同样生效。 */
@@ -1104,23 +1061,23 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
   return deferRouting ? view : routeCandidate(view);
 }
 
+/** 给摆好的画面布线，只求合法、能比较优劣；选中的那一张再用 polishRoutes 整理。 */
 function routeCandidate(view) {
-  const edges = view.edges;
-  // 克隆边送入路由器，避免写入临时属性破坏输出契约。
-  const routed = edges.map(e => e.custom && e.points ? { ...e, points: e.points.map(p => [...p]) } : { ...e });
-  view.edges = routed;
-  const obstacles = new ObstacleIndex(view.nodes);
-  routeEdges(view.nodes, routed, { obstacles, layoutDirection: view.layoutDirection,
-    groupDirections: new Map(view.groups.map(g => [g.id, g.layoutDirection])), optimizeFaces: true });
-  const board = new RouteBoard(view, obstacles);
-  improveEdgeRoutes(view, routed, acrossFiles(board), false, board);
-  const bad = routed.filter((e) => e.blocked || obstacles.pathBlocked(e.points, obstacles.number(e.from), obstacles.number(e.to)) ||
-    pathCrossesBody(e.points, obstacles.get(e.from)) || pathCrossesBody(e.points, obstacles.get(e.to)));
-  if (bad.length) improveEdgeRoutes(view, bad, () => true, false, board);
-  finishRoutes(board, routed);
-  view.edges = edges.map((e, i) => ({ ...e, points: routed[i].points }));
-
+  onCopies(view, routeView);
   return fitRoutedBounds(view);
+}
+
+function polishRoutes(view) {
+  onCopies(view, settleView);
+  return fitRoutedBounds(view);
+}
+
+/** 克隆边送入路由器，只取回折线，避免写入临时属性破坏输出契约。 */
+function onCopies(view, route) {
+  const { edges } = view;
+  view.edges = edges.map((e) => ({ ...e, points: e.points?.map((p) => [...p]) }));
+  route(view);
+  view.edges = edges.map((e, i) => ({ ...e, points: view.edges[i].points }));
 }
 
 function fitRoutedBounds(view) {
@@ -1163,7 +1120,7 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
     const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', fileDir: 'RIGHT', dirDir: 'DOWN',
       period: periodGroups(sized, edges), previous: previous?.groupMode === 'period' ? previous : null });
     view.groupMode = 'period';
-    return withRoot(view, rootLabel);
+    return withRoot(polishRoutes(view), rootLabel);
   }
   if (previous?.groupMode === 'period' || previous?.containers?.some(box => box.kind === 'period-lane')) previous = null;
   // 删除时保留空位的几何快照。重新加入同一批节点时直接复用，避免再次
@@ -1220,36 +1177,8 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       groups: group ? (previous.groups || []).filter((g) => files.has(g.id)).map((g) => ({ ...g })) : [],
       containers: group ? (previous.containers || []).filter((c) => c.root || directories.has(c.id)).map((c) => ({ ...c })) : [],
     };
-    const board = new RouteBoard(view), { obstacles, boxes } = board;
-    const conflicts = new Set(view.edges.filter(e => e.points && board.conflict(e)));
-    const reroute = [], polish = [];
-    for (const e of view.edges) {
-      if (!e.points) { reroute.push(e); continue; }
-      const a = obstacles.get(e.from), b = obstacles.get(e.to);
-      if ((!e.custom && conflicts.has(e)) || boxes.crossed(e.points, a.group, b.group, true) ||
-          obstacles.crossesBody(e.points)) { reroute.push(e); continue; }
-      if (e.custom || e.from === e.to || e.points.length < 3) continue;
-      const direct = straightConnection(e, a, b);
-      if (direct && !obstacles.pathBlocked(direct.points, obstacles.number(a.id), obstacles.number(b.id)) &&
-          !boxes.crossed(direct.points, a.group, b.group, true) && !board.conflict(e, direct.points)) {
-        board.move(e, direct.points);
-      } else if (!e.fromSide && !e.toSide && shortPortDeficit(e.points)) {
-        const faces = nearFacing(a, b);
-        if (faces && [portAt(a, faces[0]), portAt(b, faces[1])].some((port, i) => {
-          const end = i ? e.points.at(-1) : e.points[0];
-          return port[0] !== end[0] || port[1] !== end[1];
-        })) polish.push(e);
-      }
-    }
-    if (reroute.length) {
-      for (const e of reroute) board.routes.replace(board.numbers.get(e), []);
-      routeEdges(view.nodes, reroute, { obstacles, routes: board.routes, layoutDirection: direction, groupDirections });
-      for (const e of reroute) board.move(e, e.points);
-    }
-    const changed = [...reroute, ...polish];
-    improveEdgeRoutes(view, changed, () => false, false, board);
-    finishRoutes(board, changed);
-    for (const e of changed) for (const [x, y] of e.points) {
+    onCopies(view, repairView);
+    for (const e of view.edges) for (const [x, y] of e.points) {
       view.width = Math.max(view.width, x + ROOT_PAD);
       view.height = Math.max(view.height, y + ROOT_PAD);
     }
@@ -1310,19 +1239,19 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       const candidate = await bottomUpCandidate(sized, edges, { ...cfg, cache, deferRouting: true });
       if (!candidate) continue;
       if (serial) {
-        if (validLayout(routeCandidate(candidate))) return withRoot(candidate, rootLabel);
+        if (validLayout(routeCandidate(candidate))) return withRoot(polishRoutes(candidate), rootLabel);
       } else if (!candidates.length || preservesSemanticOrder(candidates[0].view, candidate, edges)) {
         candidates.push({ view: candidate, score: quality(candidate, false) });
       }
     }
     for (const { view } of candidates.sort((a, b) => a.score - b.score)) {
-      if (validLayout(routeCandidate(view))) return withRoot(view, rootLabel);
+      if (validLayout(routeCandidate(view))) return withRoot(polishRoutes(view), rootLabel);
     }
   }
   let view = await generate(direction);
   if (!previous) {
     // 全部候选统一在整理干线后校验和评分，避免纵向/分层候选因未合并干线而被过早淘汰。
-    const baseline = finalizeCandidate(view);
+    const baseline = routeCandidate(view);
     view = baseline;
     let score = validLayout(baseline) ? quality(baseline) : Infinity;
     const consider = candidate => {
@@ -1334,7 +1263,7 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
         score = next;
       }
     };
-    const downTask = generate('DOWN').then(finalizeCandidate);
+    const downTask = generate('DOWN').then(routeCandidate);
     const cache = new Map();
     const buConfigs = edges.length ? [
       { rootDir: 'RIGHT', dirDir: 'DOWN' }, { rootDir: 'DOWN', dirDir: 'RIGHT' },
@@ -1357,11 +1286,9 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       }
       if (!validLayout(view)) throw new Error('无法为当前节点生成有效的正交布局');
     }
-    // 最后仅对获选画面的真实交点做局部换面，无需在每个候选中重复搜索。
-    improveEdgeRoutes(view, view.edges, () => true, true);
-  } else {
-    mergeSharedRoutes(view);
-  }
+  } else routeCandidate(view);
+  // 只整理获选的画面，无需在每个候选中重复搜索。
+  polishRoutes(view);
   if (!group) for (const n of view.nodes) delete n.group;
   return withRoot(view, group && rootLabel);
 }

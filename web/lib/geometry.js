@@ -4,7 +4,7 @@
  */
 import { state } from './state.js';
 import { routeEdges, collectSegments, canShareTrunk, pathBlockedByNodes, pathCrossesBody } from '/core/routing.js';
-import { improveEdgeRoutes, mergeSharedRoutes } from '/core/layout-metrics.js';
+import { improveEdgeRoutes } from '/core/route-board.js';
 import { placeNodeInHierarchy } from './hierarchy.js';
 
 /** 节点是否与其它节点相撞（留一点视觉间隙，避免边框贴死） */
@@ -199,12 +199,11 @@ function fullReroute(movedIds = null) {
     affected = v.edges.filter((e) => movedIds.has(e.from) || movedIds.has(e.to) ||
       pathBlockedByNodes(e.points, moved, new Set([e.from, e.to])));
     rerouteScope(affected, true);
-    // 松手后尝试重新选面，只替换确实更好的边界连线；手工折线和指定端口不改。
+    // 松手后重新择优，只换确实更好的边界连线；手工折线和指定端口不改。
     improveEdgeRoutes(v, affected, (e) => movedIds.has(e.from) !== movedIds.has(e.to));
   } else {
     routeEdges(v.nodes, v.edges, { bounds: { minX: 40, maxX: Math.max(v.width, 600) } });
   }
-  mergeSharedRoutes(v, affected);
   let maxX = 0;
   let maxY = 0;
   for (const n of v.nodes) {

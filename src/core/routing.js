@@ -223,7 +223,7 @@ function crossesEndpoints(points, a, b) {
   return b !== a && pathCrossesBody(points, b);
 }
 
-function pathLength(points) {
+export function pathLength(points) {
   let length = 0;
   for (let i = 1; i < points.length; i++) length = length + Math.abs(points[i][0] - points[i - 1][0]) + Math.abs(points[i][1] - points[i - 1][1]);
   return length;
@@ -443,6 +443,18 @@ function routeThroughGaps(it, starts, goals, { obstacles, routes, self }, apart,
   it.met ||= [obstacles.numberOf.lastIndexOf(ka), obstacles.numberOf.lastIndexOf(kb)]; // 找路时撞到过的障碍，下次一开始就避开
   const route = cheapestRoute(obstacles, starts, goals, it.met, { ...fare, clashes: apart ? clashes : null });
   return route && { points: whole(route), area: route.area };
+}
+
+/**
+ * 其余折线都在 routes 里不动，按 fare 给一条边找最划算的走法；obstacles 是这条边要绕开的东西。不通时返回 null。
+ * 两端可用的引出线只与节点位置有关，记在 it 上反复用。
+ */
+export function fairRoute(it, obstacles, routes, fare) {
+  const sides = (pinned) => SIDES.has(pinned) ? [pinned] : SIDES;
+  const out = (leads, few) => [leadsOut(it.a, it.ka, 0, sides(it.e.fromSide), leads, obstacles, fare, few), leadsOut(it.b, it.kb, 1, sides(it.e.toSide), leads, obstacles, fare, few)];
+  const find = ([starts, goals]) => routeThroughGaps(it, starts, goals, { obstacles, routes, self: -2 }, true, fare);
+  it.leads ||= out(LEADS, true);
+  return find(it.leads) || (routes.hasForeign(it.style) && fare.limit === Infinity ? find(out(EVERY_LEAD)) : null);
 }
 
 /** 直连通道被占时，沿所有节点包络之外绕行，避免退回穿过函数框。两端出线方向同轴时可用。 */
@@ -893,6 +905,20 @@ function retargetCustom(e, a, b, keepBends = false) {
   return { sa, sb };
 }
 
+/**
+ * 端点跟着节点走，走廊原样保留，只调整端部；撞上节点时再试着接回原来的拐点。
+ * 只看本体不看安全间隙：ELK 的紧凑通道可能只有几像素余量，不能因此推翻整条路径。返回两端的面，以及 clear：还能不能用。
+ */
+export function followEnds(e, a, b, obstacles) {
+  const original = e.points.map((p) => p.slice()), sides = retargetCustom(e, a, b);
+  e.points = collapse(e.points);
+  if (!obstacles.crossesBody(e.points)) return { ...sides, clear: true };
+  e.points = original;
+  retargetCustom(e, a, b, true);
+  e.points = collapse(e.points);
+  return { ...sides, clear: !obstacles.crossesBody(e.points) };
+}
+
 // ---------------- 出线面统一 ----------------
 
 const BENDS = { direct: 2, mixed: 3, long: 2 }; // long 与 direct 同族（两端均垂直）
@@ -1108,20 +1134,9 @@ export function routeEdges(nodes, edges, opts = {}) {
       continue;
     }
     if ((e.custom || opts.preservePaths) && Array.isArray(e.points) && e.points.length >= 2) {
-      const original = opts.preservePaths ? e.points.map((p) => p.slice()) : null;
-      const { sa, sb } = retargetCustom(e, a, b);
-      e.points = collapse(e.points);
+      const { sa, sb, clear } = opts.preservePaths ? followEnds(e, a, b, obstacles) : retargetCustom(e, a, b);
       e.back = false;
-      // ELK 的紧凑通道可能只有几像素余量；拖动时不能因安全间距而推翻整条路径。
-      let blocked = opts.preservePaths
-        ? obstacles.crossesBody(e.points)
-        : obstacles.pathBlocked(e.points, it.ka, it.kb) || crossesEndpoints(e.points, a, b);
-      if (blocked && opts.preservePaths) {
-        e.points = original;
-        retargetCustom(e, a, b, true);
-        e.points = collapse(e.points);
-        blocked = obstacles.crossesBody(e.points);
-      }
+      const blocked = opts.preservePaths ? !clear : obstacles.pathBlocked(e.points = collapse(e.points), it.ka, it.kb) || crossesEndpoints(e.points, a, b);
       if (!blocked && !foreignOverlap(ctx, it, e.points)) {
         routes.add(e, e.points, RouteIndex.OVERLAP | RouteIndex.PLACED);
         continue;

@@ -104,11 +104,12 @@ test('换一条线的增量计分等于整组重新统计之差', () => {
       const i = r.int(0, edges.length - 1), others = edges.filter((_, k) => k !== i), base = routeLengthAndCrossings(others);
       const points = r() < 0.3 ? r.pick(edges).points.map((p) => [...p]) : randomPath(r), track = crossingVertices(points);
       const full = routeLengthAndCrossings([...others, { ...edges[i], points }]), style = index.styleOf(edges[i]);
-      assert.equal(index.newJunctions(track, i), full.crossings - base.crossings, `交点 seed=${seed}`);
-      const spread = index.spread(track, style, i, RouteIndex.JUNCTION);
+      index.replace(i, []);
+      assert.equal(index.newJunctions(track), full.crossings - base.crossings, `交点 seed=${seed}`);
+      const spread = index.spread(track, style);
       assert.ok(Math.abs(spread - (full.length - base.length)) < 1e-6, `占线 seed=${seed} ${spread} / ${full.length - base.length}`);
       const twin = others.some((e) => edgeStyleKey(e) === edgeStyleKey(edges[i]) && e.points.map((p) => p.map(Math.round)).join() === points.map((p) => p.map(Math.round)).join());
-      assert.equal(index.repeats(points, style, i), twin, `重复 seed=${seed}`);
+      assert.equal(index.repeats(points, style), twin, `重复 seed=${seed}`);
       assert.equal(full.bends - base.bends, twin ? 0 : points.length - 2);
       index.replace(i, points);
       edges[i].points = points;
