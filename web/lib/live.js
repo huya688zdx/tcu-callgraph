@@ -12,7 +12,7 @@ import { t } from '../i18n.js';
  * 回看历史（state.at > 0）时不刷新画面——历史是重放出来的，就地刷新会把
  * 「过去」和「现在」搅在一起；只弹提示，让用户自己决定何时回到最新。
  */
-import { state, cam, els, edgeKey } from './state.js';
+import { state, cam, els, edgeKey, hasContent } from './state.js';
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
@@ -323,7 +323,7 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
 export function savePage(force = false) {
   if (restoring || reviewTransition() || applyingCompose || (pendingCompose && !state.at) || !state.view?.projectId ||
       (!state.at && state.view.reviewSnapshot !== undefined) ||
-      (!state.view.empty && !state.roots.length && !state.expansions.length) ||
+      (!state.view.empty && !hasContent()) ||
       (!force && isInteracting())) return Promise.resolve();
   const page = {
     projectId: state.view.projectId,
@@ -331,7 +331,7 @@ export function savePage(force = false) {
     revision: pageRevision,
     roots: state.roots,
     expansions: state.expansions,
-    empty: !!state.view.empty && !state.roots.length && !state.expansions.length,
+    empty: !state.roots.length && !state.expansions.length,
     up: state.up,
     down: state.down,
     group: state.group,

@@ -6,7 +6,7 @@
  */
 import { t } from '../i18n.js';
 import { api } from './api.js';
-import { bindingFor, isBookmarkDirty, state } from './state.js';
+import { bindingFor, hasContent, isBookmarkDirty, state } from './state.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 
@@ -43,12 +43,16 @@ export function bookmarkMetadata(active, incoming, renamed) {
 export const completeBinding = (binding, row) =>
   (binding && !binding.baseFingerprint && row?.revision === binding.revision ? bindingFor(row) : binding ?? null);
 
+const NAMES_MAX = 8;
+const nameList = (ids) => ids.slice(0, NAMES_MAX).map((id) => id.split('::').at(-1)).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
+
 function meta(b) {
   const roots = (b.roots || []).filter(Boolean);
-  const names = roots.map((id) => id.split('::').at(-1));
-  const range = new Set([...roots, ...(b.expansions || []).map((scope) => scope.root)]).size;
+  const added = (b.expansions || []).map((scope) => scope.root);
+  const range = new Set([...roots, ...added]).size;
   return [
-    names.length ? t('bookmark.entries', { names: names.join(', ') }) : t('bookmark.noEntries'),
+    roots.length ? t('bookmark.entries', { names: nameList(roots) })
+      : added.length ? t('bookmark.added', { names: nameList(added) }) : t('bookmark.noEntries'),
     t('bookmark.range', { n: range }),
     b.vars?.length ? t('bookmark.vars', { n: b.vars.length }) : '',
     modeLabel(b.group),
@@ -89,7 +93,7 @@ async function render() {
     if (bm) {
       const actions = document.createElement('span');
       actions.className = 'bm-summary-actions';
-      if (dirty && state.roots.length && !state.at && !state.view?.comparison) {
+      if (dirty && hasContent() && !state.at && !state.view?.comparison) {
         const updateCurrentBtn = document.createElement('button');
         updateCurrentBtn.type = 'button';
         updateCurrentBtn.className = 'primary';
@@ -161,7 +165,7 @@ async function render() {
     const rename = row.querySelector('.bm-rename');
     const remove = row.querySelector('.bm-delete');
     rename.disabled = remove.disabled = readOnly;
-    update.disabled = readOnly || !state.roots.length;
+    update.disabled = readOnly || !hasContent();
     update.title = t('bookmark.updateTarget', { name: b.name });
     row.addEventListener('click', async (event) => {
       const button = event.target.closest('button');
@@ -290,7 +294,7 @@ async function write(button, errorKey, action) {
 }
 
 async function saveUpdateByBookmark(bookmark, button) {
-  if (!state.roots.length) return feedback(t('bookmark.noRoot'), true);
+  if (!hasContent()) return feedback(t('bookmark.noRoot'), true);
   return write(button, 'bookmark.failed', async () => {
     const active = state.activeBookmark?.id === bookmark.id;
     const reply = active ? await hooks.updateActiveBookmark() : await hooks.requestBookmarkSave(api.updateBookmark,
@@ -323,7 +327,7 @@ async function saveUpdateByBookmark(bookmark, button) {
 function save(name, button) {
   if (state.at || state.view?.comparison) return;
   if (!name) return feedback(t('bookmark.needName'), true);
-  if (!state.roots.length) return feedback(t('bookmark.noRoot'), true);
+  if (!hasContent()) return feedback(t('bookmark.noRoot'), true);
   return write(button, 'bookmark.failed', async () => {
     // 另存只创建；更新已有范围必须走携带 revision 的更新入口。
     const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name, createOnly: true });

@@ -11,7 +11,7 @@
  */
 import { t } from '../i18n.js';
 import { api } from './api.js';
-import { currentViewScope, isBookmarkDirty, state, cam, edgeKey } from './state.js';
+import { currentViewScope, hasContent, state, cam, edgeKey } from './state.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
@@ -343,7 +343,7 @@ async function reviewAt(eventId, ts) {
   if (!state.at) {
     preReview = { roots: [...state.roots], expansions: structuredClone(state.expansions),
       up: state.up, down: state.down, group: state.group, groupMode: state.groupMode, vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-      empty: !!state.view?.empty && !state.roots.length && !state.expansions.length, cam: { ...cam },
+      empty: !state.roots.length && !state.expansions.length, cam: { ...cam },
       selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox };
   }
   const seq = ++reviewSeq;
@@ -465,7 +465,7 @@ function syncTimelineControls() {
   }
   if (checkpointBtn) {
     const readOnly = state.at > 0 || !!state.view?.comparison;
-    checkpointBtn.disabled = savingCheckpoint || readOnly || !state.roots.length;
+    checkpointBtn.disabled = savingCheckpoint || readOnly || !hasContent();
     checkpointInput.disabled = readOnly;
     if (saveHint) saveHint.textContent = readOnly ? t('timeline.readHint') :
       savedCheckpoint ? t('timeline.savedName', {name: savedCheckpoint}) : t('timeline.saveHint');
@@ -489,7 +489,7 @@ scopeBookmarkCheck?.addEventListener('change', () => {
 });
 
 async function submitCheckpoint() {
-  if (savingCheckpoint || state.at > 0 || state.view?.comparison || !state.roots.length || !checkpointBtn) return;
+  if (savingCheckpoint || state.at > 0 || state.view?.comparison || !hasContent() || !checkpointBtn) return;
   savingCheckpoint = true;
   savedCheckpoint = '';
   syncTimelineControls();

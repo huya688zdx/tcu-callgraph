@@ -235,6 +235,9 @@ const currentViewScope = () => ({
   expansions: state.expansions || [],
 });
 
+/** 画布上有东西可存：入口、直接加入的函数或单独放上去的变量，任一种都算。 */
+const hasContent = () => state.roots.length > 0 || state.expansions.length > 0 || state.vars.size > 0;
+
 const sortUnique = (arr) => [...new Set((Array.isArray(arr) ? arr : []).filter((v) => typeof v === 'string' && v))].sort();
 
 const scopeFingerprint = (scope = {}) => {
@@ -276,6 +279,7 @@ export {
   nodeById,
   edgeKey,
   currentViewScope,
+  hasContent,
   scopeFingerprint,
   bindingFor,
   isBookmarkDirty,

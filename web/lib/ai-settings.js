@@ -16,7 +16,7 @@ import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
 import { runSearch } from './panels.js';
 import { captureBoxImage, compositeEffects, draw } from './render.js';
-import { edgeKey, els, state } from './state.js';
+import { edgeKey, els, hasContent, state } from './state.js';
 
 const btn = document.getElementById('aiBtn');
 const drawer = document.getElementById('aiDrawer');
@@ -2728,8 +2728,8 @@ async function saveViewBookmark(name) {
     return;
   }
   const projectId = state.view?.projectId;
-  if (projectId == null || !state.roots.length) {
-    setChatStatus(() => t('ai.bookmarkRoot'), true);
+  if (projectId == null || !hasContent()) {
+    setChatStatus(() => t('bookmark.noRoot'), true);
     return;
   }
   const threadId = activeChatId;

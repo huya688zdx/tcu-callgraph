@@ -94,3 +94,39 @@ test('回到最新时取回本窗口的画布，不换成另一个窗口的', as
   await u.save();
   assert.deepEqual(await ws.scopes(), { 换挡: 'shift_top / diag_clear / file', 油压: 'oil_top /  / file' });
 });
+
+test('只用「直接加入」搭起来的画布可以另存、更新和记录检查点', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  const u = await ws.window();
+  assert.equal(await u.button(), '', '空画布没有可保存的内容');
+  await u.add('shift_top');
+  await u.add('shift_mid');
+  await u.save();
+  await u.type('#bookmarkName', '我的图');
+  await u.click('#bookmarkSave');
+  assert.equal(await u.feedback(), '已保存');
+  assert.match(await u.evaluate("document.querySelector('.bm .meta').textContent"), /加入：shift_top, shift_mid/);
+  await u.closePanel();
+  await u.go();
+  assert.equal(await u.canvas(), '我的图 r1 |  / shift_top+shift_mid / file');
+  await u.click('#timelineBtn');
+  await u.click('#tlCheckpointBtn');
+  assert.ok((await ws.events()).some((e) => e.op === 'view.checkpoint' && e.after.view.expansions.length === 2));
+  await u.click('#timelineModal .modal-close');
+  await u.alone('oil_top');
+  await u.open('我的图');
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
+
+  // 移走唯一的入口后仍能更新；移空以后没有内容可存。
+  await u.alone('oil_top');
+  await u.add('adc_poll');
+  await u.saveAs('油压');
+  await u.closePanel();
+  await u.remove('oil_top');
+  await u.save();
+  assert.equal((await ws.scopes()).油压, ' / adc_poll / file');
+  await u.click('#clearCanvas');
+  assert.equal(await u.button(), '');
+  assert.equal((await ws.scopes()).油压, ' / adc_poll / file');
+});

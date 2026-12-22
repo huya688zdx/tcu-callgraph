@@ -3,7 +3,7 @@
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
-import { els, state, cam, deleteStack, edgeKey, currentViewScope, scopeFingerprint, bindingFor, isBookmarkDirty } from './lib/state.js';
+import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, bindingFor, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
@@ -67,7 +67,7 @@ function currentViewSnapshot() {
     roots: [...state.roots], expansions: structuredClone(state.expansions),
     up: state.up, down: state.down, group: state.group, groupMode: state.groupMode,
     vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-    empty: !!state.view?.empty && !state.roots.length && !state.expansions.length,
+    empty: !state.roots.length && !state.expansions.length,
   };
 }
 
@@ -329,7 +329,6 @@ const bookmarkQuickSave = document.getElementById('bookmarkQuickSave');
 function syncBookmarkBadge() {
   const bm = state.activeBookmark;
   const dirty = isBookmarkDirty();
-  const hasContent = state.roots.length > 0 || state.expansions.length > 0;
   const readOnly = state.at > 0 || !!state.view?.comparison;
   if (bookmarkSplit) {
     bookmarkSplit.classList.toggle('active', !!bm);
@@ -341,7 +340,7 @@ function syncBookmarkBadge() {
       name.textContent = bm.name + (dirty ? ' ●' : '');
       bookmarkBtn.replaceChildren('🔖 ', name);
       bookmarkBtn.title = dirty ? t('bookmark.dirtyHint') : t('bookmark.currentName', { name: bm.name });
-    } else if (hasContent && !state.view?.comparison) {
+    } else if (hasContent() && !state.view?.comparison) {
       bookmarkBtn.textContent = `🔖 ${t('bookmark.unnamed')}`;
       bookmarkBtn.title = t('btn.bookmark');
     } else {
@@ -350,7 +349,7 @@ function syncBookmarkBadge() {
     }
   }
   if (bookmarkQuickSave) {
-    bookmarkQuickSave.hidden = readOnly || (!dirty && (!hasContent || !!bm));
+    bookmarkQuickSave.hidden = readOnly || !hasContent() || (!!bm && !dirty);
     bookmarkQuickSave.classList.toggle('dirty', dirty);
     bookmarkQuickSave.textContent = bm ? t('common.save') : t('bookmark.saveAs');
     bookmarkQuickSave.title = bm ? t('bookmark.quickUpdate') : t('bookmark.quickSave');
@@ -412,7 +411,7 @@ function updateActiveBookmark() {
 hooks.updateActiveBookmark = updateActiveBookmark;
 
 async function saveActiveBookmark({ saveAs = false } = {}) {
-  if (state.at || state.view?.comparison || !state.roots.length) return;
+  if (state.at || state.view?.comparison || !hasContent()) return;
   if (saveAs || !state.activeBookmark?.id) {
     bookmarkBtn?.click();
     return;
@@ -439,7 +438,7 @@ hooks.applyBookmark = async (b) => {
   bookmarkEpoch++;
   pendingVarChoices.clear();
   const prev = state.activeBookmark;
-  if (prev ? isBookmarkDirty() : (state.roots.length > 0 || state.expansions.length > 0)) {
+  if (prev ? isBookmarkDirty() : hasContent()) {
     const draftKey = prev?.id ? String(prev.id) : '__unnamed__';
     state.bookmarkDrafts.set(draftKey, { scope: currentViewScope(), cam: { ...cam } });
   }
