@@ -4,8 +4,8 @@ import { closeModal, esc, openModal } from './modal.js';
 import { saveExport } from './export.js';
 import { state, THEME } from './state.js';
 import { deletedEdgeMarkSvg } from '/core/labels.js';
-import { captureView, centreNode, isVisible, keepInside, openingView, overview, READABLE, remaining, resumeView,
-  reveal, sameNode, screenBox, zoomAround, zoomLimits } from './flowchart-view.js';
+import { captureView, centreNode, isVisible, keepInside, keepShown, markNode, openingView, overview, READABLE,
+  remaining, resumeView, reveal, sameNode, screenBox, shownPart, zoomAround, zoomLimits } from './flowchart-view.js';
 
 const branchColors = { ON: ['#dcfce7', '#15803d'], OFF: ['#fef3c7', '#b45309'] };
 
@@ -22,6 +22,7 @@ let selected = null, followed = null; // 选中的方框、刚沿着走过来的
 let visited = []; // 沿分支走过的位置，可逐步退回
 let beforeAll = null; // 看全图之前的位置
 let glide = null, spaceHeld = false;
+let refused = false; // 左上角正说明某个选项画不出来
 /** 每个函数上次看到哪里；同一次使用中关闭再打开、换版本、展开宏、下钻返回都从这里接上。 */
 const memory = new Map();
 const MEMORY_MAX = 200;
@@ -123,6 +124,7 @@ function visible() {
 function setStatus(message) {
   ui.status.textContent = message;
   ui.status.hidden = !message;
+  refused = false;
 }
 
 const short = (text, max = 26) => {
@@ -142,7 +144,9 @@ function refreshControls() {
   ui.back.hidden = trail.length < 2;
   ui.macros.hidden = !graph?.macrosUsed.length;
   ui.expand.disabled = !ready;
-  for (const button of [ui.fit, ui.actual, ui.zoomIn, ui.zoomOut, ui.export]) button.disabled = !ready;
+  for (const button of [ui.fit, ui.actual, ui.zoomIn, ui.zoomOut]) button.disabled = !ready;
+  // 换选项还没画好时，画面和选项不是一回事，先不让导出。
+  ui.export.disabled = !ready || shown.key !== currentKey() || shown.options !== optionsKey();
   ui.crumbs.replaceChildren();
   for (const [index, item] of trail.entries()) {
     const current = index === trail.length - 1;
@@ -163,25 +167,26 @@ function refreshControls() {
 function remember() {
   if (!graph || !shown || size.w <= 0) return;
   stopGlide(true);
-  const entry = { ...(memory.get(shown.key) || {}), mode, options: shown.options,
-    place: captureView(graph, camera, size, selected), selected: selected && { ...selected },
+  const entry = { mode, options: shown.options, visited, place: captureView(graph, camera, size, selected),
+    selected: selected && markNode(graph, selected), part: selected ? shownPart(selected, camera, size) : 0,
     beforeAll: mode === 'all' ? beforeAll : null };
   memory.delete(shown.key);
   memory.set(shown.key, entry);
   if (memory.size > MEMORY_MAX) memory.delete(memory.keys().next().value);
 }
 
-/** 新图装好后把视角接回去：没动过的重算起始视角，其余按锚点方框对回原处。 */
+/** 新图装好后把视角接回去：停在入口的重算起始视角，其余按原来那条语句对回原处；认不准就不选中。 */
 function resume(saved) {
   measure();
   selected = saved?.selected ? sameNode(graph, saved.selected) : null;
   followed = null;
-  visited = [];
+  visited = saved?.visited ?? [];
   beforeAll = saved?.beforeAll ?? null;
   mode = saved?.mode ?? 'home';
-  if (mode === 'home' && selected && saved.place) camera = resumeView(graph, saved.place, size);
-  else if (mode === 'free') camera = resumeView(graph, saved.place, size);
-  else camera = mode === 'all' ? overview(graph, size) : openingView(graph, size);
+  if (mode === 'all') { camera = overview(graph, size); return; }
+  const inPlace = mode === 'free' || (selected && saved.part);
+  camera = inPlace ? resumeView(graph, saved.place, size) : openingView(graph, size);
+  if (selected) camera = keepShown(camera, selected, graph, size, saved.part);
 }
 
 function installChart(result, options) {
@@ -209,6 +214,8 @@ function installChart(result, options) {
   drawMap();
   drawSelection();
   drawCamera();
+  // 焦点原来在旧图的方框上，随旧图一起没了。
+  if (document.activeElement === document.body) ui.viewport.focus({ preventScroll: true });
 }
 
 function clearChart() {
@@ -234,6 +241,7 @@ async function loadChart({ quiet = false } = {}) {
   const options = optionsKey();
   const sameFunction = shown?.key === currentKey();
   ui.calls.hidden = true;
+  if (!sameFunction || shown.options !== options) ui.export.disabled = true;
   if (!quiet) setStatus(t('flowchart.loading'));
   if (!shown) clearChart();
   const leave = sameFunction ? 0 : setTimeout(() => { if (ticket === request) clearChart(); }, 200);
@@ -250,12 +258,24 @@ async function loadChart({ quiet = false } = {}) {
     installChart(result, options);
   } catch (error) {
     if (ticket !== request || !visible()) return;
-    if (!sameFunction) clearChart();
+    if (sameFunction && graph && shown.options !== options) return refuse(error);
+    clearChart();
     setStatus(`${t('flowchart.error')} ${error.message}`);
   } finally {
     clearTimeout(leave);
     if (chartRequest === controller) chartRequest = null;
   }
+}
+
+/** 选了一个画不出来的版本或选项：图留在原处，选项退回到和图一致，并说明原因。 */
+function refuse(error) {
+  const [version, expanded] = shown.options.split('|'), current = trail.at(-1);
+  const what = current.version !== version ? t('flowchart.' + current.version) : t('flowchart.expand', { n: graph.macrosUsed.length });
+  current.version = version;
+  expand = ui.expand.checked = expanded === '1';
+  refreshControls();
+  setStatus(t('flowchart.refused', { what, reason: error.message }));
+  refused = true;
 }
 
 const sameContext = () => state.view?.projectId === context.projectId && state.view?.comparison?.id === context.comparisonId;
@@ -542,16 +562,18 @@ function select(node, { edge = null, pad = 12, avoid } = {}) {
 
 /** 走到连线的另一端，并记下出发的位置。 */
 function follow(edge, id = edge.to) {
-  visited.push({ selected, followed, mode, place: captureView(graph, goal(), size, selected) });
-  if (visited.length > 100) visited.shift();
+  visited = [...visited.slice(-99), { selected: selected && markNode(graph, selected), followed, mode, place: captureView(graph, goal(), size, selected) }];
   ui.calls.hidden = true;
   select(nodeOf(id), { edge, pad: 48, avoid: mapBox() });
 }
 
 function stepBack() {
-  const last = visited.pop();
+  const last = visited.at(-1);
   if (!last || !graph) return;
-  ({ selected, followed, mode } = last);
+  visited = visited.slice(0, -1);
+  ({ followed, mode } = last);
+  // 走过来以后可能展开过宏、换过版本，按语句认回来。
+  selected = last.selected && sameNode(graph, last.selected);
   drawSelection();
   glideTo(resumeView(graph, last.place, size), null, 80);
 }
@@ -698,6 +720,7 @@ function onPointerDown(event) {
   if (!graph || ![0, 1].includes(event.button) || event.target.closest('#flowchartCalls')) return;
   if (event.button === 1) event.preventDefault();
   ui.calls.hidden = true;
+  if (refused) setStatus('');
   stopGlide();
   drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX - camera.x, y: event.clientY - camera.y,
     moved: false, grab: event.button === 1 || spaceHeld };

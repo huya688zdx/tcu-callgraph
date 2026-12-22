@@ -8,7 +8,8 @@ import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { buildIndex } from '../src/core/index.js';
 import { buildFlowchart } from '../src/core/flowchart.js';
-import { captureView, keepInside, mainPath, openingView, overview, resumeView, reveal, screenBox, zoomAround, zoomLimits } from '../web/lib/flowchart-view.js';
+import { captureView, keepInside, mainPath, markNode, openingView, overview, remaining,
+  resumeView, reveal, sameNode, screenBox, zoomAround, zoomLimits } from '../web/lib/flowchart-view.js';
 
 const SIZE = { w: 1200, h: 700 };
 const near = (actual, expected, tolerance, message) => assert.ok(Math.abs(actual - expected) <= tolerance, `${message ?? ''} 实际 ${actual}，应为 ${expected} ± ${tolerance}`);
@@ -67,6 +68,51 @@ test('视角计算：小图居中不放大，大图字可读、入口在上、�
   assert.ok(whole.x >= 8 - 0.01 && whole.y >= 8 - 0.01);
 });
 
+const repeated = (count, first = '') => `int next(int v) { return v + 1; }\nint dup(int a, int *in) {\n  int t = 0;\n${first}${
+  Array.from({ length: count }, (_, i) => `  if (in[${i}] > a) {\n    t++;\n  }\n  a = next(a);\n`).join('')}  return t;\n}\n`;
+const drawn = (t, body, options) => chart(project(t, body.startsWith('int next') ? body : `#define BUMP(x) do { x += 1; x *= 2; } while (0)\nint f(int a, int b) {\n${body}\n}\n`),
+  body.startsWith('int next') ? 'dup' : 'f', options);
+
+test('换图后认回同一处语句：按次序对齐，认不准就不选', async t => {
+  const plain = await drawn(t, repeated(24)), longer = await drawn(t, repeated(24, '  a += 5;\n  a -= 7;\n  if (a < 0) {\n    a = 0;\n  }\n  a = next(a);\n'));
+  const bumps = graph => graph.nodes.filter(node => node.text === 't++;');
+  for (const nth of [0, 3, 7, 12, 23]) {
+    assert.equal(sameNode(longer, markNode(plain, bumps(plain)[nth])), bumps(longer)[nth]);
+    assert.equal(sameNode(plain, markNode(longer, bumps(longer)[nth])), bumps(plain)[nth]);
+  }
+  assert.equal(sameNode(plain, markNode(longer, longer.nodes.find(node => node.text === 'a = 0;'))), null, '只有一边有的语句');
+
+  const pick = async (from, text, nth, to, options) => {
+    const a = await drawn(t, from), b = await drawn(t, to, options);
+    const found = sameNode(b, markNode(a, a.nodes.filter(node => node.text === text)[nth]));
+    return found && [found.text, b.nodes.filter(node => node.text === found.text).indexOf(found)];
+  };
+  // 中间那句删掉了，不能拿前后同样的语句顶替。
+  assert.equal(await pick('if (a) { b++; }\nif (a > 1) { b++; }\nif (a > 2) { b++; }\nreturn b;', 'b++;', 1, 'if (a) { b++; }\nif (a > 2) { b++; }\nreturn b;'), null);
+  // 一串同样的语句里多了一句，说不清是哪一句。
+  assert.equal(await pick('b++;\nb++;\nb++;\nreturn b;', 'b++;', 1, 'b++;\nb++;\nb++;\nb++;\nreturn b;'), null);
+  // 语句本身改过，上下文没变。
+  assert.deepEqual(await pick('b = 1;\na -= 2;\nreturn b;', 'a -= 2;', 0, 'b = 1;\na -= 3;\nreturn b;'), ['a -= 3;', 0]);
+  // 一处宏展开成几个方框，仍算同一处。
+  const macro = 'b = 1;\nBUMP(a);\nb = 2;\nBUMP(a);\nreturn b;';
+  const folded = await drawn(t, macro), open = await drawn(t, macro, { expandMacros: true });
+  const call = folded.nodes.filter(node => node.text.startsWith('BUMP'))[1];
+  assert.equal(sameNode(open, markNode(folded, call)), open.nodes.filter(node => node.text === 'a += 1;')[1]);
+  assert.equal(sameNode(folded, markNode(open, open.nodes.filter(node => node.text === 'a *= 2;')[1])), call);
+
+  // 认不出时不选，画面仍停在离它最近、还认得出的语句。
+  const gone = longer.nodes.find(node => node.text === 'a = 0;'), start = plain.nodes[0], view = { zoom: 1, x: 300, y: 200 - gone.y };
+  const back = resumeView(plain, captureView(longer, view, SIZE, gone), SIZE);
+  assert.ok(back.y + start.y > -300 && back.y + start.y < SIZE.h, String(back.y));
+});
+
+test('「已全部显示」以每个方框都露全为准', async t => {
+  const tiny = await chart(project(t), 'tiny'), view = openingView(tiny, SIZE), end = tiny.nodes.at(-1);
+  assert.deepEqual(remaining(tiny, view, SIZE), { up: 0, down: 0, left: 0, right: 0 });
+  assert.ok(remaining(tiny, { ...view, y: SIZE.h - end.y - end.h + 30 }, SIZE).down > 0);
+  assert.equal(remaining(tiny, { ...view, y: SIZE.h - end.y - end.h }, SIZE).down, 0);
+});
+
 test('视角计算：缩放锁住一点、移动取最小、拖不丢、宏展开后按同一语句对回', async t => {
   const root = project(t), busy = await chart(root, 'busy'), expanded = await chart(root, 'busy', { expandMacros: true });
   const view = openingView(busy, SIZE), zoomed = zoomAround(view, 2, 300, 200);
@@ -90,15 +136,8 @@ test('视角计算：缩放锁住一点、移动取最小、拖不丢、宏展�
   assert.deepEqual(resumeView(busy, saved, SIZE), free);
 });
 
-test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、全览、关闭重开', async t => {
-  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
-  const server = await launchServer({ target: project(t) });
-  t.after(() => server.close());
-  const busy = 'app.c::busy', tiny = 'app.c::tiny';
-  await fetch(server.baseUrl + '/api/page', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ roots: [busy, tiny], selected: busy, down: 0, up: 0 }) });
-  const chrome = await launchCdp({ url: server.baseUrl, width: 1280, height: 860 });
-  t.after(() => chrome.close());
+/** 用真实的鼠标、键盘事件操作流程图窗口。 */
+async function driver(chrome) {
   const { evaluate, waitFor, send, pressKey } = chrome;
   const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await resize(1280, 860);
@@ -117,7 +156,7 @@ test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、�
     await mouse('mouseReleased', x + dx, y + dy, { button, clickCount: 1 });
     await settle();
   };
-  await waitFor('window.__cg?.view?.nodes?.length >= 2');
+  await waitFor('window.__cg?.view?.nodes?.length');
   await evaluate(`window.__chart = {
     view() { const svg = document.querySelector('#flowchartCanvas svg'), v = document.getElementById('flowchartViewport').getBoundingClientRect(), m = svg.getScreenCTM();
       return { zoom: m.a, x: m.e - v.left, y: m.f - v.top, left: v.left, top: v.top, w: v.width, h: v.height }; },
@@ -157,6 +196,19 @@ test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、�
     return before;
   };
   const close = async () => { await pressKey({ key: 'Escape', code: 'Escape', vk: 27 }); await waitFor(`!document.getElementById('flowchartModal').classList.contains('show')`); };
+  return { evaluate, waitFor, send, pressKey, resize, mouse, press, drag, view, box, settle, button, samePlace, canvasState, openFromMenu, close };
+}
+
+test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、全览、关闭重开', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const server = await launchServer({ target: project(t) });
+  t.after(() => server.close());
+  const busy = 'app.c::busy', tiny = 'app.c::tiny';
+  await fetch(server.baseUrl + '/api/page', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roots: [busy, tiny], selected: busy, down: 0, up: 0 }) });
+  const chrome = await launchCdp({ url: server.baseUrl, width: 1280, height: 860 });
+  t.after(() => chrome.close());
+  const { evaluate, send, pressKey, resize, mouse, press, drag, view, box, settle, button, samePlace, canvasState, openFromMenu, close, waitFor } = await driver(chrome);
 
   await t.test('小图居中且不放大', async () => {
     await openFromMenu(tiny);
@@ -378,6 +430,65 @@ test('无头浏览器：流程图的缩放、拖动、选中、沿分支走、�
     samePlace(a, await view());
     await close();
     assert.equal(await evaluate(`document.activeElement.hasAttribute('data-node-flowchart')`), true);
+  });
+});
+
+test('无头浏览器：换到修改前认得同一处；画不出来时选项退回，图和选项始终一致', async t => {
+  try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
+  const server = await launchServer();
+  t.after(() => server.close());
+  const post = async (url, body) => (await fetch(server.baseUrl + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+  const cond = head => `int cond(int a) {\n${head}    a = 2;\n  }\n  return a;\n}\n`;
+  const beforePath = project(t, repeated(24) + cond('#ifdef FEATURE_X\n  if (a > 1) {\n#else\n  if (a > 2) {\n#endif\n'));
+  const afterPath = project(t, repeated(24, '  a += 5;\n  a -= 7;\n  a *= 3;\n  if (a < 0) {\n    a = 0;\n  }\n  a = next(a);\n') + cond('  if (a > 1) {\n'));
+  const prepared = await post('/api/compare', { beforePath, afterPath });
+  assert.ok((await post('/api/compare/apply', { previewId: prepared.preview.id, selectedIds: ['app.c::dup', 'app.c::cond'] })).ok);
+  const chrome = await launchCdp({ url: server.baseUrl, width: 1440, height: 900 });
+  t.after(() => chrome.close());
+  const { evaluate, waitFor, pressKey, press, view, box, settle, samePlace, close } = await driver(chrome);
+  const open = async name => {
+    await evaluate(`import('/lib/flowchart.js').then(m => { m.openFlowchart('app.c::${name}'); })`);
+    await waitFor(`document.querySelector('#flowchartCanvas svg > title')?.textContent.startsWith('${name}')`);
+    await settle();
+  };
+  const choose = version => evaluate(`(() => { const v = document.getElementById('flowchartVersion'); document.querySelector('#flowchartCanvas svg').dataset.old = '1'; v.value = '${version}'; v.dispatchEvent(new Event('change')); })()`);
+  // 选中的是第几个 t++;
+  const picked = () => evaluate(`(() => { const r = document.querySelector('.flowchart-ring').getBoundingClientRect();
+    return [...document.querySelectorAll('#flowchartCanvas [data-node]')].filter(g => g.querySelector(':scope > text').textContent === 't++;')
+      .findIndex(g => { const b = g.querySelector('rect').getBoundingClientRect(); return Math.abs(b.x + b.width / 2 - r.x - r.width / 2) < 2 && Math.abs(b.y + b.height / 2 - r.y - r.height / 2) < 2; }); })()`);
+
+  await t.test('重复的语句换版本后仍是同一处，位置不变', async () => {
+    await open('dup');
+    const b = await box('t++;', 3), v = await view();
+    await evaluate(`document.getElementById('flowchartCanvas').dispatchEvent(new WheelEvent('wheel', { deltaY: ${b.y - v.top - 300}, bubbles: true, cancelable: true }))`);
+    await settle();
+    const here = await box('t++;', 3);
+    await press(here.x + here.w / 2, here.y + here.h / 2);
+    await settle();
+    assert.equal(await picked(), 3);
+    for (const version of ['before', 'after']) {
+      await choose(version);
+      await waitFor(`document.querySelector('#flowchartCanvas svg:not([data-old])')`);
+      await settle();
+      assert.equal(await picked(), 3, version);
+      const now = await box('t++;', 3);
+      near(now.x + now.w / 2, here.x + here.w / 2, 1); near(now.y, here.y, 1);
+    }
+  });
+
+  await close();
+  await t.test('修改前画不出来：选项退回修改后，图、位置和导出都不变', async () => {
+    await open('cond');
+    const a = await view();
+    await choose('before');
+    await waitFor(`document.getElementById('flowchartStatus').textContent.includes('修改前')`);
+    await settle();
+    assert.deepEqual(await evaluate(`[document.getElementById('flowchartVersion').value, document.querySelector('#flowchartVersionLabel .fsel-btn').textContent,
+      document.getElementById('flowchartExport').disabled, !!document.querySelector('#flowchartCanvas svg[data-old]')]`), ['after', '修改后', false, true]);
+    assert.match(await evaluate(`document.getElementById('flowchartStatus').textContent`), /画不出来.*无法解析/);
+    samePlace(a, await view());
+    await press(a.left + 30, a.top + a.h - 30);
+    assert.equal(await evaluate(`document.getElementById('flowchartStatus').hidden`), true, '看过说明后点一下就收起');
   });
 });
 

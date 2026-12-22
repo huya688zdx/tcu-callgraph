@@ -864,6 +864,7 @@ const messages = [
   ["flowchart.export", "导出 SVG", "SVG を出力", "Export SVG"],
   ["flowchart.loading", "正在生成流程图…", "フローチャートを生成中…", "Generating flowchart…"],
   ["flowchart.error", "读取流程图失败。", "フローチャートを読み込めませんでした。", "Could not load the flowchart."],
+  ["flowchart.refused", "「{what}」画不出来，图没有变。{reason}", "「{what}」は表示できないため、図は元のままです。{reason}", "“{what}” cannot be drawn, so the chart stays as it was. {reason}"],
   ["flowchart.exportError", "SVG 导出失败。", "SVG を出力できませんでした。", "Could not export the SVG."],
   ["flowchart.callees", "被调函数", "呼び出し先の関数", "Called functions"],
   ["df.add", "加入画布", "キャンバスに追加", "Add to canvas"],
