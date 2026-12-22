@@ -16,7 +16,7 @@ import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 import { constrainCam } from './camera.js';
 import { draw } from './render.js';
-import { acceptRestoredRevision, savePage } from './live.js';
+import { acceptRestoredRevision, isNewerPage, pageBinding, savePage } from './live.js';
 import { renderLabelPanel } from './label-panel.js';
 
 const btn = document.getElementById('timelineBtn');
@@ -343,7 +343,8 @@ async function reviewAt(eventId, ts) {
   if (!state.at) {
     preReview = { roots: [...state.roots], expansions: structuredClone(state.expansions),
       up: state.up, down: state.down, group: state.group, groupMode: state.groupMode, vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-      empty: !!state.view?.empty && !state.roots.length && !state.expansions.length, cam: { ...cam } };
+      empty: !!state.view?.empty && !state.roots.length && !state.expansions.length, cam: { ...cam },
+      selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox };
   }
   const seq = ++reviewSeq;
   const previousId = state.at;
@@ -390,20 +391,21 @@ async function exitReview() {
       await hooks.reloadAll({ preserveAiChat: sameProject });
       return;
     }
-    const target = page || saved;
+    // 存档只有一份，可能是另一个窗口的画布；只有 AI 改过图或在别处恢复过历史才换成它。
+    const newer = isNewerPage(page);
+    const target = newer ? page : saved;
     state.at = 0;
-    const view = await hooks.loadView(target.roots, { ...target, nav: false });
+    const view = await hooks.loadView(target.roots, { ...target, nav: false,
+      binding: newer ? pageBinding(page, latest.bookmark) : undefined });
     if (seq !== reviewSeq) return;
     if (!view) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(page?.revision);
     if (target.cam) Object.assign(cam, target.cam);
-    if (page) {
-      state.selected = view.nodes.some(node => node.id === page.selected) ? page.selected : null;
-      state.selectedEdge = view.edges.find(edge => edgeKey(edge) === page.selectedEdge) || null;
-      state.ctxBox = page.ctxBox;
-      renderLabelPanel();
-      void hooks.renderDetail(state.selected).catch(() => {});
-    }
+    state.selected = view.nodes.some(node => node.id === target.selected) ? target.selected : null;
+    state.selectedEdge = view.edges.find(edge => edgeKey(edge) === target.selectedEdge) || null;
+    state.ctxBox = target.ctxBox;
+    renderLabelPanel();
+    void hooks.renderDetail(state.selected).catch(() => {});
     constrainCam();
     draw();
     hideBar();
@@ -428,7 +430,7 @@ restoreBtn?.addEventListener('click', async () => {
     if (!r?.ok) throw new Error(r?.error || t('timeline.restoreFailed'));
     state.at = 0;
     hideBar();
-    if (r.restoredView) await hooks.restoreTimelineView(r.restoredView, r.eventId);
+    if (r.restoredView) await hooks.restoreTimelineView(r.restoredView, r.eventId, r.bookmark);
     else await hooks.reloadAll();
   } catch (error) {
     reviewAfterRestore = null;

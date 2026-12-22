@@ -870,6 +870,7 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
       store.appendEvent(project.id, {
         op: 'manual.variable.bind', actor: 'system',
         after: { ...result.overlay, ...(result.page && { view: viewSnapshot(result.page) }) },
+        ctx: canvasCtx(result.page),
       });
     }
     return result;
@@ -1017,10 +1018,17 @@ function viewSnapshot(view) {
   };
 }
 
+const currentPage = () => !COMPARISON && (pageState && !reviewingPage(pageState) ? pageState : latestPage());
+
 function currentViewSnapshot() {
-  const page = !COMPARISON && (pageState && !reviewingPage(pageState) ? pageState : latestPage());
+  const page = currentPage();
   return page ? viewSnapshot(page) : undefined;
 }
+
+/** 事件里的画布属于哪个书签，恢复时据此绑定。标注等改动不算书签自己的历史，所以不用 bookmarkId。 */
+const canvasCtx = (page) => (page?.activeBookmark ? { canvasBookmarkId: page.activeBookmark.id } : null);
+
+const bookmarkCtx = (bookmark) => (bookmark ? { bookmarkId: bookmark.id, bookmarkName: bookmark.name } : null);
 
 function emptyCanvasView(groupMode = 'file') {
   return { nodes: [], edges: [], groups: [], containers: [], width: 480, height: 260,
@@ -1039,6 +1047,7 @@ function writeAnnotation(kind, target, patch, actor) {
   store.appendEvent(PROJECT.id, {
     op: `${kind}.annotate`, target, actor,
     before: pickKeys(previous, keys), after: { ...pickKeys(next, keys), view: currentViewSnapshot() },
+    ctx: canvasCtx(currentPage()),
   });
   return annotation;
 }
@@ -2826,7 +2835,7 @@ export const server = http.createServer(async (req, res) => {
         const evId = store.appendEvent(PROJECT.id, {
           op: 'restore_point', target: `ai-undo#${changesetId.slice(0, 8)}`,
           after: snapshot, actor: 'user',
-          ctx: { canvasChanged: Boolean(canvas) },
+          ctx: { canvasChanged: Boolean(canvas), ...bookmarkCtx(nextPage?.activeBookmark) },
         });
         if (restorePage) {
           if (nextPage) nextPage.revision = evId;
@@ -4044,6 +4053,7 @@ export const server = http.createServer(async (req, res) => {
             op, target: key, actor: 'ai',
             before: clear ? before : { nodes: pickKeys(before.nodes, [...updated.keys()]) },
             after: { nodes: patch, resetPositions, reason, view: activeView },
+            ctx: canvasCtx(currentPage()),
           });
           return savedSlot;
         }));
@@ -6244,8 +6254,12 @@ export const server = http.createServer(async (req, res) => {
           })
           .catch((err) => { if (!res.headersSent) bad(res, err.message); });
       }
+      const saved = u.searchParams.has('saved');
+      const page = saved ? COMPARISON ? COMPARISON.composedPage || null : store.getSetting('ui.last-view.' + PROJECT.id) : pageState;
       return json(res, {
-        page: u.searchParams.has('saved') ? COMPARISON ? COMPARISON.composedPage || null : store.getSetting('ui.last-view.' + PROJECT.id) : pageState,
+        page,
+        // 和画布一起取回绑定的书签，页面据此核对绑定，不会读到两个时刻的数据
+        ...(saved ? { bookmark: page?.activeBookmark ? store.getBookmark(PROJECT.id, page.activeBookmark.id) : null } : {}),
         project: PROJECT ? { id: PROJECT.id, name: PROJECT.name, path: root } : null,
         comparisonId: COMPARISON?.id ?? null,
         hint: pageState
@@ -7212,7 +7226,7 @@ export const server = http.createServer(async (req, res) => {
             store.appendEvent(PROJECT.id, {
               op: 'session.import',
               target: p.project?.name || 'session',
-              ctx: { milestone: 1, action: 'import' },
+              ctx: { milestone: 1, action: 'import', ...canvasCtx(reconciled.page) },
               after: {
                 ...store.loadOverlay(PROJECT.id),
                 manualNodes: manualNodesMap(reconciled.list),
@@ -7282,7 +7296,7 @@ export const server = http.createServer(async (req, res) => {
           if (!store.hasEvent(PROJECT.id, at)) return bad(res, '当前工程没有此历史事件');
           let restored = store.overlayAt(PROJECT.id, at);
           let restoredView = store.viewAt(PROJECT.id, at);
-          let restoredPage, checkpointId;
+          let restoredPage, checkpointId, bookmark;
           // 覆盖状态与记 restore_point 必须同事务：否则中途崩溃会留下
           // 「状态已回退、时间轴上却看不出发生过恢复」的库，后续回放全乱
           let restoredManualList = Object.values(restored.manualNodes || {}).filter((item) => item && item.id && item.file && item.name);
@@ -7293,13 +7307,13 @@ export const server = http.createServer(async (req, res) => {
           const eventId = store.transaction(() => {
             // 在覆盖前读取同一事务中的最新工作区，含回看期间其他客户端的写入。
             const live = latestPage();
+            bookmark = restoredView && store.bookmarkAt(PROJECT.id, at);
             const view = viewSnapshot(live ?? { empty: true });
             const label = '恢复前自动快照';
             checkpointId = store.appendEvent(PROJECT.id, {
               op: 'view.checkpoint', target: label, actor: p.actor === 'ai' ? 'ai' : 'user',
               after: { ...store.loadOverlay(PROJECT.id), manualNodes: manualNodesMap(loadManualNodes(PROJECT.id)), view },
-              ctx: { milestone: 1, beforeRestore: true, checkpointName: label, ...(live?.activeBookmark ?
-                { bookmarkId: live.activeBookmark.id, bookmarkName: live.activeBookmark.name } : {}) },
+              ctx: { milestone: 1, beforeRestore: true, checkpointName: label, ...bookmarkCtx(live?.activeBookmark) },
             });
             store.replaceOverlay(PROJECT.id, restored);
             saveManualNodes(PROJECT.id, restoredManualList);
@@ -7314,9 +7328,11 @@ export const server = http.createServer(async (req, res) => {
               target: `event#${at}`,
               after: restoredView ? { ...restored, view: restoredView } : restored,
               actor: p.actor === 'ai' ? 'ai' : 'user',
+              ctx: bookmarkCtx(bookmark),
             });
             if (restoredView) {
               restoredPage = { ...restoredView, projectId: PROJECT.id, selected: null, selectedEdge: null,
+                activeBookmark: bookmark ? { id: bookmark.id, name: bookmark.name, revision: bookmark.revision } : null,
                 reviewing: false, at: 0, ts: Date.now(), revision: eventId };
               store.setSetting('ui.last-view.' + PROJECT.id, restoredPage);
             }
@@ -7331,7 +7347,7 @@ export const server = http.createServer(async (req, res) => {
           overlay.deleted = restored.deleted;
           overlay.layout = restored.layout;
           broadcastChange('restore_point', p.actor === 'ai' ? 'ai' : 'user');
-          json(res, { ok: true, eventId, checkpointId, ...(restoredView ? { restoredView } : {}) });
+          json(res, { ok: true, eventId, checkpointId, ...(restoredView ? { restoredView, bookmark } : {}) });
         })
         .catch((err) => {
           if (!res.headersSent) json(res, { ok: false, error: String(err.message || err) }, 500);
@@ -7822,6 +7838,7 @@ export const server = http.createServer(async (req, res) => {
               },
               after: { nodes: patch.nodes || {}, edges: patch.edges || {}, manual: nextManual, resetPositions,
                 clearedLegacyManual: migrated.length ? migrated : undefined, view: currentViewSnapshot() },
+              ctx: canvasCtx(currentPage()),
               actor: patch.actor === 'ai' ? 'ai' : 'user',
             });
             return slot;
@@ -8088,7 +8105,7 @@ export const server = http.createServer(async (req, res) => {
               store.clearDeleted(PROJECT.id);
               const view = currentViewSnapshot();
               store.appendEvent(PROJECT.id, {
-                op: 'delete.clear', after: view ? { view } : null, actor: p.actor === 'ai' ? 'ai' : 'user',
+                op: 'delete.clear', after: view ? { view } : null, actor: p.actor === 'ai' ? 'ai' : 'user', ctx: canvasCtx(currentPage()),
               });
             });
             overlay.deleted = { nodes: {}, edges: {} };
@@ -8108,6 +8125,7 @@ export const server = http.createServer(async (req, res) => {
               target: nodeIds.length === 1 && !edgeKeys.length ? nodeIds[0] : null,
               // 回放要区分节点和边，不能只留一个拼接字符串
               after: { nodes: nodeIds, edges: edgeKeys, view: currentViewSnapshot() },
+              ctx: canvasCtx(currentPage()),
               actor: p.actor === 'ai' ? 'ai' : 'user',
             });
             return counts;

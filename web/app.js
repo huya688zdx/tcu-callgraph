@@ -3,7 +3,7 @@
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
-import { els, state, cam, deleteStack, edgeKey, currentViewScope, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
+import { els, state, cam, deleteStack, edgeKey, currentViewScope, scopeFingerprint, bindingFor, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
@@ -267,11 +267,11 @@ hooks.removeFunction = (id) => removeFunctions([id]);
 hooks.removeFunctions = removeFunctions;
 hooks.clearCanvas = clearCanvas;
 hooks.canReview = () => !canvasAction;
-hooks.restoreTimelineView = async (snapshot, revision) => {
+hooks.restoreTimelineView = async (snapshot, revision, bookmark) => {
   acceptRestoredRevision(revision);
   navStack.length = 0;
   deleteStack.length = 0;
-  const view = await loadView(snapshot.roots, { ...snapshot, nav: false, empty: !!snapshot.empty });
+  const view = await loadView(snapshot.roots, { ...snapshot, nav: false, empty: !!snapshot.empty, binding: bindingFor(bookmark) });
   if (!view) throw new Error(t('app.viewFailed'));
   void loadStats().catch(error => console.warn(error));
 };
@@ -451,7 +451,7 @@ hooks.applyBookmark = async (b) => {
   const hiddenVars = b.hiddenVars || [];
   const expansions = b.expansions || [];
   await loadView(roots.length ? roots : null, {
-    binding: b.id ? { id: b.id, name: b.name, revision: b.revision || 1, baseFingerprint: scopeFingerprint(b) } : null,
+    binding: bindingFor(b),
     empty: !roots.length && !expansions.length,
     expansions,
     up,

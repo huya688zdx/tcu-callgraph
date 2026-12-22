@@ -20,7 +20,7 @@ import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
-import { bookmarkMetadata, reloadBookmarks } from './bookmarks.js';
+import { bookmarkMetadata, completeBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
 import { notifyGitChanged } from './git-compare.js';
@@ -282,6 +282,20 @@ export function acceptRestoredRevision(revision) {
   }
 }
 
+/** 服务端的画布比本窗口见过的新：AI 改过图，或在别处恢复过历史。 */
+export const isNewerPage = (page) => (page?.revision ?? 0) > pageRevision;
+
+/**
+ * 服务端那份画布属于哪个书签。和当前画布同属一个书签（或都未命名）时返回 undefined，
+ * 即只是范围变了，绑定沿用本窗口已确认的版本。
+ */
+export function pageBinding(page, bookmark) {
+  const stored = completeBinding(page.activeBookmark, bookmark);
+  const bound = state.activeBookmark;
+  if (stored?.id === bound?.id && !(stored?.revision > bound?.revision)) return undefined;
+  return stored;
+}
+
 // AI 撤销已在服务端提交。以最新保存范围刷新，保留本窗口的镜头、书签和回看位置。
 export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId }, projectId) {
   void reloadTimeline();
@@ -296,7 +310,8 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     const page = latest.page;
     if (!page) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(Math.max(eventId, page.revision));
-    view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true });
+    view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
+      binding: pageBinding(page, latest.bookmark) });
   } else {
     view = await hooks.reloadKeepCam({ keepViewport: true });
   }
@@ -368,8 +383,8 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
   const superseded = () => id !== restoreId || !isCurrent(started);
   try {
     if (superseded()) return { status: 'superseded' };
-    let stored = null;
-    try { stored = (await api.savedPage()).page; } catch { /* 首次打开或服务暂不可用，走默认入口。 */ }
+    let stored = null, bookmark = null;
+    try { ({ page: stored, bookmark } = await api.savedPage()); } catch { /* 首次打开或服务暂不可用，走默认入口。 */ }
     if (superseded()) return { status: 'superseded' };
     pageRevision = stored?.revision ?? 0;
     const saved = root ? null : stored;
@@ -389,7 +404,8 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, binding: saved?.activeBookmark ?? null });
+      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true,
+        binding: completeBinding(saved?.activeBookmark, bookmark) });
     if (superseded()) return { status: 'superseded' };
     if (!view || view.error || !Array.isArray(view.nodes)) {
       return { status: 'error', error: view?.error || t('app.noView') };

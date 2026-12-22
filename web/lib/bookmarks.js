@@ -6,7 +6,7 @@
  */
 import { t } from '../i18n.js';
 import { api } from './api.js';
-import { isBookmarkDirty, state } from './state.js';
+import { bindingFor, isBookmarkDirty, state } from './state.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
 
@@ -38,6 +38,10 @@ export function bookmarkMetadata(active, incoming, renamed) {
   const revision = renamed && incoming.revision === active.revision + 1 ? incoming.revision : active.revision;
   return reviseBookmark(active, { name: incoming.name, revision });
 }
+
+/** 服务端恢复历史时只记书签的编号和版本，保存过的范围从同一版本的书签补上。 */
+export const completeBinding = (binding, row) =>
+  (binding && !binding.baseFingerprint && row?.revision === binding.revision ? bindingFor(row) : binding ?? null);
 
 function meta(b) {
   const roots = (b.roots || []).filter(Boolean);

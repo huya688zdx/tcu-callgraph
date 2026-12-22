@@ -649,6 +649,10 @@ export function openStore({ dbPath, userData } = {}) {
       `SELECT json_extract(after, '$.view') AS view FROM event
        WHERE project_id = ? AND id <= ? AND json_type(after, '$.view') = 'object' ORDER BY id ASC`
     ),
+    eventCanvasBookmark: db.prepare(
+      `SELECT COALESCE(json_extract(ctx, '$.bookmarkId'), json_extract(ctx, '$.canvasBookmarkId')) AS bookmark FROM event
+       WHERE project_id = ? AND id <= ? AND json_type(after, '$.view') = 'object' ORDER BY id DESC LIMIT 1`
+    ),
     eventMax: db.prepare('SELECT MAX(id) AS id FROM event WHERE project_id = ?'),
     eventExists: db.prepare('SELECT 1 FROM event WHERE project_id = ? AND id = ?'),
     canvasEventMax: db.prepare(`SELECT MAX(id) AS id FROM event WHERE project_id = ?
@@ -973,6 +977,12 @@ export function openStore({ dbPath, userData } = {}) {
       if (!snapshot) return null;
       const groupMode = resolveGroupMode(snapshot.groupMode, snapshot.group);
       return { ...snapshot, groupMode, group: groupMode !== 'flat' };
+    },
+
+    /** viewAt 那份画布记录时属于哪个书签；当时未命名、没有记录或书签已删除时为 null。 */
+    bookmarkAt(projectId, eventId) {
+      const id = q.eventCanvasBookmark.get(projectId, eventId)?.bookmark;
+      return id ? api.getBookmark(projectId, id) : null;
     },
 
     /** 整体替换：恢复到此 / 导入时用。写库和事件分开，调用方决定要不要记事件 */

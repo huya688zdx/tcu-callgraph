@@ -255,6 +255,11 @@ const scopeFingerprint = (scope = {}) => {
   });
 };
 
+/** 书签对应的画布绑定。baseFingerprint 是保存过的范围，画布和它不同就是有未保存改动。 */
+const bindingFor = (b) => (b?.id
+  ? { id: b.id, name: b.name, revision: b.revision || 1, baseFingerprint: scopeFingerprint(b) }
+  : null);
+
 const isBookmarkDirty = () => {
   if (!state.activeBookmark?.baseFingerprint) return false;
   return scopeFingerprint(currentViewScope()) !== state.activeBookmark.baseFingerprint;
@@ -272,5 +277,6 @@ export {
   edgeKey,
   currentViewScope,
   scopeFingerprint,
+  bindingFor,
   isBookmarkDirty,
 };
