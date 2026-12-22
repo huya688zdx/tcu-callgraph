@@ -214,8 +214,11 @@ for (const parserId of ['builtin', 'clang-ast']) {
     await post('/api/overlay', { nodeId: before, data: { note: 'planned variable', tag: 'planned' } });
     await post('/api/layout', { root, addManual: [{ from: root, to: before }] });
     await post('/api/overlay', { edgeKey: edge(before), data: { note: 'planned relation' } });
-    await post('/api/page', { roots: [root], vars: [before], selected: before, selectedEdge: edge(before) });
-    await post('/api/bookmarks', { name: 'planned', roots: [root], vars: [before] });
+    const { bookmark } = await post('/api/bookmarks', { name: 'planned', roots: [root], vars: [before] });
+    await post('/api/page', { roots: [root], vars: [before], selected: before, selectedEdge: edge(before),
+      activeBookmark: { id: bookmark.id, name: 'planned', revision: 1, baseFingerprint: 'before' } });
+    await post('/api/drafts', { bookmarkId: bookmark.id, name: 'planned', baseRevision: 1, baseFingerprint: 'before',
+      scope: { roots: [root], vars: [before], down: 3 } });
     const priorEvent = (await get('/api/events')).latest;
     const priorArchive = await get('/api/session/export');
     await stopServer(srv.child);
@@ -230,6 +233,10 @@ for (const parserId of ['builtin', 'clang-ast']) {
     assert.deepEqual(saved.vars, [after]);
     assert.equal(saved.selected, after);
     assert.equal(saved.selectedEdge, edge(after));
+    // 改写标识会让书签升版本。画布和草稿的依据跟上，不能被当成书签在别处改过。
+    const { list: [{ revision }], drafts: [draft] } = await get('/api/bookmarks');
+    assert.deepEqual(saved.activeBookmark, { id: bookmark.id, name: 'planned', revision });
+    assert.deepEqual([draft.scope.vars, draft.baseRevision, draft.baseFingerprint], [[after], revision, null]);
     let archive = await get('/api/session/export');
     assert.ok(!archive.manualNodes.some(node => node.id === before));
     assert.deepEqual(archive.bookmarks.find(bookmark => bookmark.name === 'planned').vars, [after]);

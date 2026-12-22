@@ -12,7 +12,7 @@ import { t } from '../i18n.js';
  * 回看历史（state.at > 0）时不刷新画面——历史是重放出来的，就地刷新会把
  * 「过去」和「现在」搅在一起；只弹提示，让用户自己决定何时回到最新。
  */
-import { state, cam, els, edgeKey, hasContent } from './state.js';
+import { state, cam, els, edgeKey, hasContent, scopeFingerprint } from './state.js';
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
@@ -20,7 +20,7 @@ import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition } from './timeline.js';
-import { bookmarkMetadata, completeBinding, reloadBookmarks } from './bookmarks.js';
+import { bookmarkMetadata, checkBinding, installBinding, recheckBinding, reloadBookmarks } from './bookmarks.js';
 import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
 import { notifyGitChanged } from './git-compare.js';
@@ -170,10 +170,13 @@ if (es) {
           closeModal();
           await hooks.reloadAll({ preserveAiChat: sameProject });
         }
-      } else if (page?.projectId === state.view?.projectId && page.revision > pageRevision &&
-          page.revision > (pendingCompose?.page.revision ?? 0)) {
-        pendingCompose = { page, bookmark };
-        scheduleReload();
+      } else {
+        if (page?.projectId === state.view?.projectId && page.revision > pageRevision &&
+            page.revision > (pendingCompose?.page.revision ?? 0)) {
+          pendingCompose = { page, bookmark };
+          scheduleReload();
+        }
+        await recheckBinding();
       }
     } catch { /* 页面上报仍可重试 */ }
   });
@@ -209,14 +212,10 @@ if (es) {
       // AI 工具的请求来自同一个窗口，但没有执行书签面板的本地更新。
       if (m.actor !== 'ai' && m.clientId === clientId) return;
       if (m.bookmark && state.activeBookmark?.id === m.bookmark.id) {
-        state.activeBookmark = bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename');
-        hooks.syncBookmarkBadge?.();
-        window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev: null, remote: true } }));
+        installBinding(bookmarkMetadata(state.activeBookmark, m.bookmark, m.op === 'bookmark.rename'), { remote: true });
       } else if (m.op === 'bookmark.delete' && state.activeBookmark?.id === m.bookmarkId) {
-        const prev = state.activeBookmark;
-        state.activeBookmark = null;
-        hooks.syncBookmarkBadge?.();
-        window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: null, prev, remote: true } }));
+        toast(t('bookmark.deletedElsewhere', { name: state.activeBookmark.name }), { duration: 6000 });
+        installBinding(null, { remote: true });
       }
       reloadBookmarks();
       void reloadTimeline();
@@ -290,7 +289,7 @@ export const isNewerPage = (page) => (page?.revision ?? 0) > pageRevision;
  * 即只是范围变了，绑定沿用本窗口已确认的版本。fresh 是 AI 另起的一份画布，不算原画布的改动。
  */
 export function pageBinding(page, bookmark) {
-  const stored = completeBinding(page.activeBookmark, bookmark);
+  const stored = checkBinding(page.activeBookmark, bookmark, scopeFingerprint(page));
   const bound = state.activeBookmark;
   if (!page.fresh && stored?.id === bound?.id && !(stored?.revision > bound?.revision)) return undefined;
   return stored;
@@ -338,7 +337,7 @@ export function savePage(force = false) {
     groupMode: state.groupMode,
     vars: [...state.vars],
     hiddenVars: [...state.hiddenVars],
-    activeBookmark: state.activeBookmark,
+    activeBookmark: state.activeBookmark && { ...state.activeBookmark, remote: undefined },
     selected: state.selected,
     selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null,
     ctxBox: state.ctxBox,
@@ -405,7 +404,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
       { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true,
-        binding: completeBinding(saved?.activeBookmark, bookmark) });
+        binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };
     if (!view || view.error || !Array.isArray(view.nodes)) {
       return { status: 'error', error: view?.error || t('app.noView') };
@@ -426,6 +425,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       void renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
       renderLabelPanel();
       draw();
+      if (saved.activeBookmark && !bookmark) toast(t('bookmark.deletedElsewhere', { name: saved.activeBookmark.name }), { duration: 6000 });
     }
   } catch (error) {
     if (superseded()) return { status: 'superseded' };

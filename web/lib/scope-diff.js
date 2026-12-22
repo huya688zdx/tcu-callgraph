@@ -1,0 +1,38 @@
+/** 两份画布范围差在哪，按界面语言写成一句话：保存会写进什么、放弃会丢掉什么，都用它说明。 */
+import { t } from '../i18n.js';
+
+const MODE_LABEL = { file: 'btn.group', period: 'toolbar.layoutPeriod', flat: 'toolbar.layoutFlat' };
+const NAMES_MAX = 3;
+
+const functionsOf = (scope) => new Set([...(scope.roots || []), ...(scope.expansions || []).map((e) => e.root)]);
+const modeOf = (scope) => scope.groupMode ?? (scope.group === false ? 'flat' : 'file');
+const missingFrom = (from, to) => [...from].filter((id) => !to.has(id));
+
+function listed(key, ids) {
+  if (!ids.length) return '';
+  const names = ids.slice(0, NAMES_MAX).map((id) => id.split('::').pop()).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
+  return t(key, { n: ids.length, names });
+}
+
+/** before 可以直接传绑定里的 baseFingerprint（它就是范围的 JSON）。没有差别时返回空串。 */
+export function describeChange(before, after) {
+  if (typeof before === 'string') before = JSON.parse(before);
+  const was = functionsOf(before), now = functionsOf(after);
+  const wasVars = new Set(before.vars), nowVars = new Set(after.vars);
+  const depths = (scope) => JSON.stringify((scope.expansions || []).filter((e) => was.has(e.root) && now.has(e.root))
+    .map((e) => [e.root, e.up || 0, e.down || 0]).sort());
+  const same = (a = [], b = []) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const parts = [
+    listed('scope.added', missingFrom(now, was)),
+    listed('scope.removed', missingFrom(was, now)),
+    listed('scope.varsAdded', missingFrom(nowVars, wasVars)),
+    listed('scope.varsRemoved', missingFrom(wasVars, nowVars)),
+    before.up !== after.up || before.down !== after.down ? t('scope.depth', { up: after.up, down: after.down }) : '',
+    modeOf(before) !== modeOf(after) ? t('scope.mode', { mode: t(MODE_LABEL[modeOf(after)]) }) : '',
+  ].filter(Boolean);
+  // 入口和局部展开互换、只改局部层数或变量显隐，看不出增减，归成一句。
+  if (!parts.length && !(same(before.roots, after.roots) && same(before.hiddenVars, after.hiddenVars) && depths(before) === depths(after))) {
+    parts.push(t('scope.detail'));
+  }
+  return parts.join(t('scope.join'));
+}

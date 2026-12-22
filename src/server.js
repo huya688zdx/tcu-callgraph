@@ -812,12 +812,22 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
     layout: Object.fromEntries(layout),
   };
   const remaining = list.filter((item) => !bindings.has(item.id));
-  const page = remapPage(savedPage);
+  let page = remapPage(savedPage);
   store.replaceOverlay(projectId, next);
   saveManualNodes(projectId, remaining);
+  const moved = new Map();
   for (const bookmark of store.listBookmarks(projectId)) {
     const updated = remapPage(bookmark);
-    if (JSON.stringify(updated) !== JSON.stringify(bookmark)) store.saveBookmark(projectId, updated);
+    if (JSON.stringify(updated) === JSON.stringify(bookmark)) continue;
+    moved.set(bookmark.id, { from: bookmark.revision, to: store.saveBookmark(projectId, updated).bookmark.revision });
+  }
+  // 书签因改写标识升了版本，不是谁改了范围。画布和草稿的依据跟着走，保存过的范围由页面按新书签补上。
+  const follow = (id, revision) => (moved.get(id)?.from === revision ? moved.get(id).to : null);
+  const bound = page?.activeBookmark, revision = bound && follow(bound.id, bound.revision);
+  if (revision) page = { ...page, activeBookmark: { id: bound.id, name: bound.name, revision } };
+  for (const draft of store.listDrafts(projectId)) {
+    const base = follow(draft.bookmarkId, draft.baseRevision);
+    store.saveDraft(projectId, { ...draft, scope: remapPage(draft.scope), ...(base && { baseRevision: base, baseFingerprint: null }) });
   }
   return { list: remaining, page, overlay: { ...next, manualNodes: manualNodesMap(remaining) } };
 }
@@ -1028,6 +1038,7 @@ function currentViewSnapshot() {
 /** 事件里的画布属于哪个书签，恢复时据此绑定。标注等改动不算书签自己的历史，所以不用 bookmarkId。 */
 const canvasCtx = (page) => (page?.activeBookmark ? { canvasBookmarkId: page.activeBookmark.id } : null);
 
+const boundBookmark = (page) => (page?.activeBookmark ? store.getBookmark(PROJECT.id, page.activeBookmark.id) : null);
 const bookmarkCtx = (bookmark) => (bookmark ? { bookmarkId: bookmark.id, bookmarkName: bookmark.name } : null);
 
 function emptyCanvasView(groupMode = 'file') {
@@ -1679,7 +1690,7 @@ function composeMcpView(p, { chatClientId } = {}) {
   });
   const review = reviewWriteResult();
   if (!review.updatedWhileReviewing) pageState = page;
-  broadcastChange('view.compose', 'ai', { page, reason });
+  broadcastChange('view.compose', 'ai', { page, bookmark: boundBookmark(page), reason });
   return { ok: true, page, ...scope.details, ...review, eventId: page.revision };
 }
 
@@ -4409,7 +4420,7 @@ export const server = http.createServer(async (req, res) => {
           }));
           const review = reviewWriteResult();
           if (!review.updatedWhileReviewing) pageState = nextPage;
-          broadcastChange('view.compose', 'ai', { page: nextPage, reason });
+          broadcastChange('view.compose', 'ai', { page: nextPage, bookmark: boundBookmark(nextPage), reason });
           return {
             ok: true,
             removedCount: removedIds.length,
@@ -6294,7 +6305,7 @@ export const server = http.createServer(async (req, res) => {
       return json(res, {
         page,
         // 和画布一起取回绑定的书签，页面据此核对绑定，不会读到两个时刻的数据
-        ...(saved ? { bookmark: page?.activeBookmark ? store.getBookmark(PROJECT.id, page.activeBookmark.id) : null } : {}),
+        ...(saved ? { bookmark: boundBookmark(page) } : {}),
         project: PROJECT ? { id: PROJECT.id, name: PROJECT.name, path: root } : null,
         comparisonId: COMPARISON?.id ?? null,
         hint: pageState

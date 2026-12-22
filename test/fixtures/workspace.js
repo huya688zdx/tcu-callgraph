@@ -130,6 +130,8 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
       if (text) await br.send('Input.insertText', { text });
       else await br.pressKey({ key: 'Backspace', code: 'Backspace', vk: 8 });
     },
+    /** 关掉页面但保留窗口，模拟书签在页面不在时被改动 */
+    leave: () => br.send('Page.navigate', { url: 'about:blank' }),
     key: async (key, code, vk, modifiers = 0) => {
       await br.evaluate('document.activeElement.blur()');
       await br.pressKey({ key, code, vk, modifiers });
@@ -207,6 +209,8 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
     })()`),
     shown: () => br.evaluate("window.__cg.view.nodes.filter((n) => n.kind !== 'var').map((n) => n.name).sort().join('+')"),
     alerts: () => br.evaluate('window.alerts.splice(0)'),
+    toolbar: () => br.evaluate("[...document.querySelectorAll('#bookmarkSplit > button')].filter((b) => b.checkVisibility()).map((b) => b.textContent.trim()).join(' | ')"),
+    toast: () => br.evaluate("[...document.querySelectorAll('[role=status]')].map((el) => el.textContent).join(' ')"),
     button: () => br.evaluate("(() => { const b = document.getElementById('bookmarkQuickSave'); return b.checkVisibility() ? b.textContent : ''; })()"),
   };
   await u.go();

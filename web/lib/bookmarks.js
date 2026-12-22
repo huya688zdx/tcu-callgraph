@@ -6,9 +6,10 @@
  */
 import { t } from '../i18n.js';
 import { api } from './api.js';
-import { bindingFor, hasContent, isBookmarkDirty, state } from './state.js';
+import { bindingFor, currentViewScope, hasContent, isBookmarkDirty, scopeFingerprint, state } from './state.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal, wireModals, esc } from './modal.js';
+import { describeChange } from './scope-diff.js';
 
 const btn = document.getElementById('bookmarkBtn');
 const listEl = document.getElementById('bookmarkList');
@@ -32,21 +33,63 @@ export function reviseBookmark(active, changes) {
   return next;
 }
 
+/** 回看时画布是历史，不能拿来和书签比 */
+const canvasFingerprint = () => (state.at ? '' : scopeFingerprint(currentViewScope()));
+
+/**
+ * 别处写了当前书签：范围不同就记进 remote，由用户决定用哪一份。
+ * 正好是画布上这一份（例如助手替用户保存）时没有分歧，跟上新版本。
+ */
 export function bookmarkMetadata(active, incoming, renamed) {
   if (incoming.revision < active.revision) return active;
+  const saved = scopeFingerprint(incoming), untouched = saved === active.baseFingerprint;
+  if (!untouched && saved === canvasFingerprint()) return reviseBookmark(active, { ...bindingFor(incoming), remote: undefined });
   // 只跨过已知基线上的一次纯改名；跳号意味着可能漏掉了作用域更新。
   const revision = renamed && incoming.revision === active.revision + 1 ? incoming.revision : active.revision;
-  return reviseBookmark(active, { name: incoming.name, revision });
+  return reviseBookmark(active, { name: incoming.name, revision, remote: untouched || incoming.revision === revision ? undefined : incoming });
 }
 
-/** 服务端恢复历史时只记书签的编号和版本，保存过的范围从同一版本的书签补上。 */
-export const completeBinding = (binding, row) =>
-  (binding && !binding.baseFingerprint && row?.revision === binding.revision ? bindingFor(row) : binding ?? null);
+/**
+ * 页面不在线期间书签可能变过，恢复画布时拿书签的现状核对绑定，不再当它原样还在：
+ * 书签没了返回 null；只改过名，或保存的就是画布上这一份，跟上新的名字和版本；
+ * 范围改过则留着旧版本号并记下 remote。canvas 是画布范围的指纹。
+ */
+export function checkBinding(binding, row, canvas) {
+  if (!binding || !row) return null;
+  const saved = scopeFingerprint(row);
+  // 服务端恢复历史、旧版本存的绑定没有保存过的范围，从同一版本的书签补上。
+  const base = binding.baseFingerprint || (row.revision === binding.revision ? saved : '');
+  if (row.revision === binding.revision || saved === base || saved === canvas) {
+    if (row.revision === binding.revision && row.name === binding.name && binding.baseFingerprint && !binding.remote) return binding;
+    return reviseBookmark(binding, { name: row.name, revision: row.revision, baseFingerprint: saved, remote: undefined });
+  }
+  return reviseBookmark(binding, { name: row.name, remote: row });
+}
 
 /** 打开书签时的绑定。草稿对照的是它当初依据的那一版，书签后来改过就能看出来。 */
 export const bookmarkBindingAt = (bookmark, draft) => (draft
-  ? completeBinding({ id: bookmark.id, name: bookmark.name, revision: draft.baseRevision, baseFingerprint: draft.baseFingerprint }, bookmark)
+  ? checkBinding({ id: bookmark.id, name: bookmark.name, revision: draft.baseRevision, baseFingerprint: draft.baseFingerprint },
+    bookmark, scopeFingerprint(draft.scope))
   : bindingFor(bookmark));
+
+/** 当前画布改绑：更新工具栏、面板和时间轴筛选 */
+export function installBinding(next, { remote = false } = {}) {
+  const prev = state.activeBookmark;
+  if (next === prev) return;
+  state.activeBookmark = next;
+  hooks.syncBookmarkBadge?.();
+  window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: next, prev, remote } }));
+}
+
+/** 撤销跳转带回早先的绑定、或断线重连后，书签可能已经变过，对一次账。 */
+export async function recheckBinding() {
+  const bound = state.activeBookmark;
+  if (!bound) return;
+  const { list } = await api.bookmarks();
+  if (list && state.activeBookmark === bound) {
+    installBinding(checkBinding(bound, list.find((b) => b.id === bound.id), canvasFingerprint()), { remote: true });
+  }
+}
 
 const NAMES_MAX = 8;
 const nameList = (ids) => ids.slice(0, NAMES_MAX).map((id) => id.split('::').at(-1)).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
@@ -98,7 +141,8 @@ async function render() {
     if (bm) {
       const actions = document.createElement('span');
       actions.className = 'bm-summary-actions';
-      if (dirty && hasContent() && !state.at && !state.view?.comparison) {
+      if (bm.remote && !readOnly) actions.append(...conflictExits(bm, info));
+      else if (dirty && hasContent() && !state.at && !state.view?.comparison) {
         const updateCurrentBtn = document.createElement('button');
         updateCurrentBtn.type = 'button';
         updateCurrentBtn.className = 'primary';
@@ -119,13 +163,7 @@ async function render() {
       const detachBtn = document.createElement('button');
       detachBtn.type = 'button';
       detachBtn.textContent = t('bookmark.detach');
-      detachBtn.addEventListener('click', () => {
-        const prev = state.activeBookmark;
-        state.activeBookmark = null;
-        hooks.syncBookmarkBadge?.();
-        window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: null, prev } }));
-        void render();
-      });
+      detachBtn.addEventListener('click', () => installBinding(null));
       actions.append(detachBtn);
       summaryEl.append(actions);
     }
@@ -211,15 +249,36 @@ async function render() {
     remove.addEventListener('click', () => write(remove, 'bookmark.deleteFailed', async () => {
       const result = await api.deleteBookmark(b.id);
       if (!result?.ok) throw new Error(result?.error);
-      if (state.activeBookmark?.id === b.id) {
-        const prev = state.activeBookmark;
-        state.activeBookmark = null;
-        hooks.syncBookmarkBadge?.();
-        window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: null, prev } }));
-      }
+      if (state.activeBookmark?.id === b.id) installBinding(null);
       return t('bookmark.deleted');
     }));
   });
+}
+
+/** 书签在别处改过：说清两边各改了什么，给出三个出口。任何一个都不会悄悄盖掉对方。 */
+function conflictExits(bm, info) {
+  const mine = bm.baseFingerprint && describeChange(bm.baseFingerprint, currentViewScope());
+  info.textContent = t('bookmark.conflictDetail', { name: bm.name,
+    mine: mine || t('scope.none'), theirs: bm.baseFingerprint ? describeChange(bm.baseFingerprint, bm.remote) || t('scope.none') : meta(bm.remote) });
+  const button = (key, action) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = t(key);
+    el.addEventListener('click', () => action(el));
+    return el;
+  };
+  return [
+    button('bookmark.keepMine', (el) => {
+      // 用户已看过对方的改动，以那一版为准覆盖；这期间又有人改，服务端仍会拒绝。
+      installBinding(reviseBookmark(bm, { ...bindingFor(bm.remote), remote: undefined }));
+      void saveUpdateByBookmark(state.activeBookmark, el);
+    }),
+    button('bookmark.takeTheirs', (el) => void write(el, 'bookmark.openFailed', async () => {
+      await hooks.applyBookmark(bm, { discard: true });
+      return t('bookmark.tookTheirs', { name: bm.name });
+    })),
+    button('bookmark.saveMineAs', () => { nameInput.focus(); feedback(t('bookmark.needName')); }),
+  ];
 }
 
 /** 点整行或「打开」都打开这份画布，成功后关面板 */
@@ -290,10 +349,7 @@ function editName(row, bookmark, renameButton) {
         const result = await api.renameBookmark(bookmark.id, nextName);
         if (!result?.ok) throw new Error(result?.error);
         if (state.activeBookmark?.id === bookmark.id && result.bookmark) {
-          const prev = state.activeBookmark;
-          state.activeBookmark = bookmarkMetadata(prev, result.bookmark, true);
-          hooks.syncBookmarkBadge?.();
-          window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: state.activeBookmark, prev } }));
+          installBinding(bookmarkMetadata(state.activeBookmark, result.bookmark, true));
         }
         return t('bookmark.updated');
       });
@@ -342,11 +398,12 @@ async function saveUpdateByBookmark(bookmark, button) {
     const active = state.activeBookmark?.id === bookmark.id;
     const reply = active ? await hooks.updateActiveBookmark() : await hooks.requestBookmarkSave(api.updateBookmark,
       { id: bookmark.id, expectedRevision: bookmark.revision });
+    if (reply?.result?.status === 404) throw new Error(t('bookmark.deletedElsewhere', { name: bookmark.name }));
     if (!reply?.isCurrent()) return;
     const { result, fingerprint } = reply;
     if (result?.conflict) {
       refreshPending = true;
-      throw new Error(t('bookmark.conflict'));
+      throw new Error(t('bookmark.conflict', { name: bookmark.name }));
     }
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
     if (active) return t('bookmark.updated');

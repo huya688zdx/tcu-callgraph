@@ -23,7 +23,7 @@ import { clearDataflow } from './lib/df.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
-import { bookmarkBinding, bookmarkBindingAt, reviseBookmark } from './lib/bookmarks.js';
+import { bookmarkBinding, bookmarkBindingAt, installBinding, recheckBinding, reviseBookmark } from './lib/bookmarks.js';
 import { claimDraft, parkDraft, unsavedCanvas } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
@@ -346,7 +346,7 @@ function syncBookmarkBadge() {
   if (bookmarkBtn) {
     if (bm) {
       const name = document.createElement('span');
-      name.textContent = bm.name + (dirty ? ' ●' : '');
+      name.textContent = bm.name + (bm.remote && !readOnly ? ` · ${t('bookmark.statusChanged')}` : dirty ? ' ●' : '');
       bookmarkBtn.replaceChildren('🔖 ', name);
       bookmarkBtn.title = dirty ? t('bookmark.dirtyHint') : t('bookmark.currentName', { name: bm.name });
     } else if (hasContent() && !state.view?.comparison) {
@@ -358,13 +358,13 @@ function syncBookmarkBadge() {
     }
   }
   if (bookmarkQuickSave) {
-    bookmarkQuickSave.hidden = readOnly || !hasContent() || (!!bm && !dirty);
+    bookmarkQuickSave.hidden = readOnly || !hasContent() || (!!bm && !dirty && !bm.remote);
     bookmarkQuickSave.classList.toggle('dirty', dirty);
-    bookmarkQuickSave.textContent = bm ? t('common.save') : t('bookmark.saveAs');
-    bookmarkQuickSave.title = bm ? t('bookmark.quickUpdate') : t('bookmark.quickSave');
+    bookmarkQuickSave.textContent = bm?.remote ? t('bookmark.resolve') : bm ? t('common.save') : t('bookmark.saveAs');
+    bookmarkQuickSave.title = bm?.remote ? t('bookmark.conflict', { name: bm.name }) : bm ? t('bookmark.quickUpdate') : t('bookmark.quickSave');
   }
   if (bookmarkDiscard) {
-    bookmarkDiscard.hidden = readOnly || !bm || !dirty;
+    bookmarkDiscard.hidden = readOnly || !bm || !dirty || !!bm.remote;
     bookmarkDiscard.title = bm ? t('bookmark.discardHint', { name: bm.name }) : '';
   }
 }
@@ -407,7 +407,11 @@ function updateActiveBookmark() {
       return;
     }
     if (!isCurrent()) return;
-    if (!result?.ok || !result.bookmark) queue.failed = true;
+    if (!result?.ok || !result.bookmark) {
+      queue.failed = true;
+      if (result?.conflict) installBinding(reviseBookmark(state.activeBookmark, { name: result.bookmark.name, remote: result.bookmark }));
+      else if (result?.status === 404) installBinding(null);
+    }
     else if (result.bookmark.revision >= state.activeBookmark.revision) {
       state.activeBookmark = reviseBookmark(state.activeBookmark, { revision: result.bookmark.revision, baseFingerprint: fingerprint });
       syncBookmarkBadge();
@@ -428,11 +432,14 @@ async function saveActiveBookmark({ saveAs = false } = {}) {
     bookmarkBtn?.click();
     return;
   }
+  const { name, remote } = state.activeBookmark;
+  if (remote) { bookmarkBtn?.click(); return; } // 已经知道在别处改过，直接去面板里选怎么处理
   const reply = await updateActiveBookmark();
+  if (reply?.result?.status === 404) throw new Error(t('bookmark.deletedElsewhere', { name }));
   if (!reply?.isCurrent()) return;
   const { result } = reply;
   if (result?.conflict) {
-    alert(t('bookmark.conflict'));
+    alert(t('bookmark.conflict', { name }));
     bookmarkBtn?.click();
     return;
   }
@@ -671,6 +678,7 @@ async function navigateBack() {
     constrainCam();
     draw();
     if (prev.deleted?.length) loadStats().catch(() => {});
+    if (binding) void recheckBinding().catch((error) => console.warn(error));
     return true;
   } finally {
     canvasAction = false;
