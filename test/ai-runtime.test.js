@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateTokens } from '../src/core/ai-agent.js';
+import { compactConversation, estimateMessagesTokens, estimateTokens } from '../src/core/ai-agent.js';
 import { renderToolOutput } from '../src/core/ai-tool-view.js';
 
+const config = { baseUrl: 'http://localhost/v1', model: 'mock', toolMode: 'tools', maxTokens: 2048, contextWindow: 32768 };
+const answer = (content = '完成。', extra = {}) => Response.json({ choices: [{ message: { content } }], ...extra });
 function random(seed) {
   return () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -23,6 +25,21 @@ test('token 估算与六个常用分词器的平均值相差不超过两成', ()
   }
   assert.equal(estimateTokens(''), 0);
   assert.equal(estimateTokens(undefined), 0);
+});
+
+test('压缩对话：记录放得进模型窗口，摘要有上限并注明略去的条数', async () => {
+  const messages = Array.from({ length: 120 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `第${i}条，检查 common/app/f${i}.c。` + '说明内容'.repeat(300) }));
+  let request;
+  const result = await compactConversation({
+    config: { ...config, contextWindow: 8192 }, messages,
+    fetchImpl: async (_url, { body }) => { request = JSON.parse(body); return answer('模型摘要'); },
+  });
+  assert.equal(result.byModel, true);
+  assert.ok(estimateMessagesTokens(request.messages) + request.max_tokens <= 8192);
+  assert.ok(result.afterTokens < result.beforeTokens / 5, `${result.beforeTokens} -> ${result.afterTokens}`);
+  assert.match(result.summary, /更早的 \d+ 条记录已略去/);
+  assert.match(result.summary, /模型摘要/);
+  assert.deepEqual(result.messages.slice(1), messages.slice(-4));
 });
 
 test('工具结果整理：任意结构都得到合法 JSON，不超上限，丢失内容必有说明', () => {

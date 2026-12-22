@@ -332,6 +332,8 @@ export const aiTranslator = createMessageCatalog([
   ["more.inspect_dataflow", "只查 dir 的一个方向，或用 peer 指定另一端；路径数由 maxPaths 控制", "dir を片方向にするか、peer で相手を指定してください。経路数は maxPaths で調整します", "Query one dir at a time or name the other end with peer. maxPaths controls the number of paths"],
   ["more.get_git_changes", "用 baseRef / targetRef 缩小提交区间，或对单个函数调用 read_function", "baseRef / targetRef で範囲を狭めるか、関数ごとに read_function を使ってください", "Narrow the range with baseRef / targetRef, or call read_function for single functions"],
   ["more.other", "缩小查询范围后重试", "範囲を絞って再実行してください", "Narrow the request and retry"],
+  ["historyCut", "…（该条历史较长，后面 {n} 个字符未发送）", "…（履歴が長いため、残り {n} 文字は送信していません）", "…(Long history entry: the last {n} characters were not sent)"],
+  ["factsCut", "（更早的 {n} 条记录已略去）", "（それ以前の記録 {n} 件は省略）", "({n} earlier records omitted)"],
   ["api.invalidUrl", "API 地址格式无效，请填写以 http:// 或 https:// 开头的地址", "http:// または https:// で始まる有効な API URL を入力してください。", "Enter a valid API URL starting with http:// or https://."],
   ["api.protocol", "API 地址仅支持 http:// 或 https:// 协议", "API URL は http:// と https:// に対応しています。", "The API URL must use http:// or https://."],
   ["api.timeout", "请求模型接口超时（超过 {n} 秒）", "モデル API がタイムアウトしました（{n} 秒）", "The model API timed out after {n} seconds."],

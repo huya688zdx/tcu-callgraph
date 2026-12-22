@@ -17,6 +17,10 @@ const VALID_TOOL_MODES = new Set(['auto', 'tools', 'prompt']);
 const VALID_REASONING_EFFORTS = new Set(['default', 'off', 'low', 'medium', 'high']);
 const MAX_AGENT_STEPS = 24;
 const DEFAULT_TIMEOUT_MS = 180_000;
+// 本地大模型写一段总结常需要几十秒，过短的超时只会让总结永远失败。
+const SUMMARY_TIMEOUT_MS = 90_000;
+const SUMMARY_TOKENS = 1024;
+const FACT_CHARS = 600;
 const SSE_TRAILER_TIMEOUT_MS = 1_000;
 const MAX_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 const SSE_FRAME_SEPARATOR = /(?:\r\n|\r(?!\n)|\n){2}/;
@@ -1462,7 +1466,9 @@ function historyContent(message, maxLength = Infinity, maxAttachmentChars = 12_0
   const metadata = details.join('\n').slice(0, maxLength);
   const textBudget = metadata ? Math.max(0, maxLength - metadata.length - 1) : maxLength;
   const files = message.role === 'user' ? sanitizeCodeAttachments(message.attachedFiles) : [];
-  return [text.slice(0, textBudget), metadata, ...formatCodeAttachments(files, tr, maxAttachmentChars)].filter(Boolean).join('\n');
+  // 截断的历史要写明，模型才不会把半段回答当成完整结论。
+  const visible = text.length > textBudget ? text.slice(0, textBudget) + '\n' + tr('historyCut', { n: text.length - textBudget }) : text;
+  return [visible, metadata, ...formatCodeAttachments(files, tr, maxAttachmentChars)].filter(Boolean).join('\n');
 }
 
 export function buildModelHistory(history, maxLength = 4000, maxAttachmentChars = 12_000, tr = aiTranslator()) {
@@ -1471,12 +1477,19 @@ export function buildModelHistory(history, maxLength = 4000, maxAttachmentChars 
   const lastAssistantIdx = filtered.findLastIndex(m => m.role === 'assistant');
   return filtered.map((m, idx) => {
     const isLatestAssistant = idx === lastAssistantIdx;
-    const content = historyContent(m, maxLength, maxAttachmentChars, {
+    // 压缩摘要代替了更早的全部消息，不按单条消息的上限截断。
+    const content = historyContent(m, m.isSummary ? Infinity : maxLength, maxAttachmentChars, {
       isLatestAssistant, tr,
       includeDetails: false,
     });
     return { role: m.role, content };
   }).filter(m => m.content);
+}
+
+/** 先按分隔符切词再判断，长段中文里不会反复回溯。 */
+function fileReferences(text) {
+  return (text.match(/[\p{L}\d_.:/\\$-]+/gu) || []).map(word => word.replace(/[.:/\\-]+$/, '')).filter(word => word.length <= 300 &&
+    (/\.(?:c|h|cc|cpp|hpp|arxml|oil|json)(?:::[\w$]+)?$/i.test(word) || /^z\d+$/i.test(word) || /[\w-][/\\][\w.-]/.test(word)));
 }
 
 export async function compactConversation({ config, messages, language, fetchImpl = fetch, signal = null }) {
@@ -1487,39 +1500,57 @@ export async function compactConversation({ config, messages, language, fetchImp
     return { ok: true, compacted: false, messages, beforeTokens, afterTokens: beforeTokens, summary: '' };
   }
   const older = messages.slice(0, -4);
-  const transcript = older.map(message => ({ role: message.role, content: historyContent(message, Infinity, 12_000, { tr }) }));
+  const contextWindow = validContextWindow(config?.contextWindow) ? config.contextWindow : DEFAULT_AI_CONFIG.contextWindow;
   const facts = [];
   const assistantNotes = [];
+  const quote = value => value.length > FACT_CHARS ? value.slice(0, FACT_CHARS) + '…' : value;
   for (const message of older) {
     const text = String(message.text ?? message.content ?? '').trim();
     if (message.role === 'user' || message.isSummary) {
-      if (text) facts.push(message.isSummary ? text.replace(/^\[(?:上下文摘要|コンテキスト要約|Context summary)\]\n/u, '') : tr('userPrefix') + text);
+      if (text) facts.push(message.isSummary ? text.replace(/^\[(?:上下文摘要|コンテキスト要約|Context summary)\]\n/u, '') : tr('userPrefix') + quote(text));
     } else if (text) {
       assistantNotes.push(text.split(/(?<=[。！？\n])/u, 1)[0].slice(0, 180));
-      const references = text.match(/[\p{L}\d_.:/\\-]+\.(?:c|h|cc|cpp|hpp|arxml|oil|json)(?:::[\w$]+)?|\b(?:z\d+|[\w.-]+(?:[/\\][\w.-]+)+)\b/giu);
-      if (references?.length) facts.push(tr('filesPrefix') + [...new Set(references)].join(tr('itemSep')));
+      const references = fileReferences(text);
+      if (references.length) facts.push(tr('filesPrefix') + [...new Set(references)].join(tr('itemSep')));
     }
     const structured = historyContent({ ...message, text: '' }, Infinity, 0, { tr });
     if (structured) facts.push(structured);
   }
+  // 摘要本身也要给后续对话留出空间，超出时先舍去最早的记录并注明条数。
+  const kept = [...new Set(facts)];
+  const factBudget = Math.floor(contextWindow * 0.25);
+  let factTokens = kept.reduce((sum, fact) => sum + tokenWeight(fact), 0), dropped = 0;
+  while (factTokens > factBudget && kept.length - dropped > 1) factTokens -= tokenWeight(kept[dropped++]);
+  if (dropped) kept.splice(0, dropped, tr('factsCut', { n: dropped }));
 
   let modelSummary = '';
   if (config?.baseUrl && config?.model) {
     try {
       const { chatUrl } = normalizeBaseUrl(config.baseUrl, tr);
+      // 逐级缩短单条记录，直到整份记录放得进模型窗口。
+      const summaryBudget = contextWindow - SUMMARY_TOKENS - estimateTokens(tr('compact')) - 64;
+      let transcript = [], tokens = Infinity;
+      for (const limit of [Infinity, 6000, 3000, 1500, 600, 200]) {
+        transcript = older.map(message => ({ role: message.role, content: historyContent(message, limit, Math.min(limit, 12_000), { tr }) }));
+        tokens = estimateTokens(JSON.stringify(transcript));
+        if (tokens <= summaryBudget) break;
+      }
+      // 最短的写法仍放不下时，优先交代较近的内容。
+      while (tokens > summaryBudget && transcript.length > 1) tokens -= estimateTokens(JSON.stringify(transcript.shift()));
+      const content = JSON.stringify(transcript);
       const res = await fetchJson(chatUrl, {
         method: 'POST',
         headers: authHeaders(config.apiKey),
         body: JSON.stringify({
           model: config.model,
           stream: false,
-          max_tokens: 768,
+          max_tokens: SUMMARY_TOKENS,
           messages: [
             { role: 'system', content: tr('compact') },
-            { role: 'user', content: JSON.stringify(transcript) },
+            { role: 'user', content },
           ],
         }),
-      }, fetchImpl, { timeoutMs: 8_000, signal, tr });
+      }, fetchImpl, { timeoutMs: SUMMARY_TIMEOUT_MS, signal, tr });
       if (res.ok) modelSummary = extractThinkingAndText(res.json?.choices?.[0]?.message?.content).text;
     } catch {
       signal?.throwIfAborted();
@@ -1527,9 +1558,9 @@ export async function compactConversation({ config, messages, language, fetchImp
     }
   }
   const notes = modelSummary || [...new Set(assistantNotes)].map(note => tr('assistantPrefix') + note).join('\n');
-  const summary = [...new Set(facts), notes].filter(Boolean).join('\n') || tr('emptyHistory');
+  const summary = [...kept, notes].filter(Boolean).join('\n') || tr('emptyHistory');
   const compacted = [{ role: 'assistant', text: tr('summaryHeader') + '\n' + summary, isSummary: true }, ...messages.slice(-4)];
-  return { ok: true, compacted: true, summary, messages: compacted, beforeTokens, afterTokens: estimateMessagesTokens(compacted) };
+  return { ok: true, compacted: true, byModel: Boolean(modelSummary), summary, messages: compacted, beforeTokens, afterTokens: estimateMessagesTokens(compacted) };
 }
 
 /** 运行直连模型的工具调用闭环，支持自动从标准 tools 平滑降级到旧版纯对话模式。 */
