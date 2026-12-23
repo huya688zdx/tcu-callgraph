@@ -227,6 +227,11 @@ const nodeById = (id) => (state.view ? state.view.nodes.find((n) => n.id === id)
 
 const edgeKey = (e) => `${e.from}->${e.to}:${e.line}`;
 const currentViewScope = () => ({
+  ...(state.view?.keepPositions && !state.view.comparison ? {
+    positions: state.view.savedPositions ?? [
+      ...state.view.nodes.map(n => [n.id, n.x, n.y]), ...(state.view.missingPositions || []),
+    ].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+  } : {}),
   roots: [...state.roots],
   up: state.up,
   down: state.down,
@@ -257,6 +262,7 @@ const scopeFingerprint = (scope = {}) => {
     vars: sortUnique(s.vars),
     hiddenVars: sortUnique(s.hiddenVars),
     expansions: exps,
+    ...(s.positions?.length && { positions: s.positions }),
   });
 };
 

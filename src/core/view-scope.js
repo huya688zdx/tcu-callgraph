@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { positionFields } from './positions.js';
 import { resolveGroupMode } from './store.js';
 import { normalizeExpansions } from './expansion.js';
 
@@ -16,6 +17,7 @@ export function normalizeViewScope(scope = {}) {
     return Number.isFinite(n) ? Math.max(0, Math.min(20, Math.trunc(n))) : fallback;
   };
   return {
+    ...positionFields(s.positions),
     roots: sortStrings(s.roots),
     up: clampDepth(s.up, 1),
     down: clampDepth(s.down, 1),
@@ -67,6 +69,7 @@ export function diffViewScopes(before = {}, after = {}) {
   const hiddenChanged = JSON.stringify(prev.hiddenVars) !== JSON.stringify(next.hiddenVars);
 
   const parts = [];
+  if (!isDeepStrictEqual(prev.positions, next.positions)) parts.push('调整节点位置');
   if (addedNodes.length) {
     const names = addedNodes.slice(0, 3).map(shortName).join('、');
     parts.push(`+${addedNodes.length} 个函数${names ? `（${names}${addedNodes.length > 3 ? '…' : ''}）` : ''}`);

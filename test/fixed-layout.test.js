@@ -1,0 +1,106 @@
+import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { layoutElk } from '../src/core/layout-elk.js';
+import { restorePositions } from '../src/core/fixed-layout.js';
+import { openWorkspace } from './fixtures/workspace.js';
+
+const coords = nodes => nodes.map(n => [n.id, n.x, n.y]).sort();
+const apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+function check(view, anchors) {
+  const byId = new Map(view.nodes.map(n => [n.id, n]));
+  for (const [id, x, y] of anchors) assert.deepEqual([byId.get(id).x, byId.get(id).y], [x, y], id);
+  for (const [i, a] of view.nodes.entries()) {
+    for (const b of view.nodes.slice(i + 1)) assert.ok(apart(a, b), a.id + ' / ' + b.id);
+    for (const g of [...view.groups, ...view.containers]) {
+      if (!g.root && g.id !== a.group && !a.group?.startsWith(g.id + '/')) continue;
+      assert.ok(g.x <= a.x && g.y <= a.y && g.x + g.w >= a.x + a.w && g.y + g.h >= a.y + a.h, g.id + ' / ' + a.id);
+    }
+  }
+}
+test('真实布局增量补点：三种分组保留手拖坐标，重新布线，框仍容纳内容', async () => {
+  const nodes = Array.from({ length: 9 }, (_, i) => ({ id: 'f' + i, file: 'app/path/a.c', name: 'f' + i }));
+  const edges = nodes.slice(1).map(n => ({ from: 'f0', to: n.id, kind: 'call' }));
+  for (const groupMode of ['flat', 'file', 'period']) {
+    const options = { groupMode, group: groupMode !== 'flat', rootLabel: '工程' };
+    const old = await layoutElk(nodes.slice(0, 4), edges, options);
+    old.nodes[1].x += 6.25;
+    const anchors = coords(old.nodes);
+    const added = await layoutElk(nodes, edges, { ...options, anchors });
+    check(added, anchors);
+    assert.ok(added.edges.every(e => e.points.length >= 2));
+    const reopened = await layoutElk(nodes, edges, { ...options, anchors: coords(added.nodes) });
+    assert.deepEqual(coords(reopened.nodes), coords(added.nodes));
+  }
+});
+test('已有三百个节点，再接入三十个与旧坐标冲突的节点', () => {
+  const nodes = Array.from({ length: 330 }, (_, i) => ({ id: 's' + i, x: 60 + (i % 15) * 192,
+    y: 90 + Math.floor(i % 300 / 15) * 100, w: 123, h: 56 }));
+  const anchors = coords(nodes.slice(0, 300));
+  const view = { nodes, groups: [], containers: [], edges: nodes.slice(300).map((n, i) => ({ from: nodes[i].id, to: n.id })) };
+  restorePositions(view, anchors);
+  check(view, anchors);
+});
+test('双击后手拖、添加、存书签、刷新、切换、重排、撤销均保留可恢复的位置', async t => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.srv.close();
+  fs.writeFileSync(path.join(ws.one, 'adc.c'), 'void sample(void) {}\nvoid adc_main(void) { sample(); }\n');
+  await ws.start();
+  await ws.post('/api/mcp-config', { level: 'readwrite' });
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.group('flat');
+  const read = () => u.evaluate('window.__cg.view.nodes.map(n => [n.id,n.x,n.y]).sort()');
+  const original = await read();
+  const { x, y } = await u.evaluate(`(() => {
+    const n = window.__cg.view.nodes[0], { x, y, k } = window.__cg.cam, r = document.getElementById('cv').getBoundingClientRect();
+    return { x: r.left + x + (n.x + n.w / 2) * k, y: r.top + y + (n.y + n.h / 2) * k };
+  })()`);
+  await u.br.click(x, y);
+  for (const type of ['mousePressed', 'mouseReleased']) await u.br.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 2 });
+  await u.br.drag(x, y, x + 26, y + 36, { steps: 6 });
+  await u.settle();
+  const moved = await read();
+  assert.notDeepEqual(moved, original);
+  const cam = await u.evaluate('window.__cg.cam');
+  await u.add('diag_clear');
+  const manual = await read();
+  assert.equal(manual.length, moved.length + 1);
+  assert.deepEqual(manual.filter(([id]) => !id.endsWith('::diag_clear')), moved);
+  assert.deepEqual(await u.evaluate('window.__cg.cam'), cam);
+  const selected = await u.evaluate('window.__cg.selected.node');
+  assert.ok(selected);
+  for (const root of ['main.c::oil_top', 'adc.c::adc_main']) {
+    const before = await read();
+    const result = await ws.post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'cg_compose_view', arguments: { mode: 'add', roots: [root], down: 2 } } });
+    assert.ok(result.result && !result.result.isError, JSON.stringify(result));
+    await u.br.waitFor(`window.__cg.view.nodes.some(n => n.id === ${JSON.stringify(root)})`).catch(async err => {
+      throw new Error(err.message + JSON.stringify([result, await u.evaluate('window.requests.failed'), await u.toast(), await ws.page()]));
+    });
+    await u.settle();
+    assert.deepEqual((await read()).filter(([id]) => before.some(([old]) => old === id)), before);
+    assert.equal(await u.evaluate('window.__cg.selected.node'), selected);
+    assert.deepEqual(await u.evaluate('window.__cg.cam'), cam);
+  }
+  const added = await read();
+  assert.equal(added.length, manual.length + 5);
+  await u.save();
+  const mark = (await ws.get('/api/bookmarks')).list.find(b => b.name === '换挡');
+  assert.deepEqual(mark.positions, added);
+  await u.go();
+  assert.deepEqual(await read(), added);
+  await u.open('油压');
+  await u.open('换挡');
+  assert.deepEqual(await read(), added);
+  assert.doesNotMatch(await u.canvas(), /\*/);
+  await u.click('#resetLayout');
+  assert.notDeepEqual(await read(), added);
+  await u.undo();
+  assert.deepEqual(await read(), added);
+  await u.click('#resetLayout');
+  await u.save();
+  assert.equal((await ws.get('/api/bookmarks')).list.find(b => b.name === '换挡').positions, undefined);
+});

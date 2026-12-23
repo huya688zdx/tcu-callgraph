@@ -47,6 +47,7 @@ import { aiTranslator } from './core/ai-messages.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
+import { positionFields, normalizePositions } from './core/positions.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
 import { sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
@@ -1119,6 +1120,7 @@ function viewSnapshot(view) {
   return {
     roots: stringArray(view.roots),
     expansions: normalizeExpansions(view.expansions),
+    ...positionFields(view.positions),
     up: Math.max(0, Number(view.up) || 0),
     down: Math.max(0, Number(view.down) || 0),
     group: groupMode !== 'flat', groupMode,
@@ -1896,6 +1898,7 @@ function composeMcpView(p, { chatClientId } = {}) {
     groupMode: resolveGroupMode(before?.groupMode, before?.group),
     vars: [...new Set([...(prior?.vars || []), ...vars])],
     hiddenVars: (prior?.hiddenVars || []).filter((id) => !vars.includes(id)),
+    ...positionFields(prior?.positions),
     selected: selected ?? prior?.selected ?? null,
     // 追加仍是原来那份画布；替换是另起一份，不再属于原来的书签，否则下次保存会盖掉它
     activeBookmark: mode === 'add' ? before?.activeBookmark ?? null : null,
@@ -2084,6 +2087,7 @@ const bookmarkEventPayload = (b) => ({
   vars: b.vars || [],
   ...(Array.isArray(b.hiddenVars) && b.hiddenVars.length && { hiddenVars: b.hiddenVars }),
   expansions: b.expansions || [],
+  ...positionFields(b.positions),
 });
 
 function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, action, canvas } = {}) {
@@ -2958,9 +2962,11 @@ async function buildView(
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
   const positions = COMPARISON ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
-  const laid = await layoutElk(clean, viewEdges, { group, groupMode, rootLabel: ROOT_LABEL, previous });
+  const anchors = COMPARISON ? [] : varSel.anchors;
+  const laid = await layoutElk(clean, viewEdges, { group, groupMode, rootLabel: ROOT_LABEL, previous, anchors });
   assertCurrent();
-  applyArrangedPositions(laid, positions, groupMode, previous);
+  // 打开独立书签时以它自己的位置为准。后续显式的 AI 排列仍能通过增量通知生效。
+  if (!anchors?.length || varSel.aiLayout) applyArrangedPositions(laid, positions, groupMode, previous);
 
   // 合并标注 + 变更状态
   for (const n of laid.nodes) {
@@ -7949,7 +7955,7 @@ export const server = http.createServer(async (req, res) => {
       let previous = null;
       let expansions = [];
       let bodyRoots = null;
-      let bodyVars = null, bodyHiddenVars = null;
+      let bodyVars = null, bodyHiddenVars = null, anchors = [], aiLayout = false;
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let body;
@@ -7966,6 +7972,8 @@ export const server = http.createServer(async (req, res) => {
           (!Array.isArray(body[key]) || body[key].some((id) => typeof id !== 'string'))) return bad(res, `${key} 必须是标识数组`);
         bodyVars = body.vars;
         bodyHiddenVars = body.hiddenVars;
+        anchors = normalizePositions(body.positions);
+        aiLayout = body.aiLayout === true;
         if (body.previous == null && !expansions.length && !bodyRoots?.length && !bodyVars?.length &&
             !bodyHiddenVars?.length && !u.searchParams.has('root') && !u.searchParams.has('roots') &&
             !emptyRequested && !(at > 0 && useSnapshot)) {
@@ -8009,7 +8017,7 @@ export const server = http.createServer(async (req, res) => {
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
-      const varSel = { want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      const varSel = { anchors, aiLayout, want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res),
         ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
@@ -8022,7 +8030,7 @@ export const server = http.createServer(async (req, res) => {
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
-          expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
+          anchors: reviewSnapshot.positions, expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
         if (!histRoots?.length && !histVars.expansions.length && !histVars.want.length) {
           return json(res, withReviewSnapshot(emptyCanvasView(reviewSnapshot.groupMode)));
         }

@@ -68,6 +68,7 @@ const NAV_MAX = 30;
 
 function currentViewSnapshot() {
   return {
+    positions: currentViewScope().positions,
     roots: [...state.roots], expansions: structuredClone(state.expansions),
     up: state.up, down: state.down, group: state.group, groupMode: state.groupMode,
     vars: [...state.vars], hiddenVars: [...state.hiddenVars],
@@ -143,6 +144,8 @@ async function loadView(rootId, opts = {}) {
       if (seq !== viewSeq) return;
     }
     data = await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
+      aiLayout: opts.aiLayout, positions: opts.positions ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
+        ? previous.nodes.map(n => [n.id, n.x, n.y]) : undefined),
       at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
     if (seq !== viewSeq) return;
@@ -181,6 +184,18 @@ async function loadView(rootId, opts = {}) {
   // 请求期间旧画布仍可交互；安装新视图时清除可能重新创建的旧双点查询。
   if (state.pairFlow) clearPairFlow({ paint: false });
   const priorView = state.view;
+  const anchors = incremental && !opts.aiReset && priorView?.groupMode === groupMode && priorView?.projectId === data.projectId;
+  // 只有动过位置或增量加入时才记坐标，旧书签仅打开不会变成未保存。
+  const oldIds = new Set(priorView?.nodes.map(n => n.id));
+  data.keepPositions = !!(data.layoutSlots?.aiArranged || snapshot?.positions?.length || opts.positions?.length || (anchors &&
+    (priorView.keepPositions || (oldIds.size && data.nodes.some(n => !oldIds.has(n.id))))));
+  // 仅打开书签时保留原始坐标集，工程改版导致的节点增减不算用户修改。
+  const saved = snapshot?.positions ?? opts.positions;
+  if (saved?.length) data.savedPositions = saved;
+  if (gone.size) {
+    const prior = saved || (anchors && (priorView.savedPositions || priorView.missingPositions)) || [];
+    data.missingPositions = prior.filter(([id]) => gone.has(id));
+  }
   const selected = incremental && priorView?.projectId === data.projectId &&
     priorView?.comparison?.id === data.comparison?.id ? state.selected : null;
   stopCamAnim();
@@ -225,7 +240,7 @@ async function loadView(rootId, opts = {}) {
     fit({ paint: false });
     if (opts.draft?.cam) { Object.assign(cam, opts.draft.cam); constrainCam(); }
   } else if (keepCam && !opts.keepViewport) {
-    // 先按共同节点的位移锚定当前镜头起点，避免重排瞬间旧节点在屏幕上跳变，再平滑移向新增节点。
+    // 兼容旧布局与比较图。新增时不自动离开正在看的位置。
     const common = data.nodes.filter((n) => oldNodes.has(n.id));
     if (common.length) {
       for (const axis of ['x', 'y']) {
@@ -233,8 +248,9 @@ async function loadView(rootId, opts = {}) {
         cam[axis] += shifts[Math.floor(shifts.length / 2)] * cam.k;
       }
     }
-    if (addedNodes.length || addedEdges.length) {
-      revealAdded(addedNodes, addedEdges);
+    if (addedNodes.length && opts.selectAdded) {
+      toast(t('layout.added', { n: addedNodes.length }), { actionLabel: t('layout.locateAdded'),
+        onAction: () => { if (state.view === data) revealAdded(addedNodes, addedEdges); }, canvasOnly: true });
     }
   }
   if (opts.selectAdded && !startedSelected && !selected && addedNodes.length === 1 && addedNodes[0].kind !== 'var') {
@@ -427,7 +443,7 @@ async function requestBookmarkSave(request, details) {
   const isCurrent = (expected = bookmark) => seq === viewSeq && state.view === view && state.at === at &&
     state.activeBookmark === expected && scopeFingerprint(currentViewScope()) === fingerprint;
   try {
-    const result = await request({ ...details, ...scope, projectId: view?.projectId, canvas: state.canvas.id });
+    const result = await request({ ...details, positions: [], ...scope, projectId: view?.projectId, canvas: state.canvas.id });
     return { result, fingerprint, isCurrent };
   } catch (error) {
     if (isCurrent()) throw error;
@@ -450,7 +466,7 @@ function updateActiveBookmark() {
     if (queue.failed || !isCurrent()) return;
     let result;
     try {
-      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, canvas: canvas.id });
+      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, positions: [], ...scope, projectId, canvas: canvas.id });
     } catch (error) {
       queue.failed = true;
       if (isCurrent()) throw error;
@@ -520,6 +536,7 @@ function openCanvas(scope, opts) {
   const expansions = scope.expansions || [];
   return loadView(roots.length ? roots : null, {
     ...opts,
+    positions: scope.positions,
     empty: !roots.length && !expansions.length,
     expansions,
     up,
@@ -764,8 +781,8 @@ async function navigateBack() {
 }
 
 /** 重新拉取视图但保留当前视角，避免删除后画面突然跳走 */
-async function reloadKeepCam({ keepViewport = false } = {}) {
-  return loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, keepViewport });
+async function reloadKeepCam({ keepViewport = false, aiLayout = false, aiReset = false } = {}) {
+  return loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, keepViewport, aiLayout, aiReset });
 }
 
 async function deleteSelection() {

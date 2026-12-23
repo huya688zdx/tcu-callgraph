@@ -26,6 +26,7 @@ export function describeChange(before, after) {
     listed('scope.varsAdded', missingFrom(nowVars, wasVars)),
     listed('scope.varsRemoved', missingFrom(wasVars, nowVars)),
     before.up !== after.up || before.down !== after.down ? t('scope.depth', { up: after.up, down: after.down }) : '',
+    JSON.stringify(before.positions || []) !== JSON.stringify(after.positions || []) ? t('layout.positionsChanged') : '',
     modeOf(before) !== modeOf(after) ? t('scope.mode', { mode: modeLabel(after) }) : '',
   ].filter(Boolean);
   // 入口和局部展开互换、只改局部层数或变量显隐，看不出增减，归成一句。
@@ -51,5 +52,5 @@ export function mergeScope(base, mine, theirs) {
   const groupMode = modeOf(base) === modeOf(mine) ? modeOf(theirs) : modeOf(mine);
   const scope = { roots: merge('roots'), expansions: merge('expansions', (e) => e.root), up: pick('up'), down: pick('down'),
     groupMode, group: groupMode !== 'flat', vars: merge('vars'), hiddenVars: merge('hiddenVars') };
-  return { ...scope, empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
+  return { ...scope, ...(mine.positions?.length && { positions: mine.positions }), empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
 }

@@ -102,7 +102,7 @@ async function flushReload() {
       if (!view) throw new Error(t('live.composeFailed'));
       pageRevision = page.revision;
       lastPage = compose.page; // 服务端现在是 AI 改完的样子；不记下来，马上撤销时会把 AI 加的当成用户加的留着
-      const picked = view.nodes.find((node) => node.id === page.selected);
+      const picked = view.nodes.find((node) => node.id === (state.selected || page.selected));
       if (picked) applySelection(state, { node: picked.id, group: picked.group });
       else dropObjectSelection(state);
       const nextIds = new Set(view.nodes.map((node) => node.id));
@@ -132,7 +132,7 @@ async function flushReload() {
       toast(summaryText, {
         duration: diffParts.length ? 5500 : 2800,
         ...(addedNodes.length ? {
-          actionLabel: '定位新增',
+          actionLabel: t('layout.locateAdded'),
           onAction: () => {
             const currentAdded = (state.view?.nodes || []).filter((n) => addedNodes.some((a) => a.id === n.id));
             if (!currentAdded.length) return;
@@ -146,8 +146,8 @@ async function flushReload() {
         } : {}),
       });
     } else {
-      await hooks.reloadKeepCam();
-      toast(n > 1 ? t('live.edits', { n }) : lastAiOp === 'layout.save' ? 'AI 已整理并更新画布布局' : lastAiOp === 'layout.clear' ? 'AI 已恢复自动布局' : t('live.updated'));
+      await hooks.reloadKeepCam({ aiLayout: lastAiOp === 'layout.save', aiReset: lastAiOp === 'layout.clear' });
+      toast(n > 1 ? t('live.edits', { n }) : lastAiOp === 'layout.save' ? t('layout.aiArranged') : lastAiOp === 'layout.clear' ? t('layout.aiReset') : t('live.updated'));
     }
     failures = 0;
     void loadStats().catch(() => {});
@@ -165,6 +165,7 @@ async function flushReload() {
     }
   } finally {
     applyingCompose = false;
+    if (compose && !failures) hooks.savePage?.();
     if (dirtyCount && !flushTimer) flushTimer = setTimeout(flushReload, 400);
   }
 }
@@ -404,6 +405,7 @@ export function savePage(force = false) {
     revision: pageRevision,
     roots: state.roots,
     expansions: state.expansions,
+    positions: currentViewScope().positions,
     empty: !state.roots.length && !state.expansions.length,
     up: state.up,
     down: state.down,
@@ -487,7 +489,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
+      { nav: false, empty, positions: saved?.positions, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };

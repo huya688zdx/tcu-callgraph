@@ -75,6 +75,7 @@ function snapshotView() {
     })),
     groups: v.groups || null,
     containers: v.containers || null,
+    keepPositions: v.keepPositions, savedPositions: v.savedPositions,
     width: v.width,
     height: v.height,
   });
@@ -109,6 +110,8 @@ function applySnapshot(str) {
   const before = new Map(v.edges.map((e) => [edgeKey(e), JSON.stringify(e.labels || null)]));
   const previousManual = collectManual();
   const beforeNames = new Map(v.nodes.filter((n) => n.headerSymbol).map((n) => [n.id, n.nameModeOverride || null]));
+  v.keepPositions = s.keepPositions;
+  v.savedPositions = s.savedPositions;
   v.nodes = s.nodes;
   for (const n of v.nodes) if (n.headerSymbol) {
     n.nameMode = n.nameModeOverride || v.macroNameMode || 'alias';
@@ -134,6 +137,8 @@ function applySnapshot(str) {
   const removeManual = previousManual.filter((e) => visible.has(e.from) && visible.has(e.to) &&
     !currentManual.has(edgeKey({ ...e, line: 0 })));
   saveLayout({ removeManual });
+  hooks.syncBookmarkBadge?.();
+  hooks.savePage?.();
 }
 
 /** 把快照恢复后与恢复前的标签差异逐边写回；失败只打日志，不打断撤销流程 */

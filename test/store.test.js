@@ -449,7 +449,8 @@ test('store：旧版本写出的 v6 库升级后一行不少，并可存草稿',
   old.close();
 
   store = openStore({ dbPath: file });
-  assert.equal(store.version, 7);
+  assert.equal(store.version, 8);
+  for (const row of before.bookmark) row.positions = '[]';
   assert.deepEqual(dump(store.db), before);
   const id = before.project[0].id;
   assert.deepEqual(store.listDrafts(id), []);
@@ -489,7 +490,7 @@ test('store：草稿按画布存，互不顶替；删除书签后草稿仍在，
 
 test('store：v6 书签支持 hiddenVars / revision 乐观锁与 milestone / bookmarkId 事件过滤', (t) => {
   const s = tmpStore(t);
-  assert.equal(s.version, 7);
+  assert.equal(s.version, 8);
   const p = s.upsertProject({ path: PROJ_A, name: 'alpha' });
   const r1 = s.saveBookmark(p.id, { name: '链路A', roots: ['a.c::f1'], hiddenVars: ['var::v1'], vars: ['var::v2'] });
   assert.equal(r1.bookmark.revision, 1);
@@ -537,4 +538,23 @@ test('旧 AI 撤销点继承本工程当时的手工定义，显式空快照仍�
     const normal = append('restore_point', 'event#1', snapshot);
     assert.deepEqual(store.overlayAt(project.id, normal).manualNodes, {});
   }
+});
+
+test('store：v7 升级保留范围和版本，坐标独立保存、覆盖、清空', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-v7-'));
+  const dbPath = path.join(dir, 'old.db');
+  let s = openStore({ dbPath });
+  t.after(() => { s.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const { id } = s.upsertProject({ path: PROJ_A, name: 'alpha' });
+  const { bookmark } = s.saveBookmark(id, { name: '换挡', roots: ['a.c::f1'] });
+  s.db.exec('ALTER TABLE bookmark DROP COLUMN positions; PRAGMA user_version = 7');
+  s.close();
+  s = openStore({ dbPath });
+  assert.equal(s.version, 8);
+  assert.deepEqual(s.listBookmarks(id), [bookmark]);
+  const positions = [['a.c::f1', 200.5, 301]];
+  const write = (patch, rev) => s.updateBookmarkById(id, bookmark.id, patch, rev).bookmark;
+  assert.deepEqual(write({ positions: [...positions, ['bad', NaN, 3]] }, 1).positions, positions);
+  assert.deepEqual(write({ up: 2 }, 2).positions, positions);
+  assert.equal(write({ positions: [] }, 3).positions, undefined);
 });

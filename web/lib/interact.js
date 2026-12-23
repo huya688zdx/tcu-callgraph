@@ -303,6 +303,10 @@ function settleMove(ids, view, boxId) {
   const moved = pending && history.stack.lastIndexOf(pending.snapshot, history.idx) >= 0 ? new Set([...pending.movedIds, ...ids]) : ids;
   const affected = fullReroute(moved, { later: true });
   if (boxId) autoShrinkContainerChain(view, boxId);
+  view.keepPositions = true;
+  delete view.savedPositions;
+  hooks.savePage?.();
+  hooks.syncBookmarkBadge?.();
   pushHistory();
   if (!affected) return;
   const snapshot = latestHistory();

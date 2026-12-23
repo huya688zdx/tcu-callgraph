@@ -1,4 +1,5 @@
 // 应用和评估共用 ELK 的层级分组与四中点端口转换。
+import { restorePositions } from './fixed-layout.js';
 import { createRequire } from 'node:module';
 import { tarjan } from './index.js';
 import { numberedCallLabel } from './labels.js';
@@ -1173,7 +1174,50 @@ function withRoot(view, rootLabel) {
   return view;
 }
 
-export async function layoutElk(nodes, edges, { group = true, groupMode = 'file', rootLabel = '', previous = null } = {}) {
+// 坐标已有来源时直接建立分组骨架，不先对整图执行一次 ELK 再推翻结果。
+function lockedLayout(nodes, edges, options) {
+  const { anchors, group = true, groupMode, rootLabel, previous } = options;
+  const direction = previous?.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT';
+  const view = { nodes, edges: edges.map(e => ({ ...e })), groups: [], containers: [], layoutDirection: direction };
+  if (group) {
+    const lanes = groupMode === 'period' && periodGroups(nodes, edges);
+    const seen = new Set();
+    for (const node of nodes) {
+      const file = lanes?.paths?.get(node.id) || node.file || 'unknown';
+      node.group = file;
+      const parts = file.split('/');
+      for (let i = parts.length; i > 0; i--) {
+        const id = parts.slice(0, i).join('/');
+        if (seen.has(id)) break;
+        seen.add(id);
+        const list = id === file ? view.groups : view.containers;
+        list.push({ id, label: parts[i - 1], depth: i, ...lanes?.boxes?.get(id) });
+      }
+    }
+  } else {
+    for (const n of nodes) delete n.group;
+  }
+  restorePositions(view, anchors);
+  // 折线在坐标就绪后求解。不能用会平移整图的 fitRoutedBounds。
+  routeEdges(view.nodes, view.edges, { layoutDirection: direction });
+  finishRoutes(view);
+  const rects = [...view.nodes, ...view.groups, ...view.containers];
+  view.width = Math.max(100, ...rects.map(n => n.x + n.w)) + ROOT_PAD;
+  view.height = Math.max(100, ...rects.map(n => n.y + n.h)) + ROOT_PAD;
+  for (const edge of view.edges) for (const [x, y] of edge.points) {
+    view.width = Math.max(view.width, x + ROOT_PAD);
+    view.height = Math.max(view.height, y + ROOT_PAD);
+  }
+  if (groupMode === 'period') {
+    view.groupMode = groupMode;
+    view.containers.sort((a, b) => a.y - b.y);
+  }
+  return withRoot(view, group && rootLabel);
+}
+
+export async function layoutElk(nodes, edges, options = {}) {
+  const { group = true, groupMode = 'file', rootLabel = '', anchors } = options;
+  let { previous = null } = options;
   const ids = new Set(nodes.map((n) => n.id));
   edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   const sized = nodes.map((n) => ({ ...n,
@@ -1181,6 +1225,7 @@ export async function layoutElk(nodes, edges, { group = true, groupMode = 'file'
       textWidth((n.targetNames || []).join(' / '))) + 28 + (n.kind === 'var' ? 0 : 16))),
     h: n.h || (n.sub ? 58 : 44),
   }));
+  if (anchors?.some(([id]) => ids.has(id))) return lockedLayout(sized, edges, options);
   if (group && groupMode === 'period') {
     const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', fileDir: 'RIGHT', dirDir: 'DOWN',
       period: periodGroups(sized, edges), previous: previous?.groupMode === 'period' ? previous : null });
