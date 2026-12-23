@@ -14,14 +14,40 @@ test('助手界面不用表情符号充当图标，每个图标都有图形', ()
   // 允许文字里的箭头和对勾；其余图形符号在不同系统上样子不同。
   const symbols = /[\u2300-\u23ff\u25a0-\u26ff\u2702-\u2712\u2716-\u27bf\u2b00-\u2bff\ufe0f\u{1f000}-\u{1faff}]/u;
   for (const line of read('i18n.js').split('\n')) if (/^ {2}\["ai\.(?!rule\.)/.test(line)) assert.doesNotMatch(line, symbols, line.slice(0, 80));
-  assert.doesNotMatch(read('lib/ai-settings.js').replace(/^\s*\/\/.*$/gm, ''), symbols);
+  const modules = fs.readdirSync(new URL('../web/lib/', import.meta.url)).filter(name => name.startsWith('ai-')).map(name => read('lib/' + name).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')).join('\n');
+  assert.doesNotMatch(modules, symbols);
   const html = read('index.html');
   const drawer = html.slice(html.indexOf('id="aiDrawer"'), html.indexOf('<aside id="right">'));
   assert.doesNotMatch(drawer, symbols);
-  const used = [...drawer.matchAll(/data-ai-icon="(\w+)"/g)].map(match => match[1]);
-  assert.ok(used.length > 10);
+  // 大部分图标由脚本画，写在标记里的只剩顶栏和输入区。
+  const used = [...drawer.matchAll(/data-ai-icon="(\w+)"/g), ...modules.matchAll(/\bicon(?:Button)?\('(\w+)'/g)].map(match => match[1]);
+  assert.ok(used.length > 40);
   for (const name of used) assert.ok(ICON_NAMES.includes(name), name);
   for (const name of ICON_NAMES) assert.match(iconMarkup(name), /viewBox="0 0 16 16".*aria-hidden="true".*<path d="M[^"]+"/);
+});
+
+test('助手样式只对助手生效：每条规则都从 #aiDrawer 或 .ax 开始，主界面没有 .ax', () => {
+  const css = read('assistant.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const outer = [];
+  // 只看最外层；@media 和 @container 里再往下看一层，关键帧和高亮名另有自己的名字。
+  const walk = (text) => {
+    for (let at = 0, open; (open = text.indexOf('{', at)) >= 0;) {
+      const head = text.slice(at, open).trim();
+      let depth = 1, end = open + 1;
+      for (; depth; end++) depth += text[end] === '{' ? 1 : text[end] === '}' ? -1 : 0;
+      if (/^@(media|container)/.test(head)) walk(text.slice(open + 1, end - 1));
+      else outer.push(head);
+      at = end;
+    }
+  };
+  walk(css);
+  assert.ok(outer.length > 3);
+  for (const head of outer) for (const selector of head.startsWith('@') ? [head] : head.split(/,(?![^(]*\))/)) {
+    assert.match(selector.trim(), /^(#aiDrawer|\.ax)(?![\w-])|^@keyframes ax-|^::highlight\(ai-/, selector);
+  }
+  const html = read('index.html');
+  const drawer = html.slice(html.indexOf('id="aiDrawer"'), html.indexOf('<aside id="right">'));
+  assert.doesNotMatch(html.replace(drawer, ''), /class="[^"]*\bax\b/);
 });
 
 test('芯片名称简短，同名项各自带能区分的标记', () => {
@@ -94,8 +120,8 @@ async function assistantPage(t, reply, { width = 1400, height = 900 } = {}) {
   const open = async () => {
     await browser.waitFor('Boolean(window.__cg?.view)');
     await browser.evaluate('aiBtn.click()');
-    await browser.waitFor("aiModel.value === 'mock' && aiChatSelect.options.length > 0");
-    await browser.evaluate(`document.querySelector('[data-ai-tab="chat"]').click()`);
+    await browser.waitFor("aiModel.value === 'mock' && Boolean(aiThreads.dataset.thread)");
+    await browser.evaluate(`aiSettingsBack.click()`);
   };
   await open();
   await browser.evaluate("import('/lib/hooks.js').then(({ hooks }) => hooks.loadView(['main.c::main'], { up: 0, down: 1 }))");
@@ -121,12 +147,16 @@ test('芯片：候选、附加、固定三种状态，键盘可达，悬停高�
   const key = async (name, code, vk) => { await browser.pressKey({ key: name, code, vk }); };
   await browser.evaluate(`window.pick = detail => document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail }));
     window.fn = (id, extra = {}) => ({ kind: 'node', id, name: id.split('::').pop(), file: id.split('::')[0], ...extra });
-    window.chips = () => [...document.querySelectorAll('.ai-pinned-chip')].filter(chip => !chip.hidden).map(chip => chip.querySelector('.ai-chip-name').textContent);`);
+    window.chips = () => [...document.querySelectorAll('.ai-pinned-chip')].filter(chip => !chip.hidden).map(chip => chip.querySelector('.nm').dataset.n);`);
   const real = await browser.evaluate('__cg.view.nodes.filter(n => n.kind !== "var").slice(0, 2).map(n => ({ id: n.id, name: n.name, file: n.file }))');
   await browser.evaluate(`pick(fn(${JSON.stringify(real[0].id)}))`);
-  assert.deepEqual(await browser.evaluate('[aiCandidatePill.hidden, aiPinnedList.hidden, getComputedStyle(aiCandidatePill).borderStyle]'), [false, true, 'dashed']);
+  // 空白页上已经写着它和常问的几件，输入框上方不再重复；画布上点了线，那一行才说线。
+  assert.deepEqual(await browser.evaluate("[aiSelectionRow.hidden, aiPinnedList.hidden, document.querySelector('.blank .subj .ful').textContent, document.querySelectorAll('.blank [data-blank-job]').length]"), [true, true, `${real[0].name}()`, 4]);
+  await browser.evaluate("pick({ kind: 'file', path: 'can.c' })");
+  assert.deepEqual(await browser.evaluate("[aiSelectionRow.hidden, Boolean(document.querySelector('.blank .subj'))]"), [false, false]);
+  await browser.evaluate(`pick(fn(${JSON.stringify(real[0].id)}))`);
   await browser.evaluate('aiPinSelection.click()');
-  assert.deepEqual(await browser.evaluate('[aiCandidatePill.hidden, chips().length]'), [true, 1], '加入后不再重复显示候选');
+  assert.deepEqual(await browser.evaluate('[Boolean(document.getElementById("aiPinSelection")), chips().length]'), [false, 1], '带入以后不再重复显示名字，只留对它的常用问题');
 
   // 每个只有图标的按钮都要有名称，提示里有完整 ID。
   const names = await browser.evaluate(`[...aiDrawer.querySelectorAll('button')].filter(b => b.offsetWidth && !b.textContent.trim()).filter(b => !b.getAttribute('aria-label')).map(b => b.id || b.className)`);
@@ -148,34 +178,30 @@ test('芯片：候选、附加、固定三种状态，键盘可达，悬停高�
   await key('ArrowRight', 'ArrowRight', 39);
   await key('Delete', 'Delete', 46);
   assert.deepEqual(await browser.evaluate('chips()'), [real[0].name, 'Alpha', 'Gamma']);
-  assert.equal(await browser.evaluate("document.activeElement.closest('.ai-pinned-chip')?.querySelector('.ai-chip-name').textContent"), 'Gamma');
+  assert.equal(await browser.evaluate("document.activeElement.closest('.ai-pinned-chip')?.querySelector('.nm').dataset.n"), 'Gamma');
   assert.equal(await browser.evaluate("[...document.querySelectorAll('.ai-chip-main')].filter(b => b.tabIndex === 0 && b.closest('.ai-pinned-chip')).length"), 1);
 
   await send('看看这些');
   await idle(1);
   assert.match(requests.at(-1).messages.at(-1).content, /a\/x\.c::Alpha/);
   assert.deepEqual(await browser.evaluate('chips()'), ['Alpha'], '固定的留下，其余发送后移除');
-  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ai-msg.user .ai-msg-att-file')].map(b => b.textContent)"), [real[0].name, 'Alpha', 'Gamma']);
+  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ai-msg.user .about .nm')].map(b => b.textContent)"), [real[0].name + '()', 'Alpha()', 'Gamma()']);
   const saved = (await get('/api/ai/chats')).threads[0].messages[0].sentContext;
   assert.deepEqual(saved.map(chip => chip.id), [real[0].id, 'a/x.c::Alpha', 'c/x.c::Gamma']);
 });
 
-test('芯片过多时收成两行加「+n」，展开、收起和变窄后仍可操作', async t => {
+test('带入的东西再多也只占一行：放不下的收进「+n」，清单里有全部，可以移除、固定、写明关系；同名的合成一格', async t => {
   const page = await assistantPage(t, (_body, res) => say(res, '好的。'));
   if (!page) return;
-  const { browser } = page;
+  const { browser, requests, send, idle } = page;
   await browser.evaluate(`(() => {
-    for (let i = 0; i < 14; i++) {
-      const id = 'vehicle/Z' + (140 + i) + '/calib/cal_shift_point.c::Cal_GetShiftPointInterpolated';
-      document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id, name: 'Cal_GetShiftPointInterpolated', file: id.split('::')[0] } }));
-      aiPinSelection.click();
-    }
+    window.pick = (id) => { document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id, name: id.split('::')[1], file: id.split('::')[0] } })); aiPinSelection.click(); };
+    for (let i = 0; i < 14; i++) pick('app/shift_' + i + '.c::Cal_GetShiftPoint' + i);
   })()`);
   const layout = () => browser.evaluate(`(() => {
     const chips = [...document.querySelectorAll('.ai-pinned-chip')], shown = chips.filter(c => !c.hidden), drawer = aiDrawer.getBoundingClientRect();
-    return { total: chips.length, shown: shown.length, more: aiContextToggle.hidden ? '' : aiContextCount.textContent, expanded: aiContextToggle.getAttribute('aria-expanded'),
-      rows: new Set(shown.map(c => c.offsetTop)).size, tags: shown.map(c => c.querySelector('.ai-chip-tag')?.textContent), height: aiChipRow.offsetHeight,
-      inside: [...shown, aiContextToggle].every(c => !c.offsetWidth || (c.getBoundingClientRect().right <= drawer.right && c.getBoundingClientRect().left >= drawer.left)) };
+    return { total: chips.length, shown: shown.length, more: aiContextToggle.textContent, rows: new Set(shown.map(c => c.offsetTop)).size, height: aiPinnedList.offsetHeight,
+      inside: [...shown, aiContextToggle].every(c => c.getBoundingClientRect().right <= drawer.right && c.getBoundingClientRect().left >= drawer.left) };
   })()`);
   for (const width of [420, 340, 560]) {
     await browser.evaluate(`document.getElementById('app').style.setProperty('--ai-dock-width', '${width}px')`);
@@ -183,56 +209,103 @@ test('芯片过多时收成两行加「+n」，展开、收起和变窄后仍可
     await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     const state = await layout();
     assert.equal(state.total, 14);
-    assert.ok(state.rows <= 2 && state.shown >= 1, JSON.stringify(state));
+    assert.ok(state.rows <= (await browser.evaluate('aiDrawer.clientWidth') < 380 ? 2 : 1) && state.shown >= 1, JSON.stringify(state));
     assert.equal(state.more, '+' + (14 - state.shown));
     assert.equal(state.inside, true, JSON.stringify(state));
-    assert.equal(state.tags[0], 'Z140');
   }
   await browser.evaluate('aiContextToggle.click()');
-  const open = await layout();
-  assert.deepEqual([open.shown, open.expanded], [14, 'true']);
-  assert.ok(open.height <= 230, '展开后在区域内滚动');
-  await browser.evaluate('aiContextToggle.click()');
-  assert.ok((await layout()).shown < 14);
+  assert.equal(await browser.evaluate("document.querySelectorAll('.pop .arow').length"), 14);
+  assert.match(await browser.evaluate("document.querySelector('.pop .arow').textContent"), /Cal_GetShiftPoint0\(\)app\/shift_0\.c/);
+  // 清单里固定一项、写明关系、移除一项，清单留在原处。
+  await browser.evaluate("document.querySelectorAll('.pop .arow')[1].querySelector('[aria-pressed]').click()");
+  await browser.evaluate("document.querySelectorAll('.pop .arow')[2].querySelectorAll('.ib')[1].click()");
+  await browser.evaluate("document.querySelector('[data-relation=compare]').click()");
+  assert.deepEqual(await browser.evaluate("[document.querySelectorAll('.pop .arow').length, document.querySelector('[data-relation=compare]').getAttribute('aria-pressed'), document.querySelector('.want')?.textContent]"), [13, 'true', '互相比较']);
+  await browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
+  assert.deepEqual(await browser.evaluate("[document.querySelectorAll('.pop:not([hidden])').length, document.activeElement.id]"), [0, 'aiContextToggle']);
+  await send('比一比');
+  await idle(1);
+  assert.match(requests.at(-1).messages.at(-1).content, /共 13 项/);
+  assert.equal(await browser.evaluate("document.querySelector('.ai-pinned-chip .nm').dataset.n"), 'Cal_GetShiftPoint1');
+  await browser.evaluate("for (const v of ['x222', 'x223', 'x251']) pick('vehicle/' + v + '/app/a.c::Same_Name')");
+  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.ai-pinned-chip')].map(c => c.querySelector('.ai-chip-main').textContent)"), ['Cal_GetShiftPoint1()', 'x222x223x251Same_Name()']);
   await browser.evaluate('aiContextToggle.click(); aiClearContext.click()');
-  assert.equal((await layout()).total, 0);
+  assert.deepEqual(await browser.evaluate('[document.querySelectorAll(".ai-pinned-chip").length, aiPinnedList.hidden, document.activeElement.id]'), [0, true, 'aiPromptInput']);
 });
 
-test('上下文占用：键盘可展开明细，附加代码后上升，接近上限时给出下一步', async t => {
+test('会改画布的入口先问一次，只对那一次有效；@ 从整个工程里找，写明是哪一个，已经带入的标出来', async t => {
+  const page = await assistantPage(t, (_body, res) => say(res, '好的。'));
+  if (!page) return;
+  const { browser, idle } = page;
+  await browser.evaluate("import('/lib/api.js').then(({ api }) => { const send = api.aiChat; api.aiChat = (body, signal) => { window.sent = body; return send(body, signal); }; })");
+  const node = await browser.evaluate('(({ id, name, file }) => ({ kind: "node", id, name, file }))(__cg.view.nodes.find(n => n.kind !== "var"))');
+  await browser.evaluate(`document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: ${JSON.stringify(node)} })); aiSelectionQuestions.click()`);
+  assert.deepEqual(await browser.evaluate("[...document.querySelectorAll('.pop [data-job]')].map(b => [b.querySelector('.grow').firstChild.textContent, Boolean(b.querySelector('.e1'))])"),
+    [['谁调用了它', false], ['它调用了谁', false], ['数据流向哪里', false], ['解释这个函数', false], ['改了会影响谁', false], ['把上下游加到画布', true]]);
+  await browser.evaluate("[...document.querySelectorAll('.pop [data-job]')].at(-1).click()");
+  assert.match(await browser.evaluate('aiNotice.textContent'), /现在是只读.*把上下游加到画布.*只允许这一次.*不用/);
+  assert.equal(await browser.evaluate('Boolean(window.sent)'), false);
+  await browser.evaluate("document.querySelector('#aiNotice .b.edit').click()");
+  await idle(1);
+  assert.deepEqual(await browser.evaluate("[sent.accessMode, sent.uiContext.items.map(item => item.id), aiAccessMode.getAttribute('aria-pressed'), aiNotice.hidden, document.querySelector('.q').textContent]"),
+    ['edit', [node.id], 'false', true, `把上下游加到画布：${node.name}`]);
+
+  const type = text => browser.evaluate(`aiPromptInput.focus(); aiPromptInput.value = ${JSON.stringify(text)}; aiPromptInput.setSelectionRange(${text.length}, ${text.length}); aiPromptInput.dispatchEvent(new Event('input'))`);
+  await type('比较@gear_');
+  await browser.waitFor("!aiSlashMenu.hidden && /工程里的其他/.test(aiSlashMenu.textContent)");
+  const rows = "[...aiSlashMenu.querySelectorAll('.mi')].map(row => row.title)";
+  const found = await browser.evaluate(rows);
+  assert.ok(found.length > 1 && found.every(title => /gear_/i.test(title)), found.join());
+  await browser.pressKey({ key: 'ArrowDown', code: 'ArrowDown', vk: 40 });
+  const chosen = await browser.evaluate("aiSlashMenu.querySelector('[aria-selected=true]').title");
+  assert.equal(chosen, found[1]);
+  await browser.pressKey({ key: 'Enter', code: 'Enter', vk: 13, text: '\r' });
+  const name = chosen.split('::').at(-1);
+  assert.deepEqual(await browser.evaluate("[aiPromptInput.value, aiSlashMenu.hidden, document.querySelector('.ai-pinned-chip .nm').dataset.n]"), [`比较${name} `, true, name]);
+  await type(`比较${name} 和 @${name}`);
+  await browser.waitFor(`[...aiSlashMenu.querySelectorAll('.mi[aria-disabled=true]')].some(row => row.title === ${JSON.stringify(chosen)} && /已带入/.test(row.textContent))`);
+  await browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
+  assert.deepEqual(await browser.evaluate("[aiSlashMenu.hidden, document.activeElement.id, aiDrawer.classList.contains('show')]"), [true, 'aiPromptInput', true]);
+  // 命令菜单：会改画布的带铅笔。空输入框里按 ↑ 取回上一问。
+  await type('/');
+  assert.deepEqual(await browser.evaluate("[...aiSlashMenu.querySelectorAll('.mi:has(.e1)')].map(row => row.dataset.cmd)"), ['/present', '/labels', '/bookmark']);
+  await type('');
+  await browser.pressKey({ key: 'ArrowUp', code: 'ArrowUp', vk: 38 });
+  assert.match(await browser.evaluate('aiPromptInput.value'), /调用者/);
+});
+
+test('用量平时在模型菜单里，七成以上才显示在输入区；附加文件后上升，快满时给出下一步', async t => {
   const page = await assistantPage(t, (_body, res) => say(res, '好的。'));
   if (!page) return;
   const { browser, post, open } = page;
-  const percent = () => browser.evaluate('parseInt(aiContextText.textContent)');
-  const settle = () => browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const percent = () => browser.evaluate("(() => { aiQuickModel.click(); const text = document.querySelector('[data-model=usage]')?.textContent; aiQuickModel.click(); return parseInt(text.match(/\\d+/)[0]); })()");
   const idle = await percent();
   assert.ok(idle > 5 && idle < 40, `固定占用 ${idle}%`);
+  assert.equal(await browser.evaluate('aiContextBadge.hidden'), true);
   await browser.evaluate(`(() => {
     const files = new DataTransfer();
     files.items.add(new File([Array.from({ length: 400 }, (_, i) => 'int value_' + i + ' = ' + i + ';').join('\\n')], 'table.c'));
     aiTextFileInput.files = files.files;
     aiTextFileInput.dispatchEvent(new Event('change'));
   })()`);
-  await browser.waitFor("document.querySelector('.ai-att-range input')");
-  await settle();
+  await browser.waitFor("/table\\.c1–200 行/.test(document.querySelector('.ai-pinned-chip')?.textContent)");
   const attached = await percent();
   assert.ok(attached > idle, `${idle} -> ${attached}`);
-  await browser.evaluate('aiPromptInput.focus(); aiContextBadge.focus()');
-  await browser.pressKey({ key: 'Enter', code: 'Enter', vk: 13, text: '\r' });
-  await browser.waitFor('!aiContextPopover.hidden');
-  assert.equal(await browser.evaluate("aiContextBadge.getAttribute('aria-expanded')"), 'true');
-  assert.match(await browser.evaluate('aiContextPopover.textContent'), /系统提示与工具.*附加代码.*预留给回答.*剩余/s);
+  await browser.evaluate("aiQuickModel.focus(); aiQuickModel.click(); document.querySelector('[data-model=usage]').click()");
+  assert.match(await browser.evaluate('aiContextPopover.textContent'), /固定说明和工具.*附加的文件.*预留给回答.*剩余/s);
   await browser.pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
-  assert.equal(await browser.evaluate("aiContextPopover.hidden && aiDrawer.classList.contains('show')"), true, 'Esc 先关明细，不关面板');
+  assert.equal(await browser.evaluate("!document.getElementById('aiContextPopover') && aiDrawer.classList.contains('show')"), true, 'Esc 先关明细，不关面板');
 
   const project = await (await fetch(await browser.evaluate("location.origin + '/api/project'"))).json();
-  await post('/api/ai/chats', { projectId: project.id, activeId: 'full', threads: [{ id: 'full', title: '满', messages: Array.from({ length: 18 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: '温度标定说明'.repeat(280) })) }] });
+  await post('/api/ai/chats', { projectId: project.id, activeId: 'full', threads: [{ id: 'full', title: '满', messages: Array.from({ length: 18 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: '温度标定说明'.repeat(280), ...(i ? {} : { sentContext: [{ kind: 'node', icon: 'fn', id: 'gear.c::Gear_Init', name: 'Gear_Init' }] }) })) }] });
   await browser.send('Page.reload');
   await open();
-  await browser.waitFor("aiContextBadge.classList.contains('danger') || aiContextBadge.classList.contains('warn')");
-  assert.equal(await browser.evaluate("aiCompactChat.classList.contains('suggest')"), true);
+  await browser.waitFor('!aiContextBadge.hidden && /\\d+%/.test(aiContextBadge.textContent)');
   await browser.evaluate('aiContextBadge.click()');
-  assert.match(await browser.evaluate("aiContextPopover.querySelector('.ai-ctx-next').textContent"), /压缩/);
-  assert.equal(await browser.evaluate("aiContextPopover.querySelector('.ai-ctx-next button').textContent"), '立即压缩');
+  assert.match(await browser.evaluate("aiContextPopover.querySelector('.ai-ctx-next').textContent"), /整理/);
+  assert.deepEqual(await browser.evaluate("[aiCompactChat.textContent, aiCompactChat.classList.contains('pri')]"), ['整理较早的对话', true]);
+  await browser.evaluate("aiPromptInput.value = '草稿'; document.querySelector('[data-usage=carry]').click()");
+  assert.deepEqual(await browser.evaluate("[document.querySelectorAll('.ai-msg').length, document.querySelector('.ai-pinned-chip .nm').dataset.n, aiPromptInput.value, /带上 1 项/.test(aiNotice.textContent)]"), [0, 'Gear_Init', '草稿', true]);
 });
 
 test('流式回答：已显示的内容和选区保持不变，过渡短句进步骤，长说明随回答保留', async t => {
@@ -252,7 +325,9 @@ test('流式回答：已显示的内容和选区保持不变，过渡短句进�
   const { browser, send, idle, get } = page;
   await send('说明一下');
   await browser.waitFor("document.querySelector('.ai-msg.assistant .ai-msg-text')?.textContent.includes('第二段')");
-  assert.equal(await browser.evaluate("document.querySelector('.ai-step-note').textContent"), '我先查一下。');
+  // 执行记录平时只有一行，步骤点开才画出来。
+  await browser.evaluate("document.querySelector('.logh').click()");
+  assert.equal(await browser.evaluate("document.querySelector('.ai-steps .note').textContent"), '我先查一下。');
   assert.ok((await browser.evaluate("document.querySelector('.ai-msg-text').textContent")).startsWith('结论先说'));
   const chosen = await browser.evaluate(`(() => {
     window.kept = [...document.querySelectorAll('.ai-msg-text p')].find(p => p.textContent === '第一段固定内容。');
@@ -268,7 +343,7 @@ test('流式回答：已显示的内容和选区保持不变，过渡短句进�
   assert.ok(saved.startsWith('结论先说') && saved.endsWith('继续59。') && !saved.includes('我先查一下'));
 });
 
-test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳动；保存只上传当前对话', async t => {
+test('200 条消息的对话：远处的回答先占位，省略的条数写在开头；保存只上传当前对话', async t => {
   const page = await assistantPage(t, (_body, res) => say(res, '新的回答。'));
   if (!page) return;
   const { browser, post, get, send, open, requests } = page;
@@ -278,20 +353,8 @@ test('200 条消息的对话只渲染最近一段，向上翻时补齐且不跳�
     { id: 'long', title: '长', updatedAt: 9, omittedMessages: 7, messages }, { id: 'other', title: '旧', updatedAt: 1, messages: messages.slice(0, 4) }] });
   await browser.send('Page.reload');
   await open();
-  const shown = () => browser.evaluate("document.querySelectorAll('#aiMessages > .ai-msg').length");
-  assert.equal(await shown(), 30);
-  assert.match(await browser.evaluate("document.querySelector('.ai-earlier').textContent"), /170/);
-  const moved = await browser.evaluate(`(() => {
-    const anchor = aiMessages.querySelector('.ai-msg');
-    aiMessages.scrollTop = 200;
-    const before = anchor.getBoundingClientRect().top;
-    document.querySelector('.ai-earlier button').click();
-    return Math.abs(anchor.getBoundingClientRect().top - before);
-  })()`);
-  assert.ok(moved < 2, `${moved}px`);
-  assert.equal(await shown(), 70);
-  for (let i = 0; i < 4; i++) await browser.evaluate("document.querySelector('.ai-earlier button')?.click()");
-  assert.equal(await shown(), 200);
+  await browser.waitFor("document.querySelectorAll('#aiMessages > .ai-msg').length === 200");
+  assert.ok(await browser.evaluate("document.querySelectorAll('.ai-msg.lazy').length") >= 70, '翻到附近才画，见 ai-thread.test.js');
   assert.match(await browser.evaluate("document.querySelector('#aiMessages > .ai-omitted').textContent"), /7/);
 
   await browser.evaluate(`(() => { window.saves = []; const original = fetch; window.fetch = (url, options) => { if (url === '/api/ai/chats' && options?.method === 'POST') saves.push(JSON.parse(options.body)); return original(url, options); }; })()`);
@@ -352,20 +415,31 @@ test('首次配置：结果紧挨按钮可见，保存后回到对话并保留�
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view)');
   await browser.evaluate('aiBtn.click()');
-  await browser.waitFor('!aiPaneApi.hidden && !aiSetupIntro.hidden');
-  await browser.evaluate(`document.querySelector('[data-ai-tab="chat"]').click(); aiPromptInput.value = '先写好的问题'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
+  // 还没有连接模型时，空白的对话里就是这张表单，不用先去设置页。
+  await browser.waitFor("aiSettingsSheet.hidden && Boolean(document.querySelector('#aiMessages .ai-form')?.offsetWidth)");
+  await browser.evaluate(`aiPromptInput.value = '先写好的问题'; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
   const visible = id => browser.evaluate(`(() => { const r = ${id}.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return Boolean(${id}.textContent) && ${id}.contains(hit); })()`);
-  assert.equal(await browser.evaluate('aiPaneApi.hidden'), false);
   assert.equal(await visible('aiApiStatus'), true, '缺少配置的提示要看得见');
+  // 设置页用的是同一份：打开时搬过去，写到一半的内容不丢。
+  await browser.evaluate("aiBaseUrl.value = 'http://127.0.0.1:2/v1'; aiSettings.click()");
+  assert.deepEqual(await browser.evaluate("[aiPaneApi.contains(aiBaseUrl), aiBaseUrl.value, document.querySelectorAll('.ai-form').length]"), [true, 'http://127.0.0.1:2/v1', 1]);
+  await browser.evaluate('aiSettingsBack.click()');
+  assert.deepEqual(await browser.evaluate('[aiMessages.contains(aiBaseUrl), aiBaseUrl.value]'), [true, 'http://127.0.0.1:2/v1']);
   await browser.evaluate("aiBaseUrl.value = 'http://127.0.0.1:1/v1'; aiModel.value = 'x'; aiTestConn.click()");
   await browser.waitFor("!aiTestConn.disabled && aiApiStatus.classList.contains('err')");
   assert.match(await browser.evaluate('aiApiStatus.textContent'), /启动本地模型服务/);
   assert.equal(await visible('aiApiStatus'), true);
+  // 连不上也先存下来，并且说清楚两件事。
+  await browser.evaluate("aiModel.value = 'x'; aiSaveApi.click()");
+  await browser.waitFor("!aiSaveApi.disabled && aiApiStatus.classList.contains('err')");
+  assert.match(await browser.evaluate('aiApiStatus.textContent'), /^已保存。.*启动本地模型服务/s);
+  assert.equal((await (await fetch(srv.baseUrl + '/api/ai/config')).json()).config.model, 'x');
+  assert.equal(await browser.evaluate('aiMessages.contains(aiBaseUrl)'), true, '没有测通时表单还在，结果看得见');
   await browser.evaluate(`aiBaseUrl.value = 'http://127.0.0.1:${llm.address().port}/v1'; aiModel.value = 'local-27b'; aiTestConn.click()`);
   await browser.waitFor("!aiTestConn.disabled && !aiApiStatus.classList.contains('err')");
   await browser.evaluate('aiSaveApi.click()');
-  await browser.waitFor('!aiPaneChat.hidden');
-  assert.deepEqual(await browser.evaluate('[aiPromptInput.value, document.activeElement.id, aiSetupBanner.hidden]'), ['先写好的问题', 'aiPromptInput', true]);
+  await browser.waitFor("!document.querySelector('#aiMessages .ai-form') && document.activeElement === aiPromptInput");
+  assert.equal(await browser.evaluate('aiPromptInput.value'), '先写好的问题');
 });
 
 test('只读模式拦下的修改可一键授权重做，断线时已收到的内容仍按正文显示', async t => {
@@ -383,19 +457,20 @@ test('只读模式拦下的修改可一键授权重做，断线时已收到的�
   await send('请把 ' + target + ' 加入画布');
   await idle(1);
   const nodes = await browser.evaluate('__cg.view.nodes.length');
-  assert.equal(await browser.evaluate("document.querySelectorAll('.ai-step.blocked').length"), 1);
+  // 没有执行的修改在一个框里等确认，不用点开过程；点开后那一步标着没有执行。
+  assert.match(await browser.evaluate("document.querySelector('.box[data-wait]').textContent"), /等你确认：把 1 项加到画布.*没有执行/);
+  const blocked = "(box => { box.querySelector('.logh[aria-expanded=false]')?.click(); return box.querySelectorAll('.ai-step.blocked').length; })(document.querySelector('.ai-msg.assistant:last-child'))";
+  assert.equal(await browser.evaluate(blocked), 1);
   await browser.evaluate("document.querySelector('[data-ai-redo]').click()");
   await idle(2);
-  assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'true');
-  assert.equal(await browser.evaluate("document.querySelectorAll('.ai-msg.assistant:last-child .ai-step.blocked').length"), 0);
+  assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false', '只允许这一次，输入栏的权限不变');
+  assert.equal(await browser.evaluate(blocked), 0);
   assert.equal(await browser.evaluate("document.querySelectorAll('[data-ai-redo]').length"), 0);
   await browser.waitFor(`__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)}) && __cg.view.nodes.length > ${nodes}`);
 
   drop = true;
   await send('继续');
   await browser.waitFor("document.querySelector('.ai-msg.error.partial .ai-recovery')");
-  const colors = await browser.evaluate("(() => { const p = [...document.querySelectorAll('.ai-msg.error.partial .ai-msg-text > p')]; return p.map(x => [x.textContent, getComputedStyle(x).color]); })()");
-  assert.equal(colors.length, 2);
-  assert.equal(colors[0][0], '已经写了一半的回答。');
-  assert.notEqual(colors[0][1], colors[1][1]);
+  assert.equal(await browser.evaluate("document.querySelector('.ai-msg.error.partial .ai-msg-text').textContent"), '已经写了一半的回答。');
+  assert.match(await browser.evaluate("document.querySelector('.ai-msg.error.partial .box.bad').textContent"), /回答到一半断了/);
 });

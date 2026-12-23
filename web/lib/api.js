@@ -165,6 +165,8 @@ export const api = {
   vars: () => get('/api/vars', { timeout: ANALYSIS_TIMEOUT }),
   tree: () => get('/api/tree'),
   search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
+  /** 函数、变量、文件和目录一起找，每类最多 limit 个，附各类的总数。 */
+  aiSearch: (q, limit) => get('/api/search?' + new URLSearchParams({ q, kinds: 'fn,var,file,dir', limit })),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {
     const query = new URLSearchParams({ id, version, expandMacros: expandMacros ? '1' : '0',
@@ -212,7 +214,12 @@ export const api = {
   /** 内置直连 OpenAI 兼容模型配置、拉取模型、连通性测试、按工程隔离的对话管理与对话 */
   aiConfig: () => get('/api/ai/config'),
   saveAiConfig: (body) => post('/api/ai/config', body),
-  aiDescribe: (ids) => post('/api/ai/describe', { ids }),
+  /** names 是只写了名字的函数、变量或文件，返回工程里全部同名的定义。waitVariables 等到变量分析完再答。 */
+  aiDescribe: (ids, names, waitVariables) => post('/api/ai/describe', { ids, ...(names && { names }), ...(waitVariables && { waitVariables }) },
+    waitVariables ? { timeout: ANALYSIS_TIMEOUT } : {}),
+  aiSource: (body) => post('/api/ai/source', body),
+  /** 一个函数或变量的完整关系清单 { kind, id }，或只要各种关系的数目 { id, counts: [种类] }。 */
+  aiList: (body) => post('/api/ai/list', body, { timeout: ANALYSIS_TIMEOUT }),
   aiChats: () => Promise.resolve(chatWrites.get(state.view?.projectId)).catch(() => {}).then(() => get('/api/ai/chats')),
   saveAiChats(body) {
     const id = body.projectId;
@@ -240,6 +247,8 @@ export const api = {
   compactChat: (body, signal) => post('/api/ai/compact', body, { timeout: MODEL_TIMEOUT, signal }),
   aiTurnChangeset: (turnId, projectId) => get('/api/ai/changeset?' + new URLSearchParams({ turnId, projectId })),
   aiTurnStatus: (turnId, threadId) => post('/api/ai/turn-status', { turnId, threadId, projectId: state.view?.projectId, sessionRevision: state.view?.sessionRevision }, { timeout: 2500 }),
+  /** 每次改动现在还能不能撤销：ready | undone | conflict | expired。 */
+  aiUndoState: (ids) => post('/api/ai/undo-state', { ids }),
   aiUndoChangeset: (changesetId, language) => post('/api/ai/undo-changeset', { changesetId, language }),
   aiModels: (body, signal) => post('/api/ai/models', body, { timeout: MODEL_TIMEOUT, signal }),
   aiTest: (body) => post('/api/ai/test', body, { timeout: MODEL_TIMEOUT }),

@@ -2,7 +2,7 @@
 import { estimateTokens, IMAGE_TOKENS, MESSAGE_TOKENS } from './ai-tokens.js';
 
 export const USAGE_PARTS = ['system', 'history', 'code', 'selection', 'images', 'tools', 'question'];
-export const WARN_AT = 0.7, CRITICAL_AT = 0.9;
+const WARN_AT = 0.7, CRITICAL_AT = 0.9;
 
 export function estimateHistory(messages) {
   return messages.reduce((total, { content, attachedFiles = [] }) => total + MESSAGE_TOKENS + estimateTokens(content) +

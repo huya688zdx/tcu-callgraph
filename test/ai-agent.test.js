@@ -14,6 +14,7 @@ import {
   runAiAgent,
 } from '../src/core/ai-agent.js';
 import { launchServer } from '../scripts/lib/server.mjs';
+import { clickFollowup, clickJob, followupTexts, openThread } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
 test('runAiAgent：当前附件超过输入预算时提示缩小行范围，并在发送前停止', async () => {
@@ -156,7 +157,7 @@ test('e2e：窄窗口下 AI 助手的停止和引导按钮完整可点击', asyn
   await browser.waitFor('Boolean(window.__cg?.view)');
   await browser.evaluate(`(async () => {
     document.getElementById('aiBtn').click();
-    document.querySelector('[data-ai-tab="chat"]').click();
+    aiSettingsBack.click();
     await document.fonts.ready;
   })()`);
 
@@ -164,13 +165,11 @@ test('e2e：窄窗口下 AI 助手的停止和引导按钮完整可点击', asyn
   for (const [width, height, streaming] of [[1024, 700, true], [420, 600, false], [360, 600, true], [320, 360, true]]) {
     await browser.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     const clipped = await browser.evaluate(`(() => {
-      const model = document.getElementById('aiQuickModel');
-      model.replaceChildren(new Option('organization/very-long-model-name-for-code-analysis', 'test-model'));
-      model.value = 'test-model';
+      document.getElementById('aiQuickModel').firstElementChild.textContent = 'organization/very-long-model-name-for-code-analysis';
       const stop = document.getElementById('aiStopChat');
       const send = document.getElementById('aiSendChat');
       stop.hidden = ${!streaming};
-      send.textContent = ${JSON.stringify(streaming ? '引导' : '发送')};
+      send.lastElementChild.textContent = ${JSON.stringify(streaming ? '插话' : '')};
       if (${height} === 360) {
         for (let i = 0; i < 16; i++) {
           const path = 'src/a-long-folder-name/model-context-' + i + '.c';
@@ -179,15 +178,14 @@ test('e2e：窄窗口下 AI 助手的停止和引导按钮完整可点击', asyn
         }
       }
       const drawer = document.getElementById('aiDrawer').getBoundingClientRect();
-      const ids = ['aiQuickModel', 'aiQuickReasoning', 'aiAttachShot', 'aiSendChat'];
+      const ids = ['aiQuickModel', 'aiReadMode', 'aiAccessMode', 'aiAttachShot', 'aiSendChat'];
       if (!stop.hidden) ids.push('aiStopChat');
       return ids.flatMap(id => {
         const control = document.getElementById(id);
-        const element = control.closest('.fsel')?.querySelector('.fsel-btn') ?? control;
-        const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+        const { left, top, right, bottom, width, height } = control.getBoundingClientRect();
         const hit = document.elementFromPoint(left + width / 2, top + height / 2);
         return left >= drawer.left && top >= drawer.top && right <= drawer.right && bottom <= drawer.bottom &&
-          element.contains(hit) ? [] : [{ id, top, bottom, left, right, hit: hit?.id }];
+          control.contains(hit) ? [] : [{ id, top, bottom, left, right, hit: hit?.id }];
       });
     })()`);
     cases.push({ width, height, streaming, clipped });
@@ -467,7 +465,7 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       const selectFile = path => document.dispatchEvent(new CustomEvent('cg:selection-changed', {
         detail: { kind: 'file', path },
       }));
-      document.querySelector('[data-ai-tab="chat"]').click();
+      aiSettingsBack.click();
       selectFile('can.c');
       document.getElementById('aiPinSelection').click();
       pickPairFlow(main);
@@ -513,7 +511,7 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       const pick = (id, file) => document.dispatchEvent(new CustomEvent('cg:selection-changed', {
         detail: { kind: 'node', id, file },
       }));
-      document.querySelector('[data-ai-tab="chat"]').click();
+      aiSettingsBack.click();
       document.getElementById('aiNewChat').click();
       pick(${JSON.stringify(root)}, 'main.c');
       document.getElementById('aiPromptInput').value = '未附着前直接提问';
@@ -560,7 +558,7 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       await browser.waitFor("Boolean(window.__cg?.view) && !document.getElementById('aiDrawer').classList.contains('show')");
       await browser.evaluate("document.getElementById('aiBtn').click()");
       await browser.waitFor("document.getElementById('aiModel').value === 'mock-layout'");
-      await browser.evaluate(`document.querySelector('[data-ai-tab="chat"]').click()`);
+      await browser.evaluate(`aiSettingsBack.click()`);
     };
     const countBefore = requests.length;
     await openChat();
@@ -572,6 +570,8 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
       input.files = files.files;
       input.dispatchEvent(new Event('change'));
     })()`);
+    await browser.waitFor('Boolean(document.querySelector("#aiPinnedList .ai-pinned-chip"))');
+    await browser.evaluate('aiContextToggle.click()'); // 行号范围在清单里改
     await browser.waitFor("document.querySelectorAll('.ai-att-range input').length === 2");
     await browser.evaluate(`(() => {
       const [start, end] = document.querySelectorAll('.ai-att-range input');
@@ -2183,52 +2183,48 @@ test('e2e：双击已选两点连线不误切其他共线、输入框动态建�
     assert.equal(dblResult.moveItem, dblResult.expected, '解锁编辑的目标必须是原选中连线');
   }
 
-  // 2. 测试动态建议 placeholder + Tab 补全 + 分层/视图截图缩略图预览
+  // 2. 输入框的提示不冒充建议，Tab 离开输入框；视图截图缩略图预览
   const uiResult = await browser.evaluate(`(async () => {
     document.getElementById('aiBtn').click();
-    document.querySelector('[data-ai-tab="chat"]').click();
+    aiSettingsBack.click();
     const input = document.getElementById('aiPromptInput');
-    const tabHint = document.getElementById('aiGhostTabHint');
-    const placeholderBefore = input.placeholder;
-    const hintVisibleBefore = !tabHint.hidden;
+    const placeholder = input.placeholder;
     input.focus();
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    const tabLeaves = input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
     const filledAfterTab = input.value;
-    const hintHiddenAfter = tabHint.hidden;
 
     // 打开截图/附件菜单，截取当前画布并验证缩略图真实可见且可点击放大
     document.getElementById('aiAttachShot').click();
     const menu = document.getElementById('aiAttachMenu');
-    const menuOpen = !menu.hidden;
+    const menuOpen = Boolean(menu);
     const firstBtn = menu.querySelector('button:not(:disabled)');
     firstBtn.click();
-    const tray = document.getElementById('aiAttachments');
+    const tray = document.getElementById('aiPinnedList');
     const thumb = tray.querySelector('img.ai-att-thumb');
     const thumbSrc = thumb?.getAttribute('src') || '';
     thumb?.click();
     const lightboxOpen = !document.getElementById('aiImageLightbox').hidden;
     document.getElementById('aiLightboxClose').click();
     return {
-      placeholderBefore,
-      hintVisibleBefore,
+      placeholder,
+      tabLeaves,
       filledAfterTab,
-      hintHiddenAfter,
       menuOpen,
       trayVisible: !tray.hidden,
       hasDataUrl: thumbSrc.startsWith('data:image/'),
       lightboxOpen,
     };
   })()`);
-  assert.ok(uiResult.placeholderBefore.length > 0 && !uiResult.placeholderBefore.includes('油压控制'), '输入框应使用动态上下文建议而非固定示例文案');
-  assert.equal(uiResult.hintVisibleBefore, true);
-  assert.equal(uiResult.filledAfterTab, uiResult.placeholderBefore, '按 Tab 应补全当前建议提问');
-  assert.equal(uiResult.hintHiddenAfter, true);
+  assert.match(uiResult.placeholder, /@ 找函数.*\/ 选命令/);
+  assert.deepEqual([uiResult.tabLeaves, uiResult.filledAfterTab], [true, ''], 'Tab 离开输入框，建议的问题在上面单独一行');
   assert.equal(uiResult.menuOpen, true);
   assert.equal(uiResult.trayVisible, true, '截图后应显示可见附件预览区');
   assert.equal(uiResult.hasDataUrl, true, '缩略图应包含真实图片 DataURL');
   assert.equal(uiResult.lightboxOpen, true, '点击缩略图应弹出大图预览');
 });
 
+/** 最近一条回答里没有执行的步骤。执行记录平时只有一行，先点开。 */
+const BLOCKED_STEPS = "(box => { box.querySelector('.logh[aria-expanded=false]')?.click(); return box.querySelectorAll('.ai-step.blocked').length; })(Array.from(document.querySelectorAll('.ai-msg.assistant')).at(-1))";
 async function mockAiTurn(t, baseUrl, nextCalls) {
   const llm = http.createServer(async (req, res) => {
     if (req.method === 'GET') {
@@ -2639,8 +2635,8 @@ test('浏览器撤销旧画布时显示冲突并保留新标注', async t => {
   await browser.waitFor("Boolean(document.querySelector('.ai-undo-btn'))");
   await post('/api/overlay', { nodeId: target, data: { note: '保留我的新标注' } });
   await browser.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await browser.waitFor("!document.querySelector('.ai-undo-btn').disabled || document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
-  assert.match(await browser.evaluate("document.getElementById('aiChatStatus').textContent"), /撤销失败.*修改/);
+  await browser.waitFor("/撤销会丢掉那些改动/.test(document.querySelector('.ai-change').textContent)");
+  assert.equal(await browser.evaluate("document.querySelectorAll('.ai-change.off, .ai-undo-btn').length"), 0, '没有撤销，也不再给会失败的按钮');
   const session = await (await fetch(srv.baseUrl + '/api/session/export')).json();
   assert.equal(session.overlay.nodes[target].note, '保留我的新标注');
 });
@@ -2894,14 +2890,14 @@ test('浏览器成功撤销 AI 标签和范围后立即刷新，保留视口、�
       if (mode === '刷新失败') await br.evaluate("(async () => { const { api } = await import('/lib/api.js'); api.view = async () => { throw new Error('view unavailable'); }; })()");
       await br.evaluate("document.querySelector('.ai-undo-btn').click()");
       if (mode === '刷新失败') {
-        await br.waitFor("document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
-        assert.match(await br.evaluate("document.getElementById('aiChatStatus').textContent"), /撤销已完成.*刷新.*失败/);
-        assert.equal(await br.evaluate("document.querySelector('.ai-undo-btn').disabled"), true);
+        await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
+        assert.match(await br.evaluate("document.querySelector('.ai-change').textContent"), /已撤销.*撤销已完成.*刷新.*失败/);
+        assert.equal(await br.evaluate("document.querySelector('.ai-undo-btn')"), null);
         const session = await (await fetch(srv.baseUrl + '/api/session/export')).json();
         assert.ok(!Object.values(session.overlay.edges).some(e => e.labels?.some(l => l.text === 'TASK:10ms')));
         return;
       }
-      await br.waitFor("document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
+      await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
       if (mode === '历史回看') {
         assert.equal(await br.evaluate('window.__cg.at'), at);
         assert.equal(await br.evaluate('window.__cg.root'), extra);
@@ -2966,7 +2962,7 @@ test('成功撤销 AI 组图后，较早发出的组图请求不能再覆盖页�
   })()`);
   await br.waitFor("Boolean(window.releaseOldView && document.querySelector('.ai-undo-btn'))");
   await br.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await br.waitFor("document.querySelector('.ai-undo-btn').textContent.includes('已撤销')");
+  await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
   await br.evaluate("window.releaseOldView(); new Promise(resolve => setTimeout(resolve, 2400))");
   assert.equal(await br.evaluate('window.oldViewRequests'), 1);
   assert.equal(await br.evaluate('window.__cg.view.nodes.some(n=>n.id === ' + JSON.stringify(extra) + ')'), false);
@@ -3145,8 +3141,8 @@ test('浏览器切换工程清理导览并隔离之前发出的视觉响应', as
   await br.waitFor('Boolean(window.__cg?.view?.projectId && window.appStream)');
   const oldId = await br.evaluate('window.__cg.view.projectId');
   await br.evaluate("document.getElementById('aiBtn').click()");
-  await br.waitFor("document.querySelector('.ai-pres-card button') && document.getElementById('aiModel').value === 'mock'");
-  await br.evaluate("document.querySelector('.ai-pres-card button').click(); document.querySelector('.ai-chain-node').dispatchEvent(new MouseEvent('mouseenter'))");
+  await br.waitFor("document.querySelector('.ai-chain-actions [data-fb=tour]') && document.getElementById('aiModel').value === 'mock'");
+  await br.evaluate("document.querySelector('.ai-chain-actions [data-fb=tour]').click(); document.querySelector('.ai-chain-node').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))");
   const visual = '({ hud: !document.querySelector("#aiPresentationHud").hidden, guide: window.__cg.presentation?.title ?? null, overlay: window.__cg.aiOverlay?.action ?? null, hover: window.__cg.aiHover?.nodeId ?? null })';
   const shown = { hud: true, guide: guide.title, overlay: 'highlight', hover: id };
   const cleared = { hud: false, guide: null, overlay: null, hover: null };
@@ -3169,6 +3165,10 @@ test('浏览器切换工程清理导览并隔离之前发出的视觉响应', as
   await br.evaluate(`document.getElementById('projectBtn').click();
     document.getElementById('projectPath').value = ${JSON.stringify(path.resolve('samples/deep'))};
     document.getElementById('projectOpen').click()`);
+  // 助手还在回答，先问一次；确认以后才换。
+  await br.waitFor("Boolean(document.querySelector('.confirm-modal [data-ok]'))");
+  assert.equal(await br.evaluate('window.__cg.view.projectId'), oldId);
+  await br.evaluate("document.querySelector('.confirm-modal [data-ok]').click()");
   await br.waitFor('Boolean(window.__cg?.view?.projectId && window.__cg.view.projectId !== ' + oldId + ')');
   await t.test('工程选择器切换后画布与 HUD 即时清空', async () => {
     assert.deepEqual(await br.evaluate(visual), cleared);
@@ -3477,7 +3477,7 @@ test('浏览器在 AI 提问卡片中撤销已保存的书签', async t => {
   assert.ok((await list()).some(b => b.name === name));
   assert.ok(await br.evaluate("Boolean(document.querySelector('.ai-msg.assistant:has(.ai-question) .ai-undo-btn'))"));
   await br.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await br.waitFor("document.querySelector('.ai-undo-btn')?.textContent.includes('已撤销')");
+  await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
   assert.ok(!(await list()).some(b => b.name === name));
   assert.ok(await br.evaluate("!document.querySelector('.ai-question-opts button').disabled"));
 });
@@ -3551,7 +3551,10 @@ test('浏览器分步导览按当前步骤绘制，退出后可独立播放动�
   });
 
   await send('分步导览');
-  await br.waitFor("window.__cg.presentation?.steps.length === 3 && document.getElementById('aiStopChat').hidden");
+  // 导览不自己开始，也不移动镜头，由读者点「逐步看」。
+  await br.waitFor("document.querySelector('.ai-chain-actions [data-fb=tour]') && document.getElementById('aiStopChat').hidden");
+  assert.equal(await br.evaluate('window.__cg.presentation'), null);
+  await br.evaluate("document.querySelector('.ai-chain-actions [data-fb=tour]').click()");
   await stage('首步', ids[0], '1/3', [true, false]);
   await br.evaluate("document.getElementById('aiPresNext').click()");
   await stage('下一步', ids[1], '2/3', [true, true]);
@@ -3717,7 +3720,9 @@ void parallel(void){ a(); wide(); }`);
     await br.waitFor('document.getElementById("aiModel").value === "mock"');
     await br.evaluate("document.getElementById('aiPromptInput').value='显示本轮下游'; document.getElementById('aiPromptInput').dispatchEvent(new Event('input')); document.getElementById('aiSendChat').click()");
     await br.waitFor('document.querySelectorAll(".ai-chain-card").length > 0 && !document.getElementById("aiSendChat").classList.contains("steering")');
-    const visible = await br.evaluate("[...document.querySelectorAll('.ai-chain-card')].filter(c => c.getBoundingClientRect().height > 0).map(c => [...c.querySelectorAll('.ai-chain-node')].map(n => n.title.split(' ')[0]).join('/')).sort()");
+    // 两条路径从同一个入口出发，合成一张图，一条一行。
+    assert.equal(await br.evaluate("document.querySelectorAll('.ai-chain-card').length"), 1);
+    const visible = await br.evaluate("[...document.querySelectorAll('.ai-chain-card .kr')].filter(c => c.getBoundingClientRect().height > 0).map(c => [...c.querySelectorAll('.ai-chain-node')].map(n => n.title.split(' ')[0]).join('/')).sort()");
     assert.deepEqual(visible, ['graph.c::entry/graph.c::a/graph.c::b','graph.c::entry/graph.c::leaf']);
   });
 });
@@ -3996,7 +4001,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
     await br.waitFor('Boolean(document.querySelector(' + JSON.stringify(toolbar)+'))', 4000);
     assert.equal(await br.evaluate('document.querySelectorAll(' + JSON.stringify(toolbar)+').length'), 1);
     await br.evaluate('document.querySelector(' + JSON.stringify(toolbar)+').click()');
-    await br.waitFor('document.querySelector(' + JSON.stringify(toolbar)+')?.textContent.includes("已撤销")');
+    await br.waitFor("Boolean(document.querySelector('.ai-msg.assistant:last-child .ai-change.off'))");
     assert.equal((await list()).length, 0);
   });
   await t.test('稍后恢复仍绑定到原来的失败消息', async () => {
@@ -4016,7 +4021,7 @@ test('浏览器在模型失败和主动停止后恢复本轮撤销入口', async
     assert.match(await br.evaluate("document.querySelector('.ai-msg:last-child').textContent"), /后来的完整答复/);
     assert.equal(await br.evaluate("document.querySelectorAll('.ai-msg:last-child .ai-undo-btn').length"), 0);
     await br.evaluate("document.querySelector('.ai-msg.error .ai-undo-btn').click()");
-    await br.waitFor("document.querySelector('.ai-msg.error .ai-undo-btn')?.textContent.includes('已撤销')");
+    await br.waitFor("Boolean(document.querySelector('.ai-msg.error .ai-change.off'))");
     assert.equal((await list()).length, 0);
   });
 });
@@ -4063,8 +4068,7 @@ test('刷新后恢复的撤销跟随原消息，继续提问和重开会话后�
   assert.equal(history.at(-1).changeset, undefined);
   await br.send('Page.reload'); await open();
   await br.waitFor("Boolean(document.querySelector('.ai-msg.assistant .ai-undo-btn'))");
-  await br.evaluate(`aiNewChat.click(); aiChatSelect.value = ${JSON.stringify(saved.activeId)};
-    aiChatSelect.dispatchEvent(new Event('change'));`);
+  await br.evaluate(`aiNewChat.click(); ${openThread(saved.activeId)}`);
   await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
 
@@ -4075,7 +4079,7 @@ test('刷新后恢复的撤销跟随原消息，继续提问和重开会话后�
   await br.waitFor("document.querySelectorAll('.ai-undo-btn').length === 1");
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), false);
   await br.evaluate("document.querySelector('.ai-undo-btn').click()");
-  await br.waitFor("document.querySelector('.ai-undo-btn')?.textContent.includes('已撤销')");
+  await br.waitFor("Boolean(document.querySelector('.ai-change.off'))");
   const bookmarks = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());
   assert.deepEqual(bookmarks.list, []);
 });
@@ -4098,18 +4102,19 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
     api.aiChat = (body, signal) => { window.followupRequests.push(body); return send(body, signal); };
   })`);
   await br.evaluate("aiPromptInput.value = '你好'; aiSendChat.click()");
-  await br.waitFor("aiStopChat.hidden && Boolean(aiMessages.lastElementChild?.querySelector('.ai-followups'))");
-  await br.evaluate("Array.from(aiMessages.lastElementChild.querySelectorAll('.ai-followups button')).find(b => b.textContent.includes('整理画布')).click()");
+  await br.waitFor('aiStopChat.hidden && !aiFollowups.hidden');
+  const labels = await br.evaluate(followupTexts);
+  await br.evaluate(clickFollowup(labels.findIndex(label => label.includes('整理画布'))));
   await br.waitFor("window.followupRequests.length === 2 && aiStopChat.hidden");
   const request = await br.evaluate('window.followupRequests.at(-1)');
   assert.equal(request.accessMode, 'edit');
   assert.notEqual(request.readOnly, true);
   assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false');
-  assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 0);
+  assert.equal(await br.evaluate(BLOCKED_STEPS), 0);
   assert.equal(await br.evaluate("Boolean(aiMessages.lastElementChild.querySelector('.ai-undo-btn'))"), true, '整理实际执行并产生可撤销变更');
 });
 
-test('选区和追问的数据流呈示操作保留编辑授权，只读解释仍阻止写入', async t => {
+test('选区的数据流呈示操作先问一次再改画布，只读解释仍阻止写入', async t => {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-flow-access-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -4147,17 +4152,15 @@ test('选区和追问的数据流呈示操作保留编辑授权，只读解释�
   for (const selection of [
     { kind: 'dataflow', targetId: 'var::shared', dir: 'both' },
     { kind: 'pair', fromId: 'logic.c::writer', toId: 'logic.c::reader' },
-  ]) for (const entry of ['追问', '选区']) for (const mode of ['read', 'edit']) {
-    await t.test(`${selection.kind} ${entry} 输入栏 ${mode}`, async () => {
+  ]) for (const mode of ['read', 'edit']) {
+    await t.test(`${selection.kind} 输入栏 ${mode}`, async () => {
       await br.evaluate('aiNewChat.click()');
       if (mode === 'edit') await br.evaluate('aiAccessMode.click()');
-      const click = index => entry === '追问'
-        ? `aiMessages.lastElementChild.querySelectorAll('.ai-followups button')[${index}].click()`
-        : `aiSelectionQuestions.children[${index}].click()`;
+      const click = clickJob;
       const prepare = async () => {
         await select(selection);
         await send("aiPromptInput.value = '检查数据流并生成追问'; aiSendChat.click()");
-        assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-followups button').length"), 3);
+        assert.deepEqual(await br.evaluate('[aiSelectionRow.hidden, aiFollowups.hidden]'), [false, true], '画布上选中了东西，那一行就说它');
       };
       await prepare();
       const editing = await send(click(1));
@@ -4175,7 +4178,7 @@ test('选区和追问的数据流呈示操作保留编辑授权，只读解释�
       const explaining = await send(click(0));
       assert.equal(explaining.accessMode, 'read');
       assert.equal(explaining.readOnly, true);
-      assert.equal(await br.evaluate("aiMessages.lastElementChild.querySelectorAll('.ai-step.blocked').length"), 1);
+      assert.equal(await br.evaluate(BLOCKED_STEPS), 1);
       assert.deepEqual((await page()).roots, ['logic.c::other']);
       assert.equal(await br.evaluate("aiAccessMode.getAttribute('aria-pressed')"), String(mode === 'edit'));
     });
@@ -4205,7 +4208,7 @@ test('浏览器修改模式连续发送保持生效，切回只读后阻止画�
     await br.evaluate(`document.getElementById('aiPromptInput').value = '请把 Gear_Apply 加入画布并保存书签';
       document.getElementById('aiSendChat').click()`);
     await br.waitFor(`document.querySelectorAll('.ai-msg.assistant').length === ${n} && document.getElementById('aiStopChat').hidden`);
-    return br.evaluate("Array.from(document.querySelectorAll('.ai-msg.assistant')).at(-1).querySelectorAll('.ai-step.blocked').length");
+    return br.evaluate(BLOCKED_STEPS);
   };
   const onCanvas = `window.__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)})`;
   assert.equal(await mode(), 'false');
@@ -4225,13 +4228,12 @@ test('浏览器修改模式连续发送保持生效，切回只读后阻止画�
   assert.equal(await mode(), 'false');
   assert.equal(await send(4), 2);
   assert.deepEqual(await bookmarks(), ['access-mode-3', 'access-mode-2']);
-  const oldChat = await br.evaluate("document.getElementById('aiChatSelect').value");
+  const oldChat = await br.evaluate('aiThreads.dataset.thread');
   await arm();
   await br.evaluate("document.getElementById('aiNewChat').click()");
   assert.equal(await mode(), 'false');
   await arm();
-  await br.evaluate(`const select = document.getElementById('aiChatSelect');
-    select.value = ${JSON.stringify(oldChat)}; select.dispatchEvent(new Event('change'))`);
+  await br.evaluate(openThread(oldChat));
   assert.equal(await mode(), 'false');
 });
 
@@ -4293,7 +4295,7 @@ test('浏览器补充指令按提交时权限执行，只读快捷操作和书�
   assert.equal(await mode(), 'true');
 
   await br.evaluate(type('/bookmark 模式保持'));
-  await br.waitFor("aiChatStatus.textContent.includes('模式保持')");
+  await br.waitFor("aiNotice.textContent.includes('模式保持')");
   assert.equal(await mode(), 'true', '保存书签后也保留修改模式');
   assert.equal(await br.evaluate('window.accessRequests.length'), 5, '书签命令由本地直接执行');
   const saved = await fetch(srv.baseUrl + '/api/bookmarks').then(r => r.json());

@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { quickGitHunks } from '../src/core/git-compare.js';
 import { mergeChats, sanitizeChats } from '../src/core/ai-chats.js';
 import { localizeToolError, TOOL_ERROR_TEMPLATES } from '../src/core/ai-errors.js';
 import { searchSources } from '../src/core/ai-source-search.js';
 import { distinguishingSegment, nearMisses, variantLens } from '../src/core/ai-variants.js';
+import { toolBench } from './fixtures/ai-tool-bench.js';
 
 const cjk = /[\u4e00-\u9fff]/;
 
