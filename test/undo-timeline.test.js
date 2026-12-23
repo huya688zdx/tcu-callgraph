@@ -48,7 +48,7 @@ test('拿回当时的画面时，位置照旧，备注、状态和标签以现�
 /** 画面的样子：每个函数和变量的位置、连线、视角、点选。 */
 const picture = (u) => u.evaluate(`(() => {
   const { view, cam, selected } = window.__cg, round = (v) => Math.round(v * 1000) / 1000;
-  return JSON.stringify({ nodes: view.nodes.map(({ id, x, y, w, h }) => [id, x, y, w, h]).sort(), edges: view.edges.map((e) => [e.from, e.to, e.points]),
+  return ({ nodes: view.nodes.map(({ id, x, y, w, h }) => [id, x, y, w, h]).sort(), edges: view.edges.map((e) => [e.from, e.to, e.points]),
     cam: [cam.x, cam.y, cam.k].map(round), selected: selected.node });
 })()`);
 const spot = (u, name) => u.evaluate(`(() => { const { x, y } = window.__cg.view.nodes.find((n) => n.name === '${name}'); return [x, y]; })()`);
@@ -64,6 +64,8 @@ async function drag(u, name, dx, dy) {
   for (const count of [1, 2]) { await mouse('mousePressed', count); await mouse('mouseReleased', count); }
   await u.br.drag(x, y, x + dx, y + dy);
   await u.settle();
+  // 松手后线条还会在后台修整一次，算在这一步里
+  await u.br.waitFor("import('/lib/refine-later.js').then(({ pendingRefine }) => !pendingRefine(window.__cg.view))");
 }
 
 test('拖动、加入、移出、勾变量按先后一步一步退，再一步一步重做，画面和当时一样', async (t) => {
@@ -85,25 +87,26 @@ test('拖动、加入、移出、勾变量按先后一步一步退，再一步�
   await did(() => u.hook("hooks.toggleVar('var::g_speed', true)"), '画出变量 g_speed');
   await did(() => u.add('adc_poll'), '加入 adc_poll');
   await did(() => u.remove('shift_mid'), '移出 shift_mid');
-  assert.equal(new Set(seen).size, seen.length, '每一步画面都变了');
+  assert.equal(new Set(seen.map((view) => JSON.stringify(view))).size, seen.length, '每一步画面都变了');
 
   // 以前删除过了 20 秒就退不回来
   await u.evaluate('(() => { const now = Date.now; Date.now = () => now() + 25_000; })()');
   for (let i = names.length - 1; i >= 0; i--) {
     await u.undo();
-    assert.equal(await picture(u), seen[i], `撤销「${names[i]}」以后`);
+    // 拖动之前要先双击选中，撤销拖动以后仍选中它
+    assert.deepEqual(await picture(u), i ? seen[i] : { ...seen[0], selected: fn('shift_leaf') }, `撤销「${names[i]}」以后`);
     assert.equal(await next(u, true), names[i]);
   }
   await redo(u);
-  assert.equal(await picture(u), seen[1]);
+  assert.deepEqual(await picture(u), seen[1]);
   await u.key('Z', 'KeyZ', 90, 10);
-  assert.equal(await picture(u), seen[2], 'Ctrl+Shift+Z 也是重做');
+  assert.deepEqual(await picture(u), seen[2], 'Ctrl+Shift+Z 也是重做');
   for (let i = 3; i < seen.length; i++) {
     await redo(u);
-    assert.equal(await picture(u), seen[i], `重做「${names[i - 1]}」以后`);
+    assert.deepEqual(await picture(u), seen[i], `重做「${names[i - 1]}」以后`);
   }
   await redo(u);
-  assert.equal(await picture(u), seen.at(-1), '没有可重做的了，画面不动');
+  assert.deepEqual(await picture(u), seen.at(-1), '没有可重做的了，画面不动');
   assert.deepEqual(await u.alerts(), []);
 });
 

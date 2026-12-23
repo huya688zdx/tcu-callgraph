@@ -7,7 +7,7 @@ import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { draw, pulseAdded } from './render.js';
 import { rerouteScope } from './geometry.js';
-import { dropObjectSelection } from './selection-state.js';
+import { applySelection, dropObjectSelection } from './selection-state.js';
 const MOVE = { key: 'step.move' };
 /** names 与 stack 对齐：走到这一份画面的那一步叫什么。第一份是画布刚装好的样子，没有名字。 */
 const history = { stack: [], names: [], idx: -1, limit: 60, frozen: false,
@@ -129,10 +129,13 @@ function applySnapshot(str) {
   if (Number.isFinite(s.width)) v.width = s.width;
   if (Number.isFinite(s.height)) v.height = s.height;
   state.flash = null;
-  dropObjectSelection(state);
+  // 退掉一次拖动，选中的函数还是选中的；只有它不在了，或选的是连线、标签，才放下
+  const kept = v.nodes.find((n) => n.id === state.selected);
+  if (kept) applySelection(state, { node: kept.id, group: kept.group });
+  else dropObjectSelection(state);
   state.hover = state.hoverEdges = null;
   draw();
-  hooks.renderDetail?.(null);
+  hooks.renderDetail?.(state.selected);
   persistLabelDiff(before);
   for (const n of v.nodes) if (n.headerSymbol && beforeNames.has(n.id) && beforeNames.get(n.id) !== (n.nameModeOverride || null)) {
     const patch = { nodeId: n.id, projectId: v.projectId, data: { nameMode: n.nameModeOverride || null } };
