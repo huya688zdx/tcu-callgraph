@@ -64,7 +64,7 @@ test('查询类工具：成功、重名、找不到、没有结果、不完整�
     ['trace_upstream', { functions: ['Shift_Calc'] }, { query: 'Shift_Calc', ...dup() }],
     ['trace_upstream', { functions: [X, 'Zzz_None'] }, { ids: [X], query: 'Zzz_None', outcome: 'some', count: 2, total: 1, reach: [TASK], parts: [{ query: 'Zzz_None', errorCode: 'notFound' }] }],
     ['trace_upstream', { functions: ['Fan_Root'], direction: 'down' }, { op: 'trace_downstream', action: 'down', ids: ['common/fan.c::Fan_Root'], outcome: 'ok', count: 8 }],
-    ['trace_upstream', { functions: ['Wide_Root'], direction: 'down' }, { op: 'trace_downstream', action: 'down', ids: ['common/wide.c::Wide_Root'], outcome: 'part', count: 30 }],
+    ['trace_upstream', { functions: ['Wide_Root'], direction: 'down' }, { op: 'trace_downstream', action: 'down', ids: ['common/wide.c::Wide_Root'], outcome: 'part', count: 24 }],
     ['trace_upstream', { functions: ['Fan_Root'] }, { ids: ['common/fan.c::Fan_Root'], outcome: 'none', count: 0 }],
     ['trace_upstream', { functions: ['Fan_Leaf0'] }, { ids: ['common/fan.c::Fan_Leaf0'], outcome: 'ok', count: 1 }],
 

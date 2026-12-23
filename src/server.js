@@ -1730,18 +1730,21 @@ function accessSummary(models, id, dir, cut, offset) {
     ...(dir !== 'in' && listPage('writes', writes, 200, offset)), ...(dir !== 'out' && listPage('reads', reads, 200, offset)) };
 }
 
+/** 没有已知目标的调用经过什么：这个函数的参数，或一个指针变量；都不是时为 null。 */
+function pointerOrigin(model, fn, name) {
+  if (fn.params?.includes(name)) return { through: 'parameter' };
+  const variable = (model.variables || []).find(item => item.name === name && (item.file === fn.file || !item.isStatic));
+  return variable ? { through: 'variable', variable: variable.id } : null;
+}
+
 /** 函数里经参数或指针变量发起、又没有已知目标的调用点。 */
 function pointerCallSites(model, id) {
   const fn = model._index.byId.get(id);
   if (!fn || fn.external || fn.kind === 'var') return [];
   return (model._index.outAdj.get(id) || []).flatMap(edge => {
     if (edge.kind === 'var' || !edge.to.startsWith('ext::')) return [];
-    const name = edge.to.slice(5);
-    const isParam = fn.params?.includes(name);
-    const variable = isParam ? null : (model.variables || []).find(item => item.name === name && (item.file === fn.file || !item.isStatic));
-    if (!isParam && !variable) return [];
-    return [{ caller: id, callerName: fn.name, file: fn.file, line: edge.line, expr: name, receiver: name, resolution: 'unresolved', candidates: [],
-      through: isParam ? 'parameter' : 'variable', ...(variable && { variable: variable.id }) }];
+    const name = edge.to.slice(5), origin = pointerOrigin(model, fn, name);
+    return origin ? [{ caller: id, callerName: fn.name, file: fn.file, line: edge.line, expr: name, receiver: name, resolution: 'unresolved', candidates: [], ...origin }] : [];
   });
 }
 
@@ -5353,8 +5356,11 @@ export const server = http.createServer(async (req, res) => {
               return false;
             }
             return true;
+          }).map((ic) => {
+            const fn = ic.resolution === 'unresolved' && !ic.candidates?.length && !ic.member ? MODEL._index.byId.get(ic.caller) : null;
+            return fn && ic.receiver ? { ...ic, ...pointerOrigin(MODEL, fn, ic.receiver) } : ic;
           });
-          // 通过参数或没有已知赋值的指针变量发起的调用，图谱里只留下一个外部符号，这里还原成未解析的调用点。
+          // 通过没有已知赋值的指针变量发起的调用，图谱里只留下一个外部符号，这里还原成未解析的调用点。
           if (targetFnIds.size && !COMPARISON && MODEL.source !== 'dot') await analysisWithin(MODEL, ANALYSIS_GRACE_MS);
           assertActive();
           for (const id of targetFnIds) matchedCalls.push(...pointerCallSites(MODEL, id));

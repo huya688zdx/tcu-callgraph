@@ -408,10 +408,10 @@ test('长行摘录总包含命中的文字', async () => {
   assert.ok(match.text.includes('needle') && match.context.split('\n')[1].includes('needle'));
 });
 
-test('函数轮廓：同名取首个，注释和排版不算改动', () => {
+test('函数轮廓：按条件各写一遍的取会编译的那一份，注释和排版不算改动', () => {
   const source = '/* 头 */\nstatic int\nAdd(int a, int b)\n{\n    return a + b;\n}\nTASK(Fast)\n{\n    Add(1, 2);\n}\n#if X\nvoid Twice(void) { one(); }\n#else\nvoid Twice(void) { two(); }\n#endif\n';
   const outline = outlineFunctions(source, 'a.c');
-  assert.deepEqual([...outline].map(([name, fn]) => [name, fn.line, fn.endLine]), [['Add', 3, 6], ['Fast', 7, 10], ['Twice', 12, 12]]);
+  assert.deepEqual([...outline].map(([name, fn]) => [name, fn.line, fn.endLine]), [['Add', 3, 6], ['Fast', 7, 10], ['Twice', 14, 14]]);
   const moved = outlineFunctions('\n\n// 说明\n' + source.replace('a + b', 'a  +  b /* 和 */'), 'a.c');
   assert.equal(moved.get('Add').value, outline.get('Add').value);
   assert.equal(moved.get('Add').line, 6);
