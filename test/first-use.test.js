@@ -93,3 +93,15 @@ test('一次加入几个，有的落在画面外：说明有几个，点一下�
   await u.click(button('撤销'));
   assert.equal(await u.shown(), 'shift_leaf+shift_mid+shift_top');
 });
+
+test('窗口窄于 900 时画布独占一行，文件和详情在下面并排', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window({ width: 760, height: 900 });
+  await u.open('换挡');
+  const box = (selector) => u.evaluate(`(() => { const { x, y, width, height } = document.querySelector('${selector}').getBoundingClientRect(); return { x, y, width, height }; })()`);
+  const [main, left, right] = [await box('main'), await box('#left'), await box('#right')];
+  assert.ok(main.width >= 740, `画布宽 ${main.width}`);
+  assert.ok(left.y >= main.y + main.height - 1 && right.y >= main.y + main.height - 1, '两侧的栏在画布下面');
+  assert.ok(Math.abs(left.y - right.y) < 1 && right.x >= left.x + left.width - 1, '两栏并排');
+});

@@ -189,8 +189,8 @@
     background-image: radial-gradient(rgba(31, 31, 29, 0.08) 1px, transparent 1px);
     background-size: 20px 20px;
   }
-  /* 桌面放大或窗口变窄时，让画布独占一行，仍可向下访问文件和详情。 */
-  @media (max-width: 720px) {
+  /* 900px 以下画布就独占一行，文件和详情并排在下面：三栏时画布只剩约 400px，两侧的名字也断行。 */
+  @media (max-width: 900px) {
     #app { overflow: auto; grid-template-columns: repeat(2, minmax(0, 1fr));
       grid-template-rows: auto minmax(18rem, 52vh) minmax(18rem, 1fr);
       grid-template-areas: "top top" "main main" "left right"; }
@@ -249,6 +249,7 @@
   #addNotice button.primary { background: #2F7DC8; border-color: #2F7DC8; }
   #addNotice .notice-close { width: 26px; padding: 0; border: 0; font-size: 15px; }
   @container foot (max-width: 420px) { #canvasCount { display: none; } }
+  @media (max-width: 900px) { #multiSelectBar { bottom: 52px; } }
   canvas { display: block; width: 100%; height: 100%; cursor: default; }
   canvas.panning { cursor: grabbing; }
   canvas.linking { cursor: crosshair; }
