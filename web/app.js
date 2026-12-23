@@ -1,3 +1,4 @@
+import { usesGroups } from './lib/layout-mode.js';
 /**
  * 入口：视图加载、删除、工具栏与快捷键、启动
  * 具体职责已拆到 lib/ 下的模块
@@ -123,10 +124,8 @@ async function loadView(rootId, opts = {}) {
   const expansions = opts.expansions ?? (incremental || !nav ? state.expansions : []);
   const up = opts.exact ? 0 : opts.up ?? state.up;
   const down = opts.exact ? 0 : opts.down ?? state.down;
-  const grouped = opts.group ?? state.group;
-  const groupedMode = opts.group == null && state.groupMode === 'period' ? 'period' : 'file';
-  const groupMode = opts.groupMode ?? (grouped ? groupedMode : 'flat');
-  const group = groupMode !== 'flat';
+  const groupMode = opts.groupMode ?? (opts.group == null ? state.groupMode : opts.group ? 'file' : 'flat');
+  const group = usesGroups(groupMode);
   const vars = new Set(opts.vars ?? state.vars);
   const hiddenVars = new Set(opts.hiddenVars ?? state.hiddenVars);
   const choices = opts.vars === undefined && opts.hiddenVars === undefined ? [...pendingVarChoices] : [];
@@ -541,7 +540,7 @@ function openCanvas(scope, opts) {
     expansions,
     up,
     down,
-    group: groupMode !== 'flat',
+    group: usesGroups(groupMode),
     groupMode,
     vars,
     hiddenVars,
@@ -926,7 +925,8 @@ async function changeGrouping(groupMode) {
   state.selectedEdge = null;
   state.selectedLabel = null;
   try {
-    await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode });
+    const view = await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode });
+    if (view && groupMode === 'levels') toast(t('levels.guide'), { canvasOnly: true });
   } finally {
     els.groupMode.checked = state.group;
     els.layoutGroupSelect.value = state.groupMode;
@@ -1207,7 +1207,7 @@ els.resetLayout.addEventListener('click', async () => {
     if (view && !view.comparison) {
       const result = await api.layout({
         root: roots.join('+') || root || '',
-        mode: groupMode === 'flat' ? 'flat' : 'group', resetPositions: groupMode,
+        mode: !usesGroups(groupMode) ? 'flat' : 'group', resetPositions: groupMode,
       });
       if (!result?.ok) throw new Error(result?.error || t('app.viewFailed'));
     }

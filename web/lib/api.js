@@ -1,3 +1,4 @@
+import { usesGroups } from './layout-mode.js';
 /**
  * 后端接口封装：所有 HTTP 调用集中在这里，便于统一处理错误与取消
  */
@@ -74,7 +75,7 @@ export const api = {
   /** 取子图：root 为空时由服务端挑选入口函数；at>0 时渲染历史某一刻的状态 */
   view({ root, roots, up = 1, down = 1, group = true, groupMode = group ? 'file' : 'flat', vars, hiddenVars, expansions = [], at = 0, previous = null,
     positions, aiLayout, preview = false, variant, empty = false, useSnapshot = false, signal }) {
-    const q = new URLSearchParams({ down, up, group: groupMode === 'flat' ? '0' : '1', groupMode });
+    const q = new URLSearchParams({ down, up, group: !usesGroups(groupMode) ? '0' : '1', groupMode });
     if (preview) q.set('preview', '1');
     if (variant) q.set('variant', variant);
     if (empty) q.set('empty', '1');

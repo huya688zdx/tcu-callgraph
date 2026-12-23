@@ -1,7 +1,8 @@
+import { usesGroups } from './layout-mode.js';
 /** 两份画布范围差在哪，按界面语言写成一句话：保存会写进什么、放弃会丢掉什么，都用它说明。 */
 import { t } from '../i18n.js';
 
-const MODE_LABEL = { file: 'btn.group', period: 'toolbar.layoutPeriod', flat: 'toolbar.layoutFlat' };
+const MODE_LABEL = { file: 'btn.group', period: 'toolbar.layoutPeriod', flat: 'toolbar.layoutFlat', levels: 'toolbar.layoutLevels' };
 const NAMES_MAX = 3;
 
 const functionsOf = (scope) => new Set([...(scope.roots || []), ...(scope.expansions || []).map((e) => e.root)]);
@@ -51,6 +52,6 @@ export function mergeScope(base, mine, theirs) {
   };
   const groupMode = modeOf(base) === modeOf(mine) ? modeOf(theirs) : modeOf(mine);
   const scope = { roots: merge('roots'), expansions: merge('expansions', (e) => e.root), up: pick('up'), down: pick('down'),
-    groupMode, group: groupMode !== 'flat', vars: merge('vars'), hiddenVars: merge('hiddenVars') };
+    groupMode, group: usesGroups(groupMode), vars: merge('vars'), hiddenVars: merge('hiddenVars') };
   return { ...scope, ...(mine.positions?.length && { positions: mine.positions }), empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
 }

@@ -1,4 +1,5 @@
 // 应用和评估共用 ELK 的层级分组与四中点端口转换。
+import { callLevels } from './call-levels.js';
 import { restorePositions } from './fixed-layout.js';
 import { createRequire } from 'node:module';
 import { tarjan } from './index.js';
@@ -1201,6 +1202,24 @@ function lockedLayout(nodes, edges, options) {
   // 折线在坐标就绪后求解。不能用会平移整图的 fitRoutedBounds。
   routeEdges(view.nodes, view.edges, { layoutDirection: direction });
   finishRoutes(view);
+  if (groupMode === 'levels') {
+    // 回程尽量走独立的上下端口，避免与正向调用叠在同一条线上。
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    const occupied = new Set();
+    for (const edge of view.edges) {
+      if (!edge.levelBack || edge.from === edge.to || edge.custom || edge.fromSide || edge.toSide) continue;
+      for (const side of ['top', 'bottom']) {
+        const a = portAt(byId.get(edge.from), side), b = portAt(byId.get(edge.to), side);
+        const y = side === 'top' ? Math.min(a[1], b[1]) - 26 : Math.max(a[1], b[1]) + 26;
+        const points = [a, [a[0], y], [b[0], y], b];
+        if (y < 12 || a[0] === b[0] || occupied.has(y) ||
+            pathBlockedByNodes(points, nodes, new Set([edge.from, edge.to]))) continue;
+        edge.points = points;
+        occupied.add(y);
+        break;
+      }
+    }
+  }
   const rects = [...view.nodes, ...view.groups, ...view.containers];
   view.width = Math.max(100, ...rects.map(n => n.x + n.w)) + ROOT_PAD;
   view.height = Math.max(100, ...rects.map(n => n.y + n.h)) + ROOT_PAD;
@@ -1225,6 +1244,12 @@ export async function layoutElk(nodes, edges, options = {}) {
       textWidth((n.targetNames || []).join(' / '))) + 28 + (n.kind === 'var' ? 0 : 16))),
     h: n.h || (n.sub ? 58 : 44),
   }));
+  if (groupMode === 'levels' && sized.length) {
+    const calls = edges.map(e => ({ ...e }));
+    const positions = callLevels(sized, calls);
+    return lockedLayout(sized, calls, { ...options, group: false,
+      anchors: anchors?.some(([id]) => ids.has(id)) ? anchors : positions });
+  }
   if (anchors?.some(([id]) => ids.has(id))) return lockedLayout(sized, edges, options);
   if (group && groupMode === 'period') {
     const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', fileDir: 'RIGHT', dirDir: 'DOWN',

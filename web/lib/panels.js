@@ -1135,6 +1135,8 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const status = e.change && e.change !== 'existing' ? ` · ${statusLabel(e.change)}` : '';
     const arrow = `<span class="rel-dir ${dir}">${dir === 'in' ? '←' : '→'}</span>`;
     const route = visibleCallEdge(e, callsByPeer.get(other) || []);
+    if (route?.levelBack) chip += `<span class="chip fnptr">${esc(t('levels.back'))}</span>`;
+    if (route?.levelEvidence) chip += `<span class="chip">${esc(t(route.levelEvidence === 'unknown' ? 'levels.unknown' : 'offline.possible'))}</span>`;
     const file = dir === 'out' ? n.file : nodeById(other)?.file;
     const location = file && e.line > 0 ? ` title="${esc(file)}:${esc(e.line)}${e.col > 0 ? ':' + esc(e.col) : ''}"` : '';
     const outside = outsideActive(e.peer?.file || other.split('::')[0]) ? ' outside' : '';

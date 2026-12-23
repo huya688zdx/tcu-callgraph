@@ -1,3 +1,4 @@
+import { usesGroups } from './layout-mode.js';
 import { t } from '../i18n.js';
 /**
  * AI 改动实时同步
@@ -475,7 +476,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     const saved = root ? null : stored;
     if (saved) {
       const groupMode = saved.groupMode ?? (saved.group === false ? 'flat' : 'file');
-      Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: groupMode !== 'flat' });
+      Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: usesGroups(groupMode) });
       state.vars = new Set(saved.vars || []);
       state.hiddenVars = new Set(saved.hiddenVars || []);
       els.groupMode.checked = state.group;

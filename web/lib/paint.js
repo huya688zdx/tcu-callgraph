@@ -261,7 +261,7 @@ export function drawBoxTitle(ctx, box, container, title, active = false) {
 // ---------------- 连线 ----------------
 
 /** 线的本色：新增红、其余黑。强调时角色色只替换黑色，「新增」始终是红的。 */
-export const edgeInk = (e, focus = null) => (e.change === 'added' ? THEME.edge.added : focus || (isDataEdge(e) ? THEME.edge.var : THEME.edge.call));
+export const edgeInk = (e, focus = null) => (e.change === 'added' ? THEME.edge.added : focus || (e.levelBack ? '#803FAB' : e.levelEvidence ? '#B75C06' : isDataEdge(e) ? THEME.edge.var : THEME.edge.call));
 
 export function tracePath(path, pts) {
   let started = false, px = 0, py = 0;
@@ -287,7 +287,7 @@ export class EdgeBatch {
   /** back：两端函数框外框的厚度，箭头相应后退，不被外框盖住尖端。 */
   add(e, back = { from: 0, to: 0 }, pts = e.points) {
     if (!pts || pts.length < 2) return;
-    if (isDataEdge(e)) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
+    if (isDataEdge(e) || e.levelEvidence) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
     else tracePath(this.solid ||= new Path2D(), pts);
     const direction = edgeDirection(e);
     if (direction === 'forward' || direction === 'both') this.end(pts.at(-2), pts.at(-1), back.to);
@@ -439,7 +439,9 @@ export function nodeSubtitle(n) {
   if (n.external) return t('node.external');
   if (n.manual) return n.kind === 'var' ? n.typeText || t('node.manualVar') : t('node.manualFn');
   if (n.kind === 'var') return n.typeText || t('node.variable');
-  return variantSubtitle(n);
+  const file = variantSubtitle(n);
+  if (n.callLevel == null) return file;
+  return ['L' + n.callLevel, file, n.levelCallers > 1 && t('levels.shared', { n: n.levelCallers })].filter(Boolean).join(' · ');
 }
 
 export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = false, framed = false } = {}) {

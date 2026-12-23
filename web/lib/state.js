@@ -1,3 +1,4 @@
+import { normalizeMode } from './layout-mode.js';
 import { shortFile } from './variant-text.js';
 
 /**
@@ -249,7 +250,7 @@ const sortUnique = (arr) => [...new Set((Array.isArray(arr) ? arr : []).filter((
 
 const scopeFingerprint = (scope = {}) => {
   const s = scope && typeof scope === 'object' ? scope : {};
-  const gm = ['file', 'period', 'flat'].includes(s.groupMode) ? s.groupMode : s.group === false ? 'flat' : 'file';
+  const gm = normalizeMode(s.groupMode, s.group);
   const exps = [...(Array.isArray(s.expansions) ? s.expansions : [])]
     .filter((e) => e && typeof e.root === 'string' && e.root)
     .map((e) => ({ root: e.root, up: Number(e.up) || 0, down: Number(e.down) || 0 }))

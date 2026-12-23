@@ -1,3 +1,4 @@
+import { usesGroups, normalizeMode as resolveGroupMode } from '../../web/lib/layout-mode.js';
 /**
  * 本地持久化层：单个 SQLite 库，按工程隔离。
  *
@@ -25,9 +26,7 @@ import { normalizePositions, positionFields } from './positions.js';
 
 const SCHEMA_VERSION = 8;
 
-export function resolveGroupMode(mode, grouped) {
-  return ['file', 'period', 'flat'].includes(mode) ? mode : grouped === false ? 'flat' : 'file';
-}
+export { resolveGroupMode };
 
 /**
  * v2 新增的表：书签。
@@ -1035,7 +1034,7 @@ export function openStore({ dbPath, userData } = {}) {
       const snapshot = parse(view, null);
       if (!snapshot) return null;
       const groupMode = resolveGroupMode(snapshot.groupMode, snapshot.group);
-      return { ...snapshot, groupMode, group: groupMode !== 'flat' };
+      return { ...snapshot, groupMode, group: usesGroups(groupMode) };
     },
 
     /** viewAt 那份画布记录时属于哪个书签；当时未命名、没有记录或书签已删除时为 null。 */
@@ -1118,7 +1117,7 @@ export function openStore({ dbPath, userData } = {}) {
         str(roots),
         Number(up) || 0,
         Number(down) || 0,
-        groupMode === 'flat' ? 0 : 1,
+        !usesGroups(groupMode) ? 0 : 1,
         groupMode,
         str(Array.isArray(vars) ? vars : []),
         str(Array.isArray(hiddenVars) ? hiddenVars : []),
@@ -1162,7 +1161,7 @@ export function openStore({ dbPath, userData } = {}) {
           str(nextRoots),
           nextUp,
           nextDown,
-          nextGroupMode === 'flat' ? 0 : 1,
+          !usesGroups(nextGroupMode) ? 0 : 1,
           nextGroupMode,
           str(nextVars),
           str(nextHiddenVars),

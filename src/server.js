@@ -1,3 +1,4 @@
+import { usesGroups, LAYOUT_MODES } from '../web/lib/layout-mode.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1123,7 +1124,7 @@ function viewSnapshot(view) {
     ...positionFields(view.positions),
     up: Math.max(0, Number(view.up) || 0),
     down: Math.max(0, Number(view.down) || 0),
-    group: groupMode !== 'flat', groupMode,
+    group: usesGroups(groupMode), groupMode,
     vars: stringArray(view.vars),
     hiddenVars: stringArray(view.hiddenVars),
     empty: !!view.empty,
@@ -2083,7 +2084,7 @@ const bookmarkEventPayload = (b) => ({
   up: b.up,
   down: b.down,
   group: !!b.group,
-  ...(b.groupMode === 'period' && { groupMode: b.groupMode }),
+  ...(['period', 'levels'].includes(b.groupMode) && { groupMode: b.groupMode }),
   vars: b.vars || [],
   ...(Array.isArray(b.hiddenVars) && b.hiddenVars.length && { hiddenVars: b.hiddenVars }),
   expansions: b.expansions || [],
@@ -2381,7 +2382,7 @@ const canvasNode = (node) => ({ ...canvasRect(node), name: node.name, kind: node
 
 function sanitizeCanvasLayout(raw) {
   if (!isPlainObject(raw) || typeof raw.root !== 'string' || raw.root.length > 32_000 ||
-      !['flat', 'group', 'file', 'period'].includes(raw.mode) || !Array.isArray(raw.nodes)) return null;
+      !['group', ...LAYOUT_MODES].includes(raw.mode) || !Array.isArray(raw.nodes)) return null;
   const rects = (items, nodes = false) => {
     if (!Array.isArray(items)) return null;
     const byId = new Map();
@@ -3374,7 +3375,7 @@ export const server = http.createServer(async (req, res) => {
       const snapshotRoots = canvasLayoutRoots(snapshotView?.roots || []);
       const snapshotRoot = snapshotRoots.join('+');
       if (canvasSnapshot && canvasSnapshot.root !== snapshotRoot && canvasSnapshot.root !== snapshotRoots[0]) canvasSnapshot = null;
-      const snapshotKey = canvasSnapshot && layoutKey(snapshotRoot, canvasSnapshot.mode === 'flat' ? 'flat' : 'group');
+      const snapshotKey = canvasSnapshot && layoutKey(snapshotRoot, usesGroups(canvasSnapshot.mode) || canvasSnapshot.mode === 'group' ? 'group' : 'flat');
       let snapshotSlot = snapshotKey && overlay.layout[snapshotKey];
       const turn = p.turnId && aiTurns.begin(p.turnId, scope, accessMode, p.retryOf);
       if (p.turnId && !turn) return json(res, { ok: false, error: tr('turn.invalid') }, 409);
@@ -6823,7 +6824,7 @@ export const server = http.createServer(async (req, res) => {
           const down = Math.max(0, Number(p.down ?? 3) || 3);
           const groupMode = resolveGroupMode(p.groupMode, p.group);
           // 导出与屏幕统一使用 ELK 排版。
-          const view = await buildView([rootId], up, down, groupMode !== 'flat', null, { groupMode, signal: responseSignal(res) }, overlay);
+          const view = await buildView([rootId], up, down, usesGroups(groupMode), null, { groupMode, signal: responseSignal(res) }, overlay);
           if (!currentSession(req)) return sessionConflict(res);
           if (!view.nodes || !view.nodes.length) return bad(res, '视图为空：入口函数不存在或全被删除');
           const svg = exportSvg(view, { title: PROJECT.name + ' / ' + rootId });
@@ -8012,7 +8013,7 @@ export const server = http.createServer(async (req, res) => {
       const up = Number(u.searchParams.get('up') ?? 1);
       const down = Number(u.searchParams.get('down') ?? 1);
       const groupMode = resolveGroupMode(u.searchParams.get('groupMode'), u.searchParams.get('group') !== '0');
-      const group = groupMode !== 'flat';
+      const group = usesGroups(groupMode);
       const prevMode = previous && (previous.groupMode || ((previous.groups.length || previous.layoutSlots?.groups?.length) ? 'file' : 'flat'));
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
@@ -8370,8 +8371,8 @@ export const server = http.createServer(async (req, res) => {
           const rootId = remapLayoutRoot(String(patch.root || ''), MODEL);
           const key = layoutKey(rootId, mode);
           const resetPositions = patch.resetPositions;
-          if (resetPositions !== undefined && (!['file', 'period', 'flat'].includes(resetPositions) ||
-              (resetPositions === 'flat') !== (mode === 'flat') || patch.clear)) return bad(res, '无效的坐标重置模式');
+          if (resetPositions !== undefined && (!LAYOUT_MODES.includes(resetPositions) ||
+              !usesGroups(resetPositions) !== (mode === 'flat') || patch.clear)) return bad(res, '无效的坐标重置模式');
           const op = patch.clear || resetPositions ? 'layout.clear' : 'layout.save';
           const hasManualOp = patch.manual !== undefined || patch.addManual !== undefined || patch.removeManual !== undefined;
           if (resetPositions && !hasManualOp && !patch.nodes && !patch.edges &&

@@ -1,3 +1,4 @@
+import { usesGroups } from '../../web/lib/layout-mode.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { positionFields } from './positions.js';
@@ -21,7 +22,7 @@ export function normalizeViewScope(scope = {}) {
     roots: sortStrings(s.roots),
     up: clampDepth(s.up, 1),
     down: clampDepth(s.down, 1),
-    group: groupMode !== 'flat',
+    group: usesGroups(groupMode),
     groupMode,
     vars: sortStrings(s.vars),
     hiddenVars: sortStrings(s.hiddenVars),
@@ -81,7 +82,7 @@ export function diffViewScopes(before = {}, after = {}) {
   if (removedVars.length) parts.push(`-${removedVars.length} 个变量`);
   if (depthChanged) parts.push(`深度 ↑${next.up}↓${next.down}`);
   if (expansionDepthChanged) parts.push('调整局部展开层数');
-  if (layoutChanged) parts.push(`布局→${next.groupMode === 'period' ? '按轮次' : next.groupMode === 'flat' ? '扁平' : '按文件'}`);
+  if (layoutChanged) parts.push(`布局→${next.groupMode === 'period' ? '按轮次' : next.groupMode === 'levels' ? '按调用层级' : !usesGroups(next.groupMode) ? '扁平' : '按文件'}`);
   if (!parts.length && hiddenChanged) parts.push('更新变量显隐');
 
   return {
