@@ -80,7 +80,7 @@ test('查询类工具：成功、重名、找不到、没有结果、不完整�
     ['inspect_indirect_calls', { function: 'Lib_Sat' }, { ids: ['common/lib.c::Lib_Sat'], outcome: 'none', count: 0, tables: 0 }],
 
     ['inspect_build_config', {}, { outcome: 'ok', count: 1 }],
-    ['inspect_build_config', { action: 'read', file: 'build/opts.mk' }, { action: 'read', file: 'build/opts.mk', range: [1, 41], outcome: 'ok' }],
+    ['inspect_build_config', { action: 'read', file: 'build/opts.mk' }, { action: 'read', file: 'build/opts.mk', range: [1, 40], outcome: 'ok' }],
     ['inspect_build_config', { action: 'read', file: 'build/opts.mk', query: 'MARK' }, { action: 'read', file: 'build/opts.mk', query: 'MARK', outcome: 'part', count: 40, shown: 30, total: 40 }],
     ['inspect_build_config', { action: 'read', file: 'build/opts.mk', query: 'zzz' }, { action: 'read', file: 'build/opts.mk', query: 'zzz', outcome: 'none', count: 0 }],
     ['inspect_build_config', { action: 'read', file: 'no.mk' }, { action: 'read', file: 'no.mk', outcome: 'none', errorCode: 'notFound' }],

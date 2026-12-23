@@ -134,10 +134,13 @@ async function pages(t, target) {
     await offline.waitFor('window.__cg?.view');
     return html;
   };
-  /** 两边用同样大小的画布、同样的镜头和点选各画一次，返回两张图。 */
+  /**
+   * 两边用同样大小的画布、同样的镜头和点选各画一次，返回是否相同。
+   * 应用左下角是一排按钮，离线页把数量和缩放写在画布上。比较的是图本身，应用这一侧也照离线页的写法画。
+   */
   const same = async (target, zoom) => {
     const pick = `const v=window.__cg.view,step=${JSON.stringify(target)},n=step?.node!=null&&v.nodes[step.node],to=step&&(n?{node:n.id,group:n.group}:{edge:v.edges[step.edge]});`;
-    const [image, camera, size] = await run(`${pick} stopCamAnim(); state.hover=state.hoverEdges=state.recent=state.flash=null; applySelection(state,to); fit();
+    const [image, camera, size] = await run(`${pick} hooks.painted.length=0; stopCamAnim(); state.hover=state.hoverEdges=state.recent=state.flash=null; applySelection(state,to); fit();
       if(${zoom}){const at=n||v.nodes[0];Object.assign(cam,{k:${zoom},x:Math.round(300-at.x*${zoom}),y:Math.round(300-at.y*${zoom})});} draw({repaint:true}); await new Promise(r=>setTimeout(r,60)); draw({repaint:true}); return [cv.toDataURL(),{...cam},[cv.clientWidth,cv.clientHeight]];`);
     const shown = await offline.evaluate(`(async()=>{${pick} Object.assign(document.querySelector('main').style,{position:'fixed',left:0,top:0,width:'${size[0]}px',height:'${size[1]}px'}); await new Promise(r=>setTimeout(r,60));
       const c=window.__cg; c.select(to||null); Object.assign(c.cam,${JSON.stringify(camera)}); c.state.hover=c.state.hoverEdges=null; c.draw({repaint:true}); await new Promise(r=>setTimeout(r,60)); c.draw({repaint:true}); return cv.toDataURL();})()`);
@@ -173,7 +176,7 @@ test('轻量导出离线打开后与应用画布逐像素相同，不联网，�
     // 在真实画布上随机改动：位置、折线、分类、说明、标签、车型、把握程度。
     await p.run(`let s=${seed * 7919};const rnd=()=>(s=(s*16807)%2147483647)/2147483647,pick=l=>l[Math.floor(rnd()*l.length)];
       ${seed === 4 ? `await hooks.loadView(state.roots,{groupMode:'period'});` : ''}
-      const v=state.view; for(const n of v.nodes){n.x+=Math.round(rnd()*60)/10;n.change=pick(['existing','existing','added','modified','deleted']);if(rnd()<.3)n.note='说明 <'+n.name+'>';if(rnd()<.3)n.variant={label:'Z144'};if(rnd()<.2)n.color='#AACCEE';}
+      const v=state.view; for(const n of v.nodes){n.x+=Math.round(rnd()*60)/10;n.change=pick(['existing','existing','added','modified','deleted']);if(rnd()<.3)n.note='说明 <'+n.name+'>';if(rnd()<.3)n.variant='Z144';if(rnd()<.2)n.color='#AACCEE';}
       for(const e of v.edges){e.change=pick(['existing','existing','added','deleted']);if(rnd()<.3)e.labels=[{id:'a0',preset:'task',text:'TASK:'+Math.ceil(rnd()*20)+'ms',border:'#2C2C2A',color:'#2C2C2A',dx:0,dy:Math.round(rnd()*20),note:'说明'}];if(e.kind==='fnptr')e.resolution='possible';}
       ${seed === 2 ? `v.comparison={};` : seed === 3 ? `v.comparison=null;(await import('/lib/state.js')).setThemeColor('edge.var','#447788');` : ''} draw();`);
     const html = await p.open();

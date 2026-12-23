@@ -237,15 +237,21 @@ test('只有名字的入口：链接不到的调用、助手里的名字先问�
     await ev(`(await import('/lib/menu.js')).selectNode(null);`);
     await click(`$('#aiMessages [data-ai-sym=${J(sym)}]')`);
   };
+  /** 助手里点名字打开的函数卡：选定以后写着它的文件。 */
+  const cardPlace = () => br.waitFor(`document.querySelector('.card .cmeta .pth')?.textContent`);
   await start([project[281], project[363]]);
   await link('Shift_Main');
-  assert.equal((await rows()).length, 2, '画布上有两份时也不取第一份');
-  await choose(project[363]);
-  await br.waitFor(`(async()=>(await import('/lib/state.js')).state.selected===${J(project[363])})()`);
+  const offered = await br.waitFor(`(()=>{const ids=[...document.querySelectorAll('.card .pickl [data-id]')].map(b=>b.dataset.id);return ids.length&&ids})()`);
+  assert.deepEqual(offered.sort(), [project[281], project[363]].sort(), '画布上有两份时也不取第一份');
+  assert.equal(await ev(`return $$('.card .cc, .card [aria-pressed=true]').length`), 0, '没选之前不给出哪一份的源码');
+  await click(`$$('.card .pickl [data-id]').find(b=>b.dataset.id===${J(project[363])})`);
+  assert.ok((await cardPlace()).includes('363/app/shift.c'));
+  await br.waitFor(`String(window.__cg.aiOverlay?.nodeIds)===${J(project[363])}`);
+  await key('Escape', 27);
   await start([project[281]]);
   await link(project[363]);
-  assert.ok((await title()).includes('363/app/shift.c'), '不在画布上的完整写法不会退回按名字搜索');
-  await add();
+  assert.ok((await cardPlace()).includes('363/app/shift.c'), '不在画布上的完整写法不会退回按名字搜索');
+  await click(`$('.card [data-card=add]')`);
   await has(project[363]);
   assert.ok((await shown()).includes(project[281]));
 });

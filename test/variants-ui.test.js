@@ -120,6 +120,14 @@ test('界面：没有车型目录时不出现选择框，也没有标签', async
   assert.equal(await page.evaluate(`document.querySelectorAll('.vtag').length`), 0);
 });
 
+/** 离线文件里的页面和数据。文件里存的是压缩后的内容，要先解开才查得出带了什么。 */
+const exported = complete => `(async()=>{
+  const html=await (await import('/lib/html.js')).buildStandaloneHtml({complete:${complete}});
+  const bytes=Uint8Array.from(atob(html.match(/id="pack">([^<]+)</)[1]),c=>c.charCodeAt(0));
+  const {body,data}=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+  return JSON.stringify([html.replace(/id="pack">[^<]+/,''),body,data]);
+})()`;
+
 test('界面：有 Project.def 时车型按文件次序列出，说明来源，三种语言都能显示', async (t) => {
   const def = '[general data]\n#soft\n\n  Z155  F21_557  155  AC\n  z144  F21_555  144  AB  16M\n  Z144  F21_556  144  AB\n  X999  F21_999  999  AD\n';
   const srv = await launchServer({ target: writeProject(new Map([...Object.entries(files), ['cfg/Project.def', def]]), t) });
@@ -162,8 +170,11 @@ test('界面：有 Project.def 时车型按文件次序列出，说明来源，�
   assert.deepEqual(await ev(`return [...document.querySelectorAll('[data-pick-variant]')].map(b=>[b.dataset.pickVariant, b.title])`),
     [['Z155', 'Z155 · F21_557 · 155 · AC'], ['Z144', 'z144 · F21_555 · 144 · AB'], ['A88T', ''], ['', '']]);
   // 导出的离线文件不带机种表。
-  const html = await page.evaluate(`(async()=>(await (await import('/lib/html.js')).buildStandaloneHtml()))()`);
-  assert.ok(html.includes('Z144') && !/F21_55|X999|Project\.def"/.test(html));
+  for (const complete of [false, true]) {
+    const packed = await page.evaluate(exported(complete));
+    assert.deepEqual(packed.match(/F21_55\d|X999|Project\.def/g), null, complete ? '完整导出' : '轻量导出');
+    if (complete) assert.ok(packed.includes('Z144'), '配色要用的车型名还在');
+  }
 });
 
 test('界面：几十个车型时浮层用足窗口高度，键入名字即可跳到', async (t) => {
@@ -209,8 +220,7 @@ test('界面：有 Project.def 但没有对上车型目录时说明，三种语�
     assert.match(shown.title, /cfg\/Project\.def/);
     assert.equal(shown.selects, 0);
   }
-  const html = await page.evaluate(`(async()=>(await (await import('/lib/html.js')).buildStandaloneHtml()))()`);
-  assert.ok(!html.includes('cfg/Project.def'), '离线文件不带');
+  for (const complete of [false, true]) assert.ok(!(await page.evaluate(exported(complete))).includes('Project.def'), '离线文件不带');
 });
 
 // 真实工程的放法：FS 里 X3-6、X2-8-1 各有自己的整份文件，X5-1 只有另一个文件，其余车型用公共的；Extra 只有 X3-6 才有。

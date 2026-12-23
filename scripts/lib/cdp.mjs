@@ -229,7 +229,7 @@ export async function launchCdp({
         const id = ++msgId;
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(`CDP ${method} 超时（${cmdTimeoutMs}ms）`));
+          reject(new Error(`CDP ${method} 超时（${cmdTimeoutMs}ms）${params.expression ? '：' + params.expression.slice(0, 300) : ''}`));
         }, cmdTimeoutMs);
         pending.set(id, { resolve, reject, timer, method });
         try {
