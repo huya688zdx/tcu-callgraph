@@ -677,7 +677,7 @@
   .swh .ib { flex: none; width: 28px; height: 28px; color: var(--ink3); }
   .swh b { font-weight: 600; }
   .swh .p { display: flex; gap: 6px; min-width: 0; overflow: hidden; font: 13px/20px var(--mono); }
-  .cnt { flex: none; font-size: 12px; white-space: nowrap; }
+  .cnt { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   /* 下拉由 ui-select.js 换成按钮，原来的 select 只留着保存值 */
   .fsel-btn { height: 26px; min-height: 26px; padding: 0 8px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); color: var(--ink2); font: 12px/20px var(--ui); white-space: nowrap; }
   .fsel-btn:hover { border-color: var(--ink3); }
@@ -925,7 +925,7 @@
 @container ax (max-width: 379px) {
   .ax .figs .kr .pd { display: none; }
   .ax .low-win .cname { display: none; }
-  .ax .low-win .cnt { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+  .ax .low-win .cnt { max-width: 40%; }
   .ax .r1 ~ :is(.more, .acts) { margin-left: 0; }
   .ax .dock .chipsrow { flex-wrap: wrap; }
   .ax .dock .chipsrow > .all { margin-left: 0; }
