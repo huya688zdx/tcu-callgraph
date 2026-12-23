@@ -18,7 +18,7 @@ const FLASH_MS = 1500;
 
 function flash(box) {
   if (!box) return;
-  state.flash = { box, until: performance.now() + FLASH_MS, dur: FLASH_MS };
+  state.flash = { view: state.view, box, until: performance.now() + FLASH_MS, dur: FLASH_MS };
   draw();
 }
 

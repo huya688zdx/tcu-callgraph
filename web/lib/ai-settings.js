@@ -644,14 +644,14 @@ function highlightItem(item, on) {
   if (!view) return;
   if (item.kind === 'file') {
     const box = frameOf(item.containerKind === 'dir' ? view.containers : view.groups, item.path);
-    if (box) state.flash = { box, until: Infinity, dur: 1, fromChip: true };
+    if (box) state.flash = { view: state.view, box, until: Infinity, dur: 1, fromChip: true };
   } else {
     const [from, to] = describeChip(item).ids || [];
     const edgeKeys = item.kind === 'edge' ? [item.edgeKey]
       : item.kind === 'pair' ? (item.edges || []).map(edge => edge.edgeKey) : [];
     state.aiHover = { nodeId: from, edgeKeys, fromChip: true };
     const other = to && view.nodes.find(node => node.id === to);
-    if (other) state.flash = { box: other, until: Infinity, dur: 1, fromChip: true };
+    if (other) state.flash = { view: state.view, box: other, until: Infinity, dur: 1, fromChip: true };
   }
   draw({ geometryUnchanged: true });
 }
@@ -673,7 +673,7 @@ async function locateItem(item) {
   focusBox(target, 110, { keepZoom: true });
   if (edge) return;
   selectNode(target.id);
-  state.flash = { box: target, until: performance.now() + 900, dur: 900 };
+  state.flash = { view: state.view, box: target, until: performance.now() + 900, dur: 900 };
   draw({ geometryUnchanged: true });
   setChatStatus(() => t('ai.located', { kind: t(target.kind === 'var' ? 'manual.kindVar' : 'manual.kindFn'), name: target.name }));
 }

@@ -14,6 +14,7 @@ import { relationRole, roleColor } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
 import { edgeCaption, edgeDirection, isDataEdge } from './edge-flow.js';
 import { visibleEdgeLabels } from './edge-labels.js';
+import { labelText } from '/core/labels.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
 import { nodeName } from './paint.js';
 import { nodeTag } from './node-tag.js';
@@ -52,7 +53,10 @@ const access = (e) => ({ forward: t('offline.write'), reverse: t('offline.read')
 /** 调用方式和把握：宏、指针、手动、推断都和直接调用区分开。 */
 const callKind = (e) => (e.kind === 'macro' ? chip(t('edge.chipMacro')) : e.kind === 'fnptr' ? chip(t('edge.chipFnptr')) : e.manual || e.kind === 'manual' ? chip(t('edge.chipManual')) : '') +
   (e.inferred ? chip(t('offline.inferred')) : e.levelEvidence ? chip(t('legend.candidate')) : e.resolution === 'possible' ? chip(t('offline.possible')) : '');
-const orderLabel = (e) => visibleEdgeLabels(e, view).find((l) => l.preset === 'call')?.text || '';
+const orderLabel = (e) => {
+  const label = visibleEdgeLabels(e, view).find(l => l.preset === 'call');
+  return label ? labelText(label) : '';
+};
 /** 按看得见的编号排；没有编号的接在后面，按行号排。 */
 const orderNumber = (e, label) => Number(/\d+/.exec(label)?.[0]) || parseInt(e.callNumbers?.[0], 10) || 1e9 + (e.line || 0);
 
@@ -118,7 +122,7 @@ function nodeDetail(n) {
 function edgeDetail(e) {
   const from = node(e.from), to = node(e.to), data = isDataEdge(e), flip = edgeDirection(e) === 'reverse';
   const sites = (e.sites || [[e.line, e.cond]]).map((site) => [site].flat()).filter(([at]) => at > 0);
-  const notes = visibleEdgeLabels(e, view).map((l) => `<blockquote>${esc(l.text)}${l.note ? ` · ${esc(l.note)}` : ''}</blockquote>`).join('');
+  const notes = visibleEdgeLabels(e, view).map((l) => `<blockquote>${esc(labelText(l))}${l.note ? ` · ${esc(l.note)}` : ''}</blockquote>`).join('');
   // 数据流按数据走的方向写：读取是从变量到函数。
   const ends = [row(from), row(to)];
   return `<h3>${t(data ? 'legend.var' : 'legend.call')}${data ? chip(access(e)) : callKind(e)}${status(e)}</h3>${flip ? ends.reverse().join('↓') : ends.join(edgeDirection(e) === 'both' ? '↕' : edgeDirection(e) === 'unknown' ? '—' : '↓')}${notes}` +
@@ -163,7 +167,7 @@ const selectNode = (n) => select({ node: n.id, group: n.group });
 function locate(n) {
   selectNode(n);
   if (!boxInViewport(n, 60)) focusBox(n);
-  state.flash = { box: n, until: performance.now() + 1500, dur: 1500 };
+  state.flash = { view: state.view, box: n, until: performance.now() + 1500, dur: 1500 };
   draw();
 }
 

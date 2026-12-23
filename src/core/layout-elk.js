@@ -1079,7 +1079,12 @@ function fitRoutedBounds(view) {
 function withRoot(view, rootLabel) {
   if (rootLabel) {
     for (const box of [...view.containers, ...view.groups]) box.depth++;
-    view.containers.unshift({ id: '', label: rootLabel, root: true, depth: 1, x: 0, y: 0, w: view.width, h: view.height });
+    let x = 0, y = 0;
+    for (const box of [...view.containers, ...view.groups, ...view.nodes]) {
+      if (box.x < 0) x = Math.min(x, box.x - ROOT_PAD);
+      if (box.y < 0) y = Math.min(y, box.y - ROOT_PAD);
+    }
+    view.containers.unshift({ id: '', label: rootLabel, root: true, depth: 1, x, y, w: view.width - x, h: view.height - y });
   }
   return view;
 }
@@ -1287,7 +1292,7 @@ function lockedLayout(nodes, edges, options) {
   } else {
     for (const n of nodes) delete n.group;
   }
-  restorePositions(view, anchors);
+  if (!restorePositions(view, anchors)) return null;
   // 折线在坐标就绪后求解。不能用会平移整图的 fitRoutedBounds。
   onCopies(view, routeView);
   if (groupMode === 'levels') {
@@ -1359,7 +1364,11 @@ async function buildLayout(nodes, edges, options) {
   }
   edges = edges.map(e => ({ ...e }));
   callLevels(sized, edges, true);
-  if (anchors?.some(([id]) => ids.has(id))) return lockedLayout(sized, edges, options);
+  if (anchors?.some(([id]) => ids.has(id))) {
+    // 由现有框围死的同文件新增节点，没有合法空位时交回增量插入，不能横跨其他文件强塞。
+    const fixed = lockedLayout(sized.map(n => ({ ...n })), edges, options);
+    if (fixed) return fixed;
+  }
   if (group && groupMode === 'period') {
     const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', fileDir: 'RIGHT', dirDir: 'DOWN',
       period: periodGroups(sized, edges), previous: previous?.groupMode === 'period' ? previous : null });

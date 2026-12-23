@@ -142,3 +142,30 @@ test('跨车型新增同名函数时保留旧坐标，兄弟车型的目录框�
   const frame = id => view.containers.find(c => c.id === 'vehicle/' + id);
   assert.ok(apart(frame('x223'), frame('x222')));
 });
+
+test('自动增量加图不把坐标固化进书签，手调负坐标仍在根框内', async t => {
+  const nodes = [{ id:'entry', file:'a/x.c', name:'Entry' }];
+  const view = await layoutElk(nodes, [], { anchors:[['entry',-200,-80]], rootLabel:'工程' });
+  check(view, [['entry',-200,-80]]);
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  await u.add('diag_clear');
+  await u.save();
+  const b = (await ws.get('/api/bookmarks')).list.find(item => item.name === '换挡');
+  assert.equal(b.positions, undefined);
+  assert.ok(b.expansions.some(item => item.root.endsWith('::diag_clear')));
+});
+
+test('旧文件四周被占满时，新增不能把旧框直接拉过相邻文件', async () => {
+  const files = ['a','b','c','d','e','a'];
+  const nodes = files.map((file,i)=>({id:'n'+i,name:'n'+i,file:file+'.c',w:120,h:44}));
+  const anchors = [[320,260],[100,260],[540,260],[320,134],[320,386]].map(([x,y],i)=>['n'+i,x,y]);
+  const previous = await layoutElk(nodes.slice(0,5), [], { anchors });
+  const view = await layoutElk(nodes, [], { anchors, previous });
+  for (const [i, box] of view.groups.entries()) for (const other of view.groups.slice(i+1)) {
+    assert.ok(apart(box,other), box.id + ' / ' + other.id);
+  }
+  assert.equal(view.nodes.length, 6);
+});

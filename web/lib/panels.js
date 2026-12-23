@@ -4,7 +4,7 @@
 import { frameOf, pathOf } from '/core/frames.js';
 import { t } from '../i18n.js';
 import { els, state, esc, edgeKey, nodeById } from './state.js';
-import { callCountChange, edgeCaption, isDataEdge } from './edge-flow.js';
+import { callCountChange, edgeCaption, edgeDirection, isDataEdge } from './edge-flow.js';
 import { visibleCallEdge } from './relation-focus.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
 import { api } from './api.js';
@@ -1123,13 +1123,10 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   const dataEdges = target ? state.view.edges.filter(e => isDataEdge(e) && (e.from === id || e.to === id)) : [];
   const names = dataEdges.length ? new Map(state.view.nodes.map(n => [n.id, n.displayName || n.name])) : null;
   const dataDir = (e) => {
-    if (e.kind === 'var') {
-      if (e.via === t('ai.level.readwrite')) return 'both';
-      if (e.via === '读') return e.from === id ? 'in' : 'out';
-      if (e.via === '写') return e.from === id ? 'out' : 'in';
-      return '';
-    }
-    return e.from === id ? 'out' : 'in';
+    const dir = edgeDirection(e);
+    if (dir === 'both') return 'both';
+    if (dir === 'unknown') return '';
+    return (dir === 'forward') === (e.from === id) ? 'out' : 'in';
   };
   const dataRows = dataEdges.map(e => {
     const peerId = e.from === id ? e.to : e.from;

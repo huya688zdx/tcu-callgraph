@@ -83,6 +83,21 @@ export function restorePositions(view, positions) {
         if (slot) break;
       }
     }
+    if (!slot && node.group) {
+      // 同组纵向塞不下时，沿原文件框的四个方向再找，最后才尝试画布右边。
+      if (file) {
+        const offsets = [
+          { x: file.x + file.w + 42, y: file.y }, { x: file.x - node.w - 42, y: file.y },
+          { x: file.x, y: file.y + file.h + 26 }, { x: file.x, y: file.y - node.h - 26 },
+        ];
+        slot = offsets.find(clear);
+      }
+      if (!slot) {
+        const right = { x: Math.max(...[...placed.values()].map(n => n.x + n.w)) + pathWidth(node) + 108, y: pathHeight(node) };
+        if (!clear(right)) return false;
+        slot = right;
+      }
+    }
     put(node, slot || { x: Math.max(...[...placed.values()].map(n => n.x + n.w)) + 108,
       y: pathHeight(node) });
   }

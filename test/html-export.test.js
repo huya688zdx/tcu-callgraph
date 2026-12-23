@@ -364,3 +364,21 @@ test('完整导出仍可用，也不带本机路径；浏览器不支持时显�
   assert.match(await p.offline.evaluate('document.body.innerText'), /Chrome.*Firefox/);
   assert.equal(await p.offline.evaluate(`getComputedStyle(document.getElementById('fallback')).display`), 'block');
 });
+
+test('轻量离线页的调用清单与连线详情都保留候选问号', async t => {
+  const p = await pages(t, project(t, { 'demo.c': 'void A(void){}\nvoid B(void){}\nvoid Run(void){\n A();\n B();\n}\n' }));
+  if (!p) return;
+  await p.run(`
+    await hooks.loadView(['demo.c::Run'], { up: 0, down: 1, groupMode: 'flat' });
+    state.view.edges.find(e => e.to === 'demo.c::A').levelEvidence = 'possible';
+  `);
+  await p.open();
+  const ev = code => p.offline.evaluate(code);
+  await ev("__cg.select({ node: 'demo.c::Run' })");
+  const labels = await ev("[...document.querySelectorAll('#detail em')].map(el => el.textContent)");
+  assert.equal(labels.length, 2);
+  assert.match(labels[0], /^\? .*1$/);
+  assert.doesNotMatch(labels[1], /^\?/);
+  await ev("__cg.select({ edge: __cg.view.edges.find(e => e.to === 'demo.c::A') })");
+  assert.equal(await ev("document.querySelector('#detail blockquote').textContent"), labels[0]);
+});

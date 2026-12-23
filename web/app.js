@@ -167,7 +167,8 @@ async function loadView(rootId, opts = {}) {
     const kept = !state.at && opts.back?.view && opts.back.view.sessionRevision === state.view?.sessionRevision ? opts.back.view : null;
     data = kept ? withPresentNotes(kept, state.view, edgeKey)
       : await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
-      aiLayout: opts.aiLayout, omitted, positions: opts.positions ?? opts.manualGeometry?.nodes.map(([id,x,y]) => [id,x,y]) ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
+      aiLayout: opts.aiLayout, omitted, positions: opts.positions ?? opts.manualGeometry?.nodes.map(([id,x,y]) => [id,x,y]) ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison &&
+        (previous.keepPositions || opts.step?.key === 'step.assistant' || groupMode === 'levels')
         ? previous.nodes.map(n => [n.id, n.x, n.y]) : undefined),
         canvas: opts.restore ? 'restore' : 'show', at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
@@ -209,10 +210,8 @@ async function loadView(rootId, opts = {}) {
   if (state.pairFlow) clearPairFlow({ paint: false });
   const priorView = state.view;
   const anchors = incremental && !opts.aiReset && priorView?.groupMode === groupMode && priorView?.projectId === data.projectId;
-  // 只有动过位置或增量加入时才记坐标，旧书签仅打开不会变成未保存。
-  const oldIds = new Set(priorView?.nodes.map(n => n.id));
-  data.keepPositions = !!(data.layoutSlots?.aiArranged || snapshot?.positions?.length || opts.positions?.length || (anchors &&
-    (priorView.keepPositions || (oldIds.size && data.nodes.some(n => !oldIds.has(n.id))))));
+  // 仅手拖、已保存的坐标或明确的 AI 排版需要持久锚点。普通加图交给增量布局。
+  data.keepPositions = !!(data.layoutSlots?.aiArranged || snapshot?.positions?.length || opts.positions?.length || (anchors && priorView.keepPositions));
   // 仅打开书签时保留原始坐标集，工程改版导致的节点增减不算用户修改。
   const saved = snapshot?.positions ?? opts.positions;
   if (saved?.length) data.savedPositions = saved;
@@ -224,6 +223,7 @@ async function loadView(rootId, opts = {}) {
     priorView?.comparison?.id === data.comparison?.id ? state.selected : null;
   stopCamAnim();
   if (!state.at && opts.back?.view !== data) restoreGeometry(data, opts.manualGeometry ?? opts.back?.manualGeometry ?? (anchors && captureGeometry(priorView)));
+  state.flash = null;
   state.view = data;
   syncFlowchart();
   state.expansions = [...data.expansions || [], ...expansions.filter(({ root }) => gone.has(root))];

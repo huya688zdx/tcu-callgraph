@@ -271,7 +271,7 @@ function compositeEffects(ctx) {
 function drawEffects(now) {
   lastEffectPaint = now;
   const still = prefersReducedMotion();
-  if (state.flash && now >= state.flash.until) state.flash = null;
+  if (state.flash && (state.flash.view !== state.view || now >= state.flash.until)) state.flash = null;
   effects = effects.filter((effect) => effect.kind === 'box' || (!still && (effect.kind !== 'ripple' || now < effect.started + effect.dur)));
   if (!effects.length && !state.flash) { releaseEffectCanvas(); return; }
   const { cv } = els;
@@ -421,6 +421,10 @@ const labelsReady = () => { if (!state.dragNode && !state.dragBox && !state.resi
 
 /** 已经不属于当前视图的移动目标和批量选择在这里收掉，别的模块换视图时不必逐项清理。 */
 function dropStaleSelection(v) {
+  // 同一视图也可能替换节点或分组对象。旧坐标不能继续用于闪烁描边。
+  const flashing = state.flash?.box;
+  if (flashing && !v?.nodes?.includes(flashing) && !v?.groups?.includes(flashing) &&
+      !v?.containers?.includes(flashing)) state.flash = null;
   const moving = state.moveTarget;
   if (moving) {
     const list = moving.kind === 'edge' ? v?.edges : moving.kind === 'node' ? v?.nodes : moving.kind === 'file' ? v?.groups : v?.containers;
@@ -469,7 +473,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const H = cv.height / dpr;
   const now = performance.now();
   if (state.recent && now >= state.recent.until) state.recent = null;
-  if (state.flash && now >= state.flash.until) state.flash = null;
+  if (state.flash && (state.flash.view !== state.view || now >= state.flash.until)) state.flash = null;
   const v = state.view;
   const scene = v ? sceneOf(v, !cameraOnly) : null;
   if (!cameraOnly) {
