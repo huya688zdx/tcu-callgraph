@@ -44,7 +44,8 @@ export function coverPlan(valid, need, size, margin) {
 }
 
 export class Layer {
-  constructor(canvas) {
+  constructor(canvas, bands) {
+    this.bands = bands;
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.valid = null;
@@ -114,13 +115,25 @@ export class Layer {
       this.y = y;
     }
     for (const s of strips) {
+      // 先画完整圆角和字形，再按整数像素截取。直接裁剪路径会让接缝两侧的抗锯齿不同。
+      const sw = s.r - s.l, sh = s.b - s.t, pad = 4;
+      const band = this.bands[sw < sh ? 0 : 1];
+      if (band.width < sw + 2 * pad) band.width = sw + 2 * pad;
+      if (band.height < sh + 2 * pad) band.height = sh + 2 * pad;
+      const brush = band.getContext('2d');
+      brush.save();
+      brush.clearRect(0, 0, band.width, band.height);
+      brush.setTransform(1, 0, 0, 1, pad - s.l, pad - s.t);
+      paint(brush, s);
+      brush.restore();
+      const x0 = s.l + this.x, y0 = s.t + this.y;
+      // copy 也要覆盖透明像素，裁剪范围只约束贴图，不能清掉旁边的旧内容。
       ctx.save();
-      ctx.setTransform(1, 0, 0, 1, this.x, this.y);
       ctx.beginPath();
-      ctx.rect(s.l, s.t, s.r - s.l, s.b - s.t);
+      ctx.rect(x0, y0, sw, sh);
       ctx.clip();
-      ctx.clearRect(s.l, s.t, s.r - s.l, s.b - s.t);
-      paint(ctx, s);
+      ctx.globalCompositeOperation = 'copy';
+      ctx.drawImage(band, pad, pad, sw, sh, x0, y0, sw, sh);
       ctx.restore();
     }
   }

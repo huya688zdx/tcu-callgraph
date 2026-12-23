@@ -133,7 +133,9 @@ export function titlePlan(scene, k) {
       if (size * at >= 4.8) out.set(g, { text: fitText(String(g.label), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
     }
     const { room, parents, children } = nesting(view), placed = [];
-    const free = (box) => !placed.some((p) => meets(box, p));
+    // 右对齐和底边同样要给胶囊留出间距，否则字体略窄时相邻目录会挤成一行。
+    const gap = 3 / at;
+    const free = (box) => !placed.some((p) => meets({ ...box, x: box.x - gap, w: box.w + 2 * gap }, p));
     for (const c of [...(view.containers || [])].sort((a, b) => a.depth - b.depth)) {
       if (overview && c.root) continue; // 工程名在工具栏里已有，把位置让给目录名
       const wanted = overview ? 10 / at : Math.min(22, Math.max(12, 11 / at), Math.max(12, ((room.get(c) ?? 32) - 6) / 1.4));
@@ -144,7 +146,7 @@ export function titlePlan(scene, k) {
       if (!overview) { out.set(c, box); continue; }
       if (c.w * at < 24) continue;
       const top = (x) => ({ ...box, x }), foot = (x) => ({ ...box, x, y: c.y + c.h - h / 2 }), right = c.x + c.w - w - 6;
-      const spots = [box, ...placed.filter((p) => meets(box, p)).map((p) => top(p.x + p.w + 3 / at)).filter((b) => b.x <= right), top(right),
+      const spots = [box, ...placed.filter((p) => meets(box, p)).map((p) => top(p.x + p.w + gap)).filter((b) => b.x <= right), top(right),
         ...[foot(c.x + 6), foot(right)].filter((b) => !scene.nodesIn({ left: b.x, top: b.y, right: b.x + w, bottom: b.y + h }).length)];
       const spot = spots.find(free);
       const cut = text !== String(c.label) && text.length < 4; // 只剩一两个字母的不如并进外层

@@ -82,7 +82,9 @@ function pathVisible(points, area) {
 
 // ---------------- 底图图层 ----------------
 
-const layers = { under: new Layer(offscreenCanvas()), over: new Layer(offscreenCanvas()), labels: new Layer(offscreenCanvas()) };
+// 三个图层依次补画，共用横、竖两块窄画布，避免转向时反复分配。
+const bands = [offscreenCanvas(), offscreenCanvas()];
+const layers = { under: new Layer(offscreenCanvas(), bands), over: new Layer(offscreenCanvas(), bands), labels: new Layer(offscreenCanvas(), bands) };
 let labelsStamp = 0, lastLabels = null;
 const edgeBatches = new WeakMap();
 
@@ -165,7 +167,7 @@ function settle() {
     if (!state.view || document.hidden || panOrigin || !painting) return;
     const [name, ...rest] = names;
     if (!name) { draw({ cameraOnly: true }); return; }
-    // 补画的边条在接缝处可能让文字少一行抗锯齿像素（浏览器按字体框裁掉了它），所以补过的整张重来。
+    // 一次补足四周余量，避免下一次平移刚开始就要画边条。
     if (!layers[name].whole) layers[name].valid = null;
     painting.update(name, MARGIN);
     settleTimer = setTimeout(() => rebuild(rest));
@@ -391,6 +393,7 @@ document.addEventListener('visibilitychange', () => {
     animationFrame = 0;
     releaseEffectCanvas();
     for (const layer of Object.values(layers)) layer.release();
+    for (const band of bands) band.width = band.height = 0;
   } else if (state.view) draw(); // 隐藏期间只更新状态不绘制，内容可能已经换过
 });
 
