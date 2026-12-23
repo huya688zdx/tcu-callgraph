@@ -35,6 +35,11 @@ test('三语词条键集合及占位符一致，前端静态引用均可翻译',
     ...files.flatMap(file => Array.from(source(file).matchAll(/\bt\(\s*['"]([\w.-]+)['"]\s*(?=[,)]|\s*:)/g), match => [file, match[1]])),
   ];
   for (const [file, key] of references) assert.ok(keys.has(key), `${file}: ${key}`);
+
+  // 改掉界面时连同它的词条一起删：助手的每条都要整条写在代码里，或者由代码里写着的前缀拼出来。
+  const code = ['index.html', ...files].map(source).join('\n');
+  const prefixes = [...new Set(Array.from(code.matchAll(/['"`](ai\.(?:\w+\.)+)(?:['"`]|\$\{)/g), match => match[1]))];
+  assert.deepEqual([...keys].filter(key => key.startsWith('ai.') && !['\'', '"', '`'].some(quote => code.includes(quote + key + quote)) && !prefixes.some(prefix => key.startsWith(prefix))), []);
 });
 
 test('切换语言写入本地存储并立即更新文案与语言事件', t => {

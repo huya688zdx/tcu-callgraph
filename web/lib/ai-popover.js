@@ -58,8 +58,6 @@ export function createPopovers({ panel, thread }) {
       close();
       if (same) return null;
       const el = h('div.pop' + (wide ? '.wide' : ''), { id, role: menu ? 'menu' : 'dialog', 'aria-label': label, tabindex: -1 }, body);
-      // 放在助手外层时，样式仍要从 .ax 起算。
-      if (!host.closest('.ax')) el.classList.add('ax');
       host.append(el);
       at.setAttribute('aria-expanded', 'true');
       open = { el, at, above, host, roomy, onClose };

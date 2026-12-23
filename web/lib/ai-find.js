@@ -10,7 +10,7 @@ const ALL = 'ai-find', NOW = 'ai-hit';
 const visible = node => node.parentElement.checkVisibility?.() ?? node.parentElement.offsetParent !== null;
 
 /** 里面每一处 query（小写）。名字缩短以后词可能正好在省略处：整个名字算一处。 */
-export function rangesOf(root, query) {
+function rangesOf(root, query) {
   const out = [];
   for (const block of root.querySelectorAll('.q, .ai-msg-text')) {
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);

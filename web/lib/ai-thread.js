@@ -83,7 +83,7 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
 
   /* ---------- 回答 ---------- */
 
-  const emptyAnswer = n => h('div.ai-msg.assistant', { 'data-turn': n, role: 'article', 'aria-label': t('ai.place.answer', { n }) }, h('div.ai-msg-text.ax'));
+  const emptyAnswer = n => h('div.ai-msg.assistant', { 'data-turn': n, role: 'article', 'aria-label': t('ai.place.answer', { n }) }, h('div.ai-msg-text'));
 
   /** 结论下面的两格：没有查成的，画布改动的回执。 */
   function aside(box, message, { text, log, running: live = false }) {
@@ -95,7 +95,7 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
   }
 
   function fill(box, message) {
-    const answer = splitAnswer(message), text = h('div.ai-msg-text.ax'), prose = answers.write(text, questionBefore(message), message);
+    const answer = splitAnswer(message), text = h('div.ai-msg-text'), prose = answers.write(text, questionBefore(message), message);
     box.classList.remove('lazy');
     box.style.minHeight = '';
     box.classList.toggle('error', Boolean(message.error));

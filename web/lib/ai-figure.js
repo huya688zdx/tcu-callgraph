@@ -340,7 +340,7 @@ export function createFigures({ thread, about, onNames, link, originOf, readPath
       figure.first = first.includes(figure);
       figure.name = () => `${[titleOf(figure)].flat().map(part => part.textContent ?? part).join('')} ${countOf(figure)}`.trim();
     }
-    return h('div.figs.ax', null, figures.map(figure => cardEl(figure, turn)));
+    return h('div.figs', null, figures.map(figure => cardEl(figure, turn)));
   }
 
   const each = (run) => { for (const el of thread.querySelectorAll('.ai-chain-card')) { const card = cards.get(el); if (card) run(card); } };

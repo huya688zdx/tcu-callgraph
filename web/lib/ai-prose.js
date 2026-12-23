@@ -6,7 +6,7 @@
  */
 import { t } from '../i18n.js';
 import { DEF } from './ai-defaults.js';
-import { h, iconButton, put } from './ai-dom.js';
+import { h, iconButton } from './ai-dom.js';
 import { icon } from './ai-icons.js';
 import { inlineParts, markOpening, maybeTitle, parseBlocks, refsIn, stablePrefix } from './ai-markdown.js';
 import { roughWidth, settleNames } from './ai-names.js';

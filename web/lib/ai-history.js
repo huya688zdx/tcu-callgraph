@@ -55,7 +55,7 @@ export function findIn(messages, title, query) {
 /** 从一堆编号里挑出能看出车型的几个：每个文件一个就够了。 */
 const perFile = ids => [...new Map(ids.filter(id => typeof id === 'string' && !id.startsWith('var::') && id.includes('::')).map(id => [id.split('::')[0], id])).values()].slice(0, DEF.tagged);
 /** 对话问的是哪些函数；没有带入过对象时，看步骤查过哪些。 */
-export function threadIds({ messages }) {
+function threadIds({ messages }) {
   const asked = perFile(messages.flatMap(message => (message.role === 'user' ? questionScope(message) : [])));
   return asked.length ? asked : perFile(messages.flatMap(message => (message.tools || []).flatMap(tool => tool.ids || [])));
 }

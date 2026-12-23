@@ -100,7 +100,7 @@ export function createPost({ about, view, undo, figure, link: canvas, act, histo
     if (!id) return null;
     const { state, error, reviewing } = undo.of(id), { total, then, ids, lost, late } = changesOf(message), off = state === 'undone', open = opened.has(id), past = history.at() && (off ? reviewing : late);
     const words = changeWords(total), marked = canvas.isMarked(ids), line = (kind, ...content) => h('p.more' + (kind && '.' + kind), null, content);
-    const el = h('section.ai-change.ax' + (off ? '.off' : ''), { 'aria-label': t('ai.change.label'), 'data-changeset': id, tabindex: -1 },
+    const el = h('section.ai-change' + (off ? '.off' : ''), { 'aria-label': t('ai.change.label'), 'data-changeset': id, tabindex: -1 },
       h('div.r1', null, icon(off ? 'undo' : 'edit'), h('b.grow', null, off ? t('ai.change.undone') : words ? t('ai.change.title', { what: words }) : t('ai.change.plain'))),
       !words && then && !off ? line('', then) : null,
       open && !off ? h('div.more', null, nameList(ids), total.added > ids.length ? h('span.mut', null, ' ' + t('ai.change.alongside', { n: total.added - ids.length })) : null) : null,

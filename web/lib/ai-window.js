@@ -24,7 +24,7 @@ export function createWindow({ panel, dock, thread, shift, onClick }) {
   const keyOf = at => (el?.contains(at) ? at.dataset.keep || at.closest('.fsel')?.querySelector('select')?.dataset.keep : null);
   function draw() {
     const view = stack.at(-1), { head, tools = [], parts } = view.draw(win), held = keyOf(document.activeElement);
-    const next = h('section.ax.low-win' + (big ? '.big' : ''), { id: view.id, 'aria-label': view.label() },
+    const next = h('section.low-win' + (big ? '.big' : ''), { id: view.id, 'aria-label': view.label() },
       h('div.swh', null, stack.length > 1 ? iconButton('prev', t('ai.win.back'), back, { 'data-keep': 'back' }) : null, head, h('span.grow'), tools,
         iconButton('large', t(big ? 'ai.win.smaller' : 'ai.win.larger'), () => { big = !big; shift(draw); }, { 'aria-pressed': String(big), 'data-keep': 'big' }),
         iconButton('remove', t('ai.win.close'), () => close(true), { 'data-keep': 'close' })), parts);

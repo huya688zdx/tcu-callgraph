@@ -1,8 +1,7 @@
 /*
  * AI 助手的样式。
  *
- * 变量挂在 #aiDrawer 和 .ax 上，其余规则全部嵌在 .ax 里，主界面和画布一条都不会命中。
- * .ax 是新界面的根：换成新样子的那部分先加上它，全部换完后只留在 #aiDrawer 和画布上那条提示上。
+ * .ax 是这套界面的根，只有两处：#aiDrawer 和画布上那条提示。规则全部从它开始，主界面和画布一条都不会命中。
  *
  * 每种颜色只有一个意思：墨=内容，蓝=点了会打开或执行，紫=此刻标在画布上，琥珀=会改画布，
  * 红=失败且结果里缺着，黄=你要找的那一行、那个词。
@@ -24,7 +23,7 @@
   --r: 5px; --R: 8px; --pad: 16px;
 }
 /* 宽窄只看助手自己的宽度，和窗口无关。 */
-#aiDrawer { container-name: ai-drawer ax; }
+#aiDrawer { container-name: ax; }
 #aiDrawer:lang(ja), .ax:lang(ja) {
   --ui: "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
   --mono: Consolas, "Cascadia Mono", "Yu Gothic UI", monospace;
@@ -43,6 +42,9 @@
   :focus { outline: none; }
   :focus-visible { outline: 2px solid var(--act); outline-offset: 1px; border-radius: 3px; }
   #aiSelectionText { display: inline-flex; min-width: 0; }
+
+  /* 这几块可以放在字大一号的正文里，字号从头算 */
+  .ai-change, .ai-log, .ai-caveat, .figs { font: 13px/20px var(--ui); color: var(--ink); }
 
   .ai-icon { stroke-width: 1.4; }
   .ai-icon.s { width: 12px; height: 12px; stroke-width: 1.7; }
@@ -79,7 +81,7 @@
 }
 
 /* ---------- 顶栏 40 px ---------- */
-.ax.head {
+.ax .head {
   z-index: auto; display: flex; flex: none; align-items: center; gap: 2px; box-sizing: border-box; height: 40px; padding: 0 6px; border-bottom: 1px solid var(--line);
 
   .cur { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; height: 30px; padding: 0 6px; border-radius: var(--r); color: var(--ink2); }
@@ -94,7 +96,7 @@
 }
 
 /* ---------- 覆盖页：对话列表、设置 ---------- */
-.ax.sheet, #aiDrawer > #aiSettingsSheet { position: absolute; z-index: 6; inset: 0; display: flex; flex-direction: column; background: var(--paper); }
+.ax .sheet, #aiDrawer > #aiSettingsSheet { position: absolute; z-index: 6; inset: 0; display: flex; flex-direction: column; background: var(--paper); }
 #aiDrawer > #aiSettingsSheet[hidden] { display: none; }
 .ax {
   .sh { display: flex; flex: none; align-items: center; gap: 4px; box-sizing: border-box; height: 40px; padding: 0 8px 0 6px; border-bottom: 1px solid var(--line); }
@@ -147,7 +149,7 @@
 ::highlight(ai-hit) { background: #E3B930; color: #23231F; }
 
 /* ---------- 主体：目录 | 正文 | 标尺（就是滚动条） ---------- */
-.ax.body {
+.ax .talk {
   position: relative; display: flex; flex: 1; min-height: 0;
 
   .outline { display: none; flex: none; box-sizing: border-box; width: 172px; padding: 8px 0; border-right: 1px solid var(--line); overflow-y: auto; scrollbar-width: thin; }
@@ -256,7 +258,7 @@
   .form h3:first-child { margin-top: 0; }
   .lb { font-size: 13px; line-height: 20px; font-weight: 600; }
   .hp { display: block; color: var(--ink3); font-size: 12px; line-height: 18px; font-weight: 400; }
-  .fld { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; margin-bottom: 14px; }
+  .fld { display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; margin-bottom: 14px; }
   .fld :is(input, .fsel-btn) { box-sizing: border-box; width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--line2); border-radius: var(--r); background: var(--paper); font-size: 13px; }
   .fld .mono { font: 12px var(--mono); }
   .fld input:focus { border-color: var(--act); outline: none; box-shadow: 0 0 0 1px var(--act); }
@@ -379,7 +381,7 @@
 }
 
 /* ---------- 输入区：一个放决定和反馈的位置，一行「接下来」，带入的对象，输入框，底部一行 ---------- */
-.ax.dock {
+.ax .dock {
   position: relative; flex: none; padding: 6px 8px 8px; border-top: 1px solid var(--line);
 
   .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 4px 8px 6px; font-size: 12px; line-height: 18px; }
@@ -491,8 +493,8 @@
 }
 
 /* ---------- 弹层和菜单 ---------- */
-.ax.pop, .ax .pop { position: absolute; z-index: 8; box-sizing: border-box; max-width: calc(100% - 16px); padding: 5px; border: 1px solid var(--line2); border-radius: var(--R); background: var(--paper); box-shadow: 0 6px 24px rgba(35, 35, 31, .18); overflow: auto; font-size: 13px; line-height: 20px; }
-.ax.pop.wide, .ax .pop.wide { width: calc(100% - 16px); max-width: 560px; }
+.ax .pop { position: absolute; z-index: 8; box-sizing: border-box; max-width: calc(100% - 16px); padding: 5px; border: 1px solid var(--line2); border-radius: var(--R); background: var(--paper); box-shadow: 0 6px 24px rgba(35, 35, 31, .18); overflow: auto; font-size: 13px; line-height: 20px; }
+.ax .pop.wide { width: calc(100% - 16px); max-width: 560px; }
 .ax {
   .menu { width: 300px; max-width: 100%; }
   .mi { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: var(--r); white-space: normal; }
@@ -558,7 +560,7 @@
 }
 
 /* ---------- 正文 14/24 ---------- */
-.ax.ai-msg-text, .ax .ai-msg-text {
+.ax .ai-msg-text {
   min-width: 0; font-size: 14px; line-height: 24px; overflow-wrap: anywhere; word-break: normal;
 
   > * { margin: 0 0 10px; }
@@ -602,6 +604,10 @@
     background: linear-gradient(90deg, var(--paper) 40%, transparent) 0 0 / 40px 100% no-repeat local, linear-gradient(270deg, var(--paper) 40%, transparent) 100% 0 / 40px 100% no-repeat local,
       linear-gradient(90deg, rgba(35, 35, 31, .18), transparent) 0 0 / 10px 100% no-repeat scroll, linear-gradient(270deg, rgba(35, 35, 31, .18), transparent) 100% 0 / 10px 100% no-repeat scroll;
   }
+  .twait { display: flex; align-items: center; gap: 8px; color: var(--ink3); font-size: 13px; }
+}
+/* 表格：正文里和清单窗口里一样 */
+.ax {
   .ai-md-table { width: 100%; min-width: var(--mw); border-collapse: collapse; font-size: 13px; line-height: 20px; overflow-wrap: break-word; }
   .ai-md-table :is(th, td) { min-width: 3em; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
   .ai-md-table :is(th, td):last-child { padding-right: 0; }
@@ -612,7 +618,6 @@
   .ai-md-table .mid { text-align: center; }
   .ai-md-table .num { text-align: right; font-variant-numeric: tabular-nums; }
   .ai-md-table td.num { white-space: nowrap; }
-  .twait { display: flex; align-items: center; gap: 8px; color: var(--ink3); font-size: 13px; }
 }
 /* 很窄时位置写在名字下面，不会被切掉一半 */
 @container ax (max-width: 399px) {
@@ -657,12 +662,12 @@
 }
 
 /* ---------- 正文和输入区之间的窗口：源码、对照、完整清单，同一个位置 ---------- */
-#aiDrawer .winbig > .body { flex: 0 0 0; overflow: hidden; }
+#aiDrawer .winbig > .talk { flex: 0 0 0; overflow: hidden; }
 .ax .seg { display: inline-flex; flex: none; }
-.ax.low-win {
+.ax .low-win {
   display: flex; flex: none; flex-direction: column; box-sizing: border-box; height: 44%; min-height: 140px; max-height: 520px; border-top: 1px solid var(--line2); background: var(--paper);
   &#aiListWin { height: 58%; max-height: 640px; }
-  &.big { flex: 1; height: auto; max-height: none; }
+  &.big, &#aiListWin.big { flex: 1; height: auto; max-height: none; }
 
   .swh { display: flex; flex: none; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 12px; }
   .swh > .ib:first-child { margin-left: -8px; }
@@ -679,7 +684,7 @@
   .sw2 { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 6px; }
   .sw2 .b { height: 24px; }
   .sw2 .seg { border: 1px solid var(--line2); border-radius: var(--r); overflow: hidden; }
-  .sw2 .seg button { height: 22px; padding: 0 8px; color: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .sw2 .seg button { width: auto; height: 22px; padding: 0 8px; color: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
   .sw2 .seg button + button { border-left: 1px solid var(--line2); }
   .sw2 .seg button:hover { background: var(--ground); }
   .sw2 .seg button[aria-pressed=true] { background: var(--ink2); color: #FFFFFF; }
@@ -738,7 +743,6 @@
   .lst th { position: sticky; z-index: 1; top: 0; background: var(--paper); }
   .lst th button { display: inline-flex; align-items: center; gap: 3px; min-height: 22px; color: inherit; font-size: 12px; text-align: inherit; white-space: normal; }
   .lst .lgc { padding: 0; border: 0; }
-  .lst .ai-md-table { font-size: 13px; }
 }
 
 /* ---------- 点名字打开的卡片 ---------- */
@@ -774,7 +778,7 @@
   .b.live { border-color: var(--live-line); background: var(--live-bg); color: var(--live); }
 }
 /* ---------- 执行记录：始终一行，点开后每一步都在；对象写不下时移到第二行，结果始终在右端成一列 ---------- */
-.ax.ai-log {
+.ax .ai-log {
   margin: 0 0 8px; font-size: 12px;
 
   .logh { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 24px; border-radius: 3px; color: var(--ink3); }
@@ -838,11 +842,11 @@
   .logf { margin: 4px 0 0 24px; color: var(--ink3); line-height: 18px; }
 }
 @container ax (max-width: 379px) {
-  .ax.head .runst .mut { display: none; }
+  .ax .head .runst .mut { display: none; }
 }
 
 /* ---------- 结论下面的一格：没有查成、没有读全的 ---------- */
-.ax.ai-caveat, .ax.ai-msg-text > .ai-caveat {
+.ax .ai-caveat, .ax .ai-msg-text > .ai-caveat {
   margin: 0 0 14px; padding: 1px 0 1px 12px; border-left: 2px solid var(--ink3); font-size: 13px; line-height: 20px; color: var(--ink2);
 
   p { display: flex; gap: 6px; margin: 0 0 4px; }
@@ -858,8 +862,8 @@
 }
 
 /* ---------- 回答下面的调用路径和读写关系：没有外框，标题一行，下面几条关键的 ---------- */
-.ax.figs { margin-top: 18px; }
-.ax:is(.figs, .low-win) {
+.ax .figs { margin-top: 18px; }
+.ax :is(.figs, .low-win) {
 
   .ai-chain-card + .ai-chain-card { margin-top: 6px; }
   .ai-chain-card.live { box-shadow: inset 2px 0 var(--live-line); padding-left: 10px; }
@@ -916,27 +920,27 @@
   .g.t::after { content: ""; position: absolute; left: 6px; right: -1px; top: 50%; margin-top: -.75px; border-top: 1.5px solid var(--c); }
 }
 @container ax (max-width: 379px) {
-  .ax.figs .kr .pd { display: none; }
-  .ax.low-win .cname { display: none; }
-  .ax.low-win .cnt { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+  .ax .figs .kr .pd { display: none; }
+  .ax .low-win .cname { display: none; }
+  .ax .low-win .cnt { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
   .ax .r1 ~ :is(.more, .acts) { margin-left: 0; }
-  .ax.dock .chipsrow { flex-wrap: wrap; }
-  .ax.dock .chipsrow > .all { margin-left: 0; }
-  .ax.dock .sj .add, .ax.dock .use > i { display: none; }
-  .ax.dock .foot { gap: 4px; }
-  .ax.dock :is(.offer, .ai-followups) { gap: 10px; }
+  .ax .dock .chipsrow { flex-wrap: wrap; }
+  .ax .dock .chipsrow > .all { margin-left: 0; }
+  .ax .dock .sj .add, .ax .dock .use > i { display: none; }
+  .ax .dock .foot { gap: 4px; }
+  .ax .dock :is(.offer, .ai-followups) { gap: 10px; }
 }
 @container ax (max-width: 359px) {
-  .ax:is(.body, .sheet), .ax #aiSettingsSheet { --pad: 12px; }
+  .ax :is(.talk, .sheet, #aiSettingsSheet) { --pad: 12px; }
 }
 @container ax (max-width: 439px) {
-  .ax.dock .model > .ai-icon { display: none; }
-  .ax.dock .seg button { padding: 0 6px; }
+  .ax .dock .model > .ai-icon { display: none; }
+  .ax .dock .seg button { padding: 0 6px; }
 }
 @container ax (min-width: 600px) {
-  .ax.body > .outline { display: block; }
-  .ax.body .here:not(.finding) { display: none; }
-  .ax.sheet.side { right: auto; width: 340px; border-right: 1px solid var(--line2); box-shadow: 8px 0 24px rgba(35, 35, 31, .12); }
+  .ax .talk > .outline { display: block; }
+  .ax .talk .here:not(.finding) { display: none; }
+  .ax .sheet.side { right: auto; width: 340px; border-right: 1px solid var(--line2); box-shadow: 8px 0 24px rgba(35, 35, 31, .12); }
 }
 
 /* ---------- 画布上唯一的一条提示：标着什么、怎样回去、怎样取消 ---------- */
@@ -975,15 +979,20 @@
   .ax *, .ax *::before, .ax *::after { animation: none !important; transition: none !important; }
   .ax .spin { border-style: dotted; border-right-color: currentColor; }
 }
-/* 高对比度：状态靠形状和边框，不靠底色 */
+/* 高对比度：系统会抹掉底色，状态改用边框、外框和系统自己的选中色 */
 @media (forced-colors: active) {
   .ax {
     .mk { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
     .mk.on { background: CanvasText; }
     .pc { border: 1px solid; }
-    .sym.live { outline: 2px solid Highlight; }
-    .ai-chain-card.live, .fr.cur { outline: 2px solid Highlight; }
-    .g::before, .g::after, .m, .vp { forced-color-adjust: none; }
-    .cl.on { outline: 2px solid Highlight; outline-offset: -2px; }
+    :is(.sym, .src, .hop).live, .ai-chain-card.live, .fr.cur, .ibox:focus-within { outline: 2px solid Highlight; }
+    .cl.on, .cl.here { outline: 2px solid Highlight; outline-offset: -2px; }
+    .tr.on, .rad:has(input:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
+    /* 各处选中的样子写法不同，这里一律压过去 */
+    :is(.seg, .flt, .sw2) button[aria-pressed=true], .b.live[aria-pressed=true] { forced-color-adjust: none; background: Highlight !important; color: HighlightText !important; }
+    .tabs button[aria-selected=true] { border-color: Highlight; }
+    .subj, .stt { border: 1px solid; }
+    .use i::before, .g::before, .g::after, .m, .vp, .ubar i { forced-color-adjust: none; }
+    .ai-change, .low-win { border-color: CanvasText; }
   }
 }

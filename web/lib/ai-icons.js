@@ -48,7 +48,6 @@ const SHAPES = {
   src: 'M5.5 4 1.75 8l3.75 4M10.5 4l3.75 4-3.75 4',
   ext: 'M6.5 3.5H3.5v9h9v-3M9.25 3H13v3.75M13 3 7.5 8.5',
   arr: 'M2.5 8h9M8.75 5 12 8l-3.25 3',
-  go: 'M3.5 3.5v4.25h8.25M9 5l2.75 2.75L9 10.5',
   path: 'M2.5 2.5h4v4h-4ZM9.5 9.5h4v4h-4ZM4.5 6.5v5h5',
   data: 'M8 2.5 11 5.5 8 8.5 5 5.5ZM8 8.5v2.5M8 11H3.5v2.5M8 11h4.5v2.5',
   branch: 'M3 3.5v9h4M3 8h4M9 6.5h4v3H9ZM9 11h4v3H9Z',
@@ -80,13 +79,6 @@ export function icon(name, small = false) {
   const copy = drawn.get(name).cloneNode(true);
   if (small) copy.classList.add('s');
   return copy;
-}
-
-/** 给按钮换上「图标 + 文字」，文字为空时只留图标。 */
-export function setIconText(element, name, text = '') {
-  const label = document.createElement('span');
-  label.textContent = text;
-  element.replaceChildren(icon(name), ...(text ? [label] : []));
 }
 
 /** 静态标记里的 <i data-ai-icon="名称"></i> 占位由脚本换成图标，翻译只改旁边的文字。 */

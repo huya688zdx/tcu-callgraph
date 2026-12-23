@@ -373,7 +373,7 @@ const figures = createFigures({
 
 /** 读屏播报：最多每秒一条，只播最新的，从不播正在写的文字。 */
 const liveEl = h('span.sr', { id: 'aiLive', role: 'status', 'aria-live': 'polite' });
-drawer.append(h('div.ax', null, liveEl));
+drawer.append(liveEl);
 let sayTimer = 0, saidAt = 0;
 function say(text) {
   clearTimeout(sayTimer);

@@ -182,8 +182,10 @@ export function doubtsOf(steps, subagents = [], { receipt = false, tagOf = () =>
     if (item.cert === 'maybe' && step.ids?.length === 1) out.push({ kind: 'doubt', order: 4, title: t('ai.doubt.maybe', { n: item.count }), text: item.via?.length ? t('ai.doubt.maybeVia', { via: item.via.join(t('ai.prose.comma')) }) : t('ai.doubt.maybeOnly'), action: { list: step.ids[0], n: item.count } });
     if (item.cert === 'inferred' && RISK.test(about) && !out.some(other => other.order === 6)) out.push({ kind: 'doubt', order: 6, title: t('ai.doubt.inferred'), text: t('ai.doubt.inferredWhy') });
   }
-  for (const step of steps) {
-    if (step.kind !== 'tool' || step.fixedBy !== undefined || (isEdit(step) && (receipt || waitsForYou(step)))) continue;
+  // 旧记录没有写明补上没有：后面同一个工具读到了这个名字，就是补上了。
+  const madeUp = (step, i) => step.old && step.query && steps.slice(i + 1).some(next => next.name === step.name && next.outcome === 'ok' && next.ids?.some(id => id.endsWith(`::${step.query}`)));
+  for (const [i, step] of steps.entries()) {
+    if (step.kind !== 'tool' || step.fixedBy !== undefined || madeUp(step, i) || (isEdit(step) && (receipt || waitsForYou(step)))) continue;
     const verb = verbOf(step), subject = subjectOf(step) || (step.ids?.length > 1 ? t('ai.log.many', { n: step.ids.length }) : '');
     const why = () => reasonsOf(step).map(reason => reason.text).filter(Boolean).join(' ');
     const tags = new Set((step.ids || []).map(tagOf)), [tag] = tags;

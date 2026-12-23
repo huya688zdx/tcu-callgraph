@@ -7,7 +7,7 @@ import { getLang, t } from '../i18n.js';
 import { h, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
 import { menuItem } from './ai-popover.js';
-import { formatTokens } from './ai-usage.js';
+import { formatTokens, formatWindow } from './ai-usage.js';
 import { api, clientId } from './api.js';
 
 const SAVE_TIMEOUT = 10_000;
@@ -63,7 +63,7 @@ export function createConfig({ home, popovers, onChange, onReady, report }) {
   }
   const names = (list, prefix) => list.map(value => [value, t(prefix + value)]);
   function summaries() {
-    lengths.now.textContent = t('ai.conf.lengthNow', { window: formatTokens(windowEl.value), output: Number(outputEl.value) ? formatTokens(outputEl.value) : t('ai.conf.noLimit'), effort: t('ai.conf.effort.' + effort.value) });
+    lengths.now.textContent = t('ai.conf.lengthNow', { window: formatWindow(windowEl.value), output: Number(outputEl.value) ? formatTokens(outputEl.value) : t('ai.conf.noLimit'), effort: t('ai.conf.effort.' + effort.value) });
     running.now.textContent = split.checked ? t('ai.conf.tracksNow', { tracks: tracks.value, steps: stepsEl.value, tools: t('ai.conf.tools.' + tools.value) }) : t('ai.conf.tracksOff', { tools: t('ai.conf.tools.' + tools.value) });
     key.placeholder = t(config.hasApiKey ? 'ai.conf.keySaved' : 'ai.conf.keyNone');
   }

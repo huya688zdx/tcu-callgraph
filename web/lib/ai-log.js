@@ -93,7 +93,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, o
    * 改了 state 就调用 update()，只画变了的。
    */
   function create(box, state) {
-    const el = h('div.ai-log.ax'), text = h('span.lt'), key = keyOf(box);
+    const el = h('div.ai-log'), text = h('span.lt'), key = keyOf(box);
     const rows = new Map(), unfolded = new Set(); // 画出来的行，展开了详情的步骤
     let list = null, tick = 0, said = '', drawn = '', changed = false;
     const button = h('button.logh', { type: 'button', 'aria-expanded': 'false', onclick: () => toggle() }, text, icon('chevron', true));
@@ -326,7 +326,7 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, o
     const all = doubtsOf((message.tools || []).map(stepOf), (message.subagents || []).filter(sub => !message.stopped || sub.error), { receipt: Boolean(message.changeset), tagOf: id => about(id).tag, about: topicOf(message) });
     if (!all.length) return null;
     const rest = all.length - DEF.doubts;
-    return h('div.ai-caveat.ax' + (all[0].kind === 'fail' ? '.bad' : ''), { role: 'note', 'aria-label': t('ai.doubt.label') }, all.slice(0, DEF.doubts).map(({ kind, title, text, parts, action }) =>
+    return h('div.ai-caveat' + (all[0].kind === 'fail' ? '.bad' : ''), { role: 'note', 'aria-label': t('ai.doubt.label') }, all.slice(0, DEF.doubts).map(({ kind, title, text, parts, action }) =>
       h('p', { class: kind }, icon({ fail: 'fail', old: 'fail', block: 'block', doubt: 'help' }[kind], true), h('span', null, h('b', null, title), ' ', parts ? parts.map(partEl) : text, action && !live ? [' ', actionEl(action)] : null))),
     rest > 0 ? h('p', null, h('button.tx', { type: 'button', onclick: openLog }, t('ai.doubt.more', { n: rest }))) : null);
   }

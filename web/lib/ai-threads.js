@@ -181,7 +181,7 @@ export function createThreads({ panel, popovers, host }) {
       event.preventDefault();
       (list[at + step] || (step < 0 ? search : list[at])).focus();
     });
-    sheet = h('section.ax.sheet.side', { id: 'aiThreadSheet', role: 'dialog', 'aria-label': t('ai.threads.title') }, h('div.sh', null, iconButton('prev', t('ai.sheet.back'), () => closeSheet(true)), h('h2', null, t('ai.threads.title'), h('span.mut', null, host.project())),
+    sheet = h('section.sheet.side', { id: 'aiThreadSheet', role: 'dialog', 'aria-label': t('ai.threads.title') }, h('div.sh', null, iconButton('prev', t('ai.sheet.back'), () => closeSheet(true)), h('h2', null, t('ai.threads.title'), h('span.mut', null, host.project())),
       h('button.b', { type: 'button', onclick: () => { closeSheet(); host.create(); } }, icon('add', true), t('ai.threads.new'))), h('div.find', null, icon('search'), search), chosen, body);
     panel.append(sheet);
     name.setAttribute('aria-expanded', 'true');

@@ -11,7 +11,7 @@ const pairOf = (from, to) => `${from}->${to}`;
 const VERSION = /^\[(before|after)\]\s*/;
 
 /** 一条链路在画布上是哪些边。带行号的是确切的调用位置；旧对话只有两端。 */
-export function chainEdgeKeys(chain, nodeIds) {
+function chainEdgeKeys(chain, nodeIds) {
   if (chain.edgeKeys?.length) return chain.edgeKeys;
   // 旧版单边导览卡把完整调用点键存在 id 中，其他旧链路只保留了端点。
   if (chain.id?.startsWith('pres_edge:')) return [chain.id.slice('pres_edge:'.length)];

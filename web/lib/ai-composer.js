@@ -18,7 +18,7 @@ import { onCanvas } from './ai-refs.js';
 import { captionOf, fromSaved, jobsFor, selectionKey, sentForm, shortSubject } from './ai-scope.js';
 import { state } from './state.js';
 
-export const MAX_ATTACHED = 16;
+const MAX_ATTACHED = 16;
 /** 反馈显示这么久就走；报错和要决定的留着。 */
 const STAY = 8000;
 const NARROW = 380, LOW = 480;
@@ -51,7 +51,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   let intent = '', mode = 'read', readDraft = null;
   let message = null, timer = 0, queued = null; // 当前的提示；queued：等眼前这件事决定以后再说的
   const width = () => panel.clientWidth, low = () => panel.clientHeight < LOW;
-  const attachments = createAttachments({ report: (text, bad) => notice(text, { bad }), onChange: () => { renderChips(); renderFoot(); } });
+  const attachments = createAttachments({ report: (text, bad) => notice(text, { bad, topic: 'files' }), onChange: () => { if (message?.topic === 'files' && !message.bad && !attachments.size) notice(null); renderChips(); renderFoot(); } });
 
   /* ---------- 名字和标记 ---------- */
 

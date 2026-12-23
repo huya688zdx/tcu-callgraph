@@ -997,7 +997,7 @@
   #aiDrawer {
     grid-area: right; position: relative; min-width: 0; min-height: 0;
     display: none; flex-direction: column; background: #fff; border-inline-start: 1px solid var(--border);
-    overflow: hidden; container: ai-drawer / inline-size;
+    overflow: hidden; container-type: inline-size;
   }
   @media (min-width: 901px) {
     #app:has(> #aiDrawer.show) {
@@ -1600,7 +1600,7 @@
 
   <div id="aiDrawer" class="ax" aria-label="AI 助手" data-i18n-aria-label="ai.assistantTitle">
     <div id="aiResizeHandle" class="ai-resize-handle" title="左右拖动调整 AI 助手宽度（双击恢复默认）" data-i18n-title="ai.resizeHint" aria-label="调整 AI 助手宽度" data-i18n-aria-label="ai.resize" role="separator" aria-orientation="vertical" tabindex="0"></div>
-    <header class="ax head" id="aiHead">
+    <header class="head" id="aiHead">
       <button type="button" class="cur" id="aiThreads" aria-haspopup="dialog" aria-expanded="false" aria-controls="aiThreadSheet"><span class="el"></span><i data-ai-icon="chevron"></i></button>
       <input type="text" id="aiRenameInput" aria-label="对话名称" data-i18n-aria-label="ai.threads.name" maxlength="80" hidden>
       <span class="grow"></span>
@@ -1612,7 +1612,7 @@
     </header>
 
     <section class="pane" id="aiPaneChat">
-      <div class="ax body">
+      <div class="talk">
         <nav class="outline" id="aiOutline" aria-label="提问目录" data-i18n-aria-label="ai.place.all" hidden></nav>
         <div class="wrap">
       <div class="thread" id="aiMessages" tabindex="0" role="log" aria-live="off" aria-label="对话" data-i18n-aria-label="ai.place.thread">
@@ -1620,7 +1620,7 @@
       <div class="ruler" id="aiRuler" aria-hidden="true"></div>
         </div>
       </div>
-      <div class="ax dock" id="aiDock">
+      <div class="dock" id="aiDock">
         <div class="notice" id="aiNotice" role="status" hidden></div>
         <div class="offer" id="aiSelectionRow" role="group" aria-label="画布上选中的" data-i18n-aria-label="ai.offer.label" hidden></div>
         <div class="ai-followups" id="aiFollowups" role="group" aria-label="接着问" data-i18n-aria-label="ai.next.label" hidden></div>
@@ -1652,7 +1652,7 @@
     </div>
 
     <section id="aiSettingsSheet" role="dialog" aria-label="设置" data-i18n-aria-label="ai.sheet.settings" hidden>
-    <div class="ax">
+    <div>
       <div class="sh"><button type="button" class="ib" id="aiSettingsBack" title="回到对话 Esc" data-i18n-title="ai.sheet.back" aria-label="回到对话 Esc" data-i18n-aria-label="ai.sheet.back"><i data-ai-icon="prev"></i></button><h2 data-i18n="ai.sheet.settings">设置</h2></div>
       <div class="tabs" role="tablist">
         <button type="button" role="tab" data-ai-tab="model" aria-controls="aiPaneApi" data-i18n="ai.sheet.model">模型</button>

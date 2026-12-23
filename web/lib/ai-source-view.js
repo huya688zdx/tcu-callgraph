@@ -21,7 +21,7 @@ const segment = (label, list, current, pick) => h('span.seg', { role: 'group', '
 const note = (kind, ic, ...content) => h('p.swn' + (kind && '.' + kind), { role: 'note' }, ic ? icon(ic, true) : null, h('span', null, content));
 
 /** 逐行比较两小段文字，返回新的一段里和旧的不同的行号（从 0 数）。行数都不多，用最长公共子序列。 */
-export function changedLines(before, after) {
+function changedLines(before, after) {
   const n = before.length, m = after.length, len = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) len[i][j] = before[i] === after[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
   const out = [];
