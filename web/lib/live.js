@@ -81,6 +81,7 @@ async function flushReload() {
   const n = dirtyCount;
   dirtyCount = 0;
   const compose = pendingCompose;
+  let placedRevision;
   pendingCompose = null;
   try {
     if (compose && compose.page.projectId === state.view?.projectId &&
@@ -102,6 +103,7 @@ async function flushReload() {
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
       pageRevision = page.revision;
+      placedRevision = page.revision;
       lastPage = compose.page; // 服务端现在是 AI 改完的样子；不记下来，马上撤销时会把 AI 加的当成用户加的留着
       const picked = view.nodes.find((node) => node.id === (state.selected || page.selected));
       if (picked) applySelection(state, { node: picked.id, group: picked.group });
@@ -166,7 +168,10 @@ async function flushReload() {
     }
   } finally {
     applyingCompose = false;
-    if (compose && !failures) hooks.savePage?.();
+    if (placedRevision && !failures && placedRevision === pageRevision) {
+      // 只在刚装上本次组图时标记自动补位；定时存档、拖动和普通操作一律不带此标记。
+      savePage(true, placedRevision).catch(() => {});
+    }
     if (dirtyCount && !flushTimer) flushTimer = setTimeout(flushReload, 400);
   }
 }
@@ -361,7 +366,7 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     settling++;
     try {
       view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
-        ...pageOwner(page, latest.bookmark), discard: true });
+        ...pageOwner(page, latest.bookmark), discard: true, aiReset: !page.positions?.length });
     } finally {
       settling--;
       // 没换上就还算旧版本：之后的存档不会盖掉撤销，重新连上时会再取一次
@@ -394,7 +399,7 @@ async function sendDrafts() {
 }
 
 /** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。没送出的草稿排在前面，存下之前旧画布不能被盖掉。 */
-export function savePage(force = false) {
+export function savePage(force = false, placedRevision) {
   if (hasUnsentDrafts() && !pendingSave) queueSave();
   if (restoring || settling || reviewTransition() || applyingCompose || (pendingCompose && !state.at) || !state.view?.projectId ||
       (!state.at && state.view.reviewSnapshot !== undefined) ||
@@ -407,6 +412,7 @@ export function savePage(force = false) {
     roots: state.roots,
     expansions: state.expansions,
     positions: currentViewScope().positions,
+    placedRevision,
     empty: !state.roots.length && !state.expansions.length,
     up: state.up,
     down: state.down,

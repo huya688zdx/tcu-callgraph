@@ -354,6 +354,25 @@ function saveAiChangeset(entry) {
   }
 }
 
+// 组图时服务端先提交范围，浏览器拿到布局后才知道新增节点的坐标。
+// 只把同一版、同一范围的首次自动补位并回本轮，之后的拖动仍然产生撤销冲突。
+function finishAiPlacement(previous, saved, revision) {
+  if (!revision || revision !== previous?.revision || !saved.positions?.length ||
+      !sameCanvasPage(previous, { ...saved, positions: previous.positions })) return false;
+  const placed = new Map(saved.positions.map(([id, x, y]) => [id, [x, y]]));
+  if (previous.positions?.some(([id, x, y]) => placed.has(id) && !isDeepStrictEqual(placed.get(id), [x, y]))) return false;
+  for (const change of aiChangesets.values()) {
+    const c = change.canvas;
+    if (!c || c.stale || change.projectId !== PROJECT.id || c.placedRevision === revision ||
+        c.before.page?.revision === revision || c.after.editRevision !== canvasEditRevision ||
+        !sameCanvasPage(c.after.page, previous)) continue;
+    c.after.page = { ...c.after.page, positions: saved.positions };
+    c.placedRevision = revision;
+    return true;
+  }
+  return false;
+}
+
 function startGitWatch(projectPath, projectId) {
   gitWatch?.abort();
   gitWatch = new AbortController();
@@ -4569,7 +4588,7 @@ export const server = http.createServer(async (req, res) => {
               while (stack.length && downstreamPaths.length < 24 && reachedEnds < 200) {
                 const cur = stack.shift();
                 const outs = (side._index?.outAdj?.get(cur.node) || [])
-                  .filter((e) => isCallEvidence(e) && !overlay.deleted.nodes[e.to] && !overlay.deleted.edges[keyFor(e)] && !cur.path.includes(e.to) &&
+                  .filter((e) => isCallEvidence(e) && !cur.path.includes(e.to) &&
                     walk.step(cur.worlds, e, e.to));
                 if (!outs.length || cur.path.length > depth) {
                   if (cur.path.length > 1) {
@@ -6732,7 +6751,7 @@ export const server = http.createServer(async (req, res) => {
                   return !!parkDisplaced(previous, saved) || stale;
                 });
                 if (changed) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id });
-                if (!sameCanvasPage(previous, saved)) canvasEditRevision++;
+                if (!sameCanvasPage(previous, saved) && !finishAiPlacement(previous, saved, p.placedRevision)) canvasEditRevision++;
               } else if (COMPARISON.composedPage) COMPARISON.composedPage = saved;
             }
             json(res, { ok: true });
