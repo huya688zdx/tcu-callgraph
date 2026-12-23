@@ -7,7 +7,7 @@ import { els, state, cam, edgeKey, currentViewScope, hasContent, scopeFingerprin
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { shortNames } from './lib/scope-diff.js';
-import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
+import { fit, stopCamAnim, constrainCam, onScreen, showBoxes } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, saveHistory, restoreHistory, undo, redo } from './lib/history.js';
 import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
@@ -35,6 +35,8 @@ import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
 import { openModal, closeModal } from './lib/modal.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './lib/selection-state.js';
 import { createUndoList, withPresentNotes } from './lib/undo-list.js';
+import { hideNotice, showNotice } from './lib/add-notice.js';
+import './lib/canvas-bar.js';
 
 wireFlowchart();
 
@@ -235,16 +237,14 @@ async function loadView(rootId, opts = {}) {
     fit({ paint: false });
     if (opts.draft?.cam) { Object.assign(cam, opts.draft.cam); constrainCam(); }
   } else if (keepCam && !opts.keepViewport) {
-    // 先按共同节点的位移锚定当前镜头起点，避免重排瞬间旧节点在屏幕上跳变，再平滑移向新增节点。
-    const common = data.nodes.filter((n) => oldNodes.has(n.id));
+    // 加入以后画面不动：选中的函数停在原处，没有选中的就按大家的共同位移。新增的在画面外时，由提示行带过去。
+    const anchor = data.nodes.find((n) => n.id === startedSelected && oldNodes.has(n.id));
+    const common = anchor ? [anchor] : data.nodes.filter((n) => oldNodes.has(n.id));
     if (common.length) {
       for (const axis of ['x', 'y']) {
         const shifts = common.map((n) => oldNodes.get(n.id)[axis] - n[axis]).sort((a, b) => a - b);
         cam[axis] += shifts[Math.floor(shifts.length / 2)] * cam.k;
       }
-    }
-    if (addedNodes.length || addedEdges.length) {
-      revealAdded(addedNodes, addedEdges);
     }
   }
   if (opts.selectAdded && !startedSelected && !selected && addedNodes.length === 1 && addedNodes[0].kind !== 'var') {
@@ -257,6 +257,7 @@ async function loadView(rootId, opts = {}) {
   renderLabelPanel();
   restoreHistory(opts.back?.view === data ? opts.back.drags : null);
   hooks.syncBookmarkBadge?.();
+  if (!opts.back && !opts.restore) hideNotice(); // 上一步的说明不再成立
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
   if (rebind && gone.size) toast(missingText(), { duration: 9000, canvasOnly: true });
   if (opts.recordOp) recordViewEvent(opts.recordOp);
@@ -308,9 +309,22 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
   const expanded = new Set(state.expansions.map((scope) => scope.root));
   const expansions = [...state.expansions, ...ids.filter((id) => !expanded.has(id))
     .map((id) => ({ root: id, up: 0, down: 0 }))];
-  return loadView(state.roots, { incremental: true, selectAdded: true, expansions,
+  const view = await loadView(state.roots, { incremental: true, selectAdded: true, expansions,
     addVars: varIds, recordOp: 'view.snapshot', step: name, undo: { hide: { nodes: hidden } } });
+  if (view && view === state.view) announceAdded(shown);
+  return view;
 };
+/** 只加了一个而且看得见，就不用再说一遍；加了几个或落在画面外才提示。 */
+function announceAdded(before) {
+  const added = state.view.nodes.filter((n) => !before.has(n.id)), outside = added.filter((n) => !onScreen(n)).length;
+  if (!added.length || added.length === 1 && !outside) return hideNotice();
+  const start = state.view.nodes.find((n) => n.id === state.selected);
+  showNotice((added.length === 1 ? t('add.doneOne', { name: added[0].displayName || added[0].name }) : t('add.done', { n: added.length })) +
+    (outside ? t('add.offscreen', { n: outside }) : ''), [
+    ...(outside ? [{ label: t('add.locate'), primary: true, run: () => showBoxes([...(start ? [start] : []), ...added]) }] : []),
+    { label: t('common.undo'), run: () => undoStep() },
+  ]);
+}
 /** 用户确认不要那些找不到的函数了：从画布范围里去掉，和移出别的函数一样是一次可撤销的改动。 */
 hooks.removeMissing = () => {
   if (state.at || canvasAction || !state.missing.length) return;
@@ -848,8 +862,8 @@ function undoStep(redoing = false) {
   if (state.at) return;
   if (canvasAction) { queuedUndo.push(redoing); return; }
   const step = nextStep(redoing);
-  if (!step) { toast(t(redoing ? 'redo.none' : 'undo.none')); return; }
-  const done = () => toast(t(redoing ? 'redo.done' : 'undo.done', { step: stepText(step) }));
+  if (!step) { showNotice(t(redoing ? 'redo.none' : 'undo.none')); return; }
+  const done = () => showNotice(t(redoing ? 'redo.done' : 'undo.done', { step: stepText(step) }));
   if (!state.view?.comparison && history.next(redoing)) {
     if (redoing ? redo() : undo()) { renderLabelPanel(); syncCanvasControls(); done(); }
     return;

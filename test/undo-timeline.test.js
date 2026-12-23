@@ -81,7 +81,8 @@ test('拖动、加入、移出、勾变量按先后一步一步退，再一步�
   };
   await did(() => drag(u, 'shift_leaf', 0, 90), '移动位置');
   await did(() => u.add('diag_clear'), '加入 diag_clear');
-  await did(() => u.toggleVar('g_speed'), '画出变量 g_speed');
+  // 在界面上勾选前要先点文件框，点选会变；这里只看次序
+  await did(() => u.hook("hooks.toggleVar('var::g_speed', true)"), '画出变量 g_speed');
   await did(() => u.add('adc_poll'), '加入 adc_poll');
   await did(() => u.remove('shift_mid'), '移出 shift_mid');
   assert.equal(new Set(seen).size, seen.length, '每一步画面都变了');

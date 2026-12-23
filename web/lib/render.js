@@ -11,6 +11,7 @@
  * 谁处于什么状态见 relation-focus.js，
  * 各状态长什么样见 visual-states.js，怎么画见 paint.js，位图何时失效见 scene-index.js。
  */
+import { hooks } from './hooks.js';
 import { t } from '../i18n.js';
 import { els, state, cam, THEME, hexToRgba, FONT, edgeKey } from './state.js';
 import { edgePoints } from './geometry.js';
@@ -564,7 +565,8 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawHints(ctx, scene, focus, { w: W, h: H });
-  drawStatus(ctx, `${v.nodes.length} / ${v.edges.length}  ·  ${Math.round(k * 100)}%`, H);
+  if (hooks.painted) hooks.painted();
+  else drawStatus(ctx, `${v.nodes.length} / ${v.edges.length}  ·  ${Math.round(k * 100)}%`, H);
   drawEffects(now);
   scheduleDraw();
 }

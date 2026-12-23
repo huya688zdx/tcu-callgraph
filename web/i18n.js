@@ -4,6 +4,23 @@ export { SUPPORTED_LANGS };
 
 // 每条消息依次为简体中文、日语、英语。
 const messages = [
+  ["add.done", "已加入 {n} 个", "{n} 件を追加しました", "Added {n}"],
+  ["add.doneOne", "已加入 {name}", "{name} を追加しました", "Added {name}"],
+  ["add.locate", "定位新增", "追加分を表示", "Show new ones"],
+  ["add.offscreen", "，{n} 个在画面外", "。画面外に {n} 件", ", {n} off screen"],
+  ["undo.hint", "撤销：{step}（Ctrl+Z）", "元に戻す：{step}（Ctrl+Z）", "Undo: {step} (Ctrl+Z)"],
+  ["redo.button", "重做", "やり直す", "Redo"],
+  ["redo.hint", "重做：{step}（Ctrl+Y）", "やり直す：{step}（Ctrl+Y）", "Redo: {step} (Ctrl+Y)"],
+  ["view.bar", "画布", "キャンバス", "Canvas"],
+  ["view.fit", "看全部", "全体を表示", "Show all"],
+  ["view.fitHint", "把整张图放进画面（F）", "図全体を画面に収めます（F）", "Fit the whole graph into the view (F)"],
+  ["view.lines", "{n} 条线", "線 {n} 本", "{n} lines"],
+  ["view.lost", "图在画面外，看全部", "図は画面の外です。全体を表示", "The graph is out of view. Show all"],
+  ["view.zoomIn", "放大", "拡大", "Zoom in"],
+  ["view.zoomInHint", "放大（Ctrl+滚轮）", "拡大（Ctrl＋ホイール）", "Zoom in (Ctrl + wheel)"],
+  ["view.zoomOut", "缩小", "縮小", "Zoom out"],
+  ["view.zoomOutHint", "缩小（Ctrl+滚轮）", "縮小（Ctrl＋ホイール）", "Zoom out (Ctrl + wheel)"],
+  ["view.zoomReset", "回到 100%", "100% に戻す", "Back to 100%"],
   ["step.add", "加入 {name}", "{name} を追加", "add {name}"],
   ["step.addMany", "加入 {n} 项", "{n} 件を追加", "add {n} items"],
   ["step.alone", "仅看 {name}", "{name} だけを表示", "show only {name}"],

@@ -221,6 +221,25 @@
   #shownBatchSelect[aria-pressed="true"] { background: #E6F1FB; }
   [data-batch-function] { flex: none; margin: 0 5px 0 0; }
   #canvasEmptyGuide[hidden], #multiSelectBar[hidden], #shownBatchBar[hidden] { display: none; }
+
+  /* 画布底部从上到下：一行说明、撤销和缩放。放在同一列里，窄窗口也不会互相压住。 */
+  #canvasFoot { container: foot / inline-size; position: absolute; inset: auto 0 0 0; z-index: 12; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; pointer-events: none; }
+  #canvasFoot > * { pointer-events: auto; max-width: 100%; }
+  #canvasFoot > [hidden], #canvasBar [hidden] { display: none; }
+  #canvasBar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px; border: 1px solid #E4E1D8; border-radius: 8px; background: rgba(255, 255, 255, .94); }
+  #canvasBar button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: none; font-size: 12px; white-space: nowrap; }
+  #canvasBar button:hover:not(:disabled) { background: #EFEDE6; }
+  #canvasBar button:focus-visible { outline: 2px solid #185FA5; outline-offset: -1px; }
+  #canvasBar button:disabled { color: #8A877C; cursor: default; }
+  #canvasBar button.primary { background: #185FA5; color: #fff; }
+  #canvasBar .sep { width: 1px; height: 16px; margin: 0 3px; background: #E4E1D8; }
+  #zoomText { min-width: 46px; justify-content: center; font-variant-numeric: tabular-nums; }
+  #canvasCount { padding: 0 8px; color: #6B685F; font-size: 12px; font-variant-numeric: tabular-nums; }
+  #addNotice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 6px 6px 12px; border-radius: 8px; background: #23231F; color: #fff; font-size: 12.5px; line-height: 1.5; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
+  #addNotice button { height: 26px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .34); border-radius: 6px; background: none; color: #fff; font-size: 12px; }
+  #addNotice button.primary { background: #2F7DC8; border-color: #2F7DC8; }
+  #addNotice .notice-close { width: 26px; padding: 0; border: 0; font-size: 15px; }
+  @container foot (max-width: 420px) { #canvasCount { display: none; } }
   canvas { display: block; width: 100%; height: 100%; cursor: default; }
   canvas.panning { cursor: grabbing; }
   canvas.linking { cursor: crosshair; }
@@ -2208,6 +2227,19 @@
         <button id="reviewRestore" class="primary" data-i18n="timeline.restore">恢复为最新</button>
         <button id="reviewExit" data-i18n="timeline.exit">回到最新</button>
         <small id="reviewHint"></small>
+      </div>
+    </div>
+    <div id="canvasFoot">
+      <div id="addNotice" role="status" hidden></div>
+      <div id="canvasBar" role="toolbar" aria-label="画布" data-i18n-aria-label="view.bar" hidden>
+        <button id="undoBtn" type="button" disabled><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3L2.5 6l3 3M2.8 6H10a3.5 3.5 0 0 1 0 7H6"/></svg><span data-i18n="common.undo">撤销</span></button>
+        <button id="redoBtn" type="button" hidden><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3l3 3-3 3M13.2 6H6a3.5 3.5 0 0 0 0 7h4"/></svg><span data-i18n="redo.button">重做</span></button>
+        <span class="sep"></span>
+        <button id="zoomOut" type="button" aria-label="缩小" title="缩小（Ctrl+滚轮）" data-i18n-aria-label="view.zoomOut" data-i18n-title="view.zoomOutHint">−</button>
+        <button id="zoomText" type="button" title="回到 100%" data-i18n-title="view.zoomReset">100%</button>
+        <button id="zoomIn" type="button" aria-label="放大" title="放大（Ctrl+滚轮）" data-i18n-aria-label="view.zoomIn" data-i18n-title="view.zoomInHint">＋</button>
+        <button id="fitView" type="button" title="把整张图放进画面（F）" data-i18n-title="view.fitHint">看全部</button>
+        <span id="canvasCount"></span>
       </div>
     </div>
     <div id="tooltip"></div>

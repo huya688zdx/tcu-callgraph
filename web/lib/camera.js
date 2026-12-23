@@ -31,9 +31,11 @@ function getSafeViewport(pad = 0) {
   };
 }
 
+/** 底部那排按钮占的高度，「看全部」把整张图放在它上面；导出的页面没有这排按钮。 */
+const footRoom = () => { const foot = document.getElementById('canvasBar'); return foot && !window.__EXPORT ? 44 : 0; };
 const fittedZoom = (b) => {
   const vp = getSafeViewport(14);
-  return Math.min(2, vp.width / b.w, vp.height / b.h);
+  return Math.min(2, vp.width / b.w, Math.max(120, vp.height - footRoom()) / b.h);
 };
 /** 通常 50%–200%；大图允许缩至整图适配比例，再往下就停止。 */
 function zoomLimits(fresh = true) { return { min: Math.min(0.5, fittedZoom(contentBounds(fresh))), max: 2 }; }
@@ -50,15 +52,42 @@ function constrainCam() {
   cam.k = k;
 }
 
+/** 露出一半以上才算看得见；压在底部按钮下面的不算。 */
+function onScreen({ x, y, w, h }) {
+  const cx = (x + w / 2) * cam.k + cam.x, cy = (y + h / 2) * cam.k + cam.y;
+  return cx >= 0 && cy >= 0 && cx <= (els.cv?.clientWidth || 0) && cy <= (els.cv?.clientHeight || 0) - footRoom();
+}
+
+/** 给按钮用的缩放：以选中的函数为准，没有就以离画面中间最近的函数为准，不会缩放到一片空白。 */
+function zoomBy(factor) {
+  const k = clampZoom(cam.k * factor), W = els.cv.clientWidth, H = els.cv.clientHeight;
+  if (k === cam.k) return;
+  const spots = (state.view?.nodes || []).filter(onScreen).map((n) => ({ id: n.id, x: (n.x + n.w / 2) * cam.k + cam.x, y: (n.y + n.h / 2) * cam.k + cam.y }));
+  const near = (a, b) => Math.hypot(a.x - W / 2, a.y - H / 2) - Math.hypot(b.x - W / 2, b.y - H / 2);
+  const { x, y } = spots.find((p) => p.id === state.selected) ?? spots.sort(near)[0] ?? { x: W / 2, y: H / 2 };
+  animateCam({ x: x - (x - cam.x) * k / cam.k, y: y - (y - cam.y) * k / cam.k, k }, 160);
+}
+
+/** 把这些框一起放进画面：放得下就不缩放，放不下才缩小，最小到 50%。 */
+function showBoxes(boxes) {
+  if (!boxes.length) return;
+  const x0 = Math.min(...boxes.map((b) => b.x)), y0 = Math.min(...boxes.map((b) => b.y));
+  const x1 = Math.max(...boxes.map((b) => b.x + b.w)), y1 = Math.max(...boxes.map((b) => b.y + b.h));
+  const W = els.cv.clientWidth, pad = 28, head = 48, H = els.cv.clientHeight - head - footRoom();
+  const k = Math.max(Math.min(cam.k, 0.5), Math.min(cam.k, (W - pad * 2) / (x1 - x0), (H - pad) / (y1 - y0)));
+  animateCam({ x: W / 2 - (x0 + x1) / 2 * k, y: head + H / 2 - (y0 + y1) / 2 * k, k }, 300);
+}
+
 function fit({ paint = true } = {}) {
   stopCamAnim();
   const v = state.view;
   if (!v) return;
   const vp = getSafeViewport(14);
   const cx = vp.left + vp.width / 2;
-  const cy = vp.top + vp.height / 2;
+  const cy = vp.top + Math.max(120, vp.height - footRoom()) / 2;
   const b = contentBounds();
-  cam.k = fittedZoom(b);
+  // 小图不放大到 200%：画布上只有一个函数时，接着加入的上下游会全落在画面外
+  cam.k = Math.min(1, fittedZoom(b));
   cam.x = cx - (b.x + b.w / 2) * cam.k;
   cam.y = cy - (b.y + b.h / 2) * cam.k;
   if (!paint) return;
@@ -183,30 +212,4 @@ function focusBox(box, pad = 90, { keepZoom = true } = {}) {
   });
 }
 
-/** 新增内容超出视口时平移，沿用当前缩放比例。 */
-function revealAdded(nodes, edges) {
-  const vp = getSafeViewport(0);
-  const W = vp.width, H = vp.height;
-  if (!W || !H) return;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  const include = (x, y) => {
-    x0 = Math.min(x0, x); y0 = Math.min(y0, y);
-    x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-  };
-  // 新节点优先，避免很长的连接线把镜头拉离要查找的节点。
-  for (const { x, y, w, h } of nodes) { include(x, y); include(x + w, y + h); }
-  if (!nodes.length) {
-    for (const edge of edges) for (const [x, y] of edge.points || []) include(x, y);
-  }
-  if (!Number.isFinite(x0) || boxInViewport({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 })) return;
-  const { k } = cam;
-  const shift = (lo, hi, origin, start, size) => {
-    const span = (hi - lo) * k;
-    if (span >= size) return start + (size - (lo + hi) * k) / 2;
-    if (lo * k + origin >= start && hi * k + origin <= start + size) return origin;
-    const pad = Math.min(40, (size - span) / 2);
-    return Math.max(start + pad - lo * k, Math.min(origin, start + size - pad - hi * k));
-  };
-  animateCam({ x: shift(x0, x1, cam.x, vp.left, W), y: shift(y0, y1, cam.y, vp.top, H), k }, 300);
-}
-export { getSafeViewport, contentBounds, fit, zoomLimits, constrainCam, stopCamAnim, stepCam, animateCam, panCam, zoomCam, boxInViewport, focusBox, revealAdded };
+export { getSafeViewport, contentBounds, fit, zoomLimits, constrainCam, stopCamAnim, stepCam, animateCam, panCam, zoomCam, zoomBy, boxInViewport, onScreen, showBoxes, focusBox };
