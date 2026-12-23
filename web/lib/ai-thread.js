@@ -9,6 +9,7 @@ import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { questionScope, readableQuestion } from './ai-history.js';
 import { icon } from './ai-icons.js';
+import { settleNames } from './ai-names.js';
 import { createPlaces } from './ai-places.js';
 import { splitAnswer } from './ai-post.js';
 import { namesEl } from './ai-refs.js';
@@ -122,7 +123,9 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
     const key = place(box.dataset.turn), old = box.querySelector(':scope > .unfold'), focused = old && old === document.activeElement;
     old?.remove();
     const able = !isLast(message) && !running(message) && message.text && !message.questionOptions && furtherBlocks(box) >= DEF.older, on = able && !opened.has(key);
+    const short = box.classList.contains('brief');
     box.classList.toggle('brief', Boolean(on));
+    if (short && !on) settleNames(box); // 收着的部分没有宽度，名字现在才量得出
     if (!able) return;
     const button = h('button.tx.unfold', { type: 'button', 'aria-expanded': String(!on), onclick: () => {
       const y = button.getBoundingClientRect().top;

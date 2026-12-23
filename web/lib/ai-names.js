@@ -114,10 +114,10 @@ export function nameEl(name, { call = false, inText = false, used = 0, px = 13, 
 
 /**
  * 按字符数估算之后再按实际宽度量一次，真的放不下的才重取写法。
- * 先全部读，再全部写，几百个名字也只排版一次。
+ * 先全部读，再全部写，几百个名字也只排版一次。每个字的宽度是量样品得来的，和这一处可能差一点，还放不下的再收几个字。
  */
 export function settleNames(root) {
-  const tight = [];
+  let tight = [];
   for (const el of root.querySelectorAll('.nm[data-n]')) {
     const fit = fits.get(el);
     if (!fit || fit.settled) continue;
@@ -129,6 +129,10 @@ export function settleNames(root) {
   for (const [el, fit, width] of tight) {
     fit.tight = Math.max(8, Math.floor(width / advance[fit.px]) - fit.call);
     write(el, fit);
+  }
+  for (let round = 0; round < 3 && tight.length; round++) {
+    tight = tight.filter(([el]) => el.scrollWidth > el.clientWidth + 1);
+    for (const [el, fit] of tight) { fit.tight = Math.max(8, Math.min(fit.tight, el.textContent.length - fit.call) - 2); write(el, fit); }
   }
 }
 
