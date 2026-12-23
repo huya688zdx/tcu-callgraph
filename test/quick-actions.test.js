@@ -1,4 +1,6 @@
 import test from 'node:test';
+import path from 'node:path';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { openWorkspace } from './fixtures/workspace.js';
 
@@ -54,4 +56,70 @@ test('选线添加顺序、周期与结合点，编号规则折叠，画布按�
   assert.equal(await u.evaluate("document.querySelector('details.lbl-mode').open"),false);
   await u.click('#canvasUndo');
   assert.deepEqual(await types(),['call','task']);
+});
+
+test('无标签选线上直接预览与确认 TASK，换线重绘保留文字和备注', async t => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.srv.close();
+  fs.writeFileSync(path.join(ws.one,'tasks.c'), 'void Tick(void) {}\nvoid Task_10ms(void) { Tick(); }\nvoid Entry(void) {Task_10ms();}\n');
+  await ws.start();
+  await ws.post('/api/bookmarks',{name:'TASK',roots:['tasks.c::Entry'],up:0,down:2,groupMode:'levels'});
+  const u=await ws.window({width:1480,height:860});
+  await u.open('TASK');
+  const point = await u.evaluate(`(()=>{
+    const edge=__cg.view.edges.find(e=>e.from.endsWith('::Entry'));
+    const [a,b]=edge.points,{x,y,k}=__cg.cam,r=cv.getBoundingClientRect();
+    return {x:r.left+x+(a[0]+b[0])*k/2, y:r.top+y+(a[1]+b[1])*k/2};
+  })()`);
+  const labels=()=>u.evaluate("__cg.view.edges.find(e=>e.from.endsWith('::Entry')).labels||[]");
+  await u.br.click(point.x,point.y);
+  await u.settle();
+  assert.ok(await u.evaluate("lblDetect.getBoundingClientRect().bottom<innerHeight"));
+  assert.deepEqual(await labels(),[]);
+  await u.click('#lblDetect');
+  assert.deepEqual(await labels(),[]);
+  assert.equal(await u.evaluate("document.querySelector('.dt-item .lbl-demo').textContent"),'TASK:10ms');
+  await u.click('#dtApply');
+  assert.equal((await labels())[0].text,'TASK:10ms');
+  await u.click('#labelPanel [data-add=free]');
+  await u.evaluate(`(async ()=>{
+    const {state}=await import('/lib/state.js');
+    const {renderLabelPanel}=await import('/lib/label-panel.js');
+    for (const [input,value] of [[lblText,'定时触发'],[lblNote,'10ms 复核済']]) {
+      input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    state.selectedEdge=state.view.edges.find(e=>e.from.endsWith('::Task_10ms'));
+    state.selectedLabel=null;
+    renderLabelPanel();
+  })()`);
+  await u.settle();
+  await u.go();
+  const restored=await labels();
+  const manual=restored.find(l=>l.preset==='free');
+  assert.equal(manual.text,'定时触发');
+  assert.equal(manual.note,'10ms 复核済');
+  assert.equal(restored.find(l=>l.preset==='task').text,'TASK:10ms');
+});
+
+test('锁定节点拖动只提示解锁，定位新增在移出视图后重置', async t => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  const point = await u.evaluate(`(() => {
+    const n = __cg.view.nodes[0], r = cv.getBoundingClientRect(), c = __cg.cam;
+    return [r.left + c.x + c.k * (n.x + n.w / 2), r.top + c.y + c.k * (n.y + n.h / 2)];
+  })()`);
+  const coords = () => u.evaluate('__cg.view.nodes.map(n => [n.id, n.x, n.y])');
+  const before = await coords();
+  await u.br.drag(...point, point[0] + 17, point[1] + 10, { steps: 5 });
+  assert.match(await u.evaluate("document.querySelector('#dragUnlockHint:not([hidden])').textContent"), /双击/);
+  assert.deepEqual(await coords(), before);
+  await u.evaluate("import('/lib/hooks.js').then(async ({hooks}) => { await hooks.addFunction('main.c::oil_top'); })");
+  assert.equal(await u.evaluate('locateAdded.hidden'), false);
+  await u.click('#locateAdded');
+  assert.ok(await u.evaluate("__cg.view.nodes.some(n => n.name === 'oil_top')"));
+  await u.open('油压');
+  assert.equal(await u.evaluate('locateAdded.hidden'), true);
 });

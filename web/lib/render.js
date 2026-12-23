@@ -551,7 +551,16 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   }
 
   effectCamera = { x: origin.x / dpr, y: origin.y / dpr, k, dpr };
-  drawFocusEdges(ctx, scene, focus, area, k);
+  // 总览时高亮主干有几个屏幕像素宽，裁掉所有节点内部，不能盖住非选中节点的文字。
+  if (k < 0.35 && focus.edges.size) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+    for (const n of scene.nodesIn(area)) ctx.rect(n.x, n.y, n.w, n.h);
+    ctx.clip('evenodd');
+    drawFocusEdges(ctx, scene, focus, area, k);
+    ctx.restore();
+  } else drawFocusEdges(ctx, scene, focus, area, k);
   const emphasis = focusNodes(scene, focus, area), near = focus.labelEdges ? labels.filter(({ rect }) => boxVisible(rect, area)) : [];
   const { tags, plate } = captions(scene, focus, lit.files, near, titles, viewport(W, H, -8), k);
   for (const { n, item } of emphasis) drawHalo(ctx, n, item, k, corner(n)); // 晕先画，不罩住标题和旁边的函数框
@@ -586,7 +595,7 @@ function shiftPath(pts, by) {
 function drawFocusEdges(ctx, scene, focus, area, k) {
   if (!focus.edges.size) return;
   const p = pixel(k), groups = new Map(), streams = [];
-  const animate = !prefersReducedMotion();
+  const animate = k >= 0.35 && !prefersReducedMotion();
   const back = (id) => (focus.nodes.has(id) ? frameSize(scene.node(id), focus.nodes.get(id), k).reach : 0);
   const lanes = focus.relations ? sharedRoles(focus.relations.edgeRoles) : [];
   for (const [e, item] of focus.edges) {
@@ -641,7 +650,7 @@ function drawFocusNodes(ctx, scene, list, k) {
       const gap = reach + 3 * p;
       effects.push({ kind: 'box', box: { x: n.x - gap, y: n.y - gap, w: n.w + gap * 2, h: n.h + gap * 2 }, radius: radius + gap, color: THEME.node.selected });
     }
-    if (item.recent && !reduced && now < state.recent.rippleUntil) {
+    if (item.recent && k >= 0.35 && !reduced && now < state.recent.rippleUntil) {
       effects.push({ kind: 'ripple', box: n, started: state.recent.started, dur: state.recent.rippleDur || RECENT_RIPPLE_MS });
     }
   }

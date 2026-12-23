@@ -541,7 +541,7 @@ export function frameSize(box, item, k) {
   const ring = (item.quiet ? 1.2 : item.hover && style.rank > 1 ? style.ring + 0.8 : style.ring) * p;
   // 缩到几像素时仍给选中框留一个看得见的最小尺寸。
   const grow = style.plate ? Math.max(0, 14 * p - box.w, 9 * p - box.h) / 2 : 0;
-  const gap = grow + (style.gap || 0) * p;
+  const gap = grow + ((style.gap || 0) + (item.recent && k < 0.35 ? 1 : 0)) * p;
   const extra = alsoAi(item) ? 1.8 * p : 0;
   return { gap, ring, extra, halo: (extra ? NODE_STATES.ai.halo : style.halo || (item.hover ? 5 : 0)) * p, reach: gap + ring + extra };
 }

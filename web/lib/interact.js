@@ -538,7 +538,38 @@ els.cv.addEventListener('contextmenu', (e) => {
   hideMenu();
 });
 
+// 第一次直接拖动未解锁的对象时，在指针旁解释手势。单击选择、悬停与双击不弹提示。
+let hintTimer, watchDrag;
+function explainLockedDrag(start, title = false) {
+  watchDrag?.abort();
+  const controller = watchDrag = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  const view = state.view;
+  window.addEventListener('pointermove', event => {
+    if (event.pointerId !== start.pointerId || Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 6) return;
+    controller.abort();
+    if (view !== state.view || !(event.buttons & 1)) return;
+    let hint = document.getElementById('dragUnlockHint');
+    if (!hint) {
+      hint = document.createElement('div');
+      hint.id = 'dragUnlockHint';
+      hint.setAttribute('role', 'status');
+      document.body.append(hint);
+    }
+    hint.textContent = t(title ? 'drag.unlockTitle' : 'drag.unlockHint');
+    hint.hidden = false;
+    hint.style.left = Math.max(8, Math.min(event.clientX + 12, innerWidth - hint.offsetWidth - 8)) + 'px';
+    hint.style.top = Math.max(8, event.clientY - hint.offsetHeight - 16) + 'px';
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => { hint.hidden = true; }, 2600);
+  }, options);
+  for (const name of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(name, () => controller.abort(), options);
+}
+
 els.cv.addEventListener('pointerdown', (e) => {
+  watchDrag?.abort();
+  const hint = document.getElementById('dragUnlockHint');
+  if (hint) hint.hidden = true;
   if (e.button !== 0) return;
   hideTooltip();
   if (state.linkFrom && state.linkMode === 'click') {
@@ -647,6 +678,7 @@ els.cv.addEventListener('pointerdown', (e) => {
   if (hit.kind === 'node') {
     if (!e.shiftKey && pickTrunkEndpoint(n.id)) return;
     if (!editable || !moveReady('node', n)) {
+      if (editable) explainLockedDrag(e);
       if (state.pairFlow) clearPairFlow({ paint: false });
       selectNode(n.id);
       return;
@@ -668,7 +700,7 @@ els.cv.addEventListener('pointerdown', (e) => {
   if (hit.kind === 'title') {
     state.flash = null;
     if (editable && moveReady(hit.title.kind, hit.title.box)) startBoxDrag(hit.title);
-    else selectBox(hit.title);
+    else { if (editable) explainLockedDrag(e, true); selectBox(hit.title); }
     return;
   }
 
@@ -683,7 +715,10 @@ els.cv.addEventListener('pointerdown', (e) => {
       });
       return;
     }
-    if (pickEdgeAt(e, selectEdge, e.detail >= 2)) return;
+    if (pickEdgeAt(e, selectEdge, e.detail >= 2)) {
+      if (editable) explainLockedDrag(e);
+      return;
+    }
   }
 
   if (hit.kind === 'body') {

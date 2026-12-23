@@ -493,6 +493,12 @@
   #canvasUndo { position:absolute; left:12px; bottom:27px; z-index:4; color:#194F7D; padding:5px 9px;
     background:#FFFFFFF5; box-shadow:0 2px 5px #22334410; max-width:calc(100% - 24px); }
   #canvasUndo:disabled { opacity:.62; }
+  #locateAdded { position:absolute; left:12px; bottom:65px; z-index:4; max-width:calc(100% - 24px);
+    padding:5px 9px; background:#F2F8FF; color:#134B86; border:1px solid #9EBFDF; border-radius:6px; }
+  #dragUnlockHint { position:fixed; z-index:80; pointer-events:none; padding:6px 10px; font-size:12px;
+    max-width:calc(100vw - 20px); background:#173952; color:white; border-radius:6px; box-shadow:0 2px 6px #18344925; }
+  #labelPanel .lbl-detect { width:100%; background:#EFF7FF; border:1px solid #BCD7F1; color:#164E86;
+    padding:6px; white-space:normal; overflow-wrap:anywhere; }
   #quickStart { display:block; font-size:20px; color:#185FA5; }
   #quickStart[hidden] { display:none; }
   #quickStart:not([hidden]) + h2 { font-size:12px; margin-top:5px; color:#616C79; font-weight:400; }
@@ -2252,16 +2258,18 @@
             <p><span data-i18n="help.details">查看函数 / 变量详情</span><kbd data-i18n="help.clickNode">单击节点</kbd></p>
             <p><span data-i18n="help.clearSelection">取消选中</span><kbd data-i18n="help.clearSelectionKeys">单击画布空白处 / Esc</kbd></p>
             <p><span data-i18n="help.trace">追踪两个节点间已有的连线路径</span><kbd data-i18n="help.traceKeys">Ctrl+依次点击两个节点 · Esc 清除</kbd></p>
-            <p><span data-i18n="help.addSearch">搜索结果加入画布</span><kbd data-i18n="help.addSearchKeys">单击 · 双击单独打开</kbd></p>
-            <p><span data-i18n="help.moveNode">移动函数 / 变量</span><kbd data-i18n="help.moveNodeKeys">双击选中后拖动</kbd></p>
-            <p><span data-i18n="help.moveGroup">整体移动文件 / 目录</span><kbd data-i18n="help.moveGroupKeys">双击标题选中后拖动</kbd></p>
+            <p><span data-i18n="help.addSearch">搜索结果加入画布</span><kbd data-i18n="help.addSearchKeys">单击或回车选取，已在图中则定位</kbd></p>
+            <p><span data-i18n="help.moveNode">移动函数 / 变量</span><kbd data-i18n="help.moveNodeKeys">双击解锁，再拖动</kbd></p>
+            <p><span data-i18n="help.moveGroup">整体移动文件 / 目录</span><kbd data-i18n="help.moveGroupKeys">双击标题解锁，再拖动</kbd></p>
             <p><span data-i18n="help.moveMode">移动状态</span><kbd data-i18n="help.moveModeKeys">外圈流动虚线 · 空白处 / Esc 退出</kbd></p>
             <p><span data-i18n="help.groupDrag">层级拖动</span><kbd data-i18n="help.groupDragKeys">Shift 暂停吸附 · Esc 撤回</kbd></p>
-            <p><span data-i18n="help.adjustEdge">调整连线</span><kbd data-i18n="help.adjustEdgeKeys">双击选中后拖动线段</kbd></p>
+            <p><span data-i18n="help.adjustEdge">调整连线</span><kbd data-i18n="help.adjustEdgeKeys">双击解锁，再拖动线段</kbd></p>
             <p><span data-i18n="help.reconnect">重新连接端点</span><kbd data-i18n="help.reconnectKeys">双击连线后拖动圆点</kbd></p>
             <p><span data-i18n="help.moveLabel">移动标签</span><kbd data-i18n="help.moveLabelKeys">直接拖动标签</kbd></p>
             <p><span data-i18n="help.manualEdge">手动连接节点</span><kbd data-i18n="help.manualEdgeKeys">Shift+拖动节点到目标</kbd></p>
             <p><span data-i18n="help.multiSelect">选择多个节点</span><kbd data-i18n="help.multiSelectKeys">Shift+单击节点 / Shift+框选空白处</kbd></p>
+            <p><span data-i18n="help.localDelete">从本图移出</span><kbd>Delete</kbd></p>
+            <p><span data-i18n="help.projectHide">全工程隐藏（确认后生效）</span><kbd>Shift+Delete</kbd></p>
             <p><span data-i18n="help.undo">撤销 / 回退视图</span><kbd>Ctrl+Z</kbd></p>
             <p><span data-i18n="help.selectAll">全选同类组件 / 退出全选</span><kbd>Ctrl+A / Esc</kbd></p>
             <p><span data-i18n="help.redo">重做修改</span><kbd>Ctrl+Shift+Z</kbd></p>
@@ -2309,6 +2317,7 @@
         <button id="emptyGuideCompare" type="button" data-i18n="canvas.emptyCompare">⚖️ 工程比较</button>
       </div>
     </section>
+    <button id="locateAdded" type="button" hidden></button>
     <button id="canvasUndo" type="button" hidden aria-keyshortcuts="Control+z Meta+z"></button>
     <div id="multiSelectBar" hidden>
       <span id="multiSelectCount" role="status"></span>

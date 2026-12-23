@@ -53,6 +53,8 @@ const post = (url, body, { parse = parseJson, timeout, signal } = {}) =>
         { 'X-Callgraph-Project': String(body.projectId ?? state.view.projectId) }),
       ...(body.sessionRevision == null ? {} : { 'X-Callgraph-Session': String(body.sessionRevision) }) },
     body: JSON.stringify(body),
+    // 窗口隐藏时刚冲刷的标签小请求在刷新后也允许完成。
+    ...(url === '/api/overlay' && body.data?.labels && globalThis.document?.hidden && { keepalive: true }),
     signal,
   }, parse, timeout);
 

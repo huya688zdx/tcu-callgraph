@@ -32,7 +32,7 @@ import { bookmarkBinding, bookmarkBindingAt, canvasStatus, missingText, catchUp,
 import { claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks, orphanCanvas } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
-import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
+import { acceptRestoredRevision, restorePage, savePage, toast, rememberAdded } from './lib/live.js';
 import { syncComparison } from './lib/compare.js';
 import { clearPairFlow } from './lib/pair-flow.js';
 import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
@@ -143,6 +143,11 @@ async function loadView(rootId, opts = {}) {
   try {
     if (restoreIds.size && !state.at && state.view && !state.view.comparison) {
       await restoreVariables([...restoreIds], state.view.projectId);
+      if (seq !== viewSeq) return;
+    }
+    const edits = hooks.flushLabelEdits?.();
+    if (edits) {
+      await edits;
       if (seq !== viewSeq) return;
     }
     data = await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
@@ -262,6 +267,7 @@ async function loadView(rootId, opts = {}) {
     renderVars();
   }
   hooks.refreshHover?.();
+  rememberAdded(data, (opts.selectAdded || anchors) && !rebind ? addedNodes : []);
   pulseAdded(addedNodes, addedEdges);
   renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
   renderLabelPanel();

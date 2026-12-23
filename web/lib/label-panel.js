@@ -53,26 +53,30 @@ let saveTimer = null;
 let pendingEdge = null;
 let pendingProjectId = null;
 
+let savingEdit = null;
 function flushPendingSave() {
-  if (!saveTimer) return;
+  if (!saveTimer) return savingEdit;
   clearTimeout(saveTimer);
   saveTimer = null;
-  const edge = pendingEdge;
-  const projectId = pendingProjectId;
-  pendingEdge = null;
-  if (edge) commit(edge, projectId);
+  const edge = pendingEdge, projectId = pendingProjectId;
+  pendingEdge = pendingProjectId = null;
+  const saving = savingEdit = commit(edge, projectId);
+  saving.finally(() => { if (savingEdit === saving) savingEdit = null; });
+  return saving;
 }
 
-function scheduleCommit(edge, delay = 160) {
-  flushPendingSave();
+function scheduleCommit(edge, delay = 250) {
+  if (pendingEdge === edge) clearTimeout(saveTimer);
+  else flushPendingSave();
   pendingEdge = edge;
-  const projectId = pendingProjectId = state.view?.projectId;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    pendingEdge = null;
-    commit(edge, projectId);
-  }, delay);
+  pendingProjectId = state.view?.projectId;
+  saveTimer = setTimeout(flushPendingSave, delay);
 }
+
+// 替换面板或切图会直接移除输入框，浏览器未必会派发 change。
+hooks.flushLabelEdits = flushPendingSave;
+window.addEventListener?.('pagehide', flushPendingSave);
+document.addEventListener?.('visibilitychange', () => { if (document.hidden) flushPendingSave(); });
 
 function nodeName(id) {
   const n = state.view?.nodes.find((x) => x.id === id);
@@ -104,7 +108,7 @@ async function commit(edge, projectId = state.view?.projectId) {
   draw();
   try {
     await persistLabels(edge, projectId);
-    if (state.view?.projectId === projectId) pushHistory();
+    if (state.view?.projectId === projectId && state.view.edges.includes(edge)) pushHistory();
     return true;
   } catch (error) {
     alert(t('label.notSaved', { error: error.message }));
@@ -394,7 +398,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   }
   if (notifySelection) document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: aiDetail }));
   if (connPick !== edge || connMode !== 'fixed' || selLabel) connPick = null;
-  if (detectResult && (detectResult.edge !== edge || detectResult.labelId !== selLabel?.id)) detectResult = null;
+  if (detectResult && (detectResult.edge !== edge || detectResult.labelId !== (selLabel?.id ?? null))) detectResult = null;
   const focusName = trunkHits && state.trunkFocusNode ? nodeName(state.trunkFocusNode) : null;
   const caption = focusName && activeBranches.size > 1 ? `${focusName} · ${t('trunk.highlighted', { n: activeBranches.size })}`
     : allTrunk ? t('trunk.highlightedAll', { n: trunkHits.length })
@@ -459,7 +463,6 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
         <label for="lblNote">${t('label.optionalNote')}</label>
         <input id="lblNote" type="text" maxlength="80" value="${esc(selLabel.note || '')}">
       </div>`}
-      ${isTask ? taskDetection() : ''}
       <details class="lbl-style-more">
         <summary>${t('label.styleMore')}</summary>
         <div class="field">
@@ -493,7 +496,9 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
     </div>` : ''}
   </section>`;
 
-  box.innerHTML = head + existing + addArea + editor;
+  const detect = !state.at && !window.__EXPORT && (!labels.some(l => l.preset === 'task') || selLabel?.preset === 'task')
+    ? taskDetection() : '';
+  box.innerHTML = head + detect + existing + addArea + editor;
   bindStatusControl(box, edge, true, renderLabelPanel);
   bindTrunkNavigator(box, trunkHits, trunkScrollTop, scrollToTrunkBranch);
 
@@ -524,10 +529,12 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
       return edgeLabels(edge).find((l) => l.id === selLabel.id);
     };
 
-    const saveEdit = async () => {
+    const saveEdit = async (event) => {
       const id = selLabel.id;
       const row = box.querySelector('.lbl-row.on');
-      if (!await commit(edge) || !row?.isConnected || state.selectedEdge !== edge || selectedId(edge) !== id) return;
+      const textField = ['lblText', 'lblNote'].includes(event?.target?.id);
+      const savedNow = textField && pendingEdge === edge ? flushPendingSave() : commit(edge);
+      if (!await savedNow || !row?.isConnected || state.selectedEdge !== edge || selectedId(edge) !== id) return;
       const saved = edgeLabels(edge).find((label) => label.id === id);
       if (saved) row.outerHTML = labelRow(saved, true);
       else renderLabelPanel();
@@ -564,6 +571,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
         const target = ensureEditableTarget();
         if (target) {
           target.text = textEl.value;
+          scheduleCommit(edge);
           draw();
         }
       });
@@ -576,6 +584,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
         const target = ensureEditableTarget();
         if (target) {
           target.note = noteEl.value;
+          scheduleCommit(edge);
           draw();
         }
       });
@@ -664,7 +673,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   box.querySelector('#lblDetect')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
-    try { await runDetect(edge, selLabel.id); }
+    try { await runDetect(edge, selLabel?.id ?? null); }
     finally { button.disabled = false; }
   });
   box.querySelector('#dtApply')?.addEventListener('click', () => applyDetect());

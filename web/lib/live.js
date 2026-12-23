@@ -21,6 +21,7 @@ import { loadStats, renderVars, renderDetail } from './panels.js';
 import { refreshVariants } from './variants.js';
 import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
+
 import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition, syncReviewBookmark } from './timeline.js';
@@ -31,6 +32,31 @@ import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
 import { notifyGitChanged } from './git-compare.js';
 import { setAiOverlay } from './ai-overlay.js';
+
+// 提示消失后仍能找到最近一次新增的节点。只记录当前画布，点击前不改变镜头。
+const locateAdded = document.getElementById('locateAdded');
+let additions = null;
+function syncAdditions() {
+  if (!locateAdded) return;
+  locateAdded.hidden = !additions || additions.view !== state.view || !!state.at || !!window.__EXPORT;
+  if (!locateAdded.hidden) locateAdded.textContent = t('layout.locateCount', { n: additions.ids.size });
+}
+export function rememberAdded(view, nodes) {
+  additions = nodes?.length ? { view, ids: new Set(nodes.map(n => n.id)) } : null;
+  syncAdditions();
+}
+function locateRecent() {
+  if (!additions || additions.view !== state.view || state.at) return syncAdditions();
+  const nodes = state.view.nodes.filter(n => additions.ids.has(n.id));
+  if (!nodes.length) return rememberAdded(null, []);
+  const x = Math.min(...nodes.map(n => n.x)), y = Math.min(...nodes.map(n => n.y));
+  const w = Math.max(...nodes.map(n => n.x + n.w)) - x, h = Math.max(...nodes.map(n => n.y + n.h)) - y;
+  focusBox({ x, y, w, h }, 90, { keepZoom: false });
+  pulseAdded(nodes, [], { highlightMs: 4000, rippleMs: 1400 });
+}
+locateAdded?.addEventListener('click', locateRecent);
+document.addEventListener('callgraph:langchange', syncAdditions);
+document.addEventListener('cg:history', syncAdditions);
 
 // ---------------- SSE 监听 ----------------
 
@@ -115,6 +141,7 @@ async function flushReload() {
       const removedNodes = prevNodes.filter((node) => !nextIds.has(node.id));
       renderVars();
       renderLabelPanel();
+      rememberAdded(view, addedNodes);
       if (addedNodes.length || addedEdges.length) {
         pulseAdded(addedNodes, addedEdges, { highlightMs: 6500, rippleMs: 1600 });
       } else {
@@ -137,16 +164,7 @@ async function flushReload() {
         duration: diffParts.length ? 5500 : 2800,
         ...(addedNodes.length ? {
           actionLabel: t('layout.locateAdded'),
-          onAction: () => {
-            const currentAdded = (state.view?.nodes || []).filter((n) => addedNodes.some((a) => a.id === n.id));
-            if (!currentAdded.length) return;
-            const x0 = Math.min(...currentAdded.map((n) => n.x));
-            const y0 = Math.min(...currentAdded.map((n) => n.y));
-            const x1 = Math.max(...currentAdded.map((n) => n.x + n.w));
-            const y1 = Math.max(...currentAdded.map((n) => n.y + n.h));
-            focusBox({ x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) }, 90, { keepZoom: false });
-            pulseAdded(currentAdded, [], { highlightMs: 4000, rippleMs: 1400 });
-          },
+          onAction: () => { if (state.view === view) locateRecent(); },
         } : {}),
       });
     } else {

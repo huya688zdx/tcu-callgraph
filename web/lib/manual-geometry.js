@@ -53,4 +53,3 @@ export function restoreGeometry(view, saved) {
     e.toSide = old.toSide;
   }
 }
-
