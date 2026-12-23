@@ -634,8 +634,11 @@ test('e2e：AI 向上移动后为文件和每层目录留出标题空间', async
     assert.ok(parent.y < [...initial.groups, ...initial.containers].find(box => box.id === parent.id).y);
   }
   await savePosition(0);
-  const invalid = await getView();
-  assert.equal(invalid.nodes.find(node => node.id === root).y, node.y);
+  // 画布可以往上长：函数到了最上边，文件和目录的标题落在负坐标上
+  const above = await getView();
+  assert.equal(above.nodes.find(node => node.id === root).y, 0);
+  assert.ok(above.groups.find(box => box.id === placed.group).y <= -32);
+  assert.ok(above.containers.filter(box => !box.root).every(box => box.y < 0));
 });
 
 test('e2e：移动嵌套目录时按外框定位，并保留参照目录下方的间隔', async t => {

@@ -4,7 +4,7 @@
  */
 import { state } from './state.js';
 import { routeEdges, collectSegments, canShareTrunk, pathBlockedByNodes, pathCrossesBody } from '/core/routing.js';
-import { mergeSharedRoutes } from '/core/layout-metrics.js';
+import { RouteBoard, followMove } from '/core/route-board.js';
 import { refineRoutes } from './refine-routes.js';
 import { REFINE_LATER, canRefineLater } from './refine-later.js';
 import { placeNodeInHierarchy } from './hierarchy.js';
@@ -51,12 +51,12 @@ function nodeSnapTargets(nodes, node, x, y, tolerance, connected, visible) {
 
 /** 优先尝试吸附；被节点或容器挡住时沿两个轴分别贴边移动。 */
 function moveNodeNoOverlap(drag, tx, ty, { tolerance = 0, connected = new Set(), visible = () => true } = {}) {
-  const { node, view, minX, minY } = drag;
+  const { node, view } = drag;
   const { x: oldX, y: oldY } = node;
-  const x = Math.max(minX, tx), y = Math.max(minY, ty);
+  const x = tx, y = ty;
   const targets = nodeSnapTargets(view.nodes, node, x, y, tolerance, connected, visible);
-  const sx = Math.max(minX, targets.x?.position ?? x);
-  const sy = Math.max(minY, targets.y?.position ?? y);
+  const sx = targets.x?.position ?? x;
+  const sy = targets.y?.position ?? y;
   const place = (nx, ny) => (nx === node.x && ny === node.y) ||
     (!collidesWith(view.nodes, node, nx, ny) && placeNodeInHierarchy(drag, nx, ny));
   const attempts = [[sx, sy], [sx, y], [x, sy], [x, y]];
@@ -104,8 +104,7 @@ function segmentSnapTargets(view, edge, axis, across, endpoints, a, b) {
   const occupied = new Set();
   for (const other of view.edges) {
     if (other === edge) continue;
-    const related = ((edge.from && other.from === edge.from) || (edge.to && other.to === edge.to)) &&
-      other.kind === edge.kind && (edge.kind !== 'var' || other.via === edge.via) && canShareTrunk(edge, other);
+    const related = edge.from && other.kind === edge.kind && (edge.kind !== 'var' || other.via === edge.via) && canShareTrunk(edge, other);
     const corridors = collectSegments([other]);
     for (const s of horizontal ? corridors.h : corridors.v) {
       const from = s[direction + '1'], to = s[direction + '2'];
@@ -176,43 +175,47 @@ function edgePoints(e) {
 }
 
 /** 对一组边做增量重路由（其余边的线段作为避让约束） */
-function rerouteScope(subset, preservePaths = false) {
+function rerouteScope(subset) {
   const v = state.view;
   if (!v || !subset.length) return;
   const affected = new Set(subset);
   const others = v.edges.filter((e) => !affected.has(e));
-  routeEdges(v.nodes, subset, { existing: collectSegments(others), preservePaths });
-}
-
-/** 节点拖动过程中：只实时重路由与该节点相连的边 */
-function liveReroute(nodeId) {
-  const v = state.view;
-  if (!v) return;
-  rerouteScope(v.edges.filter((e) => e.from === nodeId || e.to === nodeId));
+  routeEdges(v.nodes, subset, { existing: collectSegments(others) });
 }
 
 /**
- * 移动时仅重布受影响的线；颜色等全局变化时重布全部，并扩展画布尺寸。
- * later：大图允许把精修留到后台，此时返回受影响的线，由调用方交给 refineLater；已经全部做完时返回 null。
+ * 拖动一个节点时逐帧重布与它相连的边 edges。画面索引只在按下时建一次；
+ * 每帧都从按下时的折线出发，只调整端部，避免逐帧重新选面和改走廊。
  */
-function fullReroute(movedIds = null, { later = false } = {}) {
+function beginFollow(view, edges) {
+  const paths = edges.map((e) => e.points.map((p) => p.slice()));
+  let board = null;
+  const restore = () => edges.forEach((e, i) => { e.points = paths[i].map((p) => p.slice()); });
+  return {
+    restore,
+    follow() {
+      restore();
+      followMove(board ||= new RouteBoard(view), edges);
+    },
+  };
+}
+
+/**
+ * 松手后只重布相连的和被新位置挡住的线，并扩展画布尺寸。
+ * later：大图允许把择优留到后台，此时返回受影响的线，由调用方交给 refineLater；已经全部做完时返回 null。
+ */
+function fullReroute(movedIds, { later = false } = {}) {
   const v = state.view;
   if (!v) return null;
-  let postponed = null;
-  let affected = v.edges;
-  if (movedIds) {
-    const moved = v.nodes.filter((n) => movedIds.has(n.id));
-    affected = v.edges.filter((e) => movedIds.has(e.from) || movedIds.has(e.to) ||
-      pathBlockedByNodes(e.points, moved, new Set([e.from, e.to])));
-    rerouteScope(affected, true);
-    if (later && affected.length * v.edges.length > REFINE_LATER && canRefineLater()) postponed = affected;
-    else refineRoutes(v, movedIds, affected);
-  } else {
-    routeEdges(v.nodes, v.edges, { bounds: { minX: 40, maxX: Math.max(v.width, 600) } });
-    mergeSharedRoutes(v, affected);
-  }
-  let maxX = 0;
-  let maxY = 0;
+  const moved = v.nodes.filter((n) => movedIds.has(n.id));
+  const affected = v.edges.filter((e) => movedIds.has(e.from) || movedIds.has(e.to) ||
+    pathBlockedByNodes(e.points, moved, new Set([e.from, e.to])));
+  // 先跟着新位置调整端部，画面立刻合法；再重新择优，大图上这一步放到后台。
+  const board = new RouteBoard(v);
+  followMove(board, affected);
+  const postponed = later && affected.length * v.edges.length > REFINE_LATER && canRefineLater() ? affected : null;
+  if (!postponed) refineRoutes(v, movedIds, affected, board);
+  let minX = Infinity, minY = Infinity, maxX = 0, maxY = 0;
   for (const n of v.nodes) {
     maxX = Math.max(maxX, n.x + n.w);
     maxY = Math.max(maxY, n.y + n.h);
@@ -221,13 +224,16 @@ function fullReroute(movedIds = null, { later = false } = {}) {
     for (const p of e.points || []) {
       if (p[0] > maxX) maxX = p[0];
       if (p[1] > maxY) maxY = p[1];
+      if (p[0] < minX) minX = p[0];
+      if (p[1] < minY) minY = p[1];
     }
   }
   v.width = Math.max(v.width, maxX + 40);
   v.height = Math.max(v.height, maxY + 40);
   for (const c of v.containers || []) if (c.root) {
-    c.w = Math.max(c.w, v.width);
-    c.h = Math.max(c.h, v.height);
+    // 线从左边或上边绕出去时，工程框也往那边长
+    const left = minX < c.x ? minX - 24 : c.x, top = minY < c.y ? minY - 24 : c.y;
+    Object.assign(c, { x: left, y: top, w: Math.max(c.x + c.w, v.width) - left, h: Math.max(c.y + c.h, v.height) - top });
   }
   return postponed;
 }
@@ -237,6 +243,6 @@ export {
   moveEdgeSegment,
   edgePoints,
   rerouteScope,
-  liveReroute,
+  beginFollow,
   fullReroute,
 };

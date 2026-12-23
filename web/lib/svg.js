@@ -10,7 +10,9 @@ import { labelLayout } from './edge-labels.js';
 import { sceneOf } from './scene-index.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
-import { fitText, namePlan, nodeName, textWidth } from './paint.js';
+import { frameTitle, isFurther } from '/core/frames.js';
+import { fitText, namePlan, nodeName, stepInk, stepLook, textWidth } from './paint.js';
+import { stepSvg } from '/core/step-svg.js';
 import { nodeTag, nodeTagSvg } from './node-tag.js';
 
 /** 只接受 #RRGGBB：n.color 可经 /api/overlay 落库，导出的 SVG 会被浏览器直接打开 */
@@ -77,6 +79,12 @@ function buildSVG() {
   }
   out.push('</defs>');
 
+  if (v.steps) {
+    out.push(stepSvg(v, { say: t, measure: textWidth, inkOf: stepInk, lookOf: stepLook }));
+    for (const { label, rect } of labels) out.push(labelSvg(label, rect, THEME.bg));
+    return [...out, '</svg>'].join('\n');
+  }
+
   // 层次与画布一致：框底色 → 连线 → 标题 → 函数框 → 标签，线从标题下面穿过。
   const titles = [];
   if (v.containers) {
@@ -96,12 +104,12 @@ function buildSVG() {
   if (v.groups) {
     for (const [index, g] of v.groups.entries()) {
       out.push(
-        `<rect x="${g.x.toFixed(1)}" y="${g.y.toFixed(1)}" width="${g.w.toFixed(1)}" height="${g.h.toFixed(1)}" rx="12" fill="${hexToRgba(THEME.container.fill, 0.45)}" stroke="${hexToRgba(THEME.container.stroke, 0.6)}" stroke-width="1.2"/>`
+        `<rect x="${g.x.toFixed(1)}" y="${g.y.toFixed(1)}" width="${g.w.toFixed(1)}" height="${g.h.toFixed(1)}" rx="12" fill="${hexToRgba(THEME.container.fill, 0.45)}" stroke="${hexToRgba(THEME.container.stroke, 0.6)}" stroke-width="1.2"${isFurther(g) ? ' stroke-dasharray="7 5"' : ''}/>`
       );
       titles.push(
         `<clipPath id="group-${index}"><rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="12"/></clipPath><rect x="${g.x}" y="${g.y}" width="${g.w}" height="26" fill="${hexToRgba(THEME.container.stroke, 0.5)}" clip-path="url(#group-${index})"/>`
       );
-      titles.push(boxTitle(g.label, g.w - 20, 500, `x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" fill="#0C447C"`));
+      titles.push(boxTitle(frameTitle(g, t('frame.further')), g.w - 20, 500, `x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" fill="#0C447C"`));
     }
   }
 

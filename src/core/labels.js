@@ -173,6 +173,7 @@ export function callOrderForEdge(view, edge) {
 export function displayEdgeLabels(edge, labels = [], viewOrCaller) {
   if (labels.some((l) => l.preset === 'call') || numberedCallLabel(labels)) return labels;
   if (!['direct', 'macro', 'fnptr'].includes(edge?.kind)) return labels;
+  if (viewOrCaller?.steps) return labels; // 步骤版面把次序写成线上的小数字，不再自动加标签
   let orderNum = null;
   if (typeof viewOrCaller === 'string') {
     if (edge.from !== viewOrCaller || !edge.callNumbers?.length) return labels;

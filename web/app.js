@@ -119,7 +119,9 @@ let ambiguousNames = [], movedFrom = {};
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
   const startedSelected = state.selected;
-  const previous = incremental && !state.at && state.view ? state.view : null;
+  // 撤销时重新分析过代码、旧图不能直接用的，也按当时的位置摆放。
+  const before = opts.back?.view, restored = before?.projectId === state.view?.projectId && before?.comparison?.id === state.view?.comparison?.id ? before : null;
+  const previous = !state.at && (restored || (incremental && state.view)) || null;
   if (state.pairFlow) clearPairFlow();
   stopCamAnim();
   // 请求成功后才记录跳转；聚焦查找失败时保留原画布和范围。

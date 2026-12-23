@@ -42,9 +42,9 @@ const jobs = {
     const { buildDataflowIndex } = await import('./dataflow.js');
     return buildDataflowIndex(await restoreModel(model));
   },
-  async layout(args) {
-    const { layoutElk } = await import('./layout-elk.js');
-    return layoutElk(...args);
+  async layout([nodes, edges, options]) {
+    const { cachedLayout } = await import('./layout-cache.js');
+    return cachedLayout(nodes, edges, options, { share: true });
   },
   async cache({ model, maxBytes }) {
     const { packModel } = await import('./model-cache.js');

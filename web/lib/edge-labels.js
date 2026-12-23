@@ -131,7 +131,7 @@ function labelsOf(scene) {
   const callers = new Map(), lists = new Map();
   for (const e of scene.view.edges) {
     let own = callers.get(e.from);
-    if (!own) callers.set(e.from, own = { edges: scene.callsFrom(e.from).filter((call) => scene.node(call.to)) });
+    if (!own) callers.set(e.from, own = { steps: scene.view.steps, edges: scene.callsFrom(e.from).filter((call) => scene.node(call.to)) });
     lists.set(e, visibleEdgeLabels(e, own));
   }
   labelLists.set(scene, { stamp, lists });

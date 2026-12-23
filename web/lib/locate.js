@@ -5,6 +5,7 @@
  * 只依赖 state / camera / render / hooks，不依赖 panels 或 menu，
  * 避免「文件树 → 定位 → 文件树」的循环引用。
  */
+import { frameOf } from '/core/frames.js';
 import { state } from './state.js';
 import { boxInViewport, focusBox } from './camera.js';
 import { draw } from './render.js';
@@ -58,17 +59,17 @@ export function peekNode(id) {
  */
 export async function locateBox(kind, id, fnIds = []) {
   const pick = (v) => (kind === 'file' ? v && v.groups : v && v.containers) || [];
-  let box = pick(state.view).find((b) => b.id === id);
+  let box = frameOf(pick(state.view), id);
 
   if (!box) {
     const roots = fnIds.slice(0, 12); // 多入口加载，太多会把图撑爆
     if (!roots.length) return false;
     await hooks.loadView(roots, { fitOnLoad: false, binding: null, browsed: true });
-    box = pick(state.view).find((b) => b.id === id);
+    box = frameOf(pick(state.view), id);
   }
   if (!box) return false;
   if (state.pairFlow) clearPairFlow({ paint: false });
-  applySelection(state, { box: { kind, id } });
+  applySelection(state, { box: { kind, id: box.id, path: box.path } });
   hooks.renderDetail(null);
   renderLabelPanel();
   focusBox(box, 70, { keepZoom: false });

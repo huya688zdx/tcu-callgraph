@@ -415,7 +415,7 @@ export function savePage(force = false) {
     selected: state.selected,
     selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null,
     // 有选中的函数时范围就是它的文件，不必另记来源。
-    ctxBox: state.selected && state.ctxBox ? { kind: state.ctxBox.kind, id: state.ctxBox.id } : state.ctxBox,
+    ctxBox: state.selected && state.ctxBox ? { kind: state.ctxBox.kind, id: state.ctxBox.id, path: state.ctxBox.path } : state.ctxBox,
     cam: { ...cam },
     at: state.at,
     ...canvasFields(),

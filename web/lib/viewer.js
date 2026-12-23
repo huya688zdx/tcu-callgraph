@@ -183,7 +183,7 @@ function click(e) {
     const next = trunk && nextEndpointPick(trunk, hit.node.id, { selectedEdge: state.selectedEdge, group, focusNode: state.trunkFocusNode });
     if (next) select({ edge: next.edge, trunkHits: trunk, trunkGroup: next.group, focusNode: hit.node.id });
     else selectNode(hit.node);
-  } else if (hit.title) select({ box: { kind: hit.title.kind, id: hit.title.box.id } });
+  } else if (hit.title) select({ box: { kind: hit.title.kind, id: hit.title.box.id, path: hit.title.box.path } });
   else if (hit.edges?.length === 1) select({ edge: hit.edges[0] });
   else if (hit.edges) {
     const continuing = trunk?.length === hit.edges.length && trunk.every((x) => hit.edges.includes(x)), next = nextTrunkPick(hit.edges, { selectedEdge: state.selectedEdge, group, continuing });

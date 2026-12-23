@@ -2552,7 +2552,6 @@ function clearCanvasAxis(rects, obstacles, axis, direction = 1) {
     if (low >= offset) break;
     offset = Math.max(offset, high);
   }
-  if (direction < 0 && rects.some(rect => rect[axis] < offset)) return clearCanvasAxis(rects, obstacles, axis);
   return direction * offset;
 }
 
@@ -2608,7 +2607,7 @@ function arrangementBoxGeometry(view, targets) {
       if (r.x + r.w > maxX) maxX = r.x + r.w;
       if (r.y + r.h > maxY) maxY = r.y + r.h;
     }
-    const left = Math.max(0, minX - pad);
+    const left = minX - pad;
     const upper = minY - top;
     const right = maxX + pad;
     const bottom = maxY + pad;
@@ -2629,14 +2628,17 @@ function arrangementBoxGeometry(view, targets) {
     const children = boxes.filter(candidate => inside(dir, candidate));
     if (!children.some(child => expanded.has(child))) continue;
     if (dir.box.root) {
-      const { pad } = contentPadding(dir);
+      const { pad, top } = contentPadding(dir);
+      let minX = dir.bounds.x, minY = dir.bounds.y;
       let maxX = dir.bounds.x + dir.bounds.w;
       let maxY = dir.bounds.y + dir.bounds.h;
       for (const child of children) {
         maxX = Math.max(maxX, child.bounds.x + child.bounds.w + pad);
         maxY = Math.max(maxY, child.bounds.y + child.bounds.h + pad);
+        minX = Math.min(minX, child.bounds.x - pad);
+        minY = Math.min(minY, child.bounds.y - top);
       }
-      Object.assign(dir.bounds, { w: maxX - dir.bounds.x, h: maxY - dir.bounds.y });
+      Object.assign(dir.bounds, { x: minX, y: minY, w: maxX - minX, h: maxY - minY });
       expanded.add(dir);
       continue;
     }
@@ -2646,21 +2648,7 @@ function arrangementBoxGeometry(view, targets) {
 }
 
 function expandedArrangementBoxes(view, targets) {
-  const { expanded, boxes, directories } = arrangementBoxGeometry(view, targets);
-  for (const entry of expanded) {
-    if (entry.box.root) {
-      const minY = entry.bounds.y + contentPadding(entry).top;
-      if (boxes.some(child => inside(entry, child) && child.bounds.y < minY)) {
-        return { error: '画布顶部没有足够空间容纳文件框或目录的标题，请下移目标位置' };
-      }
-      continue;
-    }
-    const parent = directories.find(candidate => inside(candidate, entry));
-    const minY = parent?.box.root ? parent.bounds.y + contentPadding(parent).top : 0;
-    if (entry.bounds.y < minY) {
-      return { error: '画布顶部没有足够空间容纳文件框或目录的标题，请下移目标位置' };
-    }
-  }
+  const { expanded, boxes } = arrangementBoxGeometry(view, targets);
   for (const a of expanded) for (const b of boxes) {
     if (a !== b && !inside(a, b) && !inside(b, a) &&
         rectangleOverlapArea(a.bounds, b.bounds) > rectangleOverlapArea(a.box, b.box) + 0.01) {
@@ -2714,7 +2702,7 @@ function applyArrangedPositions(view, positions, groupMode, previous) {
     view.width = Math.max(view.width, x + 24);
     view.height = Math.max(view.height, y + 24);
   }
-  for (const box of view.containers) if (box.root) Object.assign(box, { w: view.width, h: view.height });
+  for (const box of view.containers) if (box.root) Object.assign(box, { w: view.width - box.x, h: view.height - box.y });
 }
 
 /**
@@ -4240,10 +4228,9 @@ export const server = http.createServer(async (req, res) => {
             } else if (['x', 'y', 'dx', 'dy'].every(k => move[k] === undefined)) {
               return fail('请提供目标坐标、移动偏移或相对位置');
             }
-            target.x = Math.max(0, (move.x ?? target.x) + (move.dx ?? 0));
-            target.y = Math.max(0, (move.y ?? target.y) + (move.dy ?? 0));
+            target.x = (move.x ?? target.x) + (move.dx ?? 0);
+            target.y = (move.y ?? target.y) + (move.dy ?? 0);
             if (relativeLimit !== undefined) {
-              if (direction < 0 && relativeLimit < 0) return fail('参照节点在该方向没有足够空间');
               target[axis] = direction > 0 ? Math.max(target[axis], relativeLimit) : Math.min(target[axis], relativeLimit);
             }
             const dx = target.x - node.x, dy = target.y - node.y;
@@ -4266,9 +4253,9 @@ export const server = http.createServer(async (req, res) => {
           if (selected.length < 2) return fail('请选择至少两个不同的画布节点');
           const obstacles = nodes.filter(n => !selected.includes(n));
           const [across, length] = axis === 'x' ? ['y', 'w'] : ['x', 'h'];
-          const line = Math.max(0, selected[0][across]);
+          const line = selected[0][across];
           selected.sort((a, b) => a[axis] - b[axis]);
-          const targets = selected.map(n => ({ ...n, [across]: line, [axis]: Math.max(0, n[axis]) }));
+          const targets = selected.map(n => ({ ...n, [across]: line }));
           if (args.distribute === true) {
             const gap = gapOf(args.gap);
             for (let i = 1; i < targets.length; i++) targets[i][axis] = targets[i - 1][axis] + targets[i - 1][length] + gap;
@@ -4323,8 +4310,8 @@ export const server = http.createServer(async (req, res) => {
           const shiftEntry = (entry, dx, dy) => {
             const members = boxMembers(entry);
             for (const n of members) {
-              n.x = Math.max(24, Math.round(n.x + dx));
-              n.y = Math.max(48, Math.round(n.y + dy));
+              n.x = Math.round(n.x + dx);
+              n.y = Math.round(n.y + dy);
               updated.set(n.id, n);
             }
           };
@@ -4353,14 +4340,14 @@ export const server = http.createServer(async (req, res) => {
                 targetX = anchor.x;
                 targetY = anchor.y;
                 if (move.placement === 'right') targetX = anchor.x + anchor.w + gap;
-                else if (move.placement === 'left') targetX = Math.max(24, anchor.x - cur.w - gap);
+                else if (move.placement === 'left') targetX = anchor.x - cur.w - gap;
                 else if (move.placement === 'below') targetY = anchor.y + anchor.h + gap;
-                else if (move.placement === 'above') targetY = Math.max(48, anchor.y - cur.h - gap);
+                else if (move.placement === 'above') targetY = anchor.y - cur.h - gap;
               } else {
-                if (canvasNumber(move.x)) targetX = Math.max(24, move.x);
-                if (canvasNumber(move.y)) targetY = Math.max(48, move.y);
-                if (canvasNumber(move.dx)) targetX = Math.max(24, targetX + move.dx);
-                if (canvasNumber(move.dy)) targetY = Math.max(48, targetY + move.dy);
+                if (canvasNumber(move.x)) targetX = move.x;
+                if (canvasNumber(move.y)) targetY = move.y;
+                if (canvasNumber(move.dx)) targetX += move.dx;
+                if (canvasNumber(move.dy)) targetY += move.dy;
                 axis = Math.abs(targetX - cur.x) >= Math.abs(targetY - cur.y) ? 'x' : 'y';
                 direction = (axis === 'x' ? targetX - cur.x : targetY - cur.y) < 0 ? -1 : 1;
               }
@@ -4389,8 +4376,8 @@ export const server = http.createServer(async (req, res) => {
             items.sort((a, b) => a.rect[axis] - b.rect[axis]);
             const across = axis === 'x' ? 'y' : 'x';
             const length = axis === 'x' ? 'w' : 'h';
-            const line = Math.max(across === 'y' ? 48 : 24, items[0].rect[across]);
-            let cursor = Math.max(axis === 'x' ? 24 : 48, items[0].rect[axis]);
+            const line = items[0].rect[across];
+            let cursor = items[0].rect[axis];
             for (const item of items) {
               const next = { ...item.rect, [across]: line, [axis]: cursor };
               shiftEntry(item.entry, next.x - item.rect.x, next.y - item.rect.y);
@@ -9170,7 +9157,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // 共享路由模块（浏览器端动态重路由用）
-    if (u.pathname === '/core/routing.js' || u.pathname === '/core/layout-metrics.js') {
+    if (['/core/routing.js', '/core/route-index.js', '/core/route-search.js', '/core/route-board.js', '/core/layout-metrics.js', '/core/frames.js', '/core/file-pieces.js', '/core/step-paint.js', '/core/step-picture.js', '/core/step-svg.js'].includes(u.pathname)) {
       return sendFile(res, path.join(__dirname, 'core', path.basename(u.pathname)), {
         'Content-Type': 'text/javascript; charset=utf-8',
         'Cache-Control': 'no-store',

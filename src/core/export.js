@@ -10,16 +10,17 @@ import { roundedPathD } from './routing.js';
 import { callNumbers, callSequence } from './call-sequence.js';
 import { needsCounterAnalysis, withTaskPeriods } from './task-periods.js';
 import { buildDataflowIndex } from './dataflow.js';
-import { exportNodeFill, layoutExportEdgeLabels } from './export-svg.js';
+import { exportNodeFill, exportSvg as viewSvg, layoutExportEdgeLabels } from './export-svg.js';
 import { deletedEdgeMarkSvg, LABEL_PRESETS, labelSvg } from './labels.js';
 import { canvasPeriodBadge, nodePeriodBadge, periodBadgeSvg, periodSubtitle } from '../../web/lib/period-text.js';
 import { nodeSubtitle } from '../../web/lib/variant-text.js';
 
 export function buildSVGFromLayout(laid) {
+  if (laid.steps) return viewSvg(laid);
   const pad = 24;
   const labels = layoutExportEdgeLabels(laid);
   let minX = 0, minY = 0, maxX = laid.width, maxY = laid.height;
-  for (const { rect } of labels) {
+  for (const rect of [...laid.nodes, ...(laid.groups || []), ...(laid.containers || []), ...labels.map((l) => l.rect)]) {
     minX = Math.min(minX, rect.x);
     minY = Math.min(minY, rect.y);
     maxX = Math.max(maxX, rect.x + rect.w);

@@ -1,6 +1,7 @@
 /**
  * AI 助手：把各部分接到一起。对话的保存、发送和接收在这里，画面各归各的模块（见 docs/AI助手.md）。
  */
+import { frameOf } from '/core/frames.js';
 import { getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, sanitizeCodeAttachments } from './ai-code-attachments.js';
@@ -636,7 +637,7 @@ function highlightItem(item, on) {
   const view = state.view;
   if (!view) return;
   if (item.kind === 'file') {
-    const box = (item.containerKind === 'dir' ? view.containers : view.groups)?.find(entry => entry.id === item.path);
+    const box = frameOf(item.containerKind === 'dir' ? view.containers : view.groups, item.path);
     if (box) state.flash = { box, until: Infinity, dur: 1, fromChip: true };
   } else {
     const [from, to] = describeChip(item).ids || [];
@@ -692,6 +693,7 @@ function buildCanvasLayoutSnapshot() {
     })),
     groups: (v.groups || []).slice(0, 600).map((g) => ({
       id: g.id,
+      ...(g.path && { path: g.path }),
       x: Math.round(g.x),
       y: Math.round(g.y),
       w: Math.round(g.w),

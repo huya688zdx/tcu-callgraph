@@ -333,7 +333,8 @@ test('体积：固定部分和每个节点、每条线的增量都有上限', as
   const small = await size();
   t.diagnostic(`空图 ${small} 字节；${n} 个节点、${e} 条线 ${big} 字节，平均每个 ${((big - small) / (n + e)).toFixed(1)} 字节`);
   // 超出时先看新加的东西看图的人用不用得到，确有必要再调高。
-  assert.ok(small < 76000, `固定部分 ${small}`);
+  // 步骤版面的画法（文件框、第二行、箭头、标记）看图的人一打开就要用，因此从 76000 调到 82000。
+  assert.ok(small < 82000, `固定部分 ${small}`);
   assert.ok((big - small) / (n + e) < 40, `每个节点或连线 ${(big - small) / (n + e)}`);
 });
 

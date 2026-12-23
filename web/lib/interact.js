@@ -3,6 +3,7 @@ import { edgeCaption, isDataEdge } from './edge-flow.js';
  * 画布交互：命中测试、拖拽移动、连线、折线手柄、滚轮平移与缩放
  * 事件在模块加载时一次性绑定
  */
+import { framesOf, isFurther, pathOf } from '/core/frames.js';
 import { t } from '../i18n.js';
 import { nodePeriodBadge } from './period-text.js';
 import { els, state, cam, esc, edgeKey, THEME } from './state.js';
@@ -10,6 +11,7 @@ import {
   moveNodeNoOverlap,
   moveEdgeSegment,
   rerouteScope,
+  beginFollow,
   fullReroute,
   edgePoints,
 } from './geometry.js';
@@ -254,14 +256,7 @@ function moveSeg(seg, x, y, tolerance = 0) {
   return moveEdgeSegment(state.view, seg, x, y, tolerance);
 }
 
-/**
- * 拖拽节点时的重路由缓存。
- * liveReroute 每帧都要 filter 一遍全表边、再 collectSegments 一遍其余边，
- * 但这两个集合在一帧内是不变的，所以在 pointerdown 时算一次：
- *   related  = 与该节点相连的边（每帧只重布这些）
- *   segments = 其余边的线段（作为避让约束）
- * 等价于 geometry.js 的 liveReroute(nodeId)，只是把 O(E) 的准备工作挪到了拖拽开始。
- */
+/** 拖拽节点时的布线状态，在 pointerdown 时备好：connected 是相连的节点，routes 逐帧重布相连的边（见 beginFollow）。 */
 let dragCache = null;
 let moveFrame = 0;
 let pendingMove = null;
@@ -351,7 +346,7 @@ function cancelDrag() {
   }
   if (state.dragNode) {
     cancelNodeMove(state.dragNode);
-    dragCache?.related.forEach((ed, i) => { ed.points = dragCache.paths[i].map((p) => [...p]); });
+    dragCache?.routes.restore();
   }
   resetDragState();
   state.panMoved = false;
@@ -378,12 +373,12 @@ function hitBox(e) {
 function boxAiDetail({ kind, box }) {
   // 按周期生成的分组没有对应的源码路径。
   if (state.groupMode === 'period' && !box.root) return null;
-  return fileAiDetail(box.id, kind, box.label || box.id);
+  return fileAiDetail(pathOf(box), kind, box.label || box.id);
 }
 
 function selectBox(hit, { unlock = false } = {}) {
   if (state.pairFlow) clearPairFlow({ paint: false });
-  applySelection(state, { box: { kind: hit.kind, id: hit.box.id } });
+  applySelection(state, { box: { kind: hit.kind, id: hit.box.id, path: hit.box.path } });
   if (unlock) state.moveTarget = { kind: hit.kind, item: hit.box, view: state.view };
   renderDetail(null, boxAiDetail(hit));
   renderVars();
@@ -526,8 +521,8 @@ els.cv.addEventListener('contextmenu', (e) => {
     if (detail && !window.__EXPORT) sections.push({ items: [{ value: 'askAi', label: 'ai.askFile' }] });
     showMenuSections(e.clientX, e.clientY, title, sections, (v) => {
       if (v === 'askAi') return askAi(detail);
-      if (v === 'addFn') return openManualNodeDialog({ file: box.box.id, kind: 'fn' });
-      if (v === 'addVar') return openManualNodeDialog({ file: box.box.id, kind: 'var' });
+      if (v === 'addFn') return openManualNodeDialog({ file: pathOf(box.box), kind: 'fn' });
+      if (v === 'addVar') return openManualNodeDialog({ file: pathOf(box.box), kind: 'var' });
       if (v === 'unlockBox') return selectBox(box, { unlock: true });
       if (v === 'fitBox') {
         pushHistory();
@@ -535,7 +530,7 @@ els.cv.addEventListener('contextmenu', (e) => {
         draw();
         return;
       }
-      revealInTree(box.kind, box.box.id);
+      revealInTree(box.kind, pathOf(box.box));
     });
     return;
   }
@@ -659,12 +654,9 @@ els.cv.addEventListener('pointerdown', (e) => {
     state.dragNode = beginNodeMove(state.view, n);
     state.dragStart = { x: e.clientX, y: e.clientY, nx: n.x, ny: n.y };
     state.dragMoved = false;
-    // 拖拽期间每帧都要重布这些边：相关边与其他边线段只在这里算一次
     const related = state.view.edges.filter((ed) => ed.from === n.id || ed.to === n.id);
-    const others = state.view.edges.filter((ed) => ed.from !== n.id && ed.to !== n.id);
-    const connected = new Set(related.map((ed) => ed.from === n.id ? ed.to : ed.from));
-    dragCache = { related, connected, segments: collectSegments(others),
-      slow: related.length * state.view.edges.length > PREVIEW_WORK ? 2 : 0, paths: related.map((ed) => ed.points.map((p) => p.slice())) };
+    dragCache = { related, connected: new Set(related.map((ed) => ed.from === n.id ? ed.to : ed.from)),
+      slow: related.length * state.view.edges.length > PREVIEW_WORK ? 2 : 0, routes: beginFollow(state.view, related) };
     els.cv.setPointerCapture(e.pointerId);
     return;
   }
@@ -842,20 +834,18 @@ function handlePointerMove(e) {
 
 const FRAME_BUDGET = 12, PREVIEW_WORK = 12000;
 /**
- * 拖动函数时的连线预览。大图里连着几十条线的函数布一次线要几百毫秒，跟不上手：一眼就知道太多的（要布的线数 × 全图线数）
- * 从一开始就只拉伸接头，其余的先试着布线，超时了再改。松手时都会重新布好。
+ * 拖动函数时的连线预览。大图里连着几十条线的函数逐帧接线会跟不上手：一眼就知道太多的（要布的线数 × 全图线数）
+ * 从一开始就只拉伸接头，其余的先试着避让，超时了再改。松手时都会重新布好。
  */
 function previewRoutes(node) {
-  const { related, paths, segments } = dragCache, dx = node.x - state.dragStart.nx, dy = node.y - state.dragStart.ny;
+  const { related, routes } = dragCache, dx = node.x - state.dragStart.nx, dy = node.y - state.dragStart.ny;
   if (dragCache.slow >= 2) {
-    related.forEach((ed, i) => {
-      ed.points = ed.from === ed.to ? paths[i].map(([x, y]) => [x + dx, y + dy]) : stretchPath(paths[i], ed.from === node.id, dx, dy);
-    });
+    routes.restore();
+    for (const ed of related) ed.points = ed.from === ed.to ? ed.points.map(([x, y]) => [x + dx, y + dy]) : stretchPath(ed.points, ed.from === node.id, dx, dy);
     return;
   }
   const start = performance.now();
-  related.forEach((ed, i) => { ed.points = paths[i].map((p) => p.slice()); });
-  routeEdges(state.view.nodes, related, { existing: segments, preservePaths: true });
+  routes.follow();
   const took = performance.now() - start;
   if (took > FRAME_BUDGET) dragCache.slow += (took > FRAME_BUDGET * 3 ? 2 : 1); // 偶尔一次超时不算
 }
@@ -931,7 +921,8 @@ function tooltipOf(hit) {
     else if (edge === state.selectedEdge && canEdit()) lines.push(minor(t('canvas.edgeInactive')));
   } else if (hit.kind === 'title') {
     const { kind, box } = hit.title;
-    lines.push(`<b>${esc(box.label || box.id)}</b>`);
+    lines.push(`<b>${esc(box.label || pathOf(box))}</b>`);
+    if (isFurther(box)) lines.push(esc(pathOf(box)), minor(t('frame.furtherHint', { n: framesOf(state.view.groups, box).length })));
     if (moveReady(kind, box)) lines.push(minor(t('canvas.groupDragActive')));
     else if (pickedBox(state)?.kind === kind && state.ctxBox.id === box.id && canEdit()) lines.push(minor(t('canvas.groupDragInactive')));
   } else if (hit.kind === 'handle') {
@@ -1098,9 +1089,7 @@ els.cv.addEventListener('pointerup', (e) => {
 
   if (dragNode) {
     const { node, view, chain } = dragNode;
-    if (moved && originalNodeRoutes) {
-      originalNodeRoutes.related.forEach((edge, i) => { edge.points = originalNodeRoutes.paths[i]; });
-    }
+    if (moved) originalNodeRoutes?.routes.restore();
     if (view === state.view && moved && (node.x !== dragStart.nx || node.y !== dragStart.ny)) {
       settleMove(new Set([node.id]), view, chain.length ? node.group : null); // 只处理相连或被新位置挡住的线
     } else if (moved) cancelNodeMove(dragNode);

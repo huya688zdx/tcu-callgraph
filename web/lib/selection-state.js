@@ -29,7 +29,7 @@ const edgeId = (e) => `${e.from}->${e.to}:${e.line}`;
  *   null                                  清空
  *   { node, group }                       函数 / 变量，group 为它所在的文件框
  *   { nodes: Set }                        多选函数
- *   { box: { kind, id } }                 文件框 / 目录
+ *   { box: { kind, id, path } }           文件框 / 目录；path 是文件路径，与 id 相同时可以不给
  *   { edge, labelId, trunkHits, trunkGroup, focusNode, directPair }  连线、标签或共线分支
  */
 export function applySelection(s, target) {
@@ -37,7 +37,10 @@ export function applySelection(s, target) {
   if (!target) return s;
   if (target.node) {
     s.selected = target.node;
-    if (target.group) s.ctxBox = { kind: 'file', id: target.group, of: target.node };
+    if (target.group) {
+      const path = s.view?.groups?.find((g) => g.id === target.group)?.path;
+      s.ctxBox = { kind: 'file', id: target.group, ...(path && { path }), of: target.node };
+    }
   } else if (target.nodes) {
     if (target.nodes.size) s.multiSelection = { kind: 'nodes', nodes: target.nodes, view: s.view };
   } else if (target.box) {

@@ -56,18 +56,6 @@ export function beginHierarchyMove(view, selection) {
   const positions = nodes.map((n) => ({ item: n, x: n.x, y: n.y }));
   const restoreList = [...rects, ...positions];
   const origin = rects.find((r) => r.item === selection.box);
-  let minMoveX = Infinity, minMoveY = Infinity;
-  for (const { box } of moving) {
-    if (box.x < minMoveX) minMoveX = box.x;
-    if (box.y < minMoveY) minMoveY = box.y;
-  }
-  if (!Number.isFinite(minMoveX)) minMoveX = 0;
-  if (!Number.isFinite(minMoveY)) minMoveY = 0;
-  // 留出祖先容器左侧/顶部内边距，避免拖拽贴近画布左上边界时整块被拦停。
-  const topPadNeeded = ancestors.reduce((sum, a) => sum + (a.box.root ? 24 : 32), 0);
-  const leftPadNeeded = ancestors.reduce((sum, a) => sum + (a.box.root ? 24 : 10), 0);
-  minMoveX = Math.max(0, minMoveX - leftPadNeeded);
-  minMoveY = Math.max(0, minMoveY - topPadNeeded);
   const paths = [...internal, ...crossing].map((edge) => ({
     edge,
     internal: ids.has(edge.from) && ids.has(edge.to),
@@ -77,7 +65,7 @@ export function beginHierarchyMove(view, selection) {
   return {
     ...selection, view, boxes, moving, ancestors, watched, peers, ancestorChildren, initialOverlap,
     nodes, ids, internal, crossing, stationary,
-    origin, minMoveX, minMoveY,
+    origin,
     rects, positions, restoreList, paths,
     width: view.width, height: view.height, dx: 0, dy: 0, guides: [],
   };
@@ -136,9 +124,7 @@ export function stretchPath(src, fromMoves, dx, dy) {
 export function moveHierarchy(drag, dx, dy, tolerance = 0) {
   const origin = drag.origin || drag.rects.find((r) => r.item === drag.box);
   const peers = drag.peers || [];
-  const clampedDx = Math.max(-drag.minMoveX, dx);
-  const clampedDy = Math.max(-drag.minMoveY, dy);
-  const snapped = { x: clampedDx, y: clampedDy }, guides = [];
+  const snapped = { x: dx, y: dy }, guides = [];
   for (const [axis, size] of [['x', 'w'], ['y', 'h']]) {
     let best = tolerance, match = null;
     for (const peer of peers) for (const ratio of [0, 0.5, 1]) {
@@ -148,8 +134,6 @@ export function moveHierarchy(drag, dx, dy, tolerance = 0) {
     }
     if (match) { snapped[axis] += match.offset; guides.push(match); }
   }
-  snapped.x = Math.max(-drag.minMoveX, snapped.x);
-  snapped.y = Math.max(-drag.minMoveY, snapped.y);
 
   const watched = drag.watched || [...drag.moving, ...drag.ancestors];
   const initialOverlap = drag.initialOverlap;
@@ -174,7 +158,6 @@ export function moveHierarchy(drag, dx, dy, tolerance = 0) {
       b.h = bottom - b.y;
     }
     for (const a of watched) {
-      if (a.box.x < 0 || a.box.y < 0) return false;
       for (const b of drag.boxes) {
         if (a.box === b.box || inside(a, b) || inside(b, a)) continue;
         if (!overlap(a.box, b.box)) continue;
@@ -188,7 +171,7 @@ export function moveHierarchy(drag, dx, dy, tolerance = 0) {
   };
 
   let accepted = null;
-  for (const [tx, ty] of [[snapped.x, snapped.y], [clampedDx, clampedDy], [snapped.x, drag.dy], [drag.dx, snapped.y]]) {
+  for (const [tx, ty] of [[snapped.x, snapped.y], [dx, dy], [snapped.x, drag.dy], [drag.dx, snapped.y]]) {
     if (apply(tx, ty)) { accepted = [tx, ty]; break; }
   }
   // 鼠标跨过障碍时沿目标方向二分贴边滑动，不再卡死在旧坐标不跟手。
@@ -258,6 +241,7 @@ function minContentRect(target, items) {
   return { minX: minX - pad, minY: minY - top, maxX: maxX + pad, maxY: maxY + pad };
 }
 
+/** width、height 是内容的右边和下边。画布没有左上边界：框和函数可以在负坐标上，左边和上边由内容本身决定 */
 function syncViewBounds(view, boxes, { allowShrink = false, baseWidth = 480, baseHeight = 260 } = {}) {
   let maxX = allowShrink ? 480 : Math.max(480, baseWidth);
   let maxY = allowShrink ? 260 : Math.max(260, baseHeight);
@@ -292,17 +276,8 @@ export function beginNodeMove(view, node) {
       area: initialOverlap.get(overlapKey(target, b)) || 0,
     })),
   }));
-  let minX = 0, minY = 0;
-  for (const target of chain) {
-    const { pad, top } = contentPadding(target);
-    minX += pad;
-    minY += top;
-  }
   return {
     view, node, chain, boxes, initialOverlap,
-    // 兼容标题区或内边距较窄的旧布局，拖拽不会进一步压缩这两处边距。
-    minX: Math.max(0, Math.min(minX, node.x)),
-    minY: Math.max(0, Math.min(minY, node.y)),
     rects: [...chain.map(({ box }) => snapshotRect(box)), snapshotRect(node)],
     width: view.width, height: view.height,
   };
@@ -326,8 +301,8 @@ export function placeNodeInHierarchy(drag, x, y) {
   for (const target of chain) {
     const b = target.box;
     const content = minContentRect(target, target.items);
-    const left = Math.max(0, Math.min(b.x, content.minX));
-    const top = Math.max(0, Math.min(b.y, content.minY));
+    const left = Math.min(b.x, content.minX);
+    const top = Math.min(b.y, content.minY);
     const right = Math.max(b.x + b.w, content.maxX);
     const bottom = Math.max(b.y + b.h, content.maxY);
     Object.assign(b, { x: left, y: top, w: right - left, h: bottom - top });
@@ -415,14 +390,14 @@ export function resizeBox(drag, dx, dy) {
 
   if (edge.includes('w')) {
     const maxL = Math.min(right - minW, content ? Math.max(origin.x, content.minX) : right - minW);
-    left = Math.max(0, Math.min(origin.x + dx, maxL));
+    left = Math.min(origin.x + dx, maxL);
   }
   if (edge.includes('e')) {
     right = Math.max(origin.x + origin.w + dx, content ? Math.max(left + minW, content.maxX) : left + minW);
   }
   if (edge.includes('n')) {
     const maxT = Math.min(bottom - minH, content ? Math.max(origin.y, content.minY) : bottom - minH);
-    top = Math.max(0, Math.min(origin.y + dy, maxT));
+    top = Math.min(origin.y + dy, maxT);
   }
   if (edge.includes('s')) {
     bottom = Math.max(origin.y + origin.h + dy, content ? Math.max(top + minH, content.maxY) : top + minH);
@@ -448,11 +423,11 @@ export function resizeBox(drag, dx, dy) {
       const ab = Math.max(b.y + b.h, ...children.map((c) => c.y + c.h + pad));
       if (drag.edge.includes('w')) {
         const minLeft = Math.min(...children.map((c) => c.x - pad));
-        b.x = b.root ? Math.max(0, Math.min(b.x, minLeft)) : Math.min(b.x, minLeft);
+        b.x = Math.min(b.x, minLeft);
       }
       if (drag.edge.includes('n')) {
         const minTop = Math.min(...children.map((c) => c.y - topPad));
-        b.y = b.root ? Math.max(0, Math.min(b.y, minTop)) : Math.min(b.y, minTop);
+        b.y = Math.min(b.y, minTop);
       }
       b.w = ar - b.x;
       b.h = ab - b.y;
@@ -460,7 +435,6 @@ export function resizeBox(drag, dx, dy) {
     const rootBox = drag.boxes.find((b) => b.box.root)?.box;
     const watched = [drag, ...drag.ancestors];
     return watched.every((a) => {
-      if (a.box.x < 0 || a.box.y < 0) return false;
       if (rootBox && a.box !== rootBox && (a.box.x < rootBox.x || a.box.y < rootBox.y)) return false;
       return drag.boxes.every((b) => {
         if (a.box === b.box || inside(a, b) || inside(b, a)) return true;

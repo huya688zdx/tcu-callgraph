@@ -101,13 +101,23 @@ test('祖先向右扩展被同级文件框阻挡时，节点贴边并继续向�
   assert.deepEqual(drag.guides, []);
 });
 
-test('容器上方和左方扩展停在画布边界，各层保留内边距', () => {
+test('函数可以拖到左上方的负坐标，各层框跟着往外长并保留内边距', () => {
   const view = fixture();
-  const node = view.nodes[0], file = view.groups[0], [root, dir] = view.containers;
+  const node = view.nodes[0], file = view.groups[0], [root, dir] = view.containers, before = { ...dir };
   const drag = beginNodeMove(view, node);
   assert.equal(moveNodeNoOverlap(drag, -400, -400), true);
-  assert.deepEqual([node.x, node.y], [42, 88]);
-  assert.deepEqual([file.x, file.y, dir.x, dir.y, root.x, root.y], [34, 56, 24, 24, 0, 0]);
+  assert.deepEqual([node.x, node.y], [-400, -400]);
+  assert.deepEqual([file.x, file.y, dir.x, dir.y, root.x, root.y], [-408, -432, -418, -464, -442, -488]);
+  assert.equal(root.x + root.w >= 640, true, '右边不因左边长出去而收窄');
+  cancelNodeMove(drag);
+  assert.deepEqual(view, fixture());
+
+  const whole = beginHierarchyMove(view, { kind: 'dir', box: view.containers[1] });
+  assert.equal(moveHierarchy(whole, -300, -200), true);
+  assert.deepEqual([view.nodes[0].x, view.containers[1].x, view.containers[1].y], [-220, before.x - 300, before.y - 200]);
+  assert.ok(view.containers[0].x <= view.containers[1].x - 24);
+  cancelHierarchyMove(whole);
+  assert.deepEqual(view, fixture());
 });
 
 test('与同级框的旧重叠允许保持和减小，继续扩大重叠会被拦截', () => {
@@ -209,7 +219,7 @@ test('竖直折线跳过被节点挡住的吸附位置，改试下一个走廊�
   seg.edge.points = seg.edge.points.map(([x, y]) => [y, x]);
   seg.orient = 'v';
   view.nodes.push({ id: 'obstacle', x: 79, y: 175, w: 9, h: 25 });
-  view.edges.push({ from: 'branch', to: 'to', points: [[98, 165], [98, 265]] });
+  view.edges.push({ from: 'from', to: 'branch', points: [[98, 165], [98, 265]] });
   assert.equal(moveEdgeSegment(view, seg, 93, 160, 8), true);
   assert.deepEqual(seg.guides, [{ axis: 'x', at: 98, from: 96, to: 270 }]);
   assert.equal(moveEdgeSegment(view, seg, 90, 160, 0), false);
@@ -229,10 +239,11 @@ test('直线拖动保留端口，无法移动时不会留下占位点', () => {
   assert.deepEqual(seg.edge.points, [[60, 90], [120, 90], [120, 99], [240, 99], [240, 90], [300, 90]]);
 });
 
-test('线段只吸附到共享调用方或被调用方且未被无关边占用的走廊', () => {
+test('线段只吸附到同一调用方且未被无关边占用的走廊', () => {
   for (const other of [
     { from: 'x', to: 'y' },
     { from: 'to', to: 'x' },
+    { from: 'x', to: 'to' },
     { from: 'from', to: 'x', change: 'added' },
   ]) {
     const { view, seg } = edgeFixture();

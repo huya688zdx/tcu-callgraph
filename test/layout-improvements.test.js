@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { graphOf, layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { routeEdges, pathCrossesBody, routeOverlapConflicts } from '../src/core/routing.js';
-import { mergeSharedRoutes, routeLengthAndCrossings } from '../src/core/layout-metrics.js';
+import { improveEdgeRoutes } from '../src/core/route-board.js';
+import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
 import { beginHierarchyMove } from '../web/lib/hierarchy.js';
 
 function geometry(view) {
@@ -75,11 +76,9 @@ test('文件内缺少直接边时，通过外部调用者和被调者恢复文�
   const edges = chain.slice(1).map((to, i) => ({ from: chain[i], to, kind: 'direct' }));
   const view = await layoutElk(nodes, edges);
   const positions = geometry(view);
-  const direction = view.groups.find(g => g.id === 'core.c').layoutDirection || view.layoutDirection;
-  const axis = direction === 'RIGHT' ? 'x' : 'y', size = direction === 'RIGHT' ? 'w' : 'h';
-  for (const [from, to] of [['first','middle'], ['middle','last']]) {
-    assert.ok(positions.get(from)[axis] + positions.get(from)[size] < positions.get(to)[axis]);
-  }
+  // 逐层往右或逐层往下都读得出先后，三个函数用同一个方向。
+  const steps = [['first','middle'], ['middle','last']].map(ids => ids.map(id => positions.get(id)));
+  assert.ok([['x','w'], ['y','h']].some(([axis, size]) => steps.every(([a, b]) => a[axis] + a[size] < b[axis])));
   assert.deepEqual(view.edges.map(({points, ...e}) => e), edges);
 });
 
@@ -195,13 +194,18 @@ test('横向和纵向布局的调用与变量访问使用各自主轴', () => {
   }
 });
 
-test('独立调用保留距离 60px 的平行走廊', () => {
+test('两条独立调用互相穿过时重排走廊，端点、出入面不变，也不绕远', () => {
   const nodes = [['a',0,0], ['b',60,0], ['c',300,300], ['d',360,300]].map(([id,x,y]) => ({ id,x,y,w:40,h:40 }));
   const edges = [{ from:'a', to:'c', kind:'direct', points:[[20,40],[20,100],[320,100],[320,300]] },
     { from:'b', to:'d', kind:'direct', points:[[80,40],[80,160],[380,160],[380,300]] }];
-  const original = structuredClone(edges);
-  mergeSharedRoutes({ nodes, edges });
-  assert.deepEqual(edges, original);
+  const before = routeLengthAndCrossings(edges), ends = edges.map(e => [e.points[0], e.points.at(-1)]);
+  assert.equal(before.crossings, 2);
+  improveEdgeRoutes({ nodes, edges, layoutDirection: 'DOWN' }, edges);
+  const after = routeLengthAndCrossings(edges);
+  assert.equal(after.crossings, 0);
+  assert.ok(after.rawLength <= before.rawLength && after.bends <= before.bends);
+  assert.deepEqual(edges.map(e => [e.points[0], e.points.at(-1)]), ends);
+  geometry({ nodes, edges });
 });
 
 test('纵向控制链连接横向分支文件，跨框调用不穿第三方框', async () => {
@@ -231,7 +235,8 @@ test('纵向控制链连接横向分支文件，跨框调用不穿第三方框',
   }
   const metrics = routeLengthAndCrossings(view.edges);
   assert.equal(metrics.crossings, 0);
-  assert.ok(metrics.length < 560, `统一方向基线线长为 604，当前为 ${metrics.length}`);
+  // 端口之间只有 20px 时不再硬挤 10px 的短引线，改从上下面出线；让开文件标题多走 14px，其余与统一方向的基线相当。
+  assert.ok(metrics.length < 620 && metrics.shortPorts === 0 && metrics.bends <= 5, `统一方向基线线长为 604，当前为 ${JSON.stringify(metrics)}`);
   // 浏览器的增量请求仅在文件框中保留局部方向。
   const previous = { ...view, nodes: view.nodes.map(({ layoutDirection, ...n }) => n) };
   const restored = await layoutElk(nodes, edges, { previous });
@@ -276,7 +281,8 @@ test('变量侧翼和纯变量文件按跨文件访问函数的空间顺序摆�
   }
   assert.ok(byId.get('v3').y < byId.get('v4').y);
   const metrics = routeLengthAndCrossings(view.edges);
-  assert.ok(metrics.length < 4000 && metrics.bends < 46);
+  // 三个文件的函数各读写同一批变量：不同函数的线不再并成一条，画出来的总长随之变大
+  assert.ok(metrics.length < 6000 && metrics.bends < 46, JSON.stringify(metrics));
 });
 
 test('混合方向跨文件边使用一个直角，亚像素错位的端口保留正交短段', () => {

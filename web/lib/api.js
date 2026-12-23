@@ -111,7 +111,7 @@ export const api = {
       edges: previous.edges.map(({ from, to, kind, line, change, points, custom, fromSide, toSide }) =>
         ({ from, to, kind, line, change, points, custom, fromSide, toSide })),
       groups: previous.groups || [], containers: previous.containers || [],
-      layoutSlots: previous.layoutSlots,
+      layoutSlots: previous.layoutSlots, layoutBase: previous.layoutBase,
     } : null }, { parse: parseView, timeout: ANALYSIS_TIMEOUT, signal });
   },
   /** 工程打开进度；withCanvas 附上次的画布。不受 holdRequestsUntil 影响。 */
