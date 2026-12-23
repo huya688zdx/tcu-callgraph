@@ -227,6 +227,7 @@ export function sanitizeChats(raw) {
             tools: m.tools.slice(0, 60).map((tl) => ({
               name: String(tl?.name || '').slice(0, 64),
               ok: tl?.ok !== false,
+              ...(Number.isSafeInteger(tl?.durationMs) && tl.durationMs >= 0 ? { durationMs: tl.durationMs } : {}),
               ...(tl?.blocked ? { blocked: true } : {}),
               ...(typeof tl?.target === 'string' ? { target: tl.target.slice(0, 100) } : {}),
               ...(['read', 'edit'].includes(tl?.access) ? { access: tl.access } : {}),

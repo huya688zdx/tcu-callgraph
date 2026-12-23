@@ -2088,7 +2088,7 @@ async function runTurn({
         return { ok: false, thrown: true, error: String(err?.message || err) };
       }
     };
-    const commitResult = (call, output, repeatOf) => {
+    const commitResult = (call, output, repeatOf, durationMs) => {
       const { thrown, ...visible } = output && typeof output === 'object' && !Array.isArray(output) ? output : {};
       let cleanOutput = thrown ? visible : output;
       if (!repeatOf && output && typeof output === 'object' && !Array.isArray(output)) {
@@ -2128,8 +2128,8 @@ async function runTurn({
       const access = isReadOnlyAiTool(call.name, call.arguments) ? 'read' : 'edit';
       const target = toolTarget(call.arguments);
       const evidence = repeatOf ? [] : evidenceForTool(call.name, cleanOutput);
-      toolLog.push({ name: call.name, arguments: call.arguments, access, target, ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
-      onEvent({ type: 'tool_end', callId: call.id, name: call.name, access, target,
+      toolLog.push({ name: call.name, arguments: call.arguments, durationMs, access, target, ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
+      onEvent({ type: 'tool_end', callId: call.id, name: call.name, durationMs, access, target,
         ...(evidence.length ? { evidence } : {}), ok: cleanOutput?.ok !== false, ...(blocked ? { blocked: true } : {}), summary, digest });
 
       const layoutBudget = Math.max(12000, Math.min(72000, config.contextWindow * 2));
@@ -2183,7 +2183,11 @@ async function runTurn({
         jobs.push(job);
       }
       signal?.throwIfAborted();
-      const outputs = startLimited(fresh, MAX_PARALLEL_TOOLS, job => runCall(job.call));
+      const outputs = startLimited(fresh, MAX_PARALLEL_TOOLS, async job => {
+        const started = performance.now();
+        try { return await runCall(job.call); }
+        finally { job.durationMs = Math.round(performance.now() - started); }
+      });
       fresh.forEach((job, i) => { job.output = outputs[i]; });
       for (const job of jobs) {
         const source = job.known || job;
@@ -2192,7 +2196,7 @@ async function runTurn({
         // 抛错多为瞬时故障，暂定结果等后台算完会变，再次请求时都重新执行。
         if (source.key && (output?.thrown || isProvisional(output))) reads.delete(source.key);
         const same = job.known || (job.earlier && isDeepStrictEqual(await job.earlier.output, output) ? job.earlier : null);
-        const part = commitResult(job.call, output, same?.part);
+        const part = commitResult(job.call, output, same?.part, job.known ? 0 : job.durationMs);
         source.part = same?.part && !same.part.dropped ? same.part : part;
       }
       if (batch.some(call => isRunnable(call) && !isReadOnlyAiTool(call.name, call.arguments))) reads.clear();

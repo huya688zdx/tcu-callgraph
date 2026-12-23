@@ -4,6 +4,7 @@
  * 2. 直连 API：配置 Base URL / Model / Key / 兼容模式，支持拉取模型与连通性测试；
  * 3. 外部 MCP：保留原有三档权限控制、一键复制 CC 命令与精简指令。
  */
+import { organizeResults, installChatSearch } from './ai-reading.js';
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
@@ -743,6 +744,7 @@ accessBtn.addEventListener('click', () => {
 });
 
 function updateChatControls() {
+  document.getElementById('aiFindChat').disabled = !!(activeAbort || compacting);
   renderAccess();
   const streaming = Boolean(activeAbort);
   sendBtn.disabled = Boolean(compacting);
@@ -802,8 +804,8 @@ function locateSymbolFromChat(rawSym) {
   if (!clean) return;
   revealCanvas();
   const matches = canvasNodesBySymbol(clean);
-  // 没有车型的同名静态函数沿用第一个；几个车型都在画布上时交给搜索列表选择。
-  const node = matches.length > 1 && matches.some((n) => n.variant !== undefined) ? null : matches[0];
+  // 同名静态定义也可能分属不同文件。只有唯一命中才直接选中。
+  const node = matches.length === 1 ? matches[0] : null;
   if (node) {
     selectNode(node.id);
     focusBox(node, 110, { keepZoom: true });
@@ -1023,6 +1025,9 @@ function renderFollowups(box, message, thread) {
 
   const chips = document.createElement('div');
   chips.className = 'ai-followups';
+  const lead = document.createElement('span');
+  lead.textContent = t('ai.nextActions');
+  chips.append(lead);
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', isDynamic ? t('ai.followupDynamic') : t('ai.followupGroup'));
   const redo = readOnlyRetry(message, thread);
@@ -2019,7 +2024,22 @@ function updateInvestigateSummary(inv, tools = [], running = false) {
   }
   const parts = Object.entries(counts).filter(([, n]) => n).map(([key, n]) => t('ai.tools.' + key, { n }));
   if (running) parts.push(t('ai.tools.active'));
-  summary.textContent = parts.join(' · ') || t('ai.investigation');
+  const latest = running ? inv.querySelector('.ai-step:not(.ok,.err,.blocked) .ai-step-head')?.textContent : '';
+  const complete = tools.length ? t('ai.toolSteps', { n: tools.length }) : '';
+  summary.textContent = [complete, ...parts, latest].filter(Boolean).join(' · ') || t('ai.investigation');
+  summary.title = tools.at(-1)?.summary || '';
+  // 阻断和失败即使收起工具列表也要保留原因。
+  let warning = inv.parentElement.querySelector('.ai-step-warning');
+  const issues = new Set(tools.filter(tool => tool.ok === false || tool.blocked)
+    .map(tool => [tool.target || tool.name, tool.summary].filter(Boolean).join(' · ')));
+  if (issues.size) {
+    if (!warning) {
+      warning = document.createElement('div');
+      warning.className = 'ai-step-warning';
+      inv.after(warning);
+    }
+    warning.textContent = [...issues].join('\n');
+  } else warning?.remove();
 }
 
 function renderSubagentCards(box, subagents, before = null) {
@@ -2086,7 +2106,7 @@ function renderChainCards(box, chains) {
   if (!Array.isArray(chains) || !chains.length) return;
   // 流式回复会分批送来链路，接在已有卡片之后才能保持模型给出的先后。
   let previous = [...box.querySelectorAll(':scope > .ai-chain-card')].at(-1) || box.querySelector('.ai-msg-text');
-  for (const chain of chains.slice(0, 6)) {
+  for (const chain of chains) {
     const steps = Array.isArray(chain?.steps) ? chain.steps : [];
     if (!steps.length) continue;
     const card = document.createElement('div');
@@ -2126,7 +2146,7 @@ function renderChainCards(box, chains) {
     addBtn.title = t('ai.addChainHint');
     addBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const targetIds = nodeIds.slice(0, 6);
+      const targetIds = nodeIds;
       void sendPrompt(t('ai.addChainPrompt', { ids: targetIds.join(', ') }), undefined, { accessMode: 'edit' });
     });
 
@@ -2407,6 +2427,7 @@ function buildMessage(m, th) {
   if (m.recovery) renderRecovery(box, m, th);
   if (Array.isArray(m.questionOptions)) renderQuestion(txt, m, th);
   else renderFollowups(box, m, th);
+  if (!m.questionOptions) organizeResults(box);
   return box;
 }
 
@@ -2516,6 +2537,7 @@ async function loadProjectChats({ force = false } = {}) {
     const projectId = res.projectId ?? currentId;
     if (projectId !== chatProjectId) composerAccess = 'read';
     const previousThreads = projectId === chatProjectId ? chatThreads : [];
+    hideChatSearch();
     chatProjectId = projectId;
     chatProjectName = res.projectName || '';
     chatThreads = Array.isArray(res.threads) && res.threads.length ? res.threads : [newThreadObject()];
@@ -2855,7 +2877,22 @@ function finishStep(row, tool) {
   row.classList.add(cls);
   const head = row.querySelector('.ai-step-head');
   const label = tool.blocked ? t('ai.toolBlocked', { name: tool.name }) : tool.name;
-  head.textContent = head.title = [label, tool.target].filter(Boolean).join(' · ');
+  const timing = Number.isFinite(tool.durationMs) ? t('ai.toolDuration', { n: tool.durationMs }) : '';
+  head.textContent = head.title = [label, tool.target, timing].filter(Boolean).join(' · ');
+  if (tool.target && isClickableSymbolToken(tool.target)) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'ai-sym-link';
+    link.dataset.aiSym = tool.target;
+    link.textContent = tool.target;
+    head.replaceChildren(label + ' · ', link, timing ? ' · ' + timing : '');
+  }
+  if (tool.digest && typeof tool.digest === 'string' && tool.digest !== tool.summary) {
+    const detail = document.createElement('code');
+    detail.className = 'ai-tool-digest';
+    detail.textContent = tool.digest;
+    row.append(detail);
+  }
   if (tool.summary) {
     const result = document.createElement('div');
     result.className = 'ai-step-result';
@@ -3338,7 +3375,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
         row: addStep(ui.steps, [ev.name, target].filter(Boolean).join(' · ')) });
       updateInvestigateSummary(ui.investigate, collectedTools, true);
     } else if (ev.type === 'tool_end') {
-      const tool = { name: ev.name, target: ev.target, access: ev.access, ok: ev.ok !== false, ...(ev.blocked ? { blocked: true } : {}), summary: ev.summary || '', digest: ev.digest || '' };
+      const tool = { name: ev.name, target: ev.target, durationMs: ev.durationMs, access: ev.access, ok: ev.ok !== false, ...(ev.blocked ? { blocked: true } : {}), summary: ev.summary || '', digest: ev.digest || '' };
       collectedTools.push(tool);
       const index = ev.callId
         ? pendingSteps.findIndex((step) => step.callId === ev.callId)
@@ -3423,7 +3460,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       }
       const entry = {};
       if (Array.isArray(ev.toolLog) && ev.toolLog.length) {
-        entry.tools = ev.toolLog.map(({ name, ok, blocked, target, access, summary, digest }) => ({ name, target, access, ok, ...(blocked ? { blocked: true } : {}), summary, digest }));
+        entry.tools = ev.toolLog.map(({ name, ok, blocked, target, access, summary, digest, durationMs }) => ({ name, target, access, durationMs, ok, ...(blocked ? { blocked: true } : {}), summary, digest }));
       }
       const finalChains = Array.isArray(ev.chains) && ev.chains.length ? ev.chains : collectedChains;
       if (finalChains.length) entry.chains = finalChains;
@@ -3456,7 +3493,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
       if (saved && isVisible()) {
         if (!messagesEl.contains(ui.box)) renderThreadMessages();
         else if (Array.isArray(saved.questionOptions)) renderQuestion(ui.text, saved, thread);
-        else renderFollowups(ui.box, saved, thread);
+        else { renderFollowups(ui.box, saved, thread); organizeResults(ui.box); }
         followChatScroll();
       }
     } else if (ev.type === 'error') {
@@ -3934,6 +3971,7 @@ document.addEventListener('cg:project-changed', () => {
   if (restoredTurn) inputEl.value = '';
   restoredTurn = null;
   composerAccess = 'read';
+  hideChatSearch();
   chatProjectId = null;
   chatThreads = [];
   setActiveChat('');
@@ -3949,6 +3987,17 @@ document.addEventListener('cg:project-changed', () => {
   if (drawer?.classList.contains('show')) void loadProjectChats({ force: true });
 });
 
+const hideChatSearch = installChatSearch(() => chatThreads, displayThreadTitle, (thread, index) => {
+  if (activeAbort || compacting || thread.id === activeChatId && index < 0) return;
+  if (index >= 0) shownFrom = { threadId: thread.id, index: Math.max(0, index - 1) };
+  chatSelectEl.value = thread.id;
+  chatSelectEl.dispatchEvent(new Event('change', { bubbles: true }));
+  if (index >= 0) {
+    const row = messagesEl.querySelectorAll(':scope > .ai-msg')[index - shownFrom.index];
+    row?.scrollIntoView({ block: 'center' });
+    row?.animate([{ backgroundColor: '#DCEEFE' }, { backgroundColor: 'transparent' }], 1600);
+  }
+});
 if (chatSelectEl) chatSelectEl.addEventListener('change', () => {
   pendingSteer = null;
   if (activeAbort) activeAbort.abort();

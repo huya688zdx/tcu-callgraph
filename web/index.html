@@ -2105,7 +2105,7 @@
     .ai-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #aiDrawer .ai-quick button { height: auto; min-height: 27px; padding: 4px 7px; white-space: normal; }
     #aiMessages .empty { padding-block: 10px; }
-    .ai-chat-bar { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+    .ai-chat-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) repeat(3, auto); }
     .ai-project-tag { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
     .ai-chat-bar > .fsel > button { width: 100%; justify-content: space-between; }
   }
@@ -2129,6 +2129,59 @@
   .ai-pres-hud button:hover:not(:disabled) { background: rgba(255,255,255,0.24); }
   .ai-pres-hud button:disabled { opacity: 0.45; cursor: default; }
   .ai-pres-hud-counter { font-family: var(--font-mono); font-size: 11px; color: #93C5FD; padding: 0 4px; }
+  /* 助手采用问答阅读布局，工具、源码和完整结果独立展开。 */
+  #aiDrawer { --ai-ink:#16364F; --ai-line:#DFE7EF; --ai-soft:#F5F8FB; color:#253647; background:white; }
+  #aiDrawer .ai-drawer-head { background:white; border-color:var(--ai-line); padding-block:9px; }
+  #aiDrawer .ai-drawer-head h2 { color:var(--ai-ink); }
+  #aiDrawer .ai-tabs { background:#EEF3F8; }
+  #aiDrawer .ai-tab.on { background:white; color:#154F83; }
+  #aiDrawer .ai-pane:not(#aiPaneChat) { color:#273E52; line-height:1.6; }
+  #aiDrawer .ai-pane :is(input,textarea):focus-visible { outline:2px solid #5398D2; outline-offset:1px; }
+  #aiDrawer .ai-chat-bar { border-bottom:1px solid var(--ai-line); background:#FFF; gap:4px; }
+  #aiDrawer #aiFindChat { display:inline-grid; place-items:center; width:26px; padding:0; }
+  #aiDrawer #aiFindChat[aria-expanded=true] { background:#DDEEFE; color:#185FA5; }
+  #aiDrawer #aiFindPanel { flex:none; background:var(--ai-soft); padding:8px 12px; border-bottom:1px solid var(--ai-line); }
+  #aiDrawer #aiFindList { display:grid; max-height:min(230px,25vh); overflow:auto; gap:3px; margin-top:5px; }
+  #aiDrawer #aiFindList button { text-align:start; min-width:0; font-weight:600; color:var(--ai-ink); padding:7px 8px;
+    overflow-wrap:anywhere; white-space:normal; background:white; border:0; }
+  #aiDrawer #aiFindList button:hover { background:#E3EFFA; }
+  #aiDrawer #aiFindList small { display:block; color:#546B7F; font-weight:400; margin-top:2px; }
+  #aiDrawer #aiFindInput, #aiDrawer .ai-results-filter { min-width:0; width:100%; background:#FFF; border-radius:6px;
+    border:1px solid #BCD1E1; font:inherit; font-size:12px; padding:5px 7px; }
+  #aiDrawer #aiMessages { background:#FFF; padding:14px 16px; gap:8px; }
+  #aiDrawer .ai-empty-title { color:var(--ai-ink); font-size:17px; }
+  #aiDrawer .ai-empty-badge { background:var(--ai-soft); color:#1C609B; }
+  #aiDrawer .ai-quick { gap:5px; background:var(--ai-soft); }
+  #aiDrawer .ai-msg.user { align-self:stretch; max-width:none; padding:5px 0 1px; background:none; border:0; border-radius:0;
+    font-size:14px; font-weight:650; color:#122F48; line-height:1.55; box-shadow:none; }
+  #aiDrawer .ai-msg.assistant:not(.error) { font-size:13.5px; line-height:1.65; padding:0 0 13px; border-color:var(--ai-line); }
+  #aiDrawer .ai-msg-text strong { color:#132F47; font-weight:650; }
+  #aiDrawer .ai-msg-text .ai-md-quote, #aiDrawer .ai-step-warning { padding:5px 9px; margin:6px 0; background:#FFFAEF;
+    color:#724507; border-inline-start:2px solid #D39B41; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #aiDrawer .ai-sym-link { color:#16598F; background:transparent; border:0; border-bottom:1px solid #A6C7E1;
+    border-radius:0; padding:0 1px; margin:0; line-height:1.45; font-family:Consolas,monospace; white-space:normal; overflow-wrap:anywhere; }
+  #aiDrawer .ai-sym-link[data-source-line] { color:#05695F; border-color:#81B8AC; }
+  #aiDrawer .ai-sym-link:hover { background:#E1F0FD; }
+  #aiDrawer .ai-results-controls { display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px; margin:7px 0; color:#61758A; font-size:11px; }
+  #aiDrawer .ai-results-toggle { border:0; color:#16598F; background:#EAF3FC; padding:4px 8px; border-radius:6px; font-size:12px; }
+  #aiDrawer .ai-results-filter { flex:1 1 95px; }
+  #aiDrawer :is(.ai-results-filter,.ai-chain-card,li,tr)[hidden] { display:none; }
+  #aiDrawer .ai-investigate { border:0; background:none; margin:6px 0; }
+  #aiDrawer .ai-investigate summary { color:#496579; font-size:12px; line-height:1.55; font-family:inherit; padding:3px 0; overflow-wrap:anywhere; }
+  #aiDrawer .ai-investigate .ai-steps { max-height:min(42vh,340px); overflow:auto; padding:5px; background:var(--ai-soft); border-color:var(--ai-line); }
+  #aiDrawer .ai-step { padding:6px; border:0; border-left:2px solid #90B6D7; border-radius:0; }
+  #aiDrawer .ai-step.err, #aiDrawer .ai-step.blocked { border-color:#C5702C; }
+  #aiDrawer .ai-step-head { color:var(--ai-ink); flex-wrap:wrap; }
+  #aiDrawer .ai-step-result, #aiDrawer .ai-tool-digest { display:block; white-space:pre-wrap; overflow-wrap:anywhere;
+    color:#496578; max-height:none; line-height:1.55; font-size:11.5px; }
+  #aiDrawer .ai-followups { margin-top:8px; gap:4px 7px; align-items:baseline; }
+  #aiDrawer .ai-followups > span { color:#5E7182; font-size:11.5px; }
+  #aiDrawer .ai-followup-chip:not(.primary) { border:0; background:none; border-radius:3px; color:#16598F; padding:3px; }
+  #aiDrawer .ai-followup-chip:not(.primary):hover { background:#E1F0FD; }
+  #aiDrawer .ai-composer { border-color:var(--ai-line); background:var(--ai-soft); }
+  #aiDrawer .ai-input-shell { background:#FFF; border-color:#BDCDDB; box-shadow:0 2px 4px #18365006; border-radius:10px; }
+  #aiDrawer .ai-input-shell:focus-within { border-color:#4E8CC4; }
+  @media (max-width:900px) { #aiDrawer #aiMessages { padding:10px 12px; } }
 </style>
 </head>
 <body>
@@ -2656,11 +2709,16 @@
     <section class="ai-pane" id="aiPaneChat">
       <div class="ai-chat-bar">
         <span class="ai-project-tag" id="aiProjectTag" title="按工程隔离保存对话" data-i18n-title="ai.projectHint" data-i18n="timeline.kindProject">工程</span>
+        <button type="button" id="aiFindChat" aria-expanded="false" aria-controls="aiFindPanel" data-i18n-title="ai.findChat" data-i18n-aria-label="ai.findChat" aria-label="搜索当前工程的对话"><i data-ai-icon="search"></i></button>
         <select id="aiChatSelect" aria-label="切换历史对话" data-i18n-aria-label="ai.switchChat"></select>
         <input type="text" id="aiRenameInput" aria-label="对话名称" data-i18n-aria-label="ai.chatName" maxlength="80" hidden>
         <button type="button" id="aiNewChat" title="新建对话" data-i18n-title="ai.newChatHint" ><i data-ai-icon="add"></i><span data-i18n="ai.newChat">新建</span></button>
         <button type="button" id="aiRenameChat" title="重命名当前对话" data-i18n-title="ai.renameChat" aria-label="重命名当前对话" data-i18n-aria-label="ai.renameChat" aria-controls="aiRenameInput" disabled><i data-ai-icon="edit"></i></button>
         <button type="button" id="aiDeleteChat" title="删除当前对话" data-i18n-title="ai.deleteChatHint" aria-label="删除当前对话" data-i18n-aria-label="ai.deleteChatHint"><i data-ai-icon="trash"></i></button>
+      </div>
+      <div id="aiFindPanel" hidden>
+        <input id="aiFindInput" type="search" autocomplete="off" data-i18n-placeholder="ai.findChat" aria-label="搜索当前工程的对话" data-i18n-aria-label="ai.findChat">
+        <div id="aiFindList"></div>
       </div>
       <div id="aiSetupBanner" class="ai-banner" hidden>
         <span data-i18n="ai.setupMissing">尚未配置本地模型 API 地址或模型名</span>
