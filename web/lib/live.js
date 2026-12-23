@@ -487,7 +487,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas, cam: saved?.cam,
+      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas, savedCam: saved?.cam,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };

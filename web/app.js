@@ -112,7 +112,7 @@ let ambiguousNames = [], movedFrom = {};
  * 不传表示仍是原来那份画布上的改动，绑定不变。
  * 换成另一份画布时，原画布没保存的改动存成草稿；opts.discard 表示用户不要它们了，
  * opts.leaving 给出要离开的画布（回看期间它不在屏幕上）。opts.draft 是要摆回画布的草稿，
- * opts.canvas 是早先就有的画布（撤销带回的，或服务端存着的），都不给就是另起一份。opts.cam 是它存着的视角。
+ * opts.canvas 是早先就有的画布（撤销带回的，或服务端存着的），都不给就是另起一份。opts.savedCam 是它存着的视角。
  * opts.step 是这一步的名字，写在撤销按钮上；opts.undo 是撤销它时服务端要跟着恢复或隐藏的（show、hide）。opts.back 是撤销、重做要回到的那条记录：画面、视角、点选和
  * 画面内的改动按它原样放回。
  */
@@ -249,7 +249,7 @@ async function loadView(rootId, opts = {}) {
     state.ask = opts.back.ask;
     renderVars();
   } else if (!keepCam && !opts.keepViewport) {
-    const at = opts.draft?.cam ?? opts.cam;
+    const at = opts.draft?.cam ?? opts.savedCam;
     if (at) {
       // 视角和画面一起换上，中间不闪一次「看全部」；打开工程期间已经显示着上次的画布时，共有的函数停在原处。
       Object.assign(cam, at);
