@@ -17,6 +17,7 @@ import { estimateTokens, historyMessageChars, historyMessageLimit, recentMessage
 import { saveCanvasAs } from './bookmarks.js';
 import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
+import { outsideActive } from './variants.js';
 import { refreshAfterAiUndo } from './live.js';
 import { locateBox } from './locate.js';
 import { selectNode } from './menu.js';
@@ -769,16 +770,18 @@ const NON_SYMBOL_CODE_WORDS = new Set([
   'inspect', 'move', 'align', 'reset', 'groups', 'items', 'functions', 'vars',
 ]);
 
-function findCanvasNodeBySymbol(rawSym) {
+/** 画布上符合这个写法的节点。同名函数在几个车型都有时先看当前车型，仍不唯一就全部返回。 */
+function canvasNodesBySymbol(rawSym) {
   const nodes = state.view?.nodes;
-  if (!Array.isArray(nodes) || !nodes.length) return null;
+  if (!Array.isArray(nodes) || !nodes.length) return [];
   const clean = String(rawSym || '').trim().replace(/\(\s*\)$/, '');
-  if (!clean) return null;
-  return nodes.find((n) => n.id === clean)
-    || nodes.find((n) => n.id === `var::${clean}`)
-    || nodes.find((n) => n.name === clean)
-    || nodes.find((n) => n.name?.toLowerCase() === clean.toLowerCase())
-    || null;
+  if (!clean) return [];
+  const exact = nodes.find((n) => n.id === clean) || nodes.find((n) => n.id === `var::${clean}`);
+  if (exact) return [exact];
+  const same = nodes.filter((n) => n.name === clean);
+  const matches = same.length ? same : nodes.filter((n) => n.name?.toLowerCase() === clean.toLowerCase());
+  const own = matches.filter((n) => !outsideActive(n.file));
+  return own.length ? own : matches;
 }
 
 function isClickableSymbolToken(raw) {
@@ -787,7 +790,7 @@ function isClickableSymbolToken(raw) {
   if (token.startsWith('/') || token.startsWith('-')) return false;
   const clean = token.replace(/\(\s*\)$/, '');
   if (NON_SYMBOL_CODE_WORDS.has(clean)) return false;
-  if (findCanvasNodeBySymbol(clean)) return true;
+  if (canvasNodesBySymbol(clean).length) return true;
   if (/^(?:var::)?(?:[\w./-]+\.(?:c|h)::)??[A-Za-z_][A-Za-z0-9_]*$/.test(clean)) {
     return clean.includes('::') || clean.includes('_') || token.endsWith('()');
   }
@@ -798,7 +801,9 @@ function locateSymbolFromChat(rawSym) {
   const clean = String(rawSym || '').trim().replace(/\(\s*\)$/, '');
   if (!clean) return;
   revealCanvas();
-  const node = findCanvasNodeBySymbol(clean);
+  const matches = canvasNodesBySymbol(clean);
+  // 没有车型的同名静态函数沿用第一个；几个车型都在画布上时交给搜索列表选择。
+  const node = matches.length > 1 && matches.some((n) => n.variant !== undefined) ? null : matches[0];
   if (node) {
     selectNode(node.id);
     focusBox(node, 110, { keepZoom: true });

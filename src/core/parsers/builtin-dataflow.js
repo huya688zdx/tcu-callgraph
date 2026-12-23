@@ -6,6 +6,8 @@ import { decodeSource } from '../source-files.js';
 import { taskDeclarations } from '../task-declarations.js';
 import { lex } from '../lexer.js';
 import { fileMacroScope, preprocess } from '../preproc.js';
+import { macroContexts } from './builtin-variants.js';
+import { linkVariables, nodeWorlds, variableId, variantsOf } from '../variants.js';
 
 
 // 联合体成员共享存储。保守识别含联合体的聚合类型；对无法解析的类型，工程中
@@ -110,11 +112,16 @@ export function analysisSources(model, { keepOriginal = true } = {}) {
       (f, input, result) => rawSources.set(f.rel, renderTokens(result.tokens)));
     preprocessProfile(model.root, sources, profile, loadInput, saveExpanded, true);
   } else {
-    const macros = new Map();
-    for (const f of sources.filter(f => f.isHeader)) preprocess(lex(f.src, f.rel), macros, f.rel);
+    const macros = new Map(), space = variantsOf(model), headers = sources.filter(f => f.isHeader);
+    for (const f of headers) preprocess(lex(f.src, f.rel), macros, f.rel);
+    const contexts = space.none ? null : macroContexts(space, headers, loadInput);
     for (const f of sources) {
-      const input = loadInput(f);
-      saveExpanded(f, input, preprocess(input.tokens, fileMacroScope(macros), f.rel, { expand: true }));
+      const input = (f.isHeader && contexts?.take(f)) || loadInput(f);
+      const [first, ...others] = (contexts?.basesFor?.(f, input) || [macros])
+        .map(base => preprocess(input.tokens, fileMacroScope(base), f.rel, { expand: true }));
+      // 公共文件里的宏在各车型下展开成不同代码时，其余展开结果另存，读写取并集。
+      if (others.length) f.alternatives = others.map(({ tokens }) => renderTokens(tokens));
+      saveExpanded(f, input, first);
     }
   }
   return { sources, failedFiles };
@@ -146,16 +153,21 @@ export async function buildBuiltinDataflow(model) {
     }
 
     const { collect: collectTypes, containsUnion } = unionTypeResolver();
+    const space = variantsOf(model);
     for (const f of sources) {
       let rec;
       try {
         rec = await parseFile(path.join(model.root, f.rel), f.rel, f.expanded);
+        if (fnsByFile.has(f.rel)) for (const text of f.alternatives || []) {
+          const { root, tree } = await parseFile(path.join(model.root, f.rel), f.rel, text);
+          parsedFiles.push({ file: f.rel, root, tree });
+        }
       } catch (err) {
         failedFiles += 1;
         console.warn(`[数据流] 解析失败，已跳过 ${f.rel}：`, err.message);
         continue; // 单个文件解析失败不影响整体
       } finally {
-        if (releaseExpanded) f.expanded = '';
+        if (releaseExpanded) { f.expanded = ''; delete f.alternatives; }
       }
       const keepTree = fnsByFile.has(f.rel);
       if (keepTree) parsedFiles.push({ file: f.rel, root: rec.root, tree: rec.tree });
@@ -163,7 +175,7 @@ export async function buildBuiltinDataflow(model) {
       try {
         collectTypes(rec.root);
         for (const g of collectGlobals(rec.root)) {
-          const id = g.isStatic ? `var::${f.rel}::${g.name}` : `var::${g.name}`;
+          const id = variableId(space, { ...g, file: f.rel });
           const def = { ...g, id, file: f.rel };
           const prev = defsByName.get(g.name) || [];
           const same = prev.find((d) => d.id === id);
@@ -181,47 +193,51 @@ export async function buildBuiltinDataflow(model) {
     }
     if (releaseExpanded) sources.length = 0;
 
-    for (const def of defs) def.containsUnion = containsUnion(def.typeText);
+    const linked = linkVariables(defs, space);
+    for (const def of linked.list) def.containsUnion = containsUnion(def.typeText);
 
     // 先收齐声明与函数，再沿明确的实参将目标绑定到指针形参。
-    const defsById = new Map(defs.map((d) => [d.id, d]));
+    const defsById = new Map(linked.list.map((d) => [d.id, d]));
     const records = new Map();
     for (const { file, root } of parsedFiles) {
       const fns = collectFunctions(root);
-      const resolve = (name) => {
-        const list = defsByName.get(name);
-        if (!list || !list.length) return null;
-        // 本文件的 static 优先，其次同名全局
-        return list.find((d) => d.isStatic && d.file === file) || list.find((d) => !d.isStatic) || null;
+      // 本文件的 static 优先，其次同名全局；公共文件提到的全局在各车型里各有一个
+      const resolveAll = (name) => {
+        const own = defsByName.get(name)?.find((d) => d.isStatic && d.file === file);
+        return own ? [own] : linked.externals(name, file);
       };
 
       for (const fn of fnsByFile.get(file) || []) {
         const node = fns.get(fn.name);
         if (!node) continue;
-        records.set(fn.id, { id: fn.id, file, node, resolve, params: collectParameters(node), bindings: new Map() });
+        if (records.has(fn.id)) records.get(fn.id).nodes.push(node);
+        else records.set(fn.id, { id: fn.id, file, nodes: [node], resolveAll, worlds: nodeWorlds(space, fn),
+          params: collectParameters(node), bindings: new Map() });
       }
     }
+    // 与调用图用同一份链接结果，公共代码的一次调用可以对应各车型的实现。
+    const calleesOf = (rec, name) => {
+      const linkedTo = new Set((model._index.outAdj?.get(rec.id) || []).filter(e => e.callee === name && (e.kind === 'direct' || e.kind === 'macro')).map(e => e.to));
+      if (linkedTo.size) return [...linkedTo].map(target => records.get(target)).filter(Boolean);
+      const all = model._index.byName.get(name) || [];
+      const fn = all.find((f) => f.file === rec.file) || all.find((f) => !f.isStatic);
+      return fn && records.has(fn.id) ? [records.get(fn.id)] : [];
+    };
     const queue = [...records.keys()];
     const queued = new Set(queue);
     for (let i = 0; i < queue.length; i++) {
       const id = queue[i];
       queued.delete(id);
       const rec = records.get(id);
-      const acc = collectAccesses(rec.node, (name) => !!rec.resolve(name), {
+      const definitionsOf = name => (defsById.has(name) ? [defsById.get(name)] : rec.resolveAll(name));
+      const accs = rec.nodes.map(node => collectAccesses(node, (name) => rec.resolveAll(name).length > 0, {
         bindings: rec.bindings,
-        isArray: (name) => !!rec.resolve(name)?.isArray,
-        resolveCall: (name) => {
-          const all = model._index.byName.get(name) || [];
-          const local = all.find((f) => f.file === rec.file);
-          const fn = local || all.find((f) => !f.isStatic);
-          return fn ? records.get(fn.id) : null;
-        },
-      });
-      const normalize = (accesses) => {
+        isArray: (name) => !!rec.resolveAll(name)[0]?.isArray,
+        resolveCall: name => calleesOf(rec, name),
+      }));
+      const normalize = (mode) => {
         const result = new Map();
-        for (const [name, access] of accesses) {
-          const d = defsById.get(name) || rec.resolve(name);
-          if (!d) continue;
+        for (const acc of accs) for (const [name, access] of acc[mode]) for (const d of definitionsOf(name)) {
           const prev = result.get(d.id);
           result.set(d.id, prev ? {
             lines: new Set([...prev.lines, ...access.lines]),
@@ -232,16 +248,13 @@ export async function buildBuiltinDataflow(model) {
         }
         return result;
       };
-      fnAccess.set(id, { writes: normalize(acc.writes), reads: normalize(acc.reads) });
-      for (const call of acc.calls) {
+      fnAccess.set(id, { writes: normalize('writes'), reads: normalize('reads') });
+      for (const call of accs.flatMap(acc => acc.calls)) {
         const callee = records.get(call.to);
         if (!callee.bindings.has(call.param)) callee.bindings.set(call.param, new Set());
         const targets = callee.bindings.get(call.param);
         const size = targets.size;
-        for (const name of call.targets) {
-          const d = defsById.get(name) || rec.resolve(name);
-          if (d) targets.add(d.id);
-        }
+        for (const d of [...call.targets].flatMap(definitionsOf)) if (nodeWorlds(space, d) & callee.worlds) targets.add(d.id);
         // 目标集合只增不减，递归调用也会在不再产生新绑定时结束。
         if (targets.size > size && !queued.has(call.to)) {
           queued.add(call.to);
@@ -254,10 +267,11 @@ export async function buildBuiltinDataflow(model) {
       for (const varId of acc.reads.keys()) addTo(readers, varId, id);
     }
 
+    for (const { id } of linked.spare) if (!readers.has(id) && !writers.has(id)) defsById.delete(id);
     const idx = {
       failedFiles,
-      defs,
-      byId: new Map(defs.map((d) => [d.id, d])),
+      defs: [...defsById.values()],
+      byId: defsById,
       fnAccess,
       readers,
       writers,

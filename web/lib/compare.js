@@ -6,6 +6,7 @@ import { syncProjectLabel } from './projects.js';
 import { state } from './state.js';
 import { statusOptions } from './change-status.js';
 import { periodCaption } from './period-text.js';
+import { variantTag } from './variants.js';
 import { gitRange, openGitCompare, renderGitFacts, syncGitComparison, wireGitCompare } from './git-compare.js';
 
 const normalMode = document.getElementById('projectModeNormal');
@@ -166,7 +167,7 @@ function renderSelection() {
     return `<div class="compare-pick-row${focusedIds ? ' focused' : ''}">
       <label><input type="checkbox" data-id="${esc(n.id)}" ${checked ? 'checked' : ''}
         ${applying || (!checked && total >= limit && !retained.has(n.id)) ? 'disabled' : ''}>
-        <span class="compare-row-copy"><span class="compare-row-heading"><b>${esc(n.name)}</b>
+        <span class="compare-row-copy"><span class="compare-row-heading"><b>${esc(n.name)}</b>${variantTag(n)}
           <span class="compare-row-kind">${n.kind === 'var' ? t('stat.variables') : t('node.function')}</span>
           <span class="compare-badge ${role}">${t(label)}</span>
           ${period ? `<span class="compare-badge ${period.includes('→') ? 'period' : 'context'}">${esc(period)}</span>` : ''}

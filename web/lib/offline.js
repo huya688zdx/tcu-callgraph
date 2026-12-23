@@ -17,6 +17,7 @@ applyI18n();
 // 导出时的主题色先落回 THEME，离线页与原界面所见一致（file:// 下没有原 localStorage）
 applyTheme(saved.theme);
 state.view = saved.view;
+state.variants = saved.variants || null;
 state.root = saved.view.root;
 state.roots = saved.view.roots || [state.root];
 state.selected = saved.selected;

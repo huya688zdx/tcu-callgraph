@@ -14,6 +14,7 @@ import { buildDataflowIndex } from './dataflow.js';
 import { exportNodeFill, layoutExportEdgeLabels } from './export-svg.js';
 import { deletedEdgeMarkSvg, LABEL_PRESETS, labelSvg } from './labels.js';
 import { canvasPeriodBadge, nodePeriodBadge, periodBadgeSvg, periodSubtitle } from '../../web/lib/period-text.js';
+import { nodeSubtitle } from '../../web/lib/variant-text.js';
 
 export function buildSVGFromLayout(laid) {
   const pad = 24;
@@ -61,7 +62,7 @@ export function buildSVGFromLayout(laid) {
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(n.displayName || n.name)}</text>`
     );
     out.push(
-      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period || (n.external ? '外部符号' : `${n.file}:${n.line}`))}</text>`
+      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period ? nodeSubtitle(n, period) : n.external ? '外部符号' : `${n.file}:${n.line}`)}</text>`
     );
     const badge = !laid.comparison && !period && canvasPeriodBadge(n);
     if (badge) out.push(periodBadgeSvg(n, badge, esc));
@@ -137,7 +138,7 @@ export async function exportHtml(model, outPath, opts = {}) {
     },
     nodes: laid.nodes.map((n) => ({
       id: n.id,
-      name: n.displayName || n.name,
+      name: [n.displayName || n.name, n.variant].filter(Boolean).join(' · '),
       file: n.file,
       line: n.line,
       period: periodSubtitle(n) || nodePeriodBadge(n)?.text || '',

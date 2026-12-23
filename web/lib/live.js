@@ -16,6 +16,7 @@ import { state, cam, els, currentViewScope, edgeKey, hasContent, isUnsaved, scop
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
+import { refreshVariants } from './variants.js';
 import { draw, pulseAdded } from './render.js';
 import { constrainCam, focusBox } from './camera.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
@@ -219,6 +220,10 @@ if (es) {
     }
     const projectId = m.projectId ?? m.page?.projectId;
     if (projectId != null && projectId !== state.view?.projectId) return;
+    if (m.op === 'variants.active') {
+      if (m.clientId !== clientId) void refreshVariants().catch(error => console.warn(error));
+      return;
+    }
     if (m.op.startsWith('bookmark.')) {
       // AI 工具的请求来自同一个窗口，但没有执行书签面板的本地更新。
       if (m.actor !== 'ai' && m.clientId === clientId) return;

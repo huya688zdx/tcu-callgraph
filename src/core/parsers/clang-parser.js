@@ -17,6 +17,8 @@ import { fileMacroScope, preprocess } from '../preproc.js';
 import { applyTaskEvidence, collectTaskEvidence } from '../task-periods.js';
 import { applyStaticSchedule, staticSchedule } from '../tcu-schedule.js';
 import { removeTempDir } from '../temp-dir.js';
+import { detectProjectVariants, variantIndex } from '../variants.js';
+import { assembleVariants, exportedFunctions, variantIncludeArgs, worldsOfUnit } from './clang-variants.js';
 
 export { detectClang, findCompileCommands, readCompileCommands };
 const execute = promisify(execFile);
@@ -30,12 +32,12 @@ function hasConstSlots(node) {
 function resolveDecl(ref, context, byDecl, exported) {
   const declaration = context.declarations.get(ref?.id);
   return byDecl.get(context)?.get(ref?.id)
-    || (declaration && declaration.node.storageClass !== 'static' ? exported.get(ref.name) : undefined);
+    || (declaration && declaration.node.storageClass !== 'static' ? exported.get(ref.name, context.unit.rel) : undefined);
 }
 
-function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispatchPolicy = 'expand') {
+function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispatchPolicy = 'expand', space = variantIndex(null)) {
   const functions = new Map(), defs = new Map(), externals = new Map();
-  const fnDecls = new Map(), varDecls = new Map(), publicFns = new Map();
+  const fnDecls = new Map(), varDecls = new Map(), publicFns = exportedFunctions(space);
   const functionRecords = [], recordsById = new Map();
   const addExternal = (id, name) => {
     if (!externals.has(id)) externals.set(id, { id, name, file: '<external>', line: 0, external: true, params: [] });
@@ -50,7 +52,7 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
       record.fn = functions.get(fn.id) || fn;
       functions.set(fn.id, record.fn);
       localFns.set(record.node.id, fn.id);
-      if (!fn.isStatic) publicFns.set(fn.name, fn.id);
+      if (!fn.isStatic) publicFns.add(fn);
       functionRecords.push(record);
       if (!recordsById.has(fn.id)) recordsById.set(fn.id, []);
       recordsById.get(fn.id).push(record);
@@ -649,7 +651,8 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     const found = !sourceFiles && scan?.files ? scan.files : scanSources(workRoot, warnings);
     const names = new Map(found.map((f) => [fileKey(f.rel), f.rel]));
     const headers = found.filter((f) => f.isHeader);
-    const includeArgs = [...new Set([workRoot, ...headers.map((f) => path.dirname(f.abs))])].flatMap((dir) => ['-I', dir]);
+    const includeDirs = [...new Set([workRoot, ...headers.map((f) => path.dirname(f.abs))])];
+    const includeArgs = includeDirs.flatMap((dir) => ['-I', dir]);
     if (!database && options.strictCompileCommands) {
       throw new Error('严格编译数据库模式需要有效的 compile_commands.json');
     }
@@ -668,6 +671,16 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
       }
       throw new Error('Clang AST 未找到当前工程的编译单元');
     }
+    // 编译数据库已经给出文件和搜索目录；没有数据库时按车型排列头文件目录，避免取到别的车型的同名头文件。
+    // 按构建配置严格编译时，给定的文件就是一次构建，不再划分。
+    const variants = database && options.strictCompileCommands ? null : options.variants !== undefined ? options.variants
+      : detectProjectVariants(found.filter(f => f.isHeader || selected.has(f.rel)), { headerOnly: !database });
+    const space = variantIndex(variants);
+    for (const unit of units) {
+      unit.worlds = space.mask(unit.rel);
+      unit.guessed = !space.none && unit.args === includeArgs;
+      if (unit.guessed) unit.args = variantIncludeArgs(space, workRoot, includeDirs, unit.worlds);
+    }
     const parsed = [];
     if (!execClang) dependenciesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callgraph-deps-'));
     let failedFiles = warnings.length;
@@ -683,6 +696,9 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
         const output = result?.stdout ?? result;
         const ast = Buffer.isBuffer(output) || typeof output === 'string' ? JSON.parse(output.toString()) : output;
         const parsedUnit = readTranslationUnit(ast, workRoot, unit, names);
+        parsedUnit.worlds = unit.guessed ? worldsOfUnit(space, unit.worlds, parsedUnit.loc.includes.values()) : unit.worlds;
+        const others = unit.worlds & ~parsedUnit.worlds;
+        if (others) units.push({ ...unit, worlds: others, first: unit.first || parsedUnit, args: variantIncludeArgs(space, workRoot, includeDirs, others) });
         if (dependencyFile) for (const dep of readDependencies(dependencyFile, unit.cwd)) {
           const rel = relativeFile(workRoot, dep);
           if (rel === null || !names.has(fileKey(rel))) parsedUnit.loc.externalFiles.add(dep);
@@ -690,6 +706,8 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
         parsed.push(parsedUnit);
         for (const { target } of parsedUnit.loc.includes.values()) selected.add(target);
       } catch (error) {
+        // 个别车型没有这份头文件（可能由构建生成）时沿用已经解析成功的那一份。
+        if (unit.first) { unit.first.worlds |= unit.worlds; continue; }
         failedFiles++;
         const details = String(error.stderr || error.message || error).trim().slice(0, 4000);
         warnings.push({ file: unit.rel, error: `Clang 解析失败：${details}` });
@@ -697,7 +715,13 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     }
     if (!parsed.length) throw new Error(warnings.map((w) => `${w.file}：${w.error}`).join('；'));
     const files = found.filter((f) => f.isHeader || selected.has(f.rel)).map(({ abs, ...f }) => f);
-    return { ...assemble(root, files, parsed, warnings, failedFiles, new Map(found.map(f => [f.rel, f.abs])), options.dispatchPolicy === 'strict' ? 'strict' : 'expand'),
+    const sourcePaths = new Map(found.map(f => [f.rel, f.abs])), policy = options.dispatchPolicy === 'strict' ? 'strict' : 'expand';
+    const model = assembleVariants(space, parsed, files, (list, own) => assemble(root, own, list, warnings, failedFiles, sourcePaths, policy, space));
+    if (variants) {
+      model.variants = variants;
+      applyDataflow(model, model._df);
+    }
+    return { ...model,
       ...(responseFiles.size && { responseFiles: [...responseFiles] }), elapsedMs: Date.now() - started };
   } finally {
     if (dependenciesDir) await removeTempDir(dependenciesDir);

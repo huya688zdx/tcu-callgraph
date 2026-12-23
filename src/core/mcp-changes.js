@@ -21,7 +21,7 @@ export function readChangeQuery(q) {
 }
 
 /** 分页只影响输出；比较分类来自原比较模型，图上的人工调整另列来源。 */
-export function changesPage(comparison, query) {
+export function changesPage(comparison, query, worldsOf = () => undefined) {
   const { model, beforeModel, afterModel, statusOverrides } = comparison;
   const { id, version, offset, limit, traceOffset, traceLimit } = query;
   const warnings = comparison.warnings || [];
@@ -44,7 +44,7 @@ export function changesPage(comparison, query) {
     const traceVersion = version ?? (afterModel._index.byId.has(id) ? 'after' : 'before');
     const source = traceVersion === 'after' ? afterModel : beforeModel;
     if (!source._index.byId.has(id)) throw new Error(`指定的 ${traceVersion} 版本中没有该节点`);
-    trace = { traceVersion, ...traceToTasks(source, id, { offset: traceOffset, limit: traceLimit }) };
+    trace = { traceVersion, ...traceToTasks(source, id, { offset: traceOffset, limit: traceLimit, worlds: worldsOf(source) }) };
   } else {
     nodes = [...model.functions, ...model.variables].filter(n =>
       n.change !== 'existing' || (statusOverrides?.nodes.get(n.id) ?? 'existing') !== 'existing');

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { SRC_EXT, HDR_EXT } from './source-files.js';
 import { getParser, resolveParserForTarget } from './parsers/registry.js';
 import { normalizeGraphIR } from './parsers/ir.js';
+import { countCalls, isHostSimFile, isTestFile, nodeWorlds, relationKey, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
 export { decodeSource, listSourceFiles, scanSources } from './source-files.js';
 
 /**
@@ -26,7 +27,12 @@ export function rebuildIndex(model) {
   }
   for (const ex of externals) byId.set(ex.id, ex);
   for (const symbol of model.headerSymbols || []) byId.set(symbol.id, symbol);
-  for (const v of model.variables || []) byId.set(v.id, v);
+  const varsByName = new Map();
+  for (const v of model.variables || []) {
+    byId.set(v.id, v);
+    if (!varsByName.has(v.name)) varsByName.set(v.name, []);
+    varsByName.get(v.name).push(v);
+  }
 
   const outAdj = new Map();
   const inAdj = new Map();
@@ -52,7 +58,7 @@ export function rebuildIndex(model) {
     }
   }
 
-  model._index = { byId, byName, outAdj, inAdj, varWriters, varReaders };
+  model._index = { byId, byName, varsByName, outAdj, inAdj, varWriters, varReaders, variants: variantIndex(model.variants) };
   return model;
 }
 
@@ -106,15 +112,19 @@ export function loadModel(target, scan = null, options = {}) {
 
 /** 统计画像 */
 export function stats(model) {
-  // 统计口径与画布一致：同一对节点的多次调用只算一条关系边
-  const pairs = new Set(model.edges.map((e) => `${e.from}|${e.to}`));
+  // 统计口径与画布一致：同一对节点的多次调用只算一条关系边；一个函数在各车型的实现也只算一个被调方
+  const space = variantsOf(model), byId = model._index?.byId;
+  const keyOf = id => (space.none ? id : relationKey(space, byId.get(id), id));
+  const pairs = new Set();
   const outSet = new Map();
   const inSet = new Map();
   for (const e of model.edges) {
+    const to = keyOf(e.to);
+    pairs.add(`${e.from}|${to}`);
     if (!outSet.has(e.from)) outSet.set(e.from, new Set());
-    outSet.get(e.from).add(e.to);
+    outSet.get(e.from).add(to);
     if (!inSet.has(e.to)) inSet.set(e.to, new Set());
-    inSet.get(e.to).add(e.from);
+    inSet.get(e.to).add(keyOf(e.from));
   }
 
   let maxFanOut = 0;
@@ -135,7 +145,7 @@ export function stats(model) {
     }
   }
 
-  const sccs = tarjan(model);
+  const sccs = buildableCycles(model, tarjan(model));
   // 自递归（函数直接调用自己）在 tarjan 里是单点分量，同样要算作一个环。
   // cycleGroups 保持「id 数组的数组」旧结构（cli/scan.js 直接 join 打印），
   // 自环另外在 selfLoops 里给出，便于界面区分「自递归」与「环组」。
@@ -158,11 +168,11 @@ export function stats(model) {
     variables: model.variables?.length ?? 0,
     externals: model.externals?.length ?? 0,
     edges: pairs.size,
-    calls: model.edges.length,
-    macros: model.macros?.length ?? 0,
-    macroEdges: model.edges.filter((e) => e.kind === 'macro').length,
-    fnptrEdges: model.edges.filter((e) => e.kind === 'fnptr').length,
-    unknownEdges: model.edges.filter((e) => e.kind === 'unknown').length,
+    calls: countCalls(model.edges),
+    macros: space.none ? model.macros?.length ?? 0 : new Set(model.macros.map(m => m.name)).size,
+    macroEdges: countCalls(model.edges.filter((e) => e.kind === 'macro')),
+    fnptrEdges: countCalls(model.edges.filter((e) => e.kind === 'fnptr')),
+    unknownEdges: countCalls(model.edges.filter((e) => e.kind === 'unknown')),
     maxFanOut,
     maxFanOutFn,
     maxFanIn,
@@ -188,8 +198,10 @@ export function dataflowOf(model, nodeId) {
 
   const out = [];
   const seen = new Set();
+  const space = variantsOf(model), here = nodeWorlds(space, fn);
+  // 经公共变量连起来的两端也要能出现在同一个车型里。
   const push = (from, to, a) => {
-    if (from === to) return;
+    if (from === to || !(nodeWorlds(space, idx.byId.get(from === fn.id ? to : from)) & here)) return;
     const k = `${from}|${to}|${a.id}`;
     if (seen.has(k)) return;
     seen.add(k);
@@ -201,6 +213,29 @@ export function dataflowOf(model, nodeId) {
     if (a.read) for (const w of varWriters.get(a.id) || []) push(w, fn.id, a);
   }
   return out;
+}
+
+/** 合在一起看才成环、任何一个车型单独构建都不成环的分量不是调用环，逐车型重新求。 */
+function buildableCycles(model, components) {
+  const space = variantsOf(model);
+  if (space.none) return components;
+  const { byId, outAdj } = model._index;
+  return components.flatMap((ids) => {
+    if (ids.length < 2) return [ids];
+    const members = new Set(ids);
+    const edges = ids.flatMap(id => (outAdj.get(id) || []).filter(e => members.has(e.to)));
+    const worldsOf = e => nodeWorlds(space, byId.get(e.from)) & stepWorlds(space, space.all, e, byId.get(e.to));
+    const parts = splitWorlds(space.all, new Set(edges.map(worldsOf)));
+    if (parts.length === 1) return [ids];
+    const found = new Map();
+    for (const part of parts) {
+      const live = edges.filter(e => worldsOf(e) & part), adjacency = Map.groupBy(live, e => e.from);
+      for (const group of tarjan({ functions: [], edges: live, _index: { outAdj: adjacency } })) {
+        if (group.length > 1 || adjacency.get(group[0])?.some(e => e.to === group[0])) found.set([...group].sort().join('\0'), group);
+      }
+    }
+    return [...found.values()];
+  });
 }
 
 /** Tarjan 强连通分量 */
@@ -253,13 +288,17 @@ export function tarjan(model) {
 
 /**
  * 取子图：以 rootId 为中心，向下 down 层、向上 up 层。默认隐藏外部符号。
+ * worlds 限定当前选定的车型；不限定时各车型的实现都列出，但从某个车型出发的展开不会串到别的车型。
  */
 export function subgraph(model, rootId, {
-  up = 0, down = 2, maxNodes = 400, includeVariables = true, includeExternals = false, allowedIds = null,
+  up = 0, down = 2, maxNodes = 400, includeVariables = true, includeExternals = false, allowedIds = null, worlds,
 } = {}) {
   let { byId, outAdj, inAdj } = model._index;
   if (!byId.has(rootId)) return { nodes: [], edges: [] };
   const showExternals = includeExternals || rootId.startsWith('ext::');
+  const space = variantsOf(model), natural = nodeWorlds(space, byId.get(rootId));
+  // 用户明确打开的函数不受所选车型限制，按它自己的车型展开。
+  const start = worlds === undefined ? natural : natural & worlds || natural;
 
   // 仅选中头文件宏时加入定义映射，普通函数调用深度保持原来的语义。
   const header = byId.get(rootId);
@@ -315,6 +354,11 @@ export function subgraph(model, rootId, {
       m.dynamicDispatch = e.dynamicDispatch;
       m.siteId = e.siteId;
     }
+    // 任何一处调用不限车型，这对关系就不限车型。
+    if (m.variants) {
+      if (e.variants) m.variants = [...new Set([...m.variants, ...e.variants])];
+      else delete m.variants;
+    }
     m.calls.push({
       line: e.line,
       col: e.col,
@@ -323,17 +367,19 @@ export function subgraph(model, rootId, {
       via: e.via,
       ...(e.resolution && { resolution: e.resolution }),
       ...(e.siteId && { siteId: e.siteId }),
+      ...(e.variants && { variants: e.variants }),
     });
   };
 
   const walk = (adj, depth) => {
-    let frontier = [rootId];
+    let frontier = new Map([[rootId, start]]);
     // 两个方向分别记录已遍历节点：互相调用的节点可能已在另一方向中入图，
     // 仍须沿本方向继续查找它的上层/下层，不能用共享 nodes 提前截断。
-    const visited = new Set(frontier);
+    // 公共函数可能先后经不同车型到达，只为新增的车型再展开一次。
+    const visited = new Map(frontier);
     for (let d = 0; d < depth; d++) {
-      const next = [];
-      for (const id of frontier) {
+      const next = new Map();
+      for (const [id, reached] of frontier) {
         for (const e of adj.get(id) || []) {
           // 在遍历时排除变量，避免变量占满节点名额，或沿共享变量拉入无调用关系的函数。
           if (!includeVariables && e.kind === 'var') continue;
@@ -341,20 +387,23 @@ export function subgraph(model, rootId, {
           if (!showExternals && other.startsWith('ext::')) continue;
           if (!byId.has(other)) continue;
           if (allowedIds && !allowedIds.has(other)) continue;
+          const onward = stepWorlds(space, reached, e, byId.get(other));
+          if (!onward) continue;
           if (!nodes.has(other) && nodes.size >= maxNodes) {
             truncated = true;
             continue;
           }
           addNode(other);
           addEdge(e);
-          if (!visited.has(other)) {
-            visited.add(other);
-            next.push(other);
+          const fresh = onward & ~(visited.get(other) || 0n);
+          if (fresh) {
+            visited.set(other, (visited.get(other) || 0n) | fresh);
+            next.set(other, (next.get(other) || 0n) | fresh);
           }
         }
       }
       frontier = next;
-      if (!frontier.length) break;
+      if (!frontier.size) break;
     }
   };
 
@@ -369,35 +418,53 @@ export function subgraph(model, rootId, {
   };
 }
 
-/** 按名字模糊搜索 */
-export function search(model, q, limit = 30) {
+/**
+ * 按名字模糊搜索，空格分开的多个词须同时命中名字或路径（如「z155 fill」）。
+ * 同名函数在各车型的实现排在一起：所选车型、公共代码、其余车型、测试桩；一份文件的各车型版本只占一个结果名额，
+ * 车型再多也不会把别的名字挤出去。
+ */
+export function search(model, q, limit = 30, { worlds } = {}) {
   const query = q.trim().toLowerCase();
   if (!query) return [];
+  const terms = query.split(/\s+/);
   const scored = [];
   for (const fn of [...model.functions, ...(model.headerSymbols || [])]) {
     const name = fn.name.toLowerCase();
     const targets = (fn.targetNames || []).join(' ').toLowerCase();
     const file = fn.file.toLowerCase();
-    let score = 0;
-    if (name === query) score = 100;
-    else if (name.startsWith(query)) score = 80;
-    else if (name.includes(query)) score = 60;
-    else if (targets.includes(query)) score = 50;
-    else if (file.includes(query)) score = 20;
+    let score = Infinity;
+    for (const term of terms) score = Math.min(score, name === term ? 100 : name.startsWith(term) ? 80 : name.includes(term) ? 60
+      : targets.includes(term) ? 50 : file.includes(term) ? (terms.length > 1 ? 100 : 20) : 0);
+    // 多个词都只命中路径时仍按路径匹配计分。
+    if (terms.length > 1 && score === 100 && !terms.some(term => name.includes(term))) score = 20;
     if (score) scored.push({ fn, score });
   }
   scored.sort((a, b) => b.score - a.score || a.fn.name.length - b.fn.name.length);
-  return scored.slice(0, limit).map((s) => s.fn);
+  const space = variantsOf(model);
+  if (space.none) return scored.slice(0, limit).map((s) => s.fn);
+  const byName = new Map();
+  for (const { fn } of scored) {
+    if (!byName.has(fn.name)) byName.set(fn.name, new Map());
+    const families = byName.get(fn.name), family = space.family(fn.file);
+    if (!families.has(family)) families.set(family, []);
+    families.get(family).push(fn);
+  }
+  // 测试桩和仿真副本排在各车型之后。
+  const rank = fn => (!space.size(fn.file) ? (isTestFile(fn.file) || isHostSimFile(fn.file) ? 3 : 1) : worlds !== undefined && worlds !== space.all && (space.mask(fn.file) & worlds) ? 0 : 2);
+  const groups = [...byName.values()].flatMap(families => [...families.values()]
+    .map(group => group.sort((a, b) => rank(a) - rank(b))).sort(([a], [b]) => rank(a) - rank(b)));
+  return groups.slice(0, limit).flat();
 }
 
 /** 两点之间的所有路径（用于高亮调用链） */
 export function findPaths(model, from, to, maxDepth = 8, maxPaths = 20) {
-  const { outAdj } = model._index;
+  const { outAdj, byId } = model._index;
+  const space = variantsOf(model);
   const results = [];
   const path = [];
   const onPath = new Set();
 
-  const dfs = (v, d) => {
+  const dfs = (v, d, worlds) => {
     if (results.length >= maxPaths || d > maxDepth) return;
     path.push(v);
     onPath.add(v);
@@ -405,13 +472,14 @@ export function findPaths(model, from, to, maxDepth = 8, maxPaths = 20) {
       results.push(path.slice());
     } else {
       for (const e of outAdj.get(v) || []) {
-        if (!onPath.has(e.to)) dfs(e.to, d + 1);
+        const onward = !onPath.has(e.to) && stepWorlds(space, worlds, e, byId?.get(e.to));
+        if (onward) dfs(e.to, d + 1, onward);
       }
     }
     path.pop();
     onPath.delete(v);
   };
 
-  dfs(from, 0);
+  dfs(from, 0, nodeWorlds(space, byId?.get(from)));
   return results;
 }

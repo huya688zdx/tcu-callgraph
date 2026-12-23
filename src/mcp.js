@@ -174,8 +174,15 @@ const TOOLS = [
     run: (_a, ctx) => get(ctx, '/api/tree'),
   },
   {
+    name: 'cg_variants',
+    description: '工程里互斥的车型 / 硬件目录（同名文件、同名函数各有一份，不会同时编译）：各维度的取值、函数数和当前选定的取值。active 为 null 表示未选定，此时同名函数须由用户指明车型，不能任取一个。',
+    access: 'read',
+    inputSchema: { type: 'object', properties: {} },
+    run: (_a, ctx) => get(ctx, '/api/variants'),
+  },
+  {
     name: 'cg_search',
-    description: '按函数名搜索，返回 results（函数 id、所在文件行号、入度出度）和 total。truncated 为 true 时用 nextOffset 续查；hidden 表示该函数在画布上已隐藏。后续工具都吃这里的 id。',
+    description: '按函数名搜索，返回 results（函数 id、所在文件行号、入度出度）和 total。truncated 为 true 时用 nextOffset 续查；hidden 表示该函数在画布上已隐藏。同名定义带 variant。后续工具都吃这里的 id。',
     access: 'read',
     inputSchema: {
       type: 'object',
@@ -333,6 +340,19 @@ const TOOLS = [
       },
     },
     run: (a, ctx) => post(ctx, '/api/switch', { id: a.id, path: a.path }),
+  },
+  {
+    name: 'cg_set_variant',
+    description: '选定当前车型：展开、搜索排序和追踪只看这个车型与公共代码，页面同步更新。value 传 null 恢复全部车型。取值来自 cg_variants。',
+    access: 'write',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['value'],
+      properties: {
+        dimension: { type: 'string', description: 'cg_variants 返回的维度 id，只有一个维度时可省略' },
+        value: { type: ['string', 'null'] },
+      },
+    },
+    run: (a, ctx) => post(ctx, '/api/variants', { dimension: a.dimension, value: a.value ?? null }),
   },
   {
     name: 'cg_detect_tasks',

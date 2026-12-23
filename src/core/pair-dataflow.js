@@ -1,4 +1,5 @@
 import { buildDataflowIndex } from './dataflow.js';
+import { nodeWorlds, splitWorlds, variantsOf } from './variants.js';
 
 const MAX_HOPS = 8, MAX_PATHS = 12, MAX_VISITED = 4096, MAX_EDGES = 50000;
 const accessMetadata = new WeakMap();
@@ -14,7 +15,7 @@ const overlap = (a, b) => !a.length || !b.length || a.some(x => b.some(y =>
   x === y || x.startsWith(y + '.') || y.startsWith(x + '.')));
 
 /** 有向读写图中的最短路径；函数内读写只代表潜在传递关系，不推断执行顺序。 */
-function pathsBetween(index, from, to) {
+function pathsBetween(index, from, to, allowed = () => true) {
   const keyOf = (id, fields = []) => JSON.stringify([id, fields]);
   const start = keyOf(from), states = new Map([[start, { id: from, fields: [], depth: 0, parents: [] }]]);
   const queue = [start], ends = [];
@@ -27,6 +28,7 @@ function pathsBetween(index, from, to) {
     if (state.depth >= MAX_HOPS) { if ([...accesses].length) truncated = true; continue; }
     for (const id of accesses) {
       if (++inspected > MAX_EDGES) { truncated = true; break; }
+      if (!allowed(id)) continue;
       const rec = variable ? index.fnAccess.get(id)?.reads.get(state.id) : index.fnAccess.get(state.id)?.writes.get(id);
       if (!rec) continue;
       const meta = metadata(rec);
@@ -69,7 +71,16 @@ export async function pairDataflow(model, a, b) {
   const index = await buildDataflowIndex(model);
   const node = id => index.byId.get(id) || model._index.byId.get(id);
   if (!node(a) || !node(b)) throw new Error('所选函数或变量不存在');
-  const forward = pathsBetween(index, a, b), backward = pathsBetween(index, b, a);
+  // 中间的公共变量两侧可能分属不同车型，逐个车型查找才不会拼出任何构建里都没有的链。
+  const space = variantsOf(model), worldsOf = id => nodeWorlds(space, model._index.byId.get(id) || index.byId.get(id));
+  const together = worldsOf(a) & worldsOf(b);
+  const parts = space.none ? [together] : splitWorlds(together, space.dimensions.flatMap(({ values }) => values.map(value => space.maskOf([value]))));
+  const search = (from, to) => {
+    const runs = parts.filter(Boolean).map(part => pathsBetween(index, from, to, id => (worldsOf(id) & part) !== 0n));
+    const paths = new Map(runs.flatMap(run => run.paths).map(path => [JSON.stringify(path.nodes), path]));
+    return { paths: space.none ? runs[0].paths : [...paths.values()], truncated: runs.some(run => run.truncated) };
+  };
+  const forward = search(a, b), backward = search(b, a);
   const paths = [...forward.paths, ...backward.paths];
   const ids = new Set([a, b, ...paths.flatMap(p => p.nodes)]);
   return { ok: true, a, b, paths, nodes: [...ids].map(id => {
