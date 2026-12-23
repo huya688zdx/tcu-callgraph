@@ -180,6 +180,35 @@ test('没找到也有回答；它自己没有共用变量时指给看它调用�
   assert.equal(await u.shown(), 'press_show+shift_leaf+shift_mid+shift_top');
 });
 
+test('选定车型后只数、只加这个车型的函数；变量的「更多」里也能查看读写', async (t) => {
+  const map = (v) => `int g_map = ${v};\nint Map_Get(void) { return g_map; }\nvoid Map_Set(void) { g_map = ${v}; }\n`;
+  const ws = await openWorkspace(t, { bookmarks: false, extra: { 'veh/X3-6/map.c': map(36), 'veh/X2-8/map.c': map(28), 'veh/X5-1/map.c': map(51), 'run.c': 'int Map_Get(void);\nvoid Run(void) { Map_Get(); }\n' } });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['run.c::Run'], up: 0, down: 0 });
+  const u = await ws.window();
+  await u.go();
+  await u.br.waitFor("document.querySelector('#variantPicker select')?.options.length > 3");
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('run.c::Run'))");
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"out\"] b')?.textContent === '＋3'");
+  await u.evaluate("(() => { const s = document.querySelector('#variantPicker select'); s.value = 'X3-6'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"out\"] b')?.textContent === '＋1'");
+  await answered(u, '它调用了谁');
+  assert.deepEqual(await u.evaluate("window.__cg.view.nodes.map((n) => n.id).sort()"), ['run.c::Run', 'veh/X3-6/map.c::Map_Get'], '不把别的车型的同名函数一起画上去');
+
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('veh/X3-6/map.c::Map_Get'))");
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"in\"] b')?.textContent");
+  await answered(u, '数据流向哪里');
+  const variable = await u.evaluate("window.__cg.view.nodes.find((n) => n.kind === 'var')?.id");
+  assert.match(variable, /g_map/);
+  assert.ok((await u.evaluate("window.__cg.view.nodes.map((n) => n.id)")).every((id) => !/X2-8|X5-1/.test(id)));
+  await u.evaluate(`import('/lib/menu.js').then(({ selectNode }) => selectNode(${JSON.stringify(variable)}))`);
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"writers\"]')");
+  await u.click(button('更多'));
+  await u.evaluate("[...document.querySelectorAll('#ctxMenu button, .ctx-menu button, [role=menuitem]')].find((b) => b.getClientRects().length && b.textContent.includes('查看读写')).click()");
+  await u.br.waitFor("/Map_Get/.test(document.getElementById('dataflow').innerText) && /Map_Set/.test(document.getElementById('dataflow').innerText)");
+  assert.deepEqual(await u.alerts(), []);
+});
+
 test('图例的位置、大小和文字不变，点一下只看这一种线，选中函数时就是旁边那一句', async (t) => {
   const ws = await openWorkspace(t, { bookmarks: false });
   if (!ws) return;

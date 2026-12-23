@@ -40,7 +40,10 @@ export async function openWorkspace(t, { bookmarks = true, extra = {} } = {}) {
     fs.writeFileSync(path.join(root, 'main.c'), SOURCE);
     return root;
   });
-  for (const [name, text] of Object.entries(extra)) fs.writeFileSync(path.join(one, name), text);
+  for (const [name, text] of Object.entries(extra)) {
+    fs.mkdirSync(path.dirname(path.join(one, name)), { recursive: true });
+    fs.writeFileSync(path.join(one, name), text);
+  }
   const closers = [];
   t.after(async () => {
     for (const close of closers.reverse()) await close();

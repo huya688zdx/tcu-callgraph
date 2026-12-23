@@ -284,5 +284,6 @@ document.getElementById('canvasFoot').addEventListener('wheel', (event) => {
 hooks.ask = ask;
 hooks.painted.push(sync);
 document.addEventListener('callgraph:langchange', sync);
+document.addEventListener('cg:variants', sync); // 选定的车型晚一步才知道，或者刚换过
 const sizes = new ResizeObserver(measure);
 for (const el of [main, pane]) sizes.observe(el);
