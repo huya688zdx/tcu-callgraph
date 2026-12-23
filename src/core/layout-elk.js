@@ -1082,9 +1082,10 @@ function withRoot(view, rootLabel) {
     let x = 0, y = 0;
     for (const box of [...view.containers, ...view.groups, ...view.nodes]) {
       if (box.x < 0) x = Math.min(x, box.x - ROOT_PAD);
-      if (box.y < 0) y = Math.min(y, box.y - ROOT_PAD);
+      if (box.y < 0) y = Math.min(y, box.y - TOP_PADDING);
     }
     view.containers.unshift({ id: '', label: rootLabel, root: true, depth: 1, x, y, w: view.width - x, h: view.height - y });
+    return growBounds(view);
   }
   return view;
 }
@@ -1102,7 +1103,7 @@ function growBounds(view) {
   let left = root?.x ?? 0, top = root?.y ?? 0;
   for (const e of view.edges) for (const [x, y] of e.points || []) {
     left = Math.min(left, x - ROOT_PAD);
-    top = Math.min(top, y - ROOT_PAD);
+    top = Math.min(top, y - (root ? TOP_PADDING : ROOT_PAD));
     view.width = Math.max(view.width, x + ROOT_PAD);
     view.height = Math.max(view.height, y + ROOT_PAD);
   }
@@ -1340,7 +1341,8 @@ export async function layoutElk(nodes, edges, options = {}) {
     changed.set(edge, edge.points);
     return true;
   });
-  if (changed.size && !validLayout(view)) {
+  if (changed.size) {
+    if (validLayout(view)) return growBounds(view);
     for (const [edge, points] of changed) edge.points = points;
   }
   return view;

@@ -8,6 +8,19 @@ import { hooks } from './hooks.js';
 import { draw, pulseAdded } from './render.js';
 import { rerouteScope } from './geometry.js';
 import { applySelection, dropObjectSelection } from './selection-state.js';
+import { NODE_FIELDS, EDGE_FIELDS } from './light-view.js';
+
+// 与离线视图共用语义字段，另外保存画布独有的标识、手调几何与调用信息。
+const nodeKeys = [...new Set([...NODE_FIELDS, 'id', 'x', 'y', 'w', 'h', 'group', 'name', 'variant',
+  'nameMode', 'nameModeOverride', 'targetNames', 'targetIds', 'file', 'line', 'taskPeriods', 'previousTaskPeriods', 'crossPeriod', 'tag'])];
+const edgeKeys = [...new Set([...EDGE_FIELDS, 'from', 'to', 'callee', 'line', 'missingVariants',
+  'callNumbers', 'calls', 'fromSide', 'toSide', 'custom', 'points', 'color'])];
+function copyFields(item, keys) {
+  const result = {};
+  for (const key of keys) if (item[key] !== undefined) result[key] = item[key];
+  return result;
+}
+
 const MOVE = { key: 'step.move' };
 /** names 与 stack 对齐：走到这一份画面的那一步叫什么。第一份是画布刚装好的样子，没有名字。 */
 const history = { stack: [], names: [], idx: -1, limit: 60, frozen: false,
@@ -23,73 +36,9 @@ function snapshotView() {
   const v = state.view;
   if (!v) return null;
   return JSON.stringify({
-    nodes: v.nodes.map((n) => ({
-      id: n.id,
-      x: n.x,
-      y: n.y,
-      w: n.w,
-      h: n.h,
-      group: n.group,
-      name: n.name,
-      displayName: n.displayName,
-      variant: n.variant,
-      place: n.place, callLevel: n.callLevel, levelCallers: n.levelCallers,
-      nameMode: n.nameMode,
-      nameModeOverride: n.nameModeOverride,
-      headerSymbol: n.headerSymbol,
-      targetNames: n.targetNames,
-      targetIds: n.targetIds,
-      raw: n.raw,
-      macroParams: n.macroParams,
-      file: n.file,
-      line: n.line,
-      color: n.color,
-      note: n.note,
-      external: n.external,
-      manual: n.manual,
-      // 语义字段必须一起快照：否则 undo 后变量节点会变回函数（kind 丢失）、
-      // 变更分类颜色全部回落成「既存」
-      kind: n.kind,
-      isTaskEntry: n.isTaskEntry,
-      taskEntry: n.taskEntry,
-      taskPeriods: n.taskPeriods,
-      previousTaskPeriods: n.previousTaskPeriods,
-      multiRate: n.multiRate,
-      crossPeriod: n.crossPeriod,
-      isIsr: n.isIsr,
-      statusSource: n.statusSource,
-      change: n.change,
-      typeText: n.typeText,
-      tag: n.tag,
-    })),
-    edges: v.edges.map((e) => ({
-      from: e.from,
-      to: e.to,
-      callee: e.callee,
-      kind: e.kind,
-      line: e.line,
-      via: e.via,
-      variants: e.variants,
-      variantBasis: e.variantBasis,
-      missingVariants: e.missingVariants,
-      resolution: e.resolution,
-      ambiguous: e.ambiguous,
-      inferred: e.inferred,
-      absent: e.absent,
-      orderGroup: e.orderGroup,
-      statusSource: e.statusSource,
-      siteId: e.siteId, levelBack: e.levelBack, levelEvidence: e.levelEvidence,
-      callNumbers: e.callNumbers,
-      calls: e.calls,
-      cond: e.cond,
-      manual: e.manual,
-      fromSide: e.fromSide,
-      toSide: e.toSide,
-      custom: e.custom,
-      points: e.points,
-      change: e.change,
-      // 连线标签挂在边上：撤销时连标签一起回退，画布才不会和存档打架
-      //（一线多条，整组快照）
+    nodes: v.nodes.map(n => copyFields(n, nodeKeys)),
+    edges: v.edges.map(e => ({
+      ...copyFields(e, edgeKeys),
       labels: e.labels || null,
     })),
     groups: v.groups || null,

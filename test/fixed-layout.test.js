@@ -169,3 +169,17 @@ test('旧文件四周被占满时，新增不能把旧框直接拉过相邻文�
   }
   assert.equal(view.nodes.length, 6);
 });
+
+test('负坐标文件在原位追加同文件函数，根框给节点和连线留出标题高度', async () => {
+  const nodes = ['start', 'next'].map(id => ({ id, name: id, file: 'FS/ctrl.c' }));
+  const anchors = [['start', -950, -440]];
+  const view = await layoutElk(nodes, [{ from: 'start', to: 'next', kind: 'call' }], { anchors, rootLabel: '工程' });
+  check(view, anchors);
+  const next = view.nodes.find(n => n.id === 'next');
+  assert.ok(next.x < -400 && next.y < -200);
+  const root = view.containers.find(box => box.root);
+  for (const box of [...view.groups, ...view.containers.filter(b => !b.root)]) assert.ok(box.y >= root.y + 32);
+  for (const edge of view.edges) for (const [x, y] of edge.points) {
+    assert.ok(x >= root.x && x <= root.x + root.w && y >= root.y + 32 && y <= root.y + root.h);
+  }
+});

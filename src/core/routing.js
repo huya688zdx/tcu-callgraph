@@ -1219,7 +1219,7 @@ export function routeEdges(nodes, edges, opts = {}) {
 
 // 两条相反方向的调用在框边共用一个端口时，出线看起来像在另一条箭头上分叉。
 // 仅在能找到无冲突替代路径时改出线。沿用当前路由器的障碍索引、线型与端口约束。
-export function separateCallPorts(nodes, edges, accept) {
+export function separateCallPorts(nodes, edges, accept = () => true) {
   const incoming = new Map(), outgoing = new Map();
   const calls = edges.filter(e => isCall(e) && e.from !== e.to && e.points?.length > 1);
   for (const e of calls) {

@@ -15,8 +15,10 @@ test('撤销和重做保留 TASK、跨周期信息、候选证据和状态来源
     const v = state.view, node = v.nodes[0], x = node.x;
     const meta = { isTaskEntry: true, taskEntry: true, taskPeriods: [{ task: node.id, us: 10000 }],
       previousTaskPeriods: [{ task: node.id, us: 1000 }], multiRate: true, crossPeriod: { writerUs: [1000], readerUs: [10000] },
-      isIsr: true, statusSource: 'manual' };
-    const evidence = { ambiguous: true, inferred: true, absent: false, orderGroup: 3, statusSource: 'manual' };
+      isIsr: true, statusSource: 'manual', isStatic: true, isConst: false, params: 'int n',
+      periods: [10000], step: 2, versions: ['A'], context: true };
+    const evidence = { ambiguous: true, inferred: true, absent: false, orderGroup: 3, statusSource: 'manual',
+      reason: 'candidate', setAside: false, named: true, step: 1, color: '#857162' };
     Object.assign(node, meta);
     Object.assign(v.edges[0], evidence);
     const has = (obj, attrs) => Object.keys(attrs).every(k => JSON.stringify(obj[k]) === JSON.stringify(attrs[k]));

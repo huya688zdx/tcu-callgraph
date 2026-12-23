@@ -211,7 +211,7 @@ async function loadView(rootId, opts = {}) {
   const priorView = state.view;
   const anchors = incremental && !opts.aiReset && priorView?.groupMode === groupMode && priorView?.projectId === data.projectId;
   // 仅手拖、已保存的坐标或明确的 AI 排版需要持久锚点。普通加图交给增量布局。
-  data.keepPositions = !!(data.layoutSlots?.aiArranged || snapshot?.positions?.length || opts.positions?.length || (anchors && priorView.keepPositions));
+  data.keepPositions = !!(data.layoutSlots?.aiArranged || snapshot?.positions?.length || opts.positions?.length || (anchors && (priorView.keepPositions || groupMode === 'levels' || opts.step?.key === 'step.assistant')));
   // 仅打开书签时保留原始坐标集，工程改版导致的节点增减不算用户修改。
   const saved = snapshot?.positions ?? opts.positions;
   if (saved?.length) data.savedPositions = saved;

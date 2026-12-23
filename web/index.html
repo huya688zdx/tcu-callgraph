@@ -223,7 +223,7 @@
   .canvas-guide-actions, #multiSelectBar, #shownBatchBar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .canvas-guide-actions, #multiSelectBar { justify-content: center; }
   #multiSelectBar {
-    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    align-self: center;
     width: max-content; max-width: calc(100% - 24px); padding: 6px 10px;
     border: 1px solid #BDD7F6; border-radius: 24px; background: #F6FAFF;
     color: #174A81; box-shadow: 0 4px 16px rgba(27, 67, 110, .14);
@@ -309,7 +309,6 @@
   @media (max-width: 900px) {
     main:has(#sourcePane:not([hidden])) #canvasFoot { bottom: 0; }
     #sourcePane { position: fixed; height: calc(100dvh - var(--toolbar-height, 76px) - max(18rem, 52vh)); min-height: 200px; }
-    #multiSelectBar { bottom: 52px; }
   }
   canvas { display: block; width: 100%; height: 100%; cursor: default; }
   canvas.panning { cursor: grabbing; }
@@ -1499,11 +1498,6 @@
       </div>
       <p id="emptyGuideExample" hidden><span data-i18n="canvas.example">现在打开的是自带的示例工程。</span><button id="emptyGuideOwn" type="button" data-i18n="canvas.openOwn">打开我的工程</button></p>
     </section>
-    <div id="multiSelectBar" hidden>
-      <span id="multiSelectCount" role="status"></span>
-      <button id="multiSelectRemove" class="primary" type="button" data-i18n="canvas.removeSelected">移出画布 (Del)</button>
-      <button id="multiSelectCancel" type="button" data-i18n="canvas.cancelSelection">取消选择</button>
-    </div>
     <div id="compareEmpty" hidden></div>
     <div class="canvas-status">
       <div id="legend">
@@ -1524,6 +1518,11 @@
     <div id="canvasFoot">
       <button id="locateAdded" type="button" hidden></button>
       <div id="addNotice" role="status" hidden></div>
+      <div id="multiSelectBar" hidden>
+        <span id="multiSelectCount" role="status"></span>
+        <button id="multiSelectRemove" class="primary" type="button" data-i18n="canvas.removeSelected">移出画布 (Del)</button>
+        <button id="multiSelectCancel" type="button" data-i18n="canvas.cancelSelection">取消选择</button>
+      </div>
       <div id="askBar" role="toolbar" hidden></div>
       <div id="canvasBar" role="toolbar" aria-label="画布" data-i18n-aria-label="view.bar" hidden>
         <button id="undoBtn" aria-keyshortcuts="Control+z Meta+z" type="button" disabled><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3L2.5 6l3 3M2.8 6H10a3.5 3.5 0 0 1 0 7H6"/></svg><span data-i18n="common.undo">撤销</span></button>

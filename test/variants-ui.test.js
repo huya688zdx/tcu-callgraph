@@ -307,6 +307,7 @@ for (const [first, second] of [['363', '281'], ['281', '363']]) {
       assert.equal(source, `void Ctrl(void) { Leaf${d}(); }`);
       assert.equal(await u.evaluate("document.querySelector('#definitionPreview strong').textContent"), `Ctrl · FS/${d}/ctrl.c:2`);
       assert.ok(await u.evaluate("canvasBar.getBoundingClientRect().bottom <= definitionPreview.getBoundingClientRect().top"), '画布工具栏不能盖住源码');
+      assert.ok(await u.evaluate("(() => { const bar = document.getElementById('multiSelectBar'), hidden = bar.hidden; bar.hidden = false; try { const rect = bar.getBoundingClientRect(); return rect.height > 0 && rect.bottom <= definitionPreview.getBoundingClientRect().top; } finally { bar.hidden = hidden; } })()"), '多选操作和源码预览同时显示时不能重叠');
       await key('Escape', 'Escape', 27);
       await u.br.waitFor("document.getElementById('definitionPreview').hidden");
     };

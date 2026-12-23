@@ -67,7 +67,10 @@ export function restorePositions(view, positions) {
     suggestions.push({ x: pathWidth(node), y: pathHeight(node) });
     const clear = point => {
       const rect = { ...point, w: node.w, h: node.h };
-      if (rect.x < pathWidth(node) || rect.y < pathHeight(node)) return false;
+      // 已经手调到原点左侧或上方的文件，仍可以沿原有行列追加函数。
+      const minX = file?.x < 0 ? file.x : pathWidth(node);
+      const minY = file?.y < 0 ? file.y : pathHeight(node);
+      if (rect.x < minX || rect.y < minY) return false;
       for (const other of placed.values()) if (touches(rect, other, 20)) return false;
       const span = file ? bounds([file, rect], 0, 0) : rect;
       for (const [id, box] of files) if (id !== node.group && touches(span, box, 60)) return false;
