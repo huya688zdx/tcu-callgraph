@@ -921,10 +921,16 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
     layout: Object.fromEntries(layout),
   };
   const remaining = list.filter((item) => !bindings.has(item.id));
-  // 改写后的画布以服务端为准，不再算哪个窗口的
-  let page = savedPage && { ...remapPage(savedPage), owner: null };
   store.replaceOverlay(projectId, next);
   saveManualNodes(projectId, remaining);
+  const page = rewriteScopes(projectId, savedPage, remapPage);
+  return { list: remaining, page, overlay: { ...next, manualNodes: manualNodesMap(remaining) } };
+}
+
+/** 标识改写之后，书签、没保存的草稿和最近的画布一起换成新标识。返回换好的画布，由调用方保存。 */
+function rewriteScopes(projectId, savedPage, remapPage) {
+  // 改写后的画布以服务端为准，不再算哪个窗口的
+  let page = savedPage && { ...remapPage(savedPage), owner: null };
   const moved = new Map();
   for (const bookmark of store.listBookmarks(projectId)) {
     const updated = remapPage(bookmark);
@@ -939,7 +945,7 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
     const base = follow(draft.bookmarkId, draft.baseRevision);
     store.saveDraft(projectId, { ...draft, scope: remapPage(draft.scope), ...(base && { baseRevision: base, baseFingerprint: null }) });
   }
-  return { list: remaining, page, overlay: { ...next, manualNodes: manualNodesMap(remaining) } };
+  return page;
 }
 
 const variantSignatureKey = projectId => 'variants.ids.' + projectId;
@@ -950,7 +956,7 @@ const usesVariants = (text, model) => !variantsOf(model).none || text.includes('
 async function prepareVariableIds(model, projectId, { force = false } = {}) {
   const saved = store.getSetting(variantSignatureKey(projectId), 'null');
   if (model.source === 'dot' || (!force && saved === variantSignature(model))) return null;
-  const read = () => ({ overlay: store.loadOverlay(projectId), page: store.getSetting('ui.last-view.' + projectId), bookmarks: store.listBookmarks(projectId) });
+  const read = () => ({ overlay: store.loadOverlay(projectId), page: store.getSetting('ui.last-view.' + projectId), bookmarks: store.listBookmarks(projectId), drafts: store.listDrafts(projectId) });
   const text = JSON.stringify(read());
   if (!usesVariants(text, model) || !hasStaleVariables(text, model)) return { signature: variantSignature(model) };
   await ensureAnalysis(model);
@@ -962,13 +968,12 @@ function migrateVariableIds(model, projectId, prepared) {
   if (!prepared) return;
   store.setSetting(variantSignatureKey(projectId), prepared.signature);
   if (!prepared.read) return;
-  const before = prepared.read(), remap = variableRemapper(model);
-  const overlay = remap.overlay(before.overlay), page = remap.page(before.page);
-  const bookmarks = before.bookmarks.map(remap.page);
-  if (isDeepStrictEqual({ overlay, page, bookmarks }, before)) return;
+  const before = prepared.read(), remap = variableRemapper(model), overlay = remap.overlay(before.overlay);
+  if (isDeepStrictEqual({ overlay, page: remap.page(before.page), bookmarks: before.bookmarks.map(remap.page),
+    drafts: before.drafts.map(draft => ({ ...draft, scope: remap.page(draft.scope) })) }, before)) return;
   store.replaceOverlay(projectId, overlay);
+  const page = rewriteScopes(projectId, before.page, remap.page);
   if (page) store.setSetting('ui.last-view.' + projectId, page);
-  bookmarks.forEach((bookmark, i) => { if (!isDeepStrictEqual(bookmark, before.bookmarks[i])) store.saveBookmark(projectId, bookmark); });
   store.appendEvent(projectId, { op: 'variable.rebind', actor: 'system', target: 'variants',
     after: { ...overlay, manualNodes: manualNodesMap(loadManualNodes(projectId)), ...(page && { view: viewSnapshot(page) }) } });
 }

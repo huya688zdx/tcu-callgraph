@@ -118,7 +118,8 @@ test('车型目录增减后，变量的标注、隐藏、书签、画布和时�
   await post('/api/overlay', { nodeId: id, data: { note: '模式' } });
   await post('/api/overlay', { edgeKey: 'app/shift.c::Shift_End->var::g_mode:0', data: { note: '公共读' } });
   await post('/api/overlay', { edgeKey: `${cal('Z144')}->var::g_mode:0`, data: { note: 'Z144 写' } });
-  await post('/api/bookmarks', { name: '模式变量', roots: ['app/shift.c::Shift_End'], up: 0, down: 0, vars: [id], expansions: [] });
+  const { bookmark: saved } = await post('/api/bookmarks', { name: '模式变量', roots: ['app/shift.c::Shift_End'], up: 0, down: 0, vars: [id], expansions: [] });
+  await post('/api/drafts', { canvas: 'draft-1', bookmarkId: saved.id, name: saved.name, baseRevision: saved.revision, scope: { roots: ['app/shift.c::Shift_Main'], up: 0, down: 1, vars: [id], expansions: [] } });
   const project = await get('/api/project');
   await post('/api/view-event', { op: 'view.checkpoint', label: '之前', projectId: project.id, view: { roots: ['app/shift.c::Shift_End'], up: 0, down: 0, vars: [id] } });
   const before = (await get('/api/events')).latest;
@@ -133,6 +134,8 @@ test('车型目录增减后，变量的标注、隐藏、书签、画布和时�
   assert.deepEqual((await get('/api/vars')).list.filter(v => v.name === 'g_mode').map(v => v.id), split);
   const [bookmark] = (await get('/api/bookmarks')).list;
   assert.deepEqual(bookmark.vars, split);
+  const [draft] = (await get('/api/bookmarks')).drafts;
+  assert.deepEqual([draft.scope.vars, draft.baseRevision], [split, bookmark.revision], '没保存的草稿一起换，也不会说书签在别处改过');
   const view = await get(`/api/view?root=app/shift.c::Shift_End&up=0&down=0&vars=${split.map(encodeURIComponent).join(',')}`);
   assert.deepEqual(ids(view), ['app/shift.c::Shift_End', ...split]);
   assert.deepEqual(view.nodes.filter(n => n.kind === 'var').map(n => [n.variant, n.note]).sort(), [['Z144', '模式'], ['Z155', '模式']]);
