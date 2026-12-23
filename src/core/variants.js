@@ -377,7 +377,9 @@ export function detectVariants(files, outline, { headerOnly = true, defs = [] } 
         if (!a || !b) continue;
         const valued = [...a.keys()].filter(name => a.get(name) && b.get(name));
         const differ = valued.filter(name => a.get(name) !== b.get(name));
-        if (valued.length >= 2 && differ.length && valued.length * 2 >= Math.min(a.size, b.size)) links.push([values[0][0], values[i][0]]);
+        // 只有一个宏时说服力不够，除非目录名本身就像一套代号（inc_363、inc_281）。
+        const named = () => { const [x, y] = [values[0][0], values[i][0]].map(codeOf); return x && y && similarCodes(x, y); };
+        if (differ.length && valued.length * 2 >= Math.min(a.size, b.size) && (valued.length >= 2 || named())) links.push([values[0][0], values[i][0]]);
       }
     }
     if (!links.length) continue;

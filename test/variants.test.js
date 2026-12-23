@@ -201,6 +201,16 @@ test('公共头文件里的包装宏列出各车型的目标，写法相同的�
   }
 });
 
+test('各车型只有一份头文件、里面只有一个宏时，目录名是代号就按车型取值，不悄悄取最后一份', async (t) => {
+  const files = (a, b) => project({ [`${a}/veh.h`]: '#define SHIFT_MAIN Shift_A\n', [`${b}/veh.h`]: '#define SHIFT_MAIN Shift_B\n', 'common/run.c': '#include "veh.h"\nvoid Run(void) { SHIFT_MAIN(2); }\n',
+    'a/a.c': 'int Shift_A(int x) { return x; }\n', 'b/b.c': 'int Shift_B(int x) { return x; }\n' });
+  for (const [a, b] of [['inc_363', 'inc_281'], ['cfg/X3-6', 'cfg/X2-8-1']]) {
+    const model = await buildIndex(writeProject(files(a, b), t)), name = dir => dir.replace('cfg/', '');
+    assert.deepEqual(model.edges.filter(e => e.from === 'common/run.c::Run' && e.kind === 'macro').map(e => [e.callee, e.variants]).sort(), [['Shift_A', [name(a)]], ['Shift_B', [name(b)]]], a);
+  }
+  assert.equal(detect(files('modules/adc', 'modules/pwm')), null, '普通单词只凭一个宏不算');
+});
+
 test('静态库里个别重名函数、彼此直接调用的目录仍是普通模块', () => {
   const shift = Array.from({ length: 30 }, (_, i) => `int Shift_${i}(void) { return Clutch_${i}(); }`).join('\n');
   const clutch = Array.from({ length: 30 }, (_, i) => `int Clutch_${i}(void) { return 0; }`).join('\n');
