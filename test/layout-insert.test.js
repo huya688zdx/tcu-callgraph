@@ -5,6 +5,7 @@ import { launchServer } from '../scripts/lib/server.mjs';
 import { layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { FRESH_RATIO, insertIntoLayout, priceOf } from '../src/core/layout-insert.js';
 import { placeCanvas } from '../src/core/placement.js';
+import { exportSvg } from '../src/core/export-svg.js';
 import { randomGraph, seeded, tcuGraph } from '../scripts/lib/tcu-graph.mjs';
 import { checkBoxes, sized } from './fixtures/canvas-checks.mjs';
 
@@ -240,5 +241,23 @@ test('无头浏览器：连续新增两个函数再逐个撤销，每一步都�
     // 按钮恢复可用才算这一步撤销完，之前再按 Ctrl+Z 会被忽略。
     await waitFor(`${count} === ${step[0].length} && !document.getElementById('clearCanvas').disabled`, slow);
     assert.deepEqual(await shape(), step);
+  }
+});
+
+test('画面有一部分在负坐标上时，新增不挪动它，边框和导出把它装进去', async () => {
+  const all = tcuGraph({ functions: 74 }), base = part(all, (n, i) => i < 70), before = await layoutElk(base.nodes, base.edges, { rootLabel: 'demo' });
+  const [dx, dy] = [-900, -700], moved = JSON.parse(JSON.stringify(before));
+  for (const b of [...moved.nodes, ...moved.groups, ...moved.containers]) { b.x += dx; b.y += dy; }
+  for (const e of moved.edges) e.points = e.points.map(([x, y]) => [x + dx, y + dy]);
+  moved.width += dx; moved.height += dy;
+  for (const k of [70, 71]) {
+    const next = part(all, (n, i) => i < 70 || i === k), run = previous => layoutElk(next.nodes, next.edges, { rootLabel: 'demo', previous: JSON.parse(JSON.stringify(previous)) });
+    const here = await run(before), there = await run(moved), at = where(here);
+    assert.ok(validLayout(there));
+    for (const n of there.nodes) assert.ok(Math.abs(n.x - at.get(n.id).x - dx) < 1e-6 && Math.abs(n.y - at.get(n.id).y - dy) < 1e-6, n.id);
+    const root = there.containers.find(c => c.root), inner = [...there.nodes, ...there.groups];
+    assert.ok(inner.every(b => b.x > root.x && b.y > root.y && b.x + b.w < root.x + root.w && b.y + b.h < root.y + root.h));
+    const [x, y, w, h] = exportSvg(there).match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
+    assert.ok(inner.every(b => b.x >= x && b.y >= y && b.x + b.w <= x + w && b.y + b.h <= y + h));
   }
 });

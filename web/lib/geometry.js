@@ -51,12 +51,12 @@ function nodeSnapTargets(nodes, node, x, y, tolerance, connected, visible) {
 
 /** 优先尝试吸附；被节点或容器挡住时沿两个轴分别贴边移动。 */
 function moveNodeNoOverlap(drag, tx, ty, { tolerance = 0, connected = new Set(), visible = () => true } = {}) {
-  const { node, view, minX, minY } = drag;
+  const { node, view } = drag;
   const { x: oldX, y: oldY } = node;
-  const x = Math.max(minX, tx), y = Math.max(minY, ty);
+  const x = tx, y = ty;
   const targets = nodeSnapTargets(view.nodes, node, x, y, tolerance, connected, visible);
-  const sx = Math.max(minX, targets.x?.position ?? x);
-  const sy = Math.max(minY, targets.y?.position ?? y);
+  const sx = targets.x?.position ?? x;
+  const sy = targets.y?.position ?? y;
   const place = (nx, ny) => (nx === node.x && ny === node.y) ||
     (!collidesWith(view.nodes, node, nx, ny) && placeNodeInHierarchy(drag, nx, ny));
   const attempts = [[sx, sy], [sx, y], [x, sy], [x, y]];
@@ -215,8 +215,7 @@ function fullReroute(movedIds, { later = false } = {}) {
   followMove(board, affected);
   const postponed = later && affected.length * v.edges.length > REFINE_LATER && canRefineLater() ? affected : null;
   if (!postponed) refineRoutes(v, movedIds, affected, board);
-  let maxX = 0;
-  let maxY = 0;
+  let minX = Infinity, minY = Infinity, maxX = 0, maxY = 0;
   for (const n of v.nodes) {
     maxX = Math.max(maxX, n.x + n.w);
     maxY = Math.max(maxY, n.y + n.h);
@@ -225,13 +224,16 @@ function fullReroute(movedIds, { later = false } = {}) {
     for (const p of e.points || []) {
       if (p[0] > maxX) maxX = p[0];
       if (p[1] > maxY) maxY = p[1];
+      if (p[0] < minX) minX = p[0];
+      if (p[1] < minY) minY = p[1];
     }
   }
   v.width = Math.max(v.width, maxX + 40);
   v.height = Math.max(v.height, maxY + 40);
   for (const c of v.containers || []) if (c.root) {
-    c.w = Math.max(c.w, v.width);
-    c.h = Math.max(c.h, v.height);
+    // 线从左边或上边绕出去时，工程框也往那边长
+    const left = minX < c.x ? minX - 24 : c.x, top = minY < c.y ? minY - 24 : c.y;
+    Object.assign(c, { x: left, y: top, w: Math.max(c.x + c.w, v.width) - left, h: Math.max(c.y + c.h, v.height) - top });
   }
   return postponed;
 }

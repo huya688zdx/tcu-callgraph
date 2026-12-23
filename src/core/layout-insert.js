@@ -43,7 +43,8 @@ export function keepWidths(sized, previous) {
 function restore(previous, nodes, group) {
   const old = new Map(previous.nodes.map(n => [n.id, n]));
   const rootBox = previous.containers?.find(c => c.root);
-  const root = { id: '', x: 0, y: 0, w: previous.width, h: previous.height, up: null, kids: [], depth: rootBox ? 1 : 0, count: 0 };
+  const x = rootBox?.x ?? 0, y = rootBox?.y ?? 0;
+  const root = { id: '', x, y, w: previous.width - x, h: previous.height - y, up: null, kids: [], depth: rootBox ? 1 : 0, count: 0 };
   const known = new Map([...(previous.containers || []), ...(previous.groups || [])].filter(b => !b.root).map(b => [b.id, b]));
   const boxes = new Map([['', root]]), items = new Map(), fresh = [];
   const open = (id) => {
@@ -437,11 +438,11 @@ export function insertIntoLayout(previous, nodes, edges, { group = true, fresh }
     if (added > kept || ratio > FRESH_RATIO) return { fresh: other, ratio, moved, kept, added };
   }
 
-  const view = { width: root.w, height: root.h, layoutDirection: previous.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT',
+  const view = { width: root.x + root.w, height: root.y + root.h, layoutDirection: previous.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT',
     ...(against && { layoutBase: against }), groups: [], containers: [],
     nodes: nodes.map((n) => { const i = items.get(n.id); return { ...n, x: i.x, y: i.y, w: i.w, ...(group && { group: n.file || 'unknown' }) }; }) };
   const top = previous.containers?.find(c => c.root);
-  if (top) view.containers.push({ ...top, w: Math.max(top.w, root.w), h: Math.max(top.h, root.h) });
+  if (top) view.containers.push({ ...top, x: root.x, y: root.y, w: Math.max(top.w, root.w), h: Math.max(top.h, root.h) });
   const write = (box) => {
     for (const b of box.kids) if (b.kids) {
       const { id, label, x, y, w, h, depth } = b;

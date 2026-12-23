@@ -19,7 +19,7 @@ export function buildSVGFromLayout(laid) {
   const pad = 24;
   const labels = layoutExportEdgeLabels(laid);
   let minX = 0, minY = 0, maxX = laid.width, maxY = laid.height;
-  for (const { rect } of labels) {
+  for (const rect of [...laid.nodes, ...(laid.groups || []), ...(laid.containers || []), ...labels.map((l) => l.rect)]) {
     minX = Math.min(minX, rect.x);
     minY = Math.min(minY, rect.y);
     maxX = Math.max(maxX, rect.x + rect.w);

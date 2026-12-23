@@ -139,8 +139,8 @@ export function exportSvg(view, { title = '' } = {}) {
     maxX = Math.max(maxX, rect.x + rect.w);
     maxY = Math.max(maxY, rect.y + rect.h);
   }
-  const ox = -pad - Math.min(0, minX);
-  const oy = -pad - Math.min(0, minY);
+  const ox = minX - pad;
+  const oy = minY - pad;
   const W = maxX - minX + pad * 2;
   const H = maxY - minY + pad * 2;
 

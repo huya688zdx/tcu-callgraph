@@ -1084,14 +1084,20 @@ function repairRoutes(view, bent = [], keep = false) {
   const loose = new Set(bent);
   const marks = view.edges.map((e) => loose.has(e));
   onCopies(view, (v) => repairView(v, v.edges.filter((_, i) => marks[i]), keep));
-  for (const e of view.edges) for (const [x, y] of e.points) {
+  return growBounds(view);
+}
+
+/** 画面已有位置时，边界向外长到装下全部连线。左边和上边也一样，不能为了让坐标回到正数而挪动函数。 */
+function growBounds(view) {
+  const root = view.containers.find((c) => c.root);
+  let left = root?.x ?? 0, top = root?.y ?? 0;
+  for (const e of view.edges) for (const [x, y] of e.points || []) {
+    left = Math.min(left, x - ROOT_PAD);
+    top = Math.min(top, y - ROOT_PAD);
     view.width = Math.max(view.width, x + ROOT_PAD);
     view.height = Math.max(view.height, y + ROOT_PAD);
   }
-  for (const c of view.containers) if (c.root) {
-    c.w = Math.max(c.w, view.width);
-    c.h = Math.max(c.h, view.height);
-  }
+  if (root) Object.assign(root, { x: left, y: top, w: Math.max(root.x + root.w, view.width) - left, h: Math.max(root.y + root.h, view.height) - top });
   return view;
 }
 
@@ -1150,8 +1156,9 @@ function growLayout({ view, shift }, previous, edges) {
   repairRoutes(view, bent, true);
   if (validLayout(view)) return view;
   // 窄缝里个别线修不好时，位置不变，整图重新布线。
-  const whole = routeCandidate({ ...view, edges });
-  for (const c of whole.containers) if (c.root) Object.assign(c, { x: 0, y: 0, w: whole.width, h: whole.height });
+  const whole = { ...view, edges };
+  onCopies(whole, routeView);
+  growBounds(whole);
   return validLayout(whole) || !validLayout(previous) ? whole : null;
 }
 
