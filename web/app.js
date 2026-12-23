@@ -37,6 +37,7 @@ import { applySelection, dropObjectSelection, restoreSelection } from './lib/sel
 import { createUndoList, withPresentNotes } from './lib/undo-list.js';
 import { hideNotice, showNotice } from './lib/add-notice.js';
 import './lib/canvas-bar.js';
+import { ASK_ICONS } from './lib/ask-icons.js';
 
 wireFlowchart();
 
@@ -654,6 +655,20 @@ const emptyGuide = document.getElementById('canvasEmptyGuide');
 const emptyGuideTitle = document.getElementById('canvasEmptyTitle');
 const emptyGuideHint = document.getElementById('canvasEmptyHint');
 const emptyGuideCompare = document.getElementById('emptyGuideCompare');
+const emptyGuideWords = document.getElementById('canvasGuideWords');
+const emptyGuideExample = document.getElementById('emptyGuideExample');
+// 空画布上先见到的词和图，与选中函数后旁边的一样
+for (const li of emptyGuideWords.children) li.insertAdjacentHTML('afterbegin', ASK_ICONS[li.dataset.guide]);
+/** 刚装好时开着的是自带示例，要让人看见怎么换成自己的工程。每个工程只问一次。 */
+let exampleAsked = null;
+async function syncExampleHint() {
+  const id = state.view?.projectId;
+  if (!id || exampleAsked === id) return;
+  exampleAsked = id;
+  emptyGuideExample.hidden = true;
+  const project = await api.project().catch(() => null);
+  if (exampleAsked === id) emptyGuideExample.hidden = !project?.example;
+}
 const selectBar = document.getElementById('multiSelectBar');
 const selectCount = document.getElementById('multiSelectCount');
 let canvasAction = false;
@@ -676,6 +691,8 @@ function syncCanvasControls() {
   const gone = state.missing.length > 0;
   emptyGuideTitle.textContent = t(gone ? 'canvas.missingTitle' : 'canvas.emptyTitle');
   emptyGuideHint.textContent = gone ? t('canvas.missingHint', { names: shortNames(state.missing) }) : t('canvas.emptyHint');
+  emptyGuideWords.hidden = gone;
+  if (!emptyGuide.hidden) void syncExampleHint();
   emptyGuideCompare.disabled = !!state.at;
   const count = state.multiSelection?.kind === 'nodes' ? state.multiSelection.nodes.size : 0;
   selectBar.hidden = !count || !canEditCanvas();
@@ -1211,6 +1228,11 @@ document.getElementById('multiSelectCancel').addEventListener('click', () => {
   draw();
 });
 document.getElementById('emptyGuideSearch').addEventListener('click', () => els.search.focus());
+document.getElementById('emptyGuideAsk').addEventListener('click', () => {
+  const button = document.getElementById('aiBtn');
+  if (button.getAttribute('aria-expanded') !== 'true') button.click();
+});
+document.getElementById('emptyGuideOwn').addEventListener('click', () => hooks.openOwnProject());
 emptyGuideCompare.addEventListener('click', () => {
   document.getElementById('projectBtn').click();
   document.getElementById('projectModeCompare').click();

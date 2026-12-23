@@ -70,5 +70,5 @@ test('书签唯一的入口改了名，空画布说明找不到哪个函数、�
   await u.evaluate("import('/i18n.js').then((m) => m.setLang('zh-CN'))");
   await u.add('oil_main');
   await u.click('#clearCanvas');
-  assert.match(await u.evaluate(guide), /当前画布为空/);
+  assert.match(await u.evaluate(guide), /从一个函数开始/);
 });

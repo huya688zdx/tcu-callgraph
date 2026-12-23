@@ -222,6 +222,15 @@
   [data-batch-function] { flex: none; margin: 0 5px 0 0; }
   #canvasEmptyGuide[hidden], #multiSelectBar[hidden], #shownBatchBar[hidden] { display: none; }
 
+  #canvasEmptyGuide p { text-wrap: balance; }
+  #canvasGuideWords { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 8px 22px; margin: 0 0 18px; padding: 0; list-style: none; font-size: 13px; }
+  #canvasGuideWords[hidden], #emptyGuideExample[hidden] { display: none; }
+  #canvasGuideWords li { display: grid; grid-template-columns: 24px auto; justify-items: center; align-items: center; gap: 7px; }
+  #canvasGuideWords span { justify-self: start; }
+  #emptyGuideExample { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid #EFEDE6; font-size: 12px; color: #6B685F; }
+  #emptyGuideExample button { margin-left: 6px; }
+  .ask-icon { flex: none; }
+
   /* 画布底部从上到下：一行说明、撤销和缩放。放在同一列里，窄窗口也不会互相压住。 */
   #canvasFoot { container: foot / inline-size; position: absolute; inset: auto 0 0 0; z-index: 12; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; pointer-events: none; }
   #canvasFoot > * { pointer-events: auto; max-width: 100%; }
@@ -2202,12 +2211,20 @@
   <main>
     <canvas id="cv" tabindex="-1"></canvas>
     <section id="canvasEmptyGuide" aria-labelledby="canvasEmptyTitle" hidden>
-      <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">当前画布为空</h2>
-      <p id="canvasEmptyHint" data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>
+      <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">从一个函数开始</h2>
+      <p id="canvasEmptyHint" data-i18n="canvas.emptyHint">搜索名字，或在左边的文件列表里选一个加进来。再点它，可以看：</p>
+      <ul id="canvasGuideWords">
+        <li data-guide="in"><span data-i18n="ask.in">谁调用了它</span></li>
+        <li data-guide="out"><span data-i18n="ask.out">它调用了谁</span></li>
+        <li data-guide="data"><span data-i18n="ask.data">数据流向哪里</span></li>
+        <li data-guide="source"><span data-i18n="ask.source">看源码</span></li>
+      </ul>
       <div class="canvas-guide-actions">
-        <button id="emptyGuideSearch" class="primary" type="button" data-i18n="canvas.emptySearch">🔍 搜索函数</button>
-        <button id="emptyGuideCompare" type="button" data-i18n="canvas.emptyCompare">⚖️ 工程比较</button>
+        <button id="emptyGuideSearch" class="primary" type="button" data-i18n="canvas.emptySearch">搜索函数</button>
+        <button id="emptyGuideAsk" type="button" data-i18n="canvas.emptyAsk">不知道名字，问助手</button>
+        <button id="emptyGuideCompare" type="button" data-i18n="canvas.emptyCompare">工程比较</button>
       </div>
+      <p id="emptyGuideExample" hidden><span data-i18n="canvas.example">现在打开的是自带的示例工程。</span><button id="emptyGuideOwn" type="button" data-i18n="canvas.openOwn">打开我的工程</button></p>
     </section>
     <div id="multiSelectBar" hidden>
       <span id="multiSelectCount" role="status"></span>

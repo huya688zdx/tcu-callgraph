@@ -82,7 +82,9 @@ try {
   /* web 目录不存在时保持原值，静态请求统一 404 */
 }
 
-const target = process.argv[2] || 'samples/tcu';
+/** 程序自带的示例工程，没指定工程时打开它。 */
+const EXAMPLE_DIR = 'samples/tcu';
+const target = process.argv[2] || EXAMPLE_DIR;
 const PORT = Number(process.argv[3] || 5173);
 
 // ---- 会话状态（可切换工程）----
@@ -7019,6 +7021,7 @@ export const server = http.createServer(async (req, res) => {
         name: PROJECT.name,
         path: root,
         focusFile: MODEL.focusFile || null,
+        example: path.resolve(root) === path.resolve(EXAMPLE_DIR),
         fingerprint: fp,
         scannedFingerprint: PROJECT.prevFingerprint || PROJECT.fingerprint,
         changed: !!PROJECT.prevFingerprint && PROJECT.prevFingerprint !== fp,
