@@ -6,7 +6,7 @@
 const NONE = { none: true, dimensions: [], tag: () => '' };
 const peerIndexes = new WeakMap();
 
-function variablesByName(model) {
+export function variablesByName(model) {
   if (model._index.varsByName) return model._index.varsByName;
   // 变量表随分析结果整体替换，旧索引自动失效。
   const list = model.variables || [];

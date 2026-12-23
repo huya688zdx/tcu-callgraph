@@ -309,6 +309,22 @@ export async function quickGitSources(projectPath) {
   return files.map(({ file, status }) => ({ file, status, before: before.get(file) ?? null, after: after.get(file) ?? null }));
 }
 
+const headFiles = new Map();
+/** 单个文件在最近一次提交里的内容。不在仓库、从未提交或读取失败时返回 null。 */
+export async function readHeadFile(projectPath, file) {
+  try {
+    const [prefix, commit] = (await git(projectPath, ['rev-parse', '--show-prefix', 'HEAD'], { timeout: 5000 })).split(/\r?\n/);
+    const key = [projectPath, commit, file].join('\0');
+    if (!headFiles.has(key)) {
+      headFiles.set(key, await git(projectPath, ['show', `${commit}:${prefix}${file}`], { binary: true, timeout: 8000 }));
+      while (headFiles.size > 32) headFiles.delete(headFiles.keys().next().value);
+    }
+    return headFiles.get(key);
+  } catch {
+    return null;
+  }
+}
+
 export async function inspectGitRepo(projectPath) {
   const repo = await locateRepo(projectPath);
   if (!repo.isRepo) return repo;

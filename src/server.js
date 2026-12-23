@@ -2,7 +2,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mergeChats, sanitizeChats } from './core/ai-chats.js';
-import { localizeToolError } from './core/ai-errors.js';
+import { localizeToolError, toolErrorCode } from './core/ai-errors.js';
+import { canvasEffect, mergeEffects } from './core/ai-tool-outcome.js';
+import { LIST_KINDS, relationCounts, relationList, uncertainCallers, unknownSites } from './core/ai-lists.js';
+import { describeNames, periodsOf, searchObjects } from './core/ai-lookup.js';
+import { lineDiff } from './core/line-diff.js';
 import { searchSources } from './core/ai-source-search.js';
 import { competingBranches, nearMisses, variantBranchOf, variantLens } from './core/ai-variants.js';
 import { listPage } from './core/ai-tool-view.js';
@@ -12,14 +16,14 @@ import { createTurnRegistry } from './core/ai-turns.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { execFile, fork } from 'node:child_process';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { fork } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { loadModel, stats, subgraph, search, dataflowOf, rebuildIndex } from './core/index.js';
 import { decodeSource, sourceDecoder } from './core/source-files.js';
 import { isFlowchartFunction } from './core/flowchart.js';
 import { dataflowAttachment, dataflowFor, sharedVariables, listGlobals } from './core/dataflow.js';
 import { comparisonDataflow, comparisonGlobals } from './core/compare.js';
-import { compareGitProject, inspectGitRepo, quickGitDirtySummary, quickGitSources, watchGitProject } from './core/git-compare.js';
+import { compareGitProject, inspectGitRepo, quickGitDirtySummary, quickGitSources, readHeadFile, watchGitProject } from './core/git-compare.js';
 import { pairDataflow, comparisonPairDataflow } from './core/pair-dataflow.js';
 import { CHANGE_STATES, statusOverrides, comparisonStatus, statusSummary } from './core/comparison-status.js';
 import { exportXlsx } from './core/export-xlsx.js';
@@ -337,6 +341,21 @@ function saveAiChangeset(entry) {
     const oldest = aiChangesets.keys().next().value;
     aiChangesets.delete(oldest);
   }
+}
+
+/** 本轮写入之后画布或书签又有变化时不能撤销，否则会连带丢掉后来的修改。 */
+function changesetConflicts({ canvas, bookmarks }, current) {
+  if (canvas && (canvas.stale || !sameSavedCanvas(canvas.after, current))) return true;
+  const restoredNames = new Set();
+  for (const [id, change] of bookmarks) {
+    if ((store.getBookmark(PROJECT.id, id)?.revision ?? null) !== change.revision) return true;
+    if (!change.before) continue;
+    if (restoredNames.has(change.before.name)) return true;
+    restoredNames.add(change.before.name);
+    const occupant = store.findBookmark(PROJECT.id, change.before.name);
+    if (occupant && occupant.id !== id && bookmarks.get(occupant.id)?.before !== null) return true;
+  }
+  return false;
 }
 
 function startGitWatch(projectPath, projectId) {
@@ -682,26 +701,11 @@ function saveProjectFlowchartCache(projectId, mem) {
   }
 }
 
-const execFileAsync = promisify(execFile);
-
 /** 仅读取单个文件在 Git HEAD 下的源码，用于普通模式下对已修改函数做逐块流程图差分（避免全库重解析）。 */
 async function readGitHeadFileText(projectRoot, relFile) {
   if (!projectRoot || !relFile || relFile.includes('..')) return null;
-  const rel = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
-  try {
-    const { stdout: prefixOut } = await execFileAsync(
-      'git', ['-c', 'core.quotePath=false', '-C', projectRoot, 'rev-parse', '--show-prefix'],
-      { encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, timeout: 5000, windowsHide: true }
-    );
-    const prefix = prefixOut.replace(/\r?\n$/, '');
-    const { stdout: buf } = await execFileAsync(
-      'git', ['-c', 'core.quotePath=false', '-C', projectRoot, 'show', `HEAD:${prefix}${rel}`],
-      { encoding: 'buffer', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 8 * 1024 * 1024, timeout: 8000, windowsHide: true }
-    );
-    return decodeSource(buf);
-  } catch {
-    return null;
-  }
+  const bytes = await readHeadFile(projectRoot, String(relFile).replace(/\\/g, '/').replace(/^\/+/, ''));
+  return bytes && decodeSource(bytes);
 }
 
 async function getOrBuildFlowchart(projectId, model, fn, opts = {}) {
@@ -1448,6 +1452,62 @@ async function readMcpSource(q, { analysisWait } = {}) {
     varAccess: fn?.varAccess || [],
     ...(edited && { editedAfterScan: true }),
   };
+}
+
+/** 关系清单里不列用户移除了的节点，也不列没有调用证据的边。 */
+const shownRelations = () => ({ hidden: node => Boolean(!COMPARISON && overlay.deleted.nodes[node]), isCall: isCallEvidence });
+
+/** 首次变量分析尚未完成，此时查不到变量不等于没有。 */
+const variablesMissing = () => !COMPARISON && !MODEL._df && MODEL.source !== 'dot';
+
+const SOURCE_VIEW_LINES = 400;
+/**
+ * 助手回答里点开的源码：带未提交的旧行和所在函数。
+ * 只读当前工程已索引的文件，与外部程序的访问级别无关，所以不走 /api/source。
+ */
+async function readSourceView({ id, file, from, to, line, version, old: before }) {
+  if (id?.startsWith('var::') && variablesMissing()) await ensureAnalysis(MODEL);
+  const comparison = COMPARISON, notFound = message => Object.assign(new Error(message), { errorCode: 'notFound' });
+  const has = side => id ? side._index.byId.has(id) : side.files?.some(entry => entry.rel === file);
+  // 比较模式下默认看改动后；只存在于改动前的内容从改动前读取。
+  let { model, traceVersion } = traceContext(id, version ?? null);
+  if (comparison && version == null && !has(model) && has(comparison.beforeModel)) ({ model, traceVersion } = traceContext(id, 'before'));
+  const node = id ? model._index.byId.get(id) : null;
+  if (id && (!node?.file || node.external)) throw notFound(`无法找到函数源码：${id}`);
+  const rel = node?.file ?? file;
+  if (!model.files?.some(entry => entry.rel === rel)) throw notFound('只允许读取当前工程内已索引的源码相对路径');
+  const split = bytes => {
+    const lines = decodeSource(bytes).split(/\r\n|\n|\r/);
+    if (lines.at(-1) === '') lines.pop();
+    return lines;
+  };
+  const lines = split(await readIndexedSourceBytes(model, rel, comparison));
+  const whole = value => Math.trunc(Number(value)) || 0;
+  const start = node ? (node.endLine ? node.line : node.line - 4) : whole(from) || 1;
+  const first = Math.min(Math.max(1, start), Math.max(1, lines.length));
+  const wanted = Math.min(lines.length, Math.max(first, node ? node.endLine || node.line + 4 : whole(to) || first + SOURCE_VIEW_LINES - 1));
+  const last = Math.min(wanted, first + SOURCE_VIEW_LINES - 1);
+  const other = comparison?.[traceVersion === 'before' ? 'afterModel' : 'beforeModel'];
+  const base = comparison ? (other.files?.some(entry => entry.rel === rel) ? await readIndexedSourceBytes(other, rel, comparison) : null)
+    : await readHeadFile(model.root, rel);
+  const old = base && split(base);
+  // 只看改动以前的全文：行号是当时的，不再逐行比较。
+  if (before === true && !node) {
+    if (!old) throw notFound(`无法找到函数源码：${rel}`);
+    const top = Math.min(Math.max(1, whole(from) || 1), Math.max(1, old.length)), end = Math.min(old.length, Math.max(top, whole(to) || Infinity), top + SOURCE_VIEW_LINES - 1);
+    return { file: rel, from: top, to: end, total: old.length, lines: old.slice(top - 1, end), old: true, functions: [], enclosing: null };
+  }
+  const hunks = old && lineDiff(old, lines);
+  const at = whole(line) || (node ? node.line : first);
+  const shown = model.functions.filter(fn => fn.file === rel && !fn.external && fn.line <= last && (fn.endLine || fn.line) >= first)
+    .map(fn => ({ id: fn.id, name: fn.name, line: fn.line, end: fn.endLine || fn.line }));
+  return { file: rel, from: first, to: last, total: lines.length, lines: lines.slice(first - 1, last), ...(node && { id: node.id, line: node.line }),
+    ...(wanted > last && { truncated: true }), ...(comparison && { version: traceVersion }),
+    functions: shown, enclosing: shown.find(fn => fn.line <= at && fn.end >= at) ?? null,
+    // 没有基准时不出现 changes，界面不能说「没有改动」。
+    ...(old && { base: comparison ? (traceVersion === 'before' ? 'after' : 'before') : 'HEAD',
+      changeTotal: hunks.length, changes: hunks.filter(({ b: [index, count] }) => index < last && index + Math.max(1, count) >= first)
+        .map(({ a, b }) => ({ line: b[0] + 1, count: b[1], oldLine: a[0] + 1, old: old.slice(a[0], a[0] + Math.min(a[1], SOURCE_VIEW_LINES)), ...(a[1] > SOURCE_VIEW_LINES && { oldCount: a[1] }) })) }) };
 }
 
 let pendingGitChanges = null;
@@ -3030,6 +3090,9 @@ export const server = http.createServer(async (req, res) => {
       if (!guardLocalJson(req, res)) return;
       let p;
       try { p = await readJson(req, res); } catch { return; }
+      const wanted = Array.isArray(p.names) ? p.names.filter(name => typeof name === 'string' && name.length <= 320).slice(0, 400) : null;
+      // 全局变量要等首次变量分析。页面先取得函数和文件，再带 waitVariables 问一次。
+      if (wanted && p.waitVariables === true && variablesMissing()) await analysisWithin(MODEL, 300_000).catch(() => {});
       const lens = variantLens(MODEL), labels = {};
       for (const id of (Array.isArray(p.ids) ? p.ids : []).slice(0, 64)) {
         if (typeof id !== 'string') continue;
@@ -3037,7 +3100,60 @@ export const server = http.createServer(async (req, res) => {
         const twin = node ? lens.distinguish(node) : lens.distinguishFile(id, (MODEL.files || []).map(file => file.rel));
         if (twin) labels[id] = twin;
       }
-      return json(res, { ok: true, projectId: PROJECT.id, labels });
+      const names = wanted && describeNames(MODEL, wanted, lens);
+      return json(res, { ok: true, projectId: PROJECT.id, labels, ...(names && { names }),
+        ...(names && variablesMissing() && wanted.some(name => !Object.hasOwn(names, name)) && { variablesPending: true }) });
+    }
+
+    if (u.pathname === '/api/ai/source' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const { id: projectId } = PROJECT, comparison = COMPARISON;
+      try {
+        const view = async query => ({ ...await readSourceView(query), ...(query.id && { tag: variantLens(MODEL).distinguish(MODEL._index.byId.get(query.id))?.tag }) });
+        const text = value => typeof value === 'string' && value ? value : undefined;
+        let body;
+        if (text(p.a) && text(p.b)) {
+          const [a, b] = await Promise.all([p.a, p.b].map(id => view({ id })));
+          const diff = lineDiff(a.lines, b.lines).map(part => ({ aLine: a.from + part.a[0], aCount: part.a[1], bLine: b.from + part.b[0], bCount: part.b[1] }));
+          body = { a, b, diff, differing: diff.reduce((n, part) => n + Math.max(part.aCount, part.bCount), 0) };
+        } else if (text(p.id) || text(p.file)) body = await view({ id: text(p.id), file: text(p.file)?.replace(/\\/g, '/'), from: p.from, to: p.to, line: p.line, version: p.version, old: p.old });
+        else return bad(res, localizeToolError('请传函数 id，或同时传 file、startLine、endLine', p.language));
+        if (PROJECT.id !== projectId || COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
+        return json(res, { ok: true, projectId: PROJECT.id, ...body });
+      } catch (err) {
+        const errorCode = err.errorCode || toolErrorCode(err.message) || (err.code === 'ENOENT' ? 'notFound' : 'other');
+        return json(res, { ok: false, errorCode, error: localizeToolError(String(err.message || err), p.language) }, errorCode === 'notFound' ? 404 : 400);
+      }
+    }
+
+    // 查看全部、函数卡上的数字：直接读静态图，和模型无关。
+    if (u.pathname === '/api/ai/list' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const id = typeof p.id === 'string' ? p.id : '', counted = Array.isArray(p.counts) ? p.counts.filter(kind => LIST_KINDS.includes(kind)) : null;
+      if (p.kind === 'changes') {
+        const comparison = COMPARISON, quick = await quickGitChanges(MODEL);
+        if (COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
+        const lens = variantLens(MODEL);
+        const items = (quick?.changedFunctions || []).map(({ id: fn, name, file, line, change }) => {
+          const node = MODEL._index.byId.get(fn), twin = node && lens.distinguish(node);
+          return { id: fn, kind: 'fn', name, file, lines: [line], change, ...(twin && { tag: twin.tag }), periods: node ? periodsOf(MODEL, node) : [] };
+        });
+        return json(res, { ok: true, projectId: PROJECT.id, items, total: items.length, files: quick?.changedFiles.length || 0, unknown: [], ...(!quick && { unavailable: true }) });
+      }
+      if (!id || !(counted || LIST_KINDS.includes(p.kind))) return bad(res, 'kind 或 id 无效');
+      const { model } = traceContext(id), needsVariables = (counted || [p.kind]).some(kind => ['access', 'uses'].includes(kind)) || id.startsWith('var::');
+      // 变量要等首次变量分析。只要数字时先答其余的，页面随后带 waitVariables 再问。
+      if (needsVariables && !model._df && MODEL.source !== 'dot' && (!counted || p.waitVariables === true)) await ensureAnalysis(model).catch(() => {});
+      if (!currentSession(req)) return sessionConflict(res);
+      const options = shownRelations();
+      if (counted) return json(res, { ok: true, projectId: PROJECT.id, counts: relationCounts(model, id, model._df ? counted : counted.filter(kind => !['access', 'uses'].includes(kind)), options), ...(needsVariables && !model._df && { variablesPending: true }) });
+      const list = relationList(model, { kind: p.kind, id }, options);
+      if (!list) return json(res, { ok: false, errorCode: 'notFound', error: localizeToolError(`无法找到函数源码：${id}`, p.language) }, 404);
+      return json(res, { ok: true, projectId: PROJECT.id, id, ...list });
     }
 
     if (u.pathname === '/api/ai/models' && req.method === 'POST') {
@@ -3091,6 +3207,23 @@ export const server = http.createServer(async (req, res) => {
         ...(change && turn.settled ? { changeset: { id: change.id, ops: change.ops } } : {}),
       });
     }
+    // 能否撤销取决于画布现在的样子，不随对话保存，每次打开时询问。
+    if (u.pathname === '/api/ai/undo-state' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      const ids = (Array.isArray(p.ids) ? p.ids : []).filter(id => typeof id === 'string' && id.length <= 80).slice(0, 30);
+      let canvas;
+      const states = Object.fromEntries(ids.map(id => {
+        const snap = aiChangesets.get(id);
+        if (snap?.projectId === PROJECT.id && snap.sessionRevision === sessionRevision && !COMPARISON) {
+          return [id, changesetConflicts(snap, canvas ??= savedCanvasState()) ? 'conflict' : 'ready'];
+        }
+        return [id, store.changesetUndone(PROJECT.id, id) ? 'undone' : 'expired'];
+      }));
+      return json(res, { ok: true, projectId: PROJECT.id, states });
+    }
+
     if (u.pathname === '/api/ai/undo-changeset' && req.method === 'POST') {
       if (!guardWrite(req, res)) return;
       let p;
@@ -3116,17 +3249,7 @@ export const server = http.createServer(async (req, res) => {
         change.canvas && !change.canvas.stale && sameSavedCanvas(change.canvas.after, canvas.before));
       const restoredRevisions = new Map();
       const eventId = store.transaction(() => {
-        if (canvas && (canvas.stale || !sameSavedCanvas(canvas.after, savedCanvasState()))) return null;
-        const restoredNames = new Set();
-        for (const [id, change] of snap.bookmarks) {
-          if ((store.getBookmark(PROJECT.id, id)?.revision ?? null) !== change.revision) return null;
-          if (change.before) {
-            if (restoredNames.has(change.before.name)) return null;
-            restoredNames.add(change.before.name);
-            const occupant = store.findBookmark(PROJECT.id, change.before.name);
-            if (occupant && occupant.id !== id && snap.bookmarks.get(occupant.id)?.before !== null) return null;
-          }
-        }
+        if (changesetConflicts(snap, canvas && savedCanvasState())) return null;
         // 同名重建会获得新 ID。先移除本轮新建的记录，为原 ID 释放名字。
         for (const [id, { before }] of snap.bookmarks) {
           if (before) continue;
@@ -3160,7 +3283,7 @@ export const server = http.createServer(async (req, res) => {
         const evId = store.appendEvent(PROJECT.id, {
           op: 'restore_point', target: `ai-undo#${changesetId.slice(0, 8)}`,
           after: snapshot, actor: 'user',
-          ctx: { canvasChanged: Boolean(canvas), ...bookmarkCtx(nextPage?.activeBookmark) },
+          ctx: { canvasChanged: Boolean(canvas), changesetId, ...bookmarkCtx(nextPage?.activeBookmark) },
         });
         if (restorePage) {
           if (nextPage) nextPage.revision = evId;
@@ -3304,6 +3427,31 @@ export const server = http.createServer(async (req, res) => {
         if (!sameSession()) {
           throw new Error(tr('sessionChanged'));
         }
+      };
+
+      /** 分页列表给界面的数量：这一页列了几个、一共几个。 */
+      const pageFacts = (total, limit, offset) => {
+        const shown = Math.min(limit, Math.max(0, total - offset));
+        return { count: total, cut: total > shown, ...(total > shown && { shown, total }) };
+      };
+      const gitFacts = (files, functions, vars, offset) => {
+        const listed = [functions, vars].reduce((n, total) => n + Math.min(GIT_LIST, Math.max(0, total - offset)), 0), total = functions + vars;
+        return { count: total, cut: total > listed || files > GIT_LIST, ...(total > listed && { shown: listed, total }) };
+      };
+
+      /** 名字唯一时返回完整 ID，供界面在执行前就写明对象；重名和不存在都返回空。同名时优先取没有隐藏的。 */
+      const identifySymbol = (text) => {
+        const name = text.replace(/\(\s*\)$/, ''), { byId, byName } = MODEL._index;
+        const usable = node => node && !node.external;
+        const exact = byId.get(name) ?? byId.get('var::' + name);
+        if (usable(exact)) return exact.id;
+        const pick = (list) => {
+          const all = list.filter(usable), shown = all.filter(node => !overlay.deleted.nodes[node.id]);
+          return shown.length ? shown : all;
+        };
+        const functions = pick(byName.get(name) || []);
+        const same = functions.length ? functions : pick((MODEL.variables || []).filter(node => node.name === name));
+        return same.length === 1 ? same[0].id : '';
       };
 
       /**
@@ -3779,8 +3927,10 @@ export const server = http.createServer(async (req, res) => {
           const shortName = query.replace(/\(\s*\)$/, '').toLowerCase();
           for (const n of nodes) if (n.name?.toLowerCase() === shortName) matches.push(n.id);
           const unique = [...new Set(matches)];
-          if (unique.length > 1) throw new Error(`画布节点「${query}」重名，请使用完整 ID：${unique.slice(0, 8).join('、')}`);
-          if (!unique.length) throw new Error(`当前画布没有节点「${query}」，可用 action:"inspect" 查看现有节点`);
+          if (unique.length > 1) throw Object.assign(new Error(`画布节点「${query}」重名，请使用完整 ID：${unique.slice(0, 8).join('、')}`),
+            { parts: [{ query, errorCode: 'ambiguous', candidates: unique, count: unique.length }] });
+          if (!unique.length) throw Object.assign(new Error(`当前画布没有节点「${query}」，可用 action:"inspect" 查看现有节点`),
+            { parts: [{ query, errorCode: 'offCanvas' }] });
           return byId.get(unique[0]);
         };
         const gapOf = (value) => {
@@ -3880,8 +4030,9 @@ export const server = http.createServer(async (req, res) => {
               b.box.id.toLowerCase().endsWith('/' + lower)
             );
             if (matches.length === 1) return matches[0];
-            if (matches.length > 1) throw new Error(`容器「${q}」重名，请使用完整路径：${matches.slice(0, 6).map(m => m.box.id).join('、')}`);
-            throw new Error(`当前画布没有文件框或目录容器「${q}」`);
+            if (matches.length > 1) throw Object.assign(new Error(`容器「${q}」重名，请使用完整路径：${matches.slice(0, 6).map(m => m.box.id).join('、')}`),
+              { parts: [{ query: q, errorCode: 'ambiguous' }] });
+            throw Object.assign(new Error(`当前画布没有文件框或目录容器「${q}」`), { parts: [{ query: q, errorCode: 'offCanvas' }] });
           };
           const boxMembers = (entry) => entry.kind === 'file'
             ? nodes.filter(n => nodeGroup.get(n.id) === entry.box.id)
@@ -4232,6 +4383,7 @@ export const server = http.createServer(async (req, res) => {
       let quickGitGiven = false;
       const collectedSubagents = [];
       let turnChangeset = null, savedChangeset = null;
+      const eventsBefore = store.latestEventId(chatProjectId);
       const turnWriteOps = new Set();
       const ensureTurnSnapshot = op => {
         turnWriteOps.add(op);
@@ -4251,13 +4403,35 @@ export const server = http.createServer(async (req, res) => {
       };
 
       // 仅在同步写入两侧取样。模型等待、布局计算或其他工具运行期间的独立编辑不能算作本轮写入。
+      let callEffects = [];
+      const visibleNodeIds = (page) => {
+        const ids = new Set();
+        if (!page) return ids;
+        const { roots, up, down, expansions, vars, hiddenVars } = viewSnapshot(page);
+        for (const scope of [...roots.map(root => ({ root, up, down })), ...expansions]) {
+          ids.add(scope.root);
+          if (!scope.up && !scope.down) continue;
+          for (const node of subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, includeVariables: false }).nodes) ids.add(node.id);
+        }
+        for (const id of vars) if (!hiddenVars.includes(id)) ids.add(id);
+        for (const id of ids) if (overlay.deleted.nodes[id]) ids.delete(id);
+        return ids;
+      };
+      const noteEffect = (before, after) => callEffects.push(canvasEffect(before, after, visibleNodeIds));
       const withCanvasWrite = (op, write) => {
-        if (COMPARISON) return write();
-        const { result, before, after } = store.transaction(() => {
-          const before = savedCanvasState();
+        if (COMPARISON) {
+          const before = { page: latestPage() };
           const result = write();
+          noteEffect(before, { page: latestPage() });
+          return result;
+        }
+        const { result, before, after } = store.transaction(() => {
+          const before = savedCanvasState(), last = store.latestEventId(PROJECT.id);
+          const result = write();
+          store.markEvents(PROJECT.id, last, turnId);
           return { result, before, after: COMPARISON ? null : savedCanvasState() };
         });
+        noteEffect(before, after ?? { ...before, page: latestPage() });
         if (after && !sameSavedCanvas(before, after)) {
           const change = ensureTurnSnapshot(op);
           if (change.canvas) {
@@ -4275,15 +4449,17 @@ export const server = http.createServer(async (req, res) => {
         const before = last && last.revision === prev?.revision ? last.before : prev;
         if (!before && !bookmark) changes.delete(id);
         else changes.set(id, { before, revision: bookmark?.revision ?? null, lastRevision: (bookmark || prev).revision });
+        callEffects.push({ counts: { bookmarks: 1 } });
+        store.markEvents(PROJECT.id, eventsBefore, turnId, id);
         registerCommittedChange();
       };
 
-      const executeAiTool = async (name, args) => {
+      const executeAiTool = async (name, args, call) => {
         const write = operation => withCanvasWrite(name, operation);
         const compose = (...params) => write(() => composeMcpView(...params));
         assertActive();
         if (!isReadOnlyAiTool(name, args)) {
-          if (accessMode === 'read') return { ok: false, blocked: true, error: tr('turn.readOnly') };
+          if (accessMode === 'read') return { ok: false, blocked: true, error: tr('turn.readOnly'), _step: { errorCode: 'readOnly' } };
           if (turn) turn.writeStarted = true;
         }
         if (name === 'arrange_canvas') {
@@ -4320,6 +4496,7 @@ export const server = http.createServer(async (req, res) => {
             if (quick) {
               quickGitGiven = true;
               return { ok: true, source: 'git', preliminary: tr('gitPending'),
+                _step: { facts: { files: quick.changedFiles.length, ...pageFacts(quick.changedFunctions.length, GIT_LIST, offset) } },
                 totals: { files: quick.changedFiles.length, functions: quick.changedFunctions.length },
                 ...listPage('changedFiles', quick.changedFiles, GIT_LIST, offset), ...listPage('changedFunctions', quick.changedFunctions, GIT_LIST, offset),
                 ...(quick.unreadFiles.length && { note: tr('gitUnread'), ...listPage('unreadFiles', quick.unreadFiles, GIT_LIST) }) };
@@ -4350,6 +4527,7 @@ export const server = http.createServer(async (req, res) => {
             : [];
           assertActive();
           return {
+            _step: { facts: { files: allFiles.length, ...gitFacts(allFiles.length, changedFunctions.length, changedVars.length, offset) } },
             ok: true,
             source: result.source,
             snapshotId: result.snapshotId,
@@ -4400,15 +4578,17 @@ export const server = http.createServer(async (req, res) => {
             };
           };
           const structuredChains = [];
-          const addChain = (side, version, direction, path, edgeKeys, possible) => {
+          // maybe：每一段是不是候选。界面据此标出是哪一段，不把整条路径都说成不确定。
+          const addChain = (side, version, direction, path, edgeKeys, maybe) => {
             if (path.length < 2 || structuredChains.length >= 8) return;
+            const possible = maybe.some(Boolean);
             const first = toChainStep(side, path[0]), last = toChainStep(side, path.at(-1));
             const label = COMPARISON ? '[' + version + '] ' : '';
             structuredChains.push({
               id: `${direction}:${first.id}->${last.id}:${structuredChains.length}`,
               title: label + (possible ? tr('chain.possible') : '') + (direction === 'down' ? tr('chain.down') : '') + `${first.name} → ${last.name}`,
               kind: 'call', ...(COMPARISON ? { traceVersion: version } : {}), ...(possible ? { possible: true } : {}),
-              steps: path.map((nid, i) => toChainStep(side, nid, i ? 'call' : undefined)), edgeKeys,
+              steps: path.map((nid, i) => toChainStep(side, nid, i ? (maybe[i - 1] ? 'possible' : 'call') : undefined)), edgeKeys,
             });
           };
           const offset = listOffset(args);
@@ -4427,7 +4607,7 @@ export const server = http.createServer(async (req, res) => {
               upstream.totalTasks = Math.max(upstream.upstreamTasks.length, found.totalTasks);
             }
             for (const chain of upstream?.upstreamChains.slice(0, 4) || []) {
-              addChain(side, version, 'up', chain.path, chain.edges.map(keyFor), chain.edges.some(possibleCall));
+              addChain(side, version, 'up', chain.path, chain.edges.map(keyFor), chain.edges.map(possibleCall));
             }
             // 隐藏只影响画布显示，调用关系照常列出，隐藏的连线单独标明。
             const relations = (edges, end) => (edges || []).filter(isCallEvidence).map(e => ({ [end]: e[end], kind: e.kind, line: e.line,
@@ -4438,7 +4618,7 @@ export const server = http.createServer(async (req, res) => {
             const downstreamPaths = [], seenPaths = new Set();
             let reachedEnds = 0, unexplored = 0;
             if (direction === 'down' || direction === 'both') {
-              const stack = [{ node: id, path: [id], edgeKeys: [], possible: false }];
+              const stack = [{ node: id, path: [id], edgeKeys: [], maybe: [] }];
               while (stack.length && downstreamPaths.length < 24 && reachedEnds < 200) {
                 const cur = stack.shift();
                 const outs = (side._index?.outAdj?.get(cur.node) || []).filter((e) => isCallEvidence(e) && !cur.path.includes(e.to));
@@ -4447,14 +4627,14 @@ export const server = http.createServer(async (req, res) => {
                     // 同一条路径的多个调用点各有链路卡，但只占一个路径名额。
                     const reached = cur.path.join('\n');
                     if (!seenPaths.has(reached)) { seenPaths.add(reached); downstreamPaths.push(cur.path); }
-                    if (++reachedEnds <= 4) addChain(side, version, 'down', cur.path, cur.edgeKeys, cur.possible);
+                    if (++reachedEnds <= 4) addChain(side, version, 'down', cur.path, cur.edgeKeys, cur.maybe);
                   }
                   continue;
                 }
                 for (const e of outs) {
                   if (stack.length >= 2000) { unexplored++; continue; }
                   stack.push({ node: e.to, path: [...cur.path, e.to], edgeKeys: [...cur.edgeKeys, keyFor(e)],
-                    possible: cur.possible || possibleCall(e) });
+                    maybe: [...cur.maybe, Boolean(possibleCall(e))] });
                 }
               }
               unexplored += stack.length;
@@ -4495,7 +4675,12 @@ export const server = http.createServer(async (req, res) => {
             pathBranches.push(...found.map(branch => COMPARISON ? { ...branch, traceVersion: version } : branch));
           }
           assertActive();
+          // 只问一个函数时写明一共几个直接调用者、哪些没有确认，界面据此给出清单。
+          const callers = resolved.length === 1 && direction !== 'down' && !COMPARISON ? uncertainCallers(MODEL, resolved[0], shownRelations()) : null;
+          const cut = resolved.length > TRACED_FUNCTIONS || traces.some(item => item.downstreamPathsTruncated || item.upstreamTasksOmitted ||
+            item.directCallersOmitted || item.directCalleesOmitted);
           return {
+            _step: { facts: { ...(callers && { callers: callers.total, uncertain: callers.uncertain }), ...(cut && { cut }) } },
             ok: true,
             direction,
             functions: resolved.slice(0, TRACED_FUNCTIONS),
@@ -4561,8 +4746,9 @@ export const server = http.createServer(async (req, res) => {
               ...(notFound.length && { notFound }), error: tr('remove.ambiguous') };
           }
           const removedIds = [...visibleFnIds].filter(shouldRemove), removedVars = shownVars.filter(shouldRemove);
+          const parts = notFound.map(query => ({ query, errorCode: MODEL._index.byId.has(query) || MODEL._index.byName.get(query)?.length ? 'offCanvas' : 'notFound' }));
           if (!removedIds.length && !removedVars.length) {
-            return { ok: true, removedCount: 0, removed: [], remainingCount: visibleFnIds.size, ...(notFound.length && { notFound }), note: '当前画布上没有匹配该条件的函数' };
+            return { _step: { parts }, ok: true, removedCount: 0, removed: [], remainingCount: visibleFnIds.size, ...(notFound.length && { notFound }), note: '当前画布上没有匹配该条件的函数' };
           }
           const keptIds = [...visibleFnIds].filter((id) => !shouldRemove(id));
           const keptRoots = baseRoots.filter((id) => !shouldRemove(id));
@@ -4606,6 +4792,7 @@ export const server = http.createServer(async (req, res) => {
           if (!review.updatedWhileReviewing) pageState = nextPage;
           broadcastChange('view.compose', 'ai', { page: nextPage, bookmark: boundBookmark(nextPage), reason });
           return {
+            _step: { parts },
             ok: true,
             removedCount: removedIds.length + removedVars.length,
             ...listPage('removed', [...removedIds, ...removedVars], 60),
@@ -4898,7 +5085,9 @@ export const server = http.createServer(async (req, res) => {
           }
 
           return {
+            _step: { facts: { uncertain: unknownSites(matchedCalls.filter(call => call.resolution === 'unresolved')) } },
             ok: true,
+            ...(targetFnIds.size && { functions: [...targetFnIds] }),
             ...listPage('indirectCalls', matchedCalls, limit),
             tables: matchedTables,
             ...(allMatchedTables.length > limit && { tablesOmitted: allMatchedTables.length - limit }),
@@ -5038,6 +5227,8 @@ export const server = http.createServer(async (req, res) => {
           }
 
           return {
+            _step: { facts: { count: removing ? currentList.length - nextList.length : newlyAddedCount,
+              action: removing ? 'remove' : 'add', none: removing && nextList.length === currentList.length } },
             ok: true,
             removed: removing,
             ...(removing ? { removedCount: resolvedEdges.length - absent.length, ...(absent.length && { notRemoved: absent.map(({ from, to }) => ({ from, to })) }) }
@@ -5406,6 +5597,7 @@ export const server = http.createServer(async (req, res) => {
             return node?.name || String(id).replace(/^var::/, '').split('::').pop();
           }).filter(Boolean);
           return {
+            _step: { facts: { action: mode, ...(notAdded.length && { shown: wanted.length - notAdded.length, total: wanted.length }) } },
             ok: true,
             editable: !COMPARISON,
             addedCount: addedIds.length,
@@ -5436,7 +5628,7 @@ export const server = http.createServer(async (req, res) => {
             rawItems = labelCtx.suggestedLabels;
             remaining = labelCtx.suggestedLabelsOmitted || 0;
             if (!rawItems.length) {
-              return { ok: true, applied: 0, edgeKeys: [], note: tr('labels.complete') };
+              return { _step: { facts: { ids: [], count: 0 } }, ok: true, applied: 0, edgeKeys: [], note: tr('labels.complete') };
             }
           }
           if (!rawItems.length) return { ok: false, error: tr('labels.needItems') };
@@ -5472,7 +5664,10 @@ export const server = http.createServer(async (req, res) => {
           }
           assertActive();
           const applied = write(() => applyMcpTaskLabels({ items, merge: true }));
-          return { ok: true, applied: applied.edgeKeys?.length || 0, edgeKeys: applied.edgeKeys || [],
+          const written = mergeEffects(callEffects).effect.labels || 0;
+          return { _step: { facts: { ids: items.flatMap(item => item.edgeKey.replace(/:\d+$/, '').split('->')), count: written,
+            kinds: [...new Set(items.map(item => item.preset))] } },
+            ok: true, applied: applied.edgeKeys?.length || 0, edgeKeys: applied.edgeKeys || [],
             // 自动检测一次最多写 60 条，再次调用会接着处理其余的。
             ...(remaining && { remainingSuggestions: remaining, note: tr('labels.remaining', { n: remaining }) }), ...reviewWriteResult() };
         }
@@ -5533,7 +5728,7 @@ export const server = http.createServer(async (req, res) => {
             const peerNode = MODEL._index?.byId?.get(peerId);
             const df = await (COMPARISON ? comparisonPairDataflow(COMPARISON, targetId, peerId) : pairDataflow(MODEL, targetId, peerId));
             assertActive();
-            const rwPaths = (df.paths || []).slice(0, maxPaths);
+            const pathTotal = df.paths?.length || 0, rwPaths = (df.paths || []).slice(0, maxPaths);
             const sharedVars = variablesOnPaths(df, rwPaths).slice(0, 20);
             const chains = rwPaths.slice(0, 6).map((p, idx) => ({
               id: `dfpair:${targetId}:${peerId}:${idx}`,
@@ -5549,6 +5744,7 @@ export const server = http.createServer(async (req, res) => {
               peerName: peerNode?.name || peerId,
               rwPaths,
               sharedVars,
+              ...((df.truncated || pathTotal > rwPaths.length) && { truncated: true, pathTotal }),
               ...(df.partial ? { partial: true } : {}),
               chains,
             };
@@ -5580,10 +5776,14 @@ export const server = http.createServer(async (req, res) => {
               id: `df:${k}:${chains.length}`,
               title: `${toChainStep(e.from).name} → ${toChainStep(e.to).name}`,
               kind: 'dataflow',
-              steps: [toChainStep(e.from), toChainStep(e.to, 'var')],
+              // at：在函数的哪一行读写。
+              steps: [toChainStep(e.from), { ...toChainStep(e.to, 'var'), ...(e.line > 0 && { at: e.line }) }],
             });
           }
+          // 不同周期的任务同时读写、又没有找到保护：会不会真的撞上只是推断，没有运行记录。
+          const across = !COMPARISON && targetNode?.kind === 'var' ? withTaskPeriods([targetNode], MODEL)[0]?.crossPeriod : null;
           return {
+            ...(across && !across.protected && { _step: { facts: { uncertain: [{ cert: 'inferred', kind: 'race' }] } } }),
             ok: true,
             target: targetId,
             targetName: targetNode?.name || targetId,
@@ -5605,7 +5805,7 @@ export const server = http.createServer(async (req, res) => {
           if (!rawTargets.length) {
             const cur = latestPage();
             seedIds = (cur?.roots || []).slice(0, 6);
-            if (!seedIds.length) return { ok: false, error: tr('walk.empty') };
+            if (!seedIds.length) return { ok: false, error: tr('walk.empty'), _step: { errorCode: 'offCanvas' } };
           } else {
             let matches = rawTargets.map(resolveFnOrVar);
             if (matches.some(m => m.notFound.length) && !COMPARISON && MODEL.source !== 'dot') {
@@ -5630,10 +5830,10 @@ export const server = http.createServer(async (req, res) => {
           const focusFilter = normalizePathPrefixes(args.focusFilter);
           const includeDataflow = args.includeDataflow !== false;
           const addToCanvas = args.addToCanvas !== false;
-          if (addToCanvas && COMPARISON) return { ok: false, error: tr('walk.compare') };
+          if (addToCanvas && COMPARISON) return { ok: false, error: tr('walk.compare'), _step: { errorCode: 'comparison' } };
           // 一份导览只能讲述一个版本。优先修改后，删除的根可回到修改前。
           const side = callEvidenceSides(MODEL, COMPARISON).reverse().find(([, m]) => !COMPARISON || seedIds.every(id => m._index.byId.has(id)));
-          if (!side) return { ok: false, error: tr('walk.versions') };
+          if (!side) return { ok: false, error: tr('walk.versions'), _step: { errorCode: 'comparison' } };
           const [traceVersion, source] = side;
           const sliceNodes = new Map(); // 节点 ID → 相对根的有向层级
           const sliceEdges = [];
@@ -5718,7 +5918,7 @@ export const server = http.createServer(async (req, res) => {
             }
           }
           let composedResult = null;
-          if (!sliceNodes.size) return { ok: false, error: tr('walk.noVisible') };
+          if (!sliceNodes.size) return { ok: false, error: tr('walk.noVisible'), _step: { errorCode: 'offCanvas' } };
           if (addToCanvas) {
             if (!fnSliceIds.length) return { ok: false, error: tr('walk.noFunctions'), addedToCanvas: false };
             const minLayer = Math.min(...fnSliceIds.map(id => sliceNodes.get(id) ?? 0));
@@ -5796,8 +5996,12 @@ export const server = http.createServer(async (req, res) => {
           };
           // 浏览器会从对话流启动逐步导览。无浏览器发起的请求仍向观察画布广播全图摘要。
           if (composedResult && !chatClientId) sendClientEvent(chatClientId, 'canvas_overlay', canvasOverlay);
+          // 层数、每层函数数和节点总数都有上限，超出时写明，讲解不能当作全貌。
+          const truncated = sliceNodes.size >= 40 || sortedDepths.length > 6 || [...layers.values()].some(layer => layer.length > 10);
           return {
+            _step: { facts: { ids: seedIds } },
             ok: true,
+            ...(truncated && { truncated: true }),
             title: presTitle,
             ...(COMPARISON ? { traceVersion } : {}),
             nodeCount: fnSliceIds.length + varSliceIds.length,
@@ -5813,14 +6017,22 @@ export const server = http.createServer(async (req, res) => {
         if (name === 'canvas_visual') {
           const action = args.action || 'highlight';
           if (!['highlight', 'play_flow', 'clear'].includes(action)) return { ok: false, error: tr('visual.unsupported') };
+          const wanted = (Array.isArray(args.nodeIds) ? args.nodeIds : []).slice(0, 80).map(String);
+          const known = new Map(wanted.map(text => [text, identifySymbol(text)]));
+          const parts = wanted.filter(text => !known.get(text)).map(query => {
+            const same = (MODEL._index.byName.get(query.replace(/\(\s*\)$/, '')) || []).map(node => node.id);
+            return same.length > 1 ? { query, errorCode: 'ambiguous', candidates: same, count: same.length } : { query, errorCode: 'notFound' };
+          });
+          const marked = [...new Set([...known.values()].filter(Boolean))];
           const payload = {
             action,
-            nodeIds: (Array.isArray(args.nodeIds) ? args.nodeIds : []).slice(0, 80).map(String),
+            // 模型只写名称且没有重名时换成完整 ID，否则画布上什么都不会亮。
+            nodeIds: wanted.map(text => known.get(text) || text),
             edgeKeys: (Array.isArray(args.edgeKeys) ? args.edgeKeys : []).slice(0, 120).map(String),
             ...(typeof args.label === 'string' && args.label.trim() ? { label: args.label.trim().slice(0, 80) } : {}),
           };
           sendClientEvent(chatClientId, 'canvas_overlay', payload);
-          return { ok: true, ...payload, canvasOverlay: payload };
+          return { ...(wanted.length && { _step: { parts, facts: { ids: marked, count: marked.length } } }), ok: true, ...payload, canvasOverlay: payload };
         }
         if (name === 'diagnose_canvas') {
           const check = ['all', 'orphans', 'indirect', 'labels', 'layout'].includes(args.check) ? args.check : 'all';
@@ -5940,7 +6152,7 @@ export const server = http.createServer(async (req, res) => {
           if (action === 'list') {
             return { ok: true, action, bookmarks: store.listBookmarks(PROJECT.id) };
           }
-          if (COMPARISON) return { ok: false, error: tr('bookmark.compare') };
+          if (COMPARISON) return { ok: false, error: tr('bookmark.compare'), _step: { errorCode: 'comparison' } };
           if (action === 'checkpoint') {
             const label = String(args.checkpointName || args.name || tr('bookmark.defaultCheckpoint')).trim().slice(0, 80);
             const page = latestPage() || { roots: [], expansions: [], up: 0, down: 0, group: true, groupMode: 'file', vars: [], hiddenVars: [], empty: true };
@@ -5968,7 +6180,7 @@ export const server = http.createServer(async (req, res) => {
             if (!Number.isFinite(id) || id <= 0) return { ok: false, error: tr('bookmark.updateId') };
             const page = latestPage() || { roots: [], expansions: [], up: 0, down: 0, group: true, groupMode: 'file', vars: [], hiddenVars: [], empty: true };
             const resUp = updateBookmarkWithEvent(id, viewSnapshot(page), 'ai');
-            if (!resUp) return { ok: false, error: tr('bookmark.missing') };
+            if (!resUp) return { ok: false, error: tr('bookmark.missing'), _step: { errorCode: 'notFound' } };
             recordBookmarkWrite(resUp);
             broadcastChange('bookmark.save', 'ai', { bookmark: resUp.bookmark, projectId: PROJECT.id, clientId: chatClientId });
             return { ok: true, action, bookmark: resUp.bookmark };
@@ -5989,7 +6201,7 @@ export const server = http.createServer(async (req, res) => {
               recordBookmarkWrite({ prev: removed });
               broadcastChange('bookmark.delete', 'ai', { bookmarkId: id, bookmarkName: removed.name, projectId: PROJECT.id, clientId: chatClientId });
             }
-            return { ok: Boolean(removed), action, removed: removed ? 1 : 0 };
+            return { _step: { errorCode: 'notFound', facts: { query: removed?.name } }, ok: Boolean(removed), action, removed: removed ? 1 : 0 };
           }
           return { ok: false, error: tr('bookmark.action', { action }) };
         }
@@ -6004,7 +6216,7 @@ export const server = http.createServer(async (req, res) => {
           const subMaxSteps = Math.max(2, Math.min(12, Number(cfg.subagentMaxSteps) || 6));
           const readOnlyExecute = async (toolName, toolArgs) => {
             if (!SUBAGENT_READONLY_TOOLS.has(toolName)) {
-              return { ok: false, blocked: true, error: tr('sub.denied', { toolName }) };
+              return { ok: false, blocked: true, error: tr('sub.denied', { toolName }), _step: { errorCode: 'readOnly' } };
             }
             return await runLocalizedTool(toolName, toolArgs);
           };
@@ -6028,7 +6240,10 @@ export const server = http.createServer(async (req, res) => {
               const myIdx = cursor++;
               const task = taskDefs[myIdx];
               assertActive();
-              sendEvent({ type: 'subagent_start', id: task.id, index: myIdx, title: task.title, goal: task.goal, seedSymbols: task.seedSymbols });
+              const track = { id: task.id, title: task.title, goal: task.goal, ids: task.seedSymbols.map(identifySymbol).filter(Boolean),
+                ...(call?.callId && { callId: call.callId }) };
+              let steps = 0;
+              sendEvent({ type: 'subagent_start', index: myIdx, seedSymbols: task.seedSymbols, ...track });
               const subPrompt = [
                 tr('subTopic', { title: task.title }),
                 tr('subGoal', { goal: task.goal }),
@@ -6049,10 +6264,13 @@ export const server = http.createServer(async (req, res) => {
                     canvasRoots: (latestPage()?.roots || []).slice(0, 8),
                   },
                   executeTool: readOnlyExecute,
+                  identify: identifySymbol,
                   onEvent: (ev) => {
-                    if (ev.type === 'tool_end') {
-                      sendEvent({ type: 'subagent_progress', id: task.id, title: task.title, tool: ev.name, ok: ev.ok, summary: ev.summary });
-                    }
+                    if (ev.type !== 'tool_start' && ev.type !== 'tool_end') return;
+                    if (ev.type === 'tool_end') steps++;
+                    const { evidence, digest, arguments: _args, type, callId, ...step } = ev;
+                    sendEvent({ ...step, type: type === 'tool_start' ? 'subagent_tool' : 'subagent_progress', id: task.id, title: task.title,
+                      tool: ev.name, stepId: callId, steps });
                   },
                   allowedTools: SUBAGENT_READONLY_TOOLS,
                   systemPromptOverride: subSystemPrompt,
@@ -6061,35 +6279,40 @@ export const server = http.createServer(async (req, res) => {
                   signal: abort.signal,
                 });
                 const item = {
-                  id: task.id,
-                  title: task.title,
+                  ...track,
                   ok: true,
                   summary: subRes.answer || '',
                   chains: subRes.chains || [],
                   steps: subRes.toolLog?.length || 0,
                 };
                 results[myIdx] = item;
-                collectedSubagents.push({ id: item.id, title: item.title, ok: true, summary: item.summary, steps: item.steps });
+                const { chains: _chains, ...saved } = item;
+                collectedSubagents.push({ ...saved, index: myIdx });
                 sendEvent({ type: 'subagent_end', ...item });
               } catch (err) {
                 if (abort.signal.aborted) throw err;
                 const item = {
-                  id: task.id,
-                  title: task.title,
+                  ...track,
                   ok: false,
                   summary: tr('sub.failed', { error: String(err?.message || err).slice(0, 200) }),
+                  errorCode: err?.errorCode || 'other',
+                  ...(err?.status && { status: err.status }),
+                  error: String(err?.message || err).slice(0, 240),
                   chains: [],
-                  steps: 0,
+                  steps,
                 };
                 results[myIdx] = item;
-                collectedSubagents.push({ id: item.id, title: item.title, ok: false, summary: item.summary, steps: 0 });
+                const { chains: _chains, ...saved } = item;
+                collectedSubagents.push({ ...saved, index: myIdx });
                 sendEvent({ type: 'subagent_end', ...item });
               }
             }
           };
           await Promise.all(Array.from({ length: Math.min(maxConcurrency, taskDefs.length) }, () => runWorker()));
           const mergedChains = results.flatMap(r => Array.isArray(r?.chains) ? r.chains : []).slice(0, 8);
+          const failedCodes = [...new Set(results.filter(item => !item.ok).map(item => item.errorCode))];
           return {
+            ...(failedCodes.length === 1 && { _step: { errorCode: failedCodes[0] } }),
             ok: true,
             count: results.length,
             results: results.map(({ id, title, ok, summary, steps }) => ({ id, title, ok, summary, steps })),
@@ -6103,23 +6326,31 @@ export const server = http.createServer(async (req, res) => {
       const markHidden = (output) => {
         const hidden = overlay.deleted.nodes, found = new Set();
         if (!isPlainObject(output) || output.hiddenOnCanvas || !Object.keys(hidden).length) return output;
+        const { _step, ...told } = output; // _step 只给界面，模型看不到，不必注明
         const visit = value => {
           if (typeof value === 'string') { if (Object.hasOwn(hidden, value) && hidden[value]) found.add(value); }
           else if (value && typeof value === 'object') Object.values(value).forEach(visit);
         };
-        visit(output);
+        visit(told);
         return found.size ? { ...output, hiddenOnCanvas: [...found] } : output;
       };
       /** 画布和源码接口的报错以中文写成，这里统一换成本轮语言。 */
-      const runLocalizedTool = async (name, args) => {
+      const runLocalizedTool = async (name, args, call) => {
+        const edits = !isReadOnlyAiTool(name, args);
+        if (edits) callEffects = [];
+        const facts = (step, message) => ({ ...step, ...(edits && mergeEffects(callEffects)),
+          ...(message && !step?.errorCode && { errorCode: toolErrorCode(message) }) });
         try {
-          const result = await executeAiTool(name, args);
+          const result = await executeAiTool(name, args, call);
           const output = isReadOnlyAiTool(name, args) ? markHidden(result) : result;
-          if (typeof output?.error !== 'string' && typeof output?.note !== 'string') return output;
-          return { ...output, ...(output.error && { error: localizeToolError(output.error, p.language) }),
-            ...(output.note && { note: localizeToolError(output.note, p.language) }) };
+          const { error, note } = output;
+          return { ...output, _step: facts(output._step, output.ok === false && error),
+            ...(typeof error === 'string' && { error: localizeToolError(error, p.language) }),
+            ...(typeof note === 'string' && { note: localizeToolError(note, p.language) }) };
         } catch (error) {
-          throw new Error(localizeToolError(String(error?.message || error), p.language), { cause: error });
+          const message = String(error?.message || error);
+          throw Object.assign(new Error(localizeToolError(message, p.language), { cause: error }), {
+            _step: facts({ errorCode: error?.errorCode, parts: error?.parts, aborted: abort.signal.aborted }, message) });
         }
       };
 
@@ -6384,6 +6615,7 @@ export const server = http.createServer(async (req, res) => {
           history: p.history || [],
           context,
           executeTool: runLocalizedTool,
+          identify: identifySymbol,
           readState,
           onEvent: sendEvent,
           signal: abort.signal,
@@ -6400,12 +6632,15 @@ export const server = http.createServer(async (req, res) => {
               }
             }
             if (!sameSession()) assertActive();
-            if (collectedSubagents.length) extra.subagents = collectedSubagents;
+            // 并行的子调查先完成的先登记，保存时恢复成提出时的顺序。
+            if (collectedSubagents.length) extra.subagents = Map.groupBy(collectedSubagents, item => item.callId).values()
+              .flatMap(group => group.sort((a, b) => a.index - b.index)).map(({ index, ...item }) => item).toArray();
             return extra;
           },
         });
       } catch (err) {
         sendEvent({ type: 'error', error: localizeToolError(String(err?.message || err), p.language),
+          errorCode: err?.errorCode || 'other', ...(err?.status && { status: err.status }),
           ...(savedChangeset && sessionCurrent() ? { changeset: savedChangeset } : {}) });
       } finally {
         clearTimeout(analysisTimer);
@@ -7759,6 +7994,11 @@ export const server = http.createServer(async (req, res) => {
 
     if (u.pathname === '/api/search') {
       const q = u.searchParams.get('q') || '';
+      if (u.searchParams.has('kinds')) {
+        const limit = Math.max(1, Math.min(40, Math.trunc(Number(u.searchParams.get('limit'))) || 20));
+        return json(res, { ok: true, projectId: PROJECT.id, ...searchObjects(MODEL, q, { kinds: u.searchParams.get('kinds').split(','), limit }),
+          ...(variablesMissing() && { variablesPending: true }) });
+      }
       // 界面只取前 40 条。MCP 带 offset 查询，需要知道总数、有没有列完、哪些在画布上隐藏了。
       const paged = u.searchParams.has('offset');
       const offset = Math.max(0, Math.trunc(Number(u.searchParams.get('offset'))) || 0);

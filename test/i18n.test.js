@@ -35,6 +35,11 @@ test('三语词条键集合及占位符一致，前端静态引用均可翻译',
     ...files.flatMap(file => Array.from(source(file).matchAll(/\bt\(\s*['"]([\w.-]+)['"]\s*(?=[,)]|\s*:)/g), match => [file, match[1]])),
   ];
   for (const [file, key] of references) assert.ok(keys.has(key), `${file}: ${key}`);
+
+  // 改掉界面时连同它的词条一起删：助手的每条都要整条写在代码里，或者由代码里写着的前缀拼出来。
+  const code = ['index.html', ...files].map(source).join('\n');
+  const prefixes = [...new Set(Array.from(code.matchAll(/['"`](ai\.(?:\w+\.)+)(?:['"`]|\$\{)/g), match => match[1]))];
+  assert.deepEqual([...keys].filter(key => key.startsWith('ai.') && !['\'', '"', '`'].some(quote => code.includes(quote + key + quote)) && !prefixes.some(prefix => key.startsWith(prefix))), []);
 });
 
 test('切换语言写入本地存储并立即更新文案与语言事件', t => {
@@ -154,13 +159,14 @@ test('AI 侧栏切换三语后保留候选、已附加上下文与草稿，窄�
   t.after(() => browser.close());
   await browser.waitFor('window.__cg?.view && document.getElementById("aiBtn")');
   await browser.evaluate("document.getElementById('aiBtn').click()");
-  await browser.waitFor('aiChatSelect.options.length && aiQuickModel.options.length');
+  await browser.waitFor('aiThreads.dataset.thread && aiQuickModel.textContent.trim()');
   await browser.evaluate(`(() => {
-    document.querySelector('[data-ai-tab="chat"]').click();
+    aiSettingsBack.click();
     for (const id of ['ecu.c::left', 'ecu.c::right']) {
       document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id, name: id.split('::')[1] } }));
       aiPinSelection.click();
     }
+    document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id: 'ecu.c::other', name: 'other' } }));
     aiPromptInput.value = '保留我的问题';
     aiPromptInput.dispatchEvent(new Event('input'));
     aiBaseUrl.value = 'https://draft.example/v1';
@@ -171,23 +177,23 @@ test('AI 侧栏切换三语后保留候选、已附加上下文与草稿，窄�
     for (const lang of ['ja', 'en', 'zh-CN']) {
       await browser.evaluate(`import('/i18n.js').then(({ setLang }) => setLang('${lang}'))`);
       const info = await browser.evaluate(`(() => {
-        document.querySelector('[data-ai-tab="chat"]').click();
+        aiSettingsBack.click();
         return {
-          status: aiChatStatus.textContent, candidate: aiSelectionText.textContent,
+          status: aiContextToggle.ariaLabel, candidate: aiSelectionText.textContent,
           pins: document.querySelectorAll('.ai-pinned-chip').length,
-          chat: aiChatSelect.selectedOptions[0].textContent,
-          text: aiPromptInput.value, url: aiBaseUrl.value, send: aiSendChat.textContent,
+          chat: aiThreads.textContent,
+          text: aiPromptInput.value, url: aiBaseUrl.value, send: aiSendChat.title,
         };
       })()`);
-      const tr = await browser.evaluate(`import('/i18n.js').then(({ t }) => [t('ai.pin.added', { n: 2 }), t('ai.thread.new'), t('ai.send')])`);
-      assert.deepEqual([info.status, info.chat, info.send], [tr[0], tr[1] + ' (0)', tr[2]]);
+      const tr = await browser.evaluate(`import('/i18n.js').then(({ t }) => [t('ai.attached.all', { n: 2 }), t('ai.thread.new'), t('ai.send.hint')])`);
+      assert.deepEqual([info.status, info.chat, info.send], [tr[0], tr[1], tr[2]]);
       assert.deepEqual([info.pins, info.text, info.url], [2, '保留我的问题', 'https://draft.example/v1']);
-      assert.match(info.candidate, /right/);
-      for (const pane of ['chat', 'api', 'mcp', 'guide']) {
+      assert.match(info.candidate, /other/);
+      for (const pane of ['chat', 'model', 'mcp', 'guide']) {
         const issues = await browser.evaluate(`(() => {
-          document.querySelector('[data-ai-tab="${pane}"]').click();
+          (document.querySelector('[data-ai-tab="${pane}"]') || aiSettingsBack).click();
           const drawer = aiDrawer.getBoundingClientRect();
-          const controls = aiDrawer.querySelectorAll('button, .ai-form label, .ai-tabs, .fsel-btn > span, .ai-chat-status, .ai-guide-card');
+          const controls = aiDrawer.querySelectorAll('button, .ai-form label, .savebar, .rad, .cprow, .keys > *, .how li, .blank, .head, .tabs, .fsel-btn > span, .notice, .offer, .ai-followups, .foot');
           return [...controls].filter(el => {
             if (!el.offsetWidth || !el.offsetHeight) return false;
             const r = el.getBoundingClientRect();
@@ -228,14 +234,14 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view?.projectId)');
   await browser.evaluate('aiBtn.click()');
-  await browser.waitFor("aiModel.value === 'local' && aiChatSelect.options.length > 0");
+  await browser.waitFor("aiModel.value === 'local' && Boolean(aiThreads.dataset.thread)");
   const answer = content => ({ message: { content } });
   const tool = (name, args) => ({ message: { tool_calls: [{
     id: 'read-or-save', type: 'function', function: { name, arguments: JSON.stringify(args) },
   }] } });
   const input = text => browser.evaluate("aiPromptInput.value = " + JSON.stringify(text) +
     "; aiPromptInput.dispatchEvent(new Event('input', {bubbles:true})); aiSendChat.click()");
-  const finished = text => browser.waitFor("!aiSendChat.classList.contains('steering') && document.querySelector('.ai-msg.assistant:last-child .ai-msg-text')?.textContent.includes(" + JSON.stringify(text) + ")");
+  const finished = text => browser.waitFor("!aiSendChat.classList.contains('steering') && document.querySelector('.ai-msg.assistant:last-child')?.textContent.includes(" + JSON.stringify(text) + ")");
   for (const language of SUPPORTED_LANGS) await t.test(language, async () => {
     const tr = aiTranslator(language);
     await browser.evaluate('styleBtn.click()');
@@ -264,7 +270,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
     assert.equal(legacy.tools, undefined);
 
     replies.push(answer('Quick ' + language));
-    await browser.evaluate("document.querySelector('[data-ai-quick=\"build\"]').click()");
+    await input('/build');
     await finished('Quick ' + language);
     assert.equal(requests.length, 1);
     const [quick] = requests.splice(0);
@@ -274,7 +280,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
     await finished('Follow-up ' + language);
     requests.splice(0);
     replies.push(answer('Summary ' + language));
-    await browser.evaluate('aiCompactChat.click()');
+    await input('/compact');
     await browser.waitFor("document.querySelector('#aiMessages')?.textContent.includes(" + JSON.stringify('Summary ' + language) + ")");
     assert.equal(requests.length, 1);
     const [compact] = requests.splice(0);
@@ -293,7 +299,7 @@ test('浏览器三语输入、快捷指令、只读子调查、压缩和错误�
     assert.ok((await post('/api/bookmarks/update', { id: bookmark.id, expectedRevision: bookmark.revision, down: 7 })).ok);
     const edited = await list();
     await browser.evaluate("document.querySelector('.ai-msg.error:last-child .ai-undo-btn').click()");
-    await browser.waitFor("aiChatStatus.textContent.includes(" + JSON.stringify(tr('undo.conflict')) + ")");
+    await browser.waitFor("import('/i18n.js').then(({ t }) => aiMessages.lastElementChild.querySelector('.ai-change').textContent.includes(t('ai.change.conflict')))");
     assert.deepEqual(await list(), edited);
     assert.equal(replies.length, 0);
   });

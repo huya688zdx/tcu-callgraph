@@ -26,7 +26,7 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 ```
 
 连接前请先启动应用（`启动.bat` / `npm run serve`），MCP 端点随主服务一起提供。
-顶栏「AI 访问」里会显示实际端点，并提供「复制 MCP 配置 JSON」和三条工作指令。
+「AI 助手 › 设置 › 外部程序」里会显示实际端点，并提供添加命令、通用配置 JSON 和三条现成的指令。
 
 ## 权限控制（三档）
 
@@ -40,7 +40,7 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 
 两种改法：
 
-1. **界面**：顶栏「AI 访问」按钮 → 选择档位 → 保存。每个 MCP 请求都会重新读权限，**改完立即生效，不用重启**。
+1. **界面**：「AI 助手 › 设置 › 外部程序」里选择档位，**选了就生效，不用重启**：每个 MCP 请求都会重新读权限。
 2. **环境变量**（测试 / 无头场景）：启动前设置 `CALLGRAPH_MCP=readwrite`。设置后界面修改会被拒绝并提示，避免两边打架。
 
 运行时查询：`GET /api/mcp-config` 返回 `{ level, source }`（source ∈ env / setting / default）。
@@ -170,6 +170,6 @@ AI 客户端 ──Streamable HTTP──▶ /mcp (src/mcp.js)
 - `src/server.js` —— `/mcp`、`/api/mcp-config`、`/api/export/svg`、`/api/stream`（SSE 广播）、`/api/page` 路由；写端点透传 actor
 - `src/core/export-svg.js` —— 服务端 SVG 生成
 - `web/lib/live.js` —— 页面侧：SSE 监听、AI 改动自动刷新、视图状态上报
-- `web/lib/ai-settings.js` —— 界面「AI 访问」设置面板
+- `web/lib/ai-settings.js` —— 助手的界面；外部程序的权限在 `web/lib/ai-mcp.js`
 - `test/mcp.test.js` —— 协议单元测试 + 端到端链路测试
 - `test/live.test.js` —— SSE 广播 / cg_page / 实时同步链路测试

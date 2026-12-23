@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { launchServer } from '../scripts/lib/server.mjs';
+import { openThread } from './fixtures/ai-actions.js';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 
 test('另存同名不覆盖，连续提交只创建一个检查点并保留下一条草稿', async t => {
@@ -56,6 +57,7 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
   const from = 'logic.c::dispatch', to = 'logic.c::worker';
   const pair = from + '->' + to;
   const steps = [{ id: from }, { id: to }];
+  // 相连的链路合成一张图，三种写法和导览分开放在四条回答里。
   const chains = [
     { id: 'down:example', title: '精确路径', steps, edgeKeys: [pair + ':20'] },
     { id: 'pres_edge:' + pair + ':10', title: '旧调用点', steps },
@@ -67,13 +69,13 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
   ] };
   await post('/api/ai/config', { baseUrl: srv.baseUrl + '/v1', model: 'fixture' });
   await post('/api/ai/chats', { activeId: 'history', threads: [{ id: 'history', messages: [
-    { role: 'assistant', text: '调用位置', chains, presentation },
+    ...chains.map(chain => ({ role: 'assistant', text: chain.title, chains: [chain] })), { role: 'assistant', text: '导览', presentation },
   ] }] });
   const browser = await launchCdp({ url: srv.baseUrl });
   t.after(() => browser.close());
   await browser.waitFor('Boolean(window.__cg?.view)');
   await browser.evaluate("document.getElementById('aiBtn').click()");
-  await browser.waitFor("document.querySelectorAll('.ai-chain-card').length === 3");
+  await browser.waitFor("document.querySelectorAll('.ai-chain-card').length === 4");
 
   await t.test('高亮和动画区分相同端点的两处调用，切换导览后清除上一步', async () => {
     const result = await browser.evaluate(`(async () => {
@@ -97,16 +99,16 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
           return a > 100 && b > r && b > g;
         });
       };
-      const cards = [...document.querySelectorAll('.ai-chain-card')];
-      const click = (title, button) => {
-        const card = cards.find(el => el.querySelector('.ai-chain-title').textContent.endsWith(title));
-        card.querySelectorAll('.ai-chain-actions button')[button].click();
+      colors(); // 画布内容换了，图里的按钮跟着变
+      const messages = [...document.querySelectorAll('.ai-msg.assistant')];
+      const click = (title, act) => {
+        messages.find(el => el.querySelector('.ai-msg-text').textContent === title).querySelector('.ai-chain-actions [data-fb=' + act + ']').click();
         return colors();
       };
-      const exact = click('精确路径', 0), animated = click('精确路径', 1);
+      const exact = click('精确路径', 'h'), animated = click('精确路径', 'p');
       const action = state.aiOverlay.action;
-      const oldSite = click('旧调用点', 0), oldPath = click('旧端点路径', 0);
-      document.querySelector('.ai-pres-card button').click();
+      const oldSite = click('旧调用点', 'h'), oldPath = click('旧端点路径', 'h');
+      click('导览', 'tour');
       const first = colors();
       document.getElementById('aiPresNext').click();
       const second = colors();
@@ -123,18 +125,17 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
   await t.test('助手高亮可再次点击取消，也能在抽屉内按 Escape 清除', async () => {
     const result = await browser.evaluate(`(async () => {
       const { state } = await import('/lib/state.js');
-      const buttons = [...document.querySelectorAll('.ai-chain-actions button:first-child')];
-      const [a,b] = buttons;
-      const pressed = () => buttons.map(el => el.getAttribute('aria-pressed'));
+      const buttons = () => [...document.querySelectorAll('.ai-chain-actions [data-fb=h]')];
+      const pressed = () => buttons().map(el => el.getAttribute('aria-pressed'));
       const saved = state.activeBookmark;
-      a.click();
+      buttons()[0].click();
       const on = pressed();
-      a.click();
+      buttons()[0].click();
       const off = !state.aiOverlay;
-      a.click(); b.click();
+      buttons()[0].click(); buttons()[1].click();
       const switched = pressed();
-      b.focus();
-      const esc = composing => b.dispatchEvent(new KeyboardEvent('keydown', {
+      buttons()[1].focus();
+      const esc = composing => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
         key:'Escape', bubbles:true, cancelable:true, isComposing:composing
       }));
       esc(true);
@@ -162,7 +163,9 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
           return new Response(JSON.stringify({ type: 'done', answer: '已处理。' }) + '\\n');
         };
       });
-      [...document.querySelectorAll('#aiSelectionQuestions button')].find(b => b.textContent === '呈示交互大图').click();
+      aiSelectionQuestions.click();
+      [...document.querySelectorAll('.pop [data-job]')].find(b => b.textContent.includes('呈示交互大图')).click();
+      document.querySelector('#aiNotice .b.edit').click(); // 会改画布，先问一次
       return await send;
     })()`);
     assert.ok(sent.prompt.includes('「' + to + '」'), sent.prompt);
@@ -251,7 +254,7 @@ test('浏览器悬停 AI 链路节点时只为对应画布节点描边，离开�
       return false;
     });
   })()`);
-  const first = '.ai-chain-node:first-child', last = '.ai-chain-node:last-child';
+  const first = '.hop:first-child .ai-chain-node', last = '.hop:last-child .ai-chain-node';
   assert.deepEqual(await outlines(main, gear), [false, false]);
   await moveTo(first);
   assert.deepEqual(await outlines(main, gear), [true, false], '只高亮第一步的画布边框');
@@ -265,7 +268,7 @@ test('浏览器悬停 AI 链路节点时只为对应画布节点描边，离开�
   await br.evaluate("document.getElementById('aiNewChat').click()");
   await br.waitFor("!document.querySelector('.ai-chain-node')");
   assert.deepEqual(await outlines(main), [false]);
-  await br.evaluate("const sel = document.getElementById('aiChatSelect'); sel.value = 'hover'; sel.dispatchEvent(new Event('change'))");
+  await br.evaluate(openThread('hover'));
   await moveTo('.ai-chain-title');
   await moveTo(first);
   assert.deepEqual(await outlines(main), [true]);
@@ -447,7 +450,7 @@ test('浏览器延迟书签保存回复时保留当前画布绑定', async t => 
   });
 });
 
-test('助手停靠时留出真实画布，窄窗符号定位切回目标且保留草稿', async t => {
+test('助手停靠时留出真实画布，窄窗里从卡片切到画布看见它，能回到原文且保留草稿', async t => {
   try { resolveChromePath(); } catch (err) { t.skip(err.message); return; }
   const srv = await launchServer();
   t.after(srv.close);
@@ -477,13 +480,15 @@ test('助手停靠时留出真实画布，窄窗符号定位切回目标且保�
   await width(390);
   await br.evaluate(`document.querySelector('#aiPromptInput').value = '尚未发送';
     document.querySelector('[data-ai-sym]').click()`);
+  assert.deepEqual(await br.evaluate("[aiDrawer.classList.contains('show'), __cg.aiOverlay]"), [true, null], '先打开卡片，看得到是哪一个');
+  await br.evaluate("document.querySelector('.card [data-card=mark]').click()");
   await br.waitFor(`(async () => {
     const { state, cam } = await import('/lib/state.js');
-    const n = state.view.nodes.find(item => item.id === state.selected);
+    const n = state.view.nodes.find(item => item.id === state.aiOverlay?.nodeIds[0]);
     const cv = document.querySelector('#cv'), r = cv.getBoundingClientRect();
     return n?.id === 'gear.c::Gear_Init' && !document.querySelector('#aiDrawer.show') &&
       document.elementFromPoint(r.x + cam.x + (n.x + n.w / 2) * cam.k, r.y + cam.y + (n.y + n.h / 2) * cam.k) === cv;
   })()`);
-  await br.evaluate("document.querySelector('#aiBtn').click()");
-  assert.ok(await br.evaluate("document.querySelector('#aiPromptInput').value === '尚未发送' && Boolean(document.querySelector('[data-ai-sym]'))"));
+  await br.evaluate("document.querySelector('#aiOverlayFloat [data-key=assistant]').click()");
+  assert.ok(await br.evaluate("aiDrawer.classList.contains('show') && document.activeElement.dataset.aiSym === 'gear.c::Gear_Init' && document.querySelector('#aiPromptInput').value === '尚未发送'"), '焦点回到刚才点的名字');
 });

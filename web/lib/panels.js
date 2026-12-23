@@ -341,6 +341,7 @@ async function loadTree() {
     };
     visit(treeData);
     renderTree();
+    document.dispatchEvent(new CustomEvent('cg:tree-loaded', { detail: treeData }));
   } catch {
     if (seq !== treeSeq) return;
     document.getElementById('tree').innerHTML = `<div class="empty">${t('tree.loadFail')}</div>`;

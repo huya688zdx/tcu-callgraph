@@ -1,21 +1,24 @@
 /**
- * 上下文芯片：图标 + 短名称，只在同名时加车型或目录标记，完整信息放在提示里。
- * 前半部分是不依赖页面的计算，后半部分是芯片元素和按宽度收起的一行。
+ * 带入的对象和附件，在输入框里各占一小格：图标 + 短名称，只在同名时加车型或目录标记，完整信息放在提示里。
+ * 同名的几个合成一格、几个标记。前半部分是不依赖页面的计算，后半部分是元素。
  */
+import { h, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
+import { nameEl } from './ai-names.js';
 
 const tailOf = id => String(id || '').replace(/^var::/, '').split('::').pop();
 const baseOf = path => String(path || '').split('/').filter(Boolean).pop() || '.';
 
-/** 图标名和短名称。名称相同的两项由 tag 区分。 */
+/** 图标名和短名称。名称相同的两项由 tag 区分。ends：一条线或一对函数的两端。 */
 export function describeChip(item) {
   if (item.kind === 'pair') {
-    return { icon: 'pair', name: `${item.fromName || tailOf(item.fromId || item.ids?.[0])} ↔ ${item.toName || tailOf(item.toId || item.ids?.[1])}`,
-      ids: [item.fromId || item.ids?.[0], item.toId || item.ids?.[1]] };
+    const ends = [item.fromName || tailOf(item.fromId || item.ids?.[0]), item.toName || tailOf(item.toId || item.ids?.[1])];
+    return { icon: 'pair', name: ends.join(' ↔ '), ends, ids: [item.fromId || item.ids?.[0], item.toId || item.ids?.[1]] };
   }
   if (item.kind === 'edge') {
     const label = (item.labels || []).find(entry => entry.preset === 'task') || item.labels?.[0];
-    return { icon: 'edge', name: `${item.fromName || tailOf(item.from)} → ${item.toName || tailOf(item.to)}`, extra: label?.text || '', ids: [item.from, item.to] };
+    const ends = [item.fromName || tailOf(item.from), item.toName || tailOf(item.to)];
+    return { icon: 'edge', name: ends.join(' → '), ends, extra: label?.text || '', ids: [item.from, item.to] };
   }
   if (item.kind === 'dataflow') {
     const id = item.targetId || item.id;
@@ -52,10 +55,19 @@ export function chipLabels(items, twins = {}) {
   });
 }
 
-/**
- * 在 rows 行内能完整显示几个芯片。放不下全部时，给「+n」按钮留出位置。
- * lead 是排在最前、始终显示的候选芯片宽度。
- */
+/** 同名的函数、变量合成一格，其余各占一格。→ [{ key, items, labels }]，按先后。 */
+export function groupChips(items, labels, keyOf) {
+  const groups = new Map();
+  items.forEach((item, i) => {
+    const key = item.kind === 'node' ? `name:${labels[i].icon}:${labels[i].name}` : keyOf(item);
+    if (!groups.has(key)) groups.set(key, { key, items: [], labels: [] });
+    groups.get(key).items.push(item);
+    groups.get(key).labels.push(labels[i]);
+  });
+  return [...groups.values()];
+}
+
+/** 在 rows 行内能完整显示几个。放不下全部时，给「+n」按钮留出位置。lead：排在最前、始终显示的宽度。 */
 export function fitChips(widths, { width, gap, rows, more, lead = 0 }) {
   const place = (list) => {
     let row = 1, x = 0;
@@ -72,83 +84,45 @@ export function fitChips(widths, { width, gap, rows, more, lead = 0 }) {
   return count;
 }
 
-/** 名称过长时从中间省略：开头是模块、结尾是动作，两头都能帮助辨认。 */
-export function setChipName(element, name) {
-  const text = String(name);
-  const split = [...text].length > 14 ? [...text].slice(-6).join('') : '';
-  const head = document.createElement('span');
-  head.className = 'ai-chip-head';
-  head.textContent = split ? text.slice(0, text.length - split.length) : text;
-  element.replaceChildren(head);
-  if (split) {
-    const tail = document.createElement('span');
-    tail.className = 'ai-chip-tail';
-    tail.textContent = split;
-    element.append(tail);
-  }
+/** 一格里最多写几个标记，更多的写成 +n。 */
+export const MAX_TAGS = 4;
+const tagEl = tag => h('span.tag', null, tag);
+/** 名字：一条线、一对函数写两个，各自缩短。max：最多几个字符。 */
+export function chipName({ name, ends, icon: mark }, max) {
+  const one = (text, limit) => nameEl(text, { px: 12, max: limit, call: mark === 'fn' });
+  if (!ends) return h('span.ai-chip-name', null, one(name, max));
+  const half = Math.max(12, Math.floor(max / 2));
+  return h('span.ai-chip-name.two', null, one(ends[0], half), icon(mark === 'pair' ? 'pair' : 'arr', true), one(ends[1], half));
 }
 
-function iconButton(className, name) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = className;
-  button.tabIndex = -1;
-  button.append(icon(name));
-  return button;
-}
-
-/** 已附加的一项。主体单击定位，悬停高亮；固定和移除既有按钮也有按键。 */
-export function createChip({ onLocate, onHover, onPin, onRemove }) {
-  const element = document.createElement('span');
-  element.className = 'ai-pinned-chip';
-  element.setAttribute('role', 'listitem');
-  const main = document.createElement('button');
-  main.type = 'button';
-  main.className = 'ai-chip-main';
-  main.setAttribute('aria-keyshortcuts', 'P Delete');
-  const name = document.createElement('span');
-  name.className = 'ai-chip-name';
-  const tag = document.createElement('span');
-  tag.className = 'ai-chip-tag';
-  const actions = document.createElement('span');
-  actions.className = 'ai-chip-actions';
-  const pin = iconButton('ai-pinned-pin', 'pin');
-  const remove = iconButton('ai-pinned-rm', 'remove');
-  actions.append(pin, remove);
-  element.append(main, actions);
-  main.addEventListener('click', onLocate);
-  pin.addEventListener('click', onPin);
-  remove.addEventListener('click', onRemove);
-  element.addEventListener('mouseenter', () => onHover(true));
-  element.addEventListener('mouseleave', () => onHover(false));
-  // 用类名而不是 :has(:focus-visible)：后者会让每次流式更新都重算整个面板的样式。
-  element.addEventListener('focusin', () => { element.classList.toggle('key-focus', main.matches(':focus-visible')); onHover(true); });
-  element.addEventListener('focusout', () => { element.classList.remove('key-focus'); onHover(false); });
+/** 一格。主体点了在画布上定位，指着时高亮；P 固定，Delete 移除。固定的带图钉，在清单里改。 */
+export function createChip({ onOpen, onHover, onPin, onRemove }) {
+  const main = h('button.ai-chip-main', { type: 'button', 'aria-keyshortcuts': 'P Delete', onclick: onOpen });
+  const remove = h('button.ai-chip-rm', { type: 'button', tabindex: -1, onclick: onRemove }, icon('remove', true));
+  const element = h('span.ai-pinned-chip', { role: 'listitem', onmouseenter: () => onHover(true), onmouseleave: () => onHover(false) }, main, remove);
+  main.addEventListener('focus', () => onHover(true));
+  main.addEventListener('blur', () => onHover(false));
   main.addEventListener('keydown', (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); onRemove(); }
-    else if (event.key.toLowerCase() === 'p') { event.preventDefault(); onPin(); }
+    if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); onRemove(); } else if (event.key.toLowerCase() === 'p') { event.preventDefault(); onPin(); }
   });
   let shown = '';
   return {
     element, main,
-    update({ chip, pinned, title, pinLabel, removeLabel }) {
-      const next = JSON.stringify([chip.icon, chip.name, chip.tag]);
+    /** labels：这一格里的几项；image：缩略图地址；note：名字后面的灰字，如行号范围。 */
+    update({ labels, image = '', note = '', pinned = false, title, removeLabel, max }) {
+      const next = JSON.stringify([labels.map(label => [label.icon, label.name, label.tag]), image.length, note, pinned, max]);
       if (next !== shown) {
         shown = next;
-        setChipName(name, chip.name);
-        tag.textContent = chip.tag;
-        main.replaceChildren(icon(chip.icon), name, ...(chip.tag ? [tag] : []));
-        element.dataset.kind = chip.icon;
+        const all = [...new Set(labels.map(label => label.tag).filter(Boolean))].sort(), tags = all.length > MAX_TAGS ? [...all.slice(0, MAX_TAGS - 1), `+${all.length - MAX_TAGS + 1}`] : all;
+        put(main, image ? h('img.ai-att-thumb', { src: image, alt: '' }) : icon(labels[0].icon, true), tags.length ? h('span.tags', null, tags.map(tagEl)) : null, chipName(labels[0], max), note ? h('span.mut', null, note) : null, pinned ? icon('pin', true) : null);
+        element.dataset.kind = labels[0].icon;
       }
       element.classList.toggle('is-pinned', pinned);
       main.title = title;
       main.setAttribute('aria-label', title);
-      pin.setAttribute('aria-pressed', String(pinned));
-      pin.setAttribute('aria-label', pinLabel);
-      pin.title = pinLabel;
-      remove.setAttribute('aria-label', removeLabel);
       remove.title = removeLabel;
+      remove.setAttribute('aria-label', removeLabel);
     },
   };
 }

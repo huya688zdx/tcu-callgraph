@@ -1,5 +1,6 @@
 /**
  * 助手对话的保存格式：逐字段校验、限制总量，超出部分写明数量而不是悄悄丢掉。
+ * 旧版本保存的对话字段较少，原样保留；缺少的字段不补默认值，界面据此知道「当时没有记录」。
  */
 import { boundSavedEvidence, sourceEvidence } from '../../web/lib/ai-source-evidence.js';
 import { boundSavedCodeAttachments } from '../../web/lib/ai-code-attachments.js';
@@ -10,20 +11,98 @@ import { sanitizeSuggestions } from './ai-agent.js';
 const MAX_THREADS = 200;
 const MAX_MESSAGES = 200;
 const MAX_TEXT = 60_000;
-const MAX_TOTAL_TEXT = 4_000_000;
+// 旧版本一次最多保存 4 MB，读入后不能因为总量上限再丢掉消息。
+const MAX_TOTAL_TEXT = 4_200_000;
+// 一轮最多 24 步、每步 6 次调用，另有过程说明。
+const MAX_STEPS = 180;
+const MAX_ID = 320;
 const validTurnId = id => typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+
+const text = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
+const oneOf = (value, allowed) => allowed.includes(value) ? value : '';
+/** 只写有内容的字段；0 和空的 ids 有含义，照写。 */
+const present = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== '' && value !== false && value !== null));
+const counted = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+/** 截断的 ID 会指向别的定义或什么都不指，过长的整个略去。 */
+const idsOf = (value, limit, always = false) => {
+  const ids = Array.isArray(value) ? value.filter(id => typeof id === 'string' && id && id.length <= MAX_ID).slice(0, limit) : [];
+  return ids.length || (always && Array.isArray(value)) ? ids : undefined;
+};
+const listOf = (value, limit, map) => {
+  const items = Array.isArray(value) ? value.slice(0, limit).map(map).filter(Boolean) : [];
+  return items.length ? items : undefined;
+};
+
+const OUTCOMES = ['ok', 'edit', 'dup', 'none', 'part', 'some', 'fail', 'block', 'stop'];
+const ERROR_CODES = ['ambiguous', 'notFound', 'offCanvas', 'readOnly', 'noReason', 'noTarget', 'comparison', 'transport', 'other'];
+const EFFECTS = ['added', 'removed', 'labels', 'edges', 'edgesRemoved', 'moved', 'marks', 'bookmarks'];
+
+/** 工具结局的字段见 ai-tool-outcome.js。 */
+const sanitizeStep = (step) => {
+  if (typeof step?.note === 'string' && !step.name) return step.note.trim() ? { note: step.note.slice(0, 400) } : null;
+  if (typeof step?.fallback === 'string' && !step.name) return step.fallback.trim() ? { fallback: step.fallback.slice(0, 400) } : null;
+  const range = Array.isArray(step?.range) && step.range.length === 2 && step.range.every(counted) ? step.range : undefined;
+  const effect = present(Object.fromEntries(EFFECTS.map(key => [key, counted(step?.effect?.[key]) || undefined])));
+  return {
+    name: String(step?.name || '').slice(0, 64),
+    ok: step?.ok !== false,
+    ...(step?.blocked ? { blocked: true } : {}),
+    ...(typeof step?.target === 'string' ? { target: step.target.slice(0, 100) } : {}),
+    ...(['read', 'edit'].includes(step?.access) ? { access: step.access } : {}),
+    summary: String(step?.summary || '').slice(0, 240),
+    ...(typeof step?.digest === 'string' && step.digest ? { digest: step.digest.slice(0, 600) } : {}),
+    ...present({
+      callId: text(step?.callId, 80), group: counted(step?.group), op: text(step?.op, 40), action: text(step?.action, 24),
+      ids: idsOf(step?.ids, 16, true), query: text(step?.query, 200), names: listOf(step?.names, 8, name => text(name, 200)),
+      file: text(step?.file, MAX_ID), range,
+      // 执行中就保存的步骤不会再有结果。
+      outcome: step?.outcome === 'run' ? 'stop' : oneOf(step?.outcome, OUTCOMES),
+      ...Object.fromEntries(['count', 'shown', 'total', 'files', 'tables', 'callers', 'writes', 'reads', 'ms'].map(key => [key, counted(step?.[key])])),
+      kinds: listOf(step?.kinds, 4, kind => text(kind, 24)), reach: idsOf(step?.reach, 8), candidates: idsOf(step?.candidates, 8),
+      branches: listOf(step?.branches, 8, branch => text(branch, 200)),
+      parts: listOf(step?.parts, 8, part => part && typeof part === 'object' && present({ query: text(part.query, 200),
+        errorCode: oneOf(part.errorCode, ERROR_CODES), candidates: idsOf(part.candidates, 8), count: counted(part.count) })),
+      // 没有确认的调用和推断：结论下面写明。
+      uncertain: listOf(step?.uncertain, 6, item => oneOf(item?.cert, ['unknown', 'maybe', 'inferred']) && present({ cert: item.cert, from: idsOf([item.from], 1)?.[0], file: text(item.file, MAX_ID), line: counted(item.line),
+        via: listOf(item.via, 4, name => text(name, 120)), count: counted(item.count), kind: text(item.kind, 24) })),
+      effect: Object.keys(effect).length ? effect : undefined,
+      errorCode: oneOf(step?.errorCode, ERROR_CODES), error: text(step?.error, 240), remark: text(step?.remark, 240),
+      pending: step?.pending === true, reviewing: step?.reviewing === true, repeated: step?.repeated === true,
+      // 后面哪一步补上了这次失败，由界面在回答结束时写入。
+      fixedBy: counted(step?.fixedBy) ?? text(step?.fixedBy, 80),
+    }),
+  };
+};
+const sanitizeSubagent = sa => ({
+  id: String(sa?.id || '').slice(0, 80),
+  title: String(sa?.title || '').slice(0, 80),
+  ok: sa?.ok !== false,
+  summary: String(sa?.summary || '').slice(0, 1200),
+  steps: Number(sa?.steps) || 0,
+  ...present({ callId: text(sa?.callId, 80), goal: text(sa?.goal, 400), ids: idsOf(sa?.ids, 8), errorCode: oneOf(sa?.errorCode, ERROR_CODES),
+    status: counted(sa?.status), error: text(sa?.error, 240), fixedBy: counted(sa?.fixedBy) ?? text(sa?.fixedBy, 80) }),
+});
+/** 随问题发送的对象。name、tag、icon 是芯片的写法，kind、path、label 供界面重新解析。 */
+const sanitizeContextItem = chip => ({
+  icon: /^[a-z]{2,8}$/.test(chip?.icon) ? chip.icon : 'fn', name: String(chip?.name || '').slice(0, 200),
+  ...(chip?.tag ? { tag: String(chip.tag).slice(0, 80) } : {}), ...(chip?.id ? { id: String(chip.id).slice(0, MAX_ID) } : {}),
+  ...present({ kind: oneOf(chip?.kind, ['node', 'edge', 'pair', 'dataflow', 'file']), path: text(chip?.path, MAX_ID), label: text(chip?.label, 200) }),
+});
 
 const sanitizeChainList = (rawChains) => (Array.isArray(rawChains) ? rawChains : []).slice(0, 12).map((ch) => ({
   id: String(ch?.id || '').slice(0, 120),
   title: String(ch?.title || '').slice(0, 120),
   kind: ['call', 'dataflow', 'mixed'].includes(ch?.kind) ? ch.kind : 'call',
-  ...(Array.isArray(ch?.edgeKeys) && { edgeKeys: ch.edgeKeys.slice(0, 19).map(k => String(k).slice(0, 512)) }),
+  ...(Array.isArray(ch?.edgeKeys) && { edgeKeys: ch.edgeKeys.slice(0, 19).map(k => String(k).slice(0, 700)) }),
+  ...(ch?.possible === true && { possible: true }),
+  ...(['before', 'after', 'current'].includes(ch?.traceVersion) && { traceVersion: ch.traceVersion }),
   steps: (Array.isArray(ch?.steps) ? ch.steps : []).slice(0, 20).map((s) => ({
-    id: String(s?.id || '').slice(0, 200),
+    id: String(s?.id || '').slice(0, MAX_ID),
     name: String(s?.name || '').slice(0, 120),
-    file: String(s?.file || '').slice(0, 200),
+    file: String(s?.file || '').slice(0, MAX_ID),
     line: Number(s?.line) || 0,
     ...(s?.edgeKind ? { edgeKind: String(s.edgeKind).slice(0, 24) } : {}),
+    ...(counted(s?.at) ? { at: s.at } : {}),
   })).filter((s) => s.id),
 })).filter((ch) => ch.steps.length);
 const sanitizePresentation = (raw) => {
@@ -35,9 +114,9 @@ const sanitizePresentation = (raw) => {
       index: Number(s?.index) || idx,
       title: String(s?.title || `步骤 ${idx + 1}`).slice(0, 120),
       summary: String(s?.summary || '').slice(0, 400),
-      nodeIds: (Array.isArray(s?.nodeIds) ? s.nodeIds : []).slice(0, 40).map((id) => String(id).slice(0, 200)),
-      edgeKeys: (Array.isArray(s?.edgeKeys) ? s.edgeKeys : []).slice(0, 60).map((k) => String(k).slice(0, 320)),
-      ...(s?.focusNodeId ? { focusNodeId: String(s.focusNodeId).slice(0, 200) } : {}),
+      nodeIds: (Array.isArray(s?.nodeIds) ? s.nodeIds : []).slice(0, 40).map((id) => String(id).slice(0, MAX_ID)),
+      edgeKeys: (Array.isArray(s?.edgeKeys) ? s.edgeKeys : []).slice(0, 60).map((k) => String(k).slice(0, 700)),
+      ...(s?.focusNodeId ? { focusNodeId: String(s.focusNodeId).slice(0, MAX_ID) } : {}),
     })),
   };
 };
@@ -52,12 +131,14 @@ const sanitizeHealthReport = (raw) => {
       severity: ['high', 'medium', 'low'].includes(it?.severity) ? it.severity : 'medium',
       title: String(it?.title || '').slice(0, 120),
       detail: String(it?.detail || '').slice(0, 300),
-      nodeIds: (Array.isArray(it?.nodeIds) ? it.nodeIds : []).slice(0, 20).map((id) => String(id).slice(0, 200)),
+      nodeIds: (Array.isArray(it?.nodeIds) ? it.nodeIds : []).slice(0, 20).map((id) => String(id).slice(0, MAX_ID)),
       ...(it?.fixPrompt ? { fixPrompt: String(it.fixPrompt).slice(0, 300) } : {}),
     })),
   };
 };
 
+const evidenceLines = items => (Array.isArray(items) ? items : [])
+  .reduce((sum, item) => sum + (item?.endLine - item?.startLine + 1 || 0), 0);
 const omitted = count => (count > 0 ? { omittedMessages: count } : {});
 
 /** 单条回复很长时保留开头，并记下省略了多少字符，界面据此提示。 */
@@ -164,6 +245,7 @@ export function sanitizeChats(raw) {
   const list = Array.isArray(raw?.threads) ? raw.threads : [];
   const threads = [];
   const seen = new Set();
+  const evidenceGiven = new Map();
   for (const item of list.slice(0, MAX_THREADS)) {
     if (!item || typeof item !== 'object') continue;
     const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : '';
@@ -176,19 +258,13 @@ export function sanitizeChats(raw) {
     const bookmarkName = typeof item.bookmarkName === 'string' && item.bookmarkName.trim()
       ? item.bookmarkName.trim().slice(0, 80) : '';
     const allMessages = Array.isArray(item.messages) ? item.messages : [];
-    const messages = recentMessages(allMessages, MAX_MESSAGES)
-      .filter((m) => m && ['user', 'assistant'].includes(m.role))
-      .map((m) => {
+    const kept = recentMessages(allMessages, MAX_MESSAGES).filter((m) => m && ['user', 'assistant'].includes(m.role));
+    const messages = kept.map((m) => {
         const chains = m.role === 'assistant' ? sanitizeChainList(m.chains) : [];
         const presentation = m.role === 'assistant' ? sanitizePresentation(m.presentation) : null;
         const healthReport = m.role === 'assistant' ? sanitizeHealthReport(m.healthReport) : null;
-        const subagents = m.role === 'assistant' && Array.isArray(m.subagents) ? m.subagents.slice(0, 4).map((sa) => ({
-          id: String(sa?.id || '').slice(0, 80),
-          title: String(sa?.title || '').slice(0, 80),
-          ok: sa?.ok !== false,
-          summary: String(sa?.summary || '').slice(0, 1200),
-          steps: Number(sa?.steps) || 0,
-        })) : [];
+        const subagents = m.role === 'assistant' && Array.isArray(m.subagents) ? m.subagents.slice(0, 12).map(sanitizeSubagent) : [];
+        const steps = Array.isArray(m.tools) ? m.tools.slice(0, MAX_STEPS).map(sanitizeStep).filter(Boolean) : [];
         const changeset = m.role === 'assistant' && m.changeset?.id ? {
           id: String(m.changeset.id).slice(0, 80),
           ops: (Array.isArray(m.changeset.ops) ? m.changeset.ops : []).slice(0, 10).map((op) => String(op).slice(0, 40)),
@@ -204,10 +280,12 @@ export function sanitizeChats(raw) {
           ...(m.role === 'user' && typeof m.selectionSummary === 'string' && m.selectionSummary.trim()
             ? { selectionSummary: m.selectionSummary.trim().slice(0, 300) } : {}),
           ...(m.role === 'user' && Array.isArray(m.attachedFiles) ? { attachedFiles: m.attachedFiles } : {}),
-          ...(m.role === 'user' && Array.isArray(m.sentContext) && m.sentContext.length ? { sentContext: m.sentContext.slice(0, 16).map(chip => ({
-            icon: /^[a-z]{2,8}$/.test(chip?.icon) ? chip.icon : 'fn', name: String(chip?.name || '').slice(0, 200),
-            ...(chip?.tag ? { tag: String(chip.tag).slice(0, 80) } : {}), ...(chip?.id ? { id: String(chip.id).slice(0, 320) } : {}),
-          })) } : {}),
+          ...(m.role === 'user' && Array.isArray(m.sentContext) && m.sentContext.length ? { sentContext: m.sentContext.slice(0, 16).map(sanitizeContextItem) } : {}),
+          // 截图不保存，只记下当时带了几张。
+          // 由按钮发出的问题：模型收到的是 text，读者看到的是这句短的。
+          ...(m.role === 'user' ? present({ show: text(m.show, 200) }) : {}),
+          ...(m.role === 'user' && counted(m.imageCount) ? { imageCount: Math.min(8, m.imageCount) } : {}),
+          ...(['read', 'edit'].includes(m.mode) ? { mode: m.mode } : {}),
           ...(m.role === 'assistant' && Array.isArray(m.suggestions) ? { suggestions: sanitizeSuggestions(m.suggestions) } : {}),
           ...(chains.length ? { chains } : {}),
           ...(presentation ? { presentation } : {}),
@@ -223,19 +301,9 @@ export function sanitizeChats(raw) {
           } } : {}),
           ...(m.role === 'assistant' && m.completed ? { completed: true } : {}),
           ...(typeof m.thinking === 'string' && m.thinking ? { thinking: m.thinking.slice(0, 4000) } : {}),
-          ...(Array.isArray(m.tools) && m.tools.length ? {
-            tools: m.tools.slice(0, 60).map((tl) => ({
-              name: String(tl?.name || '').slice(0, 64),
-              ok: tl?.ok !== false,
-              ...(tl?.blocked ? { blocked: true } : {}),
-              ...(typeof tl?.target === 'string' ? { target: tl.target.slice(0, 100) } : {}),
-              ...(['read', 'edit'].includes(tl?.access) ? { access: tl.access } : {}),
-              summary: String(tl?.summary || '').slice(0, 240),
-              ...(typeof tl?.digest === 'string' && tl.digest ? { digest: tl.digest.slice(0, 600) } : {}),
-            })),
-          } : {}),
+          ...(steps.length ? { tools: steps } : {}),
           ...(Array.isArray(m.questionOptions) && m.questionOptions.length ? {
-            questionOptions: m.questionOptions.slice(0, 8).map((opt) => ({
+            questionOptions: m.questionOptions.slice(0, 24).map((opt) => ({
               label: String(opt?.label || '').slice(0, 120),
               ...(opt?.description ? { description: String(opt.description).slice(0, 240) } : {}),
             })).filter((opt) => opt.label),
@@ -258,8 +326,14 @@ export function sanitizeChats(raw) {
           ...(m.error ? { error: true } : {}),
           ...(m.error && m.partial ? { partial: true } : {}),
           ...(m.role === 'assistant' && m.readTurn ? { readTurn: true } : {}),
+          ...(m.role === 'assistant' ? present({
+            stopped: m.stopped === true, endReason: oneOf(m.endReason, ['length', 'filter', 'steps', 'context']),
+            readComplete: m.readComplete === true, thinkingSeconds: m.thinkingSeconds > 0 ? Number(m.thinkingSeconds) || undefined : undefined,
+            ...(m.error && { errorCode: oneOf(m.errorCode, ERROR_CODES), errorStatus: counted(m.errorStatus) }),
+          }) : {}),
         };
       });
+    messages.forEach((message, i) => { if (message.readComplete) evidenceGiven.set(message, evidenceLines(kept[i].evidence)); });
     threads.push({
       id,
       title,
@@ -277,5 +351,7 @@ export function sanitizeChats(raw) {
   boundTotalText(threads, activeId);
   boundSavedCodeAttachments(threads, activeId);
   boundSavedEvidence(threads, activeId);
+  // 摘录因上限被删减后，不能再据此断言哪些函数没有读过。
+  for (const [message, lines] of evidenceGiven) if (evidenceLines(message.evidence) !== lines) delete message.readComplete;
   return { activeId, threads };
 }

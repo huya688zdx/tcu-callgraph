@@ -13,12 +13,16 @@ export const hooks = {
   renderDetail: () => {},
   /** 勾选 / 取消勾选一个全局变量 */
   toggleVar: () => {},
+  /** 换工程之前：有事没做完时先问用户，返回 false 表示不换。 */
+  leaveProject: async () => true,
   /** 换工程后整体重载（统计 / 文件树 / 变量 / 视图） */
   reloadAll: async () => {},
   /** 在原图中加入明确选中的比较结果。 */
   applyComparison: async () => {},
   restoreComparison: async () => {},
   syncComparison: () => {},
+  /** 打开助手，回到改动画布的那一问。id：那次改动的编号。 */
+  showTurn: () => {},
   /** 打开书签，有草稿就打开草稿；{ discard: true } 放弃草稿，回到书签保存的样子 */
   applyBookmark: async () => {},
   /** 打开指定的一份草稿，第二个参数是它所属的书签 */

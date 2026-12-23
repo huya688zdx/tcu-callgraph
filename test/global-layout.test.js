@@ -193,7 +193,7 @@ async function checkCanvasAndTable(browser) {
   await browser.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX: 0, deltaY: 40 });
   await browser.waitFor(`__cg.cam.y < ${point.cameraY} - 1`);
   await click(browser, '#aiBtn');
-  await click(browser, '[data-ai-tab="chat"]');
+  await browser.evaluate('aiSettingsBack.click()');
   await browser.waitFor("document.querySelector('#aiMessages .ai-md-table')");
   assert.ok(await browser.evaluate(`(() => {
     const wrap = document.querySelector('#aiMessages .ai-table-wrap');
