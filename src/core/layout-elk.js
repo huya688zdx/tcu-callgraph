@@ -1250,6 +1250,8 @@ export async function layoutElk(nodes, edges, options = {}) {
     return lockedLayout(sized, calls, { ...options, group: false,
       anchors: anchors?.some(([id]) => ids.has(id)) ? anchors : positions });
   }
+  edges = edges.map(e => ({ ...e }));
+  callLevels(sized, edges, true);
   if (anchors?.some(([id]) => ids.has(id))) return lockedLayout(sized, edges, options);
   if (group && groupMode === 'period') {
     const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', fileDir: 'RIGHT', dirDir: 'DOWN',

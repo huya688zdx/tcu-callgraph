@@ -5,7 +5,7 @@
 import { t, getLang } from '../i18n.js';
 import { els, THEME, FONT, hexToRgba } from './state.js';
 import { nodeSubtitle as variantSubtitle } from './variant-text.js';
-import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
+import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments, edgeEvidence, evidenceColors, evidenceDash } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { midAnchor } from '/core/labels.js';
 import { mixHex } from './relation-focus.js';
@@ -260,8 +260,9 @@ export function drawBoxTitle(ctx, box, container, title, active = false) {
 
 // ---------------- 连线 ----------------
 
-/** 线的本色：新增红、其余黑。强调时角色色只替换黑色，「新增」始终是红的。 */
-export const edgeInk = (e, focus = null) => (e.change === 'added' ? THEME.edge.added : focus || (e.levelBack ? '#803FAB' : e.levelEvidence ? '#B75C06' : isDataEdge(e) ? THEME.edge.var : THEME.edge.call));
+// 选中高亮仍保留虚线区别；候选、回边的含义不能因聚焦而消失。
+export const edgeInk = (e, focus = null) => e.change === 'added' ? THEME.edge.added :
+  e.levelBack ? evidenceColors.back : edgeEvidence(e) ? evidenceColors.candidate : focus || (isDataEdge(e) ? THEME.edge.var : THEME.edge.call);
 
 export function tracePath(path, pts) {
   let started = false, px = 0, py = 0;
@@ -278,6 +279,7 @@ export function tracePath(path, pts) {
 export class EdgeBatch {
   constructor() {
     this.solid = null;
+    this.candidates = null;
     this.dashes = []; // 虚线段：起点、终点（坐标递增）
     this.ends = []; // 箭头：尖端 x, y 与方向 dx, dy
     this.deleted = [];
@@ -287,7 +289,8 @@ export class EdgeBatch {
   /** back：两端函数框外框的厚度，箭头相应后退，不被外框盖住尖端。 */
   add(e, back = { from: 0, to: 0 }, pts = e.points) {
     if (!pts || pts.length < 2) return;
-    if (isDataEdge(e) || e.levelEvidence) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
+    if (edgeEvidence(e)) tracePath(this.candidates ||= new Path2D(), pts);
+    else if (isDataEdge(e)) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
     else tracePath(this.solid ||= new Path2D(), pts);
     const direction = edgeDirection(e);
     if (direction === 'forward' || direction === 'both') this.end(pts.at(-2), pts.at(-1), back.to);
@@ -302,6 +305,11 @@ export class EdgeBatch {
 
   stroke(ctx, area, k) {
     if (this.solid) ctx.stroke(this.solid);
+    if (this.candidates) {
+      ctx.setLineDash(evidenceDash.map(v => v / Math.min(1, Math.max(0.15, k))));
+      ctx.stroke(this.candidates);
+      ctx.setLineDash([]);
+    }
     const { dashes } = this;
     if (!dashes.length) return;
     // 缩得很小时成倍放大虚线图案，仍看得出是虚线，也不会切出几万个不足一像素的小段。

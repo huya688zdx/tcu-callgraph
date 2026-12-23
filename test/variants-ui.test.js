@@ -55,7 +55,7 @@ test('界面：车型选择、分组搜索、回车选车型和添加窗口', as
   };
   const rows = await type('Cal_Get', 6);
   assert.deepEqual(rows.map(r => [r.tag, r.same]), [['A88T', false], ['Z144', true], ['Z155', true], ['A88T', false], ['Z144', true], ['Z155', true]]);
-  assert.deepEqual(rows.filter(r => !r.same).map(r => r.name), ['Cal_GetFillTime', 'Cal_GetShiftPoint']);
+  assert.deepEqual(rows.map(r => r.name), [...Array(3).fill('Cal_GetFillTime'), ...Array(3).fill('Cal_GetShiftPoint')]);
   assert.equal(await ev(`const c=$$('#results .vtag').map(x=>[x.textContent, x.style.background]); return new Set(c.filter(x=>x[0]==='Z144').map(x=>x[1])).size * 10 + new Set(c.map(x=>x[1])).size`), 13, '同一车型同色，不同车型异色');
 
   // 回车先让用户选车型，不直接取第一个。

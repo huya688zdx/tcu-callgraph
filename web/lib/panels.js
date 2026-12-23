@@ -748,7 +748,7 @@ shownFilter?.addEventListener('click', () => {
   runSearch();
 });
 
-/** 同名函数的各车型实现合成一组：名字只写一次，下面每个车型一行。 */
+/** 同名函数逐行保留名称和完整路径，缩进提示属于同组。 */
 function renderFunctionResults(list, batch = false) {
   resultList = list;
   els.results.innerHTML = list.length ? list.map((f, i) => {
@@ -760,8 +760,8 @@ function renderFunctionResults(list, batch = false) {
     <div class="search-summary">
       ${batch ? `<input type="checkbox" data-batch-function aria-label="${esc(t('tree.selectFunction', { name: [f.displayName || f.name, variantCaption(f)].filter(Boolean).join(' · ') }))}"
         ${checkedFunctions.has(f.id) ? 'checked' : ''}>` : ''}
-      <div class="fn"${same ? ` aria-label="${name}"` : ''}>${same ? variantTag(f) : name}</div>${same ? counts : variantTag(f)}${addFunctionButton(f.id, f)}</div>
-    <div class="meta">${place}${same ? '' : counts}</div>
+      <div class="fn">${name}</div>${variantTag(f)}${addFunctionButton(f.id, f)}</div>
+    <div class="meta">${place}${counts}</div>
     </li>`;
   }).join('') : `<li class="empty">${shownOnly ? t('tree.noShownMatch') : t('empty.noMatch')}</li>`;
 }

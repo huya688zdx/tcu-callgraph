@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openWorkspace } from './fixtures/workspace.js';
 
-test('图例键盘筛选不改画布，选择函数后可预览和追踪数据，撤销按钮带回原图', async t => {
+test('图例始终筛选不改画布，选中后可从详情追踪数据，撤销按钮带回原图', async t => {
   const ws = await openWorkspace(t);
   if (!ws) return;
   const u = await ws.window();
@@ -26,9 +26,13 @@ test('图例键盘筛选不改画布，选择函数后可预览和追踪数据�
   await u.settle();
   assert.deepEqual(await u.evaluate("Array.from(document.querySelectorAll('[data-quick]'), b=>b.textContent)"), ['谁调用了它 1','它调用了谁 1']);
   await u.click('#lg-call');
-  assert.ok(await u.evaluate("document.querySelector('#addFunctionsModal.show') !== null"));
-  await u.key('Escape','Escape',27);
+  assert.ok(await u.evaluate("document.querySelector('#addFunctionsModal.show') === null"));
+  assert.ok(await u.evaluate("document.querySelector('#lg-call').parentElement.getAttribute('aria-pressed')==='true'"));
   await u.click('#lg-var');
+  assert.equal(await edges(), 0);
+  await u.click('#clearLegend');
+  assert.equal(await edges(), 2);
+  await u.click('.quick-actions button:last-child');
   assert.equal(await u.evaluate("document.getElementById('right').dataset.mode"),'dataflow');
 });
 test('选线添加顺序、周期与结合点，编号规则折叠，画布按钮撤销最后一次添加', async t => {

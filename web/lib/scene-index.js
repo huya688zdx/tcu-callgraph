@@ -127,8 +127,9 @@ function lookValues(v, view) {
   for (const e of view.edges) {
     changed |= put(v, i, e.from) | put(v, i + 1, e.to) | put(v, i + 2, e.kind) | put(v, i + 3, e.via) |
       put(v, i + 4, e.change) | put(v, i + 5, e.line) | put(v, i + 6, e.callNumbers) | put(v, i + 7, e.orderGroup) |
-      put(v, i + 8, e.levelEvidence) | put(v, i + 9, e.levelBack);
-    i += 10;
+      put(v, i + 8, e.levelEvidence) | put(v, i + 9, e.levelBack) | put(v, i + 10, e.siteId) |
+      put(v, i + 11, e.variants) | put(v, i + 12, e.variantBasis) | put(v, i + 13, e.resolution) | put(v, i + 14, e.inferred);
+    i += 15;
   }
   for (const list of [view.containers, view.groups]) for (const b of list || []) {
     changed |= put(v, i, b.id) | put(v, i + 1, b.label) | put(v, i + 2, b.kind) | put(v, i + 3, b.root) | put(v, i + 4, b.depth);

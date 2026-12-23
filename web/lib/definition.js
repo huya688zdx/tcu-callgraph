@@ -2,6 +2,7 @@
 import { t } from '../i18n.js';
 import { api } from './api.js';
 import { esc, state } from './state.js';
+import { locateNode } from './locate.js';
 
 const panel = document.getElementById('definitionPreview');
 let current = null;
@@ -38,7 +39,10 @@ export async function openDefinition(id, button) {
   const content = document.createElement('div');
   content.className = 'df-code';
   content.textContent = t('df.loadingSource');
-  panel.replaceChildren(title, cancel, content);
+  const actions = document.createElement('div');
+  actions.className = 'source-actions';
+  actions.append(cancel);
+  panel.replaceChildren(title, actions, content);
   panel.hidden = false;
   cancel.focus({ preventScroll: true });
   const data = await api.definitionSource({ projectId, sessionRevision, comparisonId: comparison?.id }, id, controller.signal).catch(() => null);
@@ -49,6 +53,23 @@ export async function openDefinition(id, button) {
     return;
   }
   title.textContent = data.name + ' · ' + data.file + ':' + data.startLine;
+  const exists = state.view.nodes.some(n => n.id === id);
+  if (exists || (!comparison && !state.at)) {
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.dataset.locateDefinition = id;
+    go.textContent = t(exists ? 'definition.locate' : 'definition.add');
+    go.onclick = async () => {
+      if (state.view?.projectId !== projectId || state.view?.sessionRevision !== sessionRevision ||
+          state.view?.comparison?.id !== comparison?.id || state.at) return close(false);
+      go.disabled = true;
+      try {
+        if (await locateNode(id) && !controller.signal.aborted) close(false);
+      } catch (error) { if (!controller.signal.aborted) alert(error.message); }
+      finally { go.disabled = false; }
+    };
+    actions.prepend(go);
+  }
   const rows = data.source.split('\n').map((line, i) => {
     const row = document.createElement('div'), number = document.createElement('span'), code = document.createElement('code');
     if (!i) row.setAttribute('aria-current', 'location');

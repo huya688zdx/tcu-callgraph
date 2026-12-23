@@ -56,3 +56,20 @@ test('可选调用层级可增量添加、保存并重开，不改变默认文�
   assert.deepEqual(await read(),before);
   assert.deepEqual(await u.evaluate('window.requests.failed'),[]);
 });
+
+test('四种布局与导出区分候选、数据线和确定调用，按调用点分配顺序', async () => {
+  const { exportSvg } = await import('../src/core/export-svg.js');
+  const { displayEdgeLabels, labelText } = await import('../src/core/labels.js');
+  const nodes = ['Entry', 'A', 'B', 'Common', 'var::x'].map(id => ({ id, name: id, file: 'main.c', kind: id === 'var::x' ? 'var' : 'fn' }));
+  const edges = ['A','B','Common','var::x'].map((to, i) => ({ from: 'Entry', to, kind: i === 3 ? 'var' : 'direct', line: 10 + i,
+    ...(i < 2 ? { variantBasis: 'ambiguous', siteId: 'entry#1' } : {}) }));
+  for (const groupMode of ['file', 'period', 'flat', 'levels']) {
+    const view = await layoutElk(nodes, edges, { groupMode, group: !['flat','levels'].includes(groupMode) });
+    const svg = exportSvg(view);
+    assert.equal((svg.match(/data-evidence="possible"/g) || []).length, 2);
+    assert.match(svg, /stroke-dasharray="11 4 2 4"/);
+    assert.match(svg, /stroke-dasharray="7 4"/);
+    const captions = view.edges.flatMap(e => displayEdgeLabels(e, [], view).map(labelText));
+    assert.deepEqual(captions.sort(), ['? コール順1', '? コール順1', 'コール順2']);
+  }
+});

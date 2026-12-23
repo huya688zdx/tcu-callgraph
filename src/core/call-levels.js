@@ -1,8 +1,8 @@
-import { isDataEdge } from '../../web/lib/edge-flow.js';
+import { isDataEdge, edgeEvidence } from '../../web/lib/edge-flow.js';
 
 // 只改变排布约束，保留原始调用关系。先排直接调用，再尝试纳入不确定的分派。
 // 一旦成环，最后连回上游的一段标成回边，不能让环把整条主链压成同一层。
-export function callLevels(nodes, edges) {
+export function callLevels(nodes, edges, markOnly = false) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   const ids = [...byId.keys()].sort();
   const links = new Map(ids.map(id => [id, new Set()]));
@@ -13,10 +13,9 @@ export function callLevels(nodes, edges) {
   for (const edge of edges) {
     if (!byId.has(edge.from) || !byId.has(edge.to)) continue;
     if (isDataEdge(edge)) { variables.push(edge); continue; }
-    const unknown = edge.resolution === 'unresolved' || edge.to.startsWith('ext::fnptr::');
-    const possible = unknown || edge.resolution === 'possible' || edge.inferred || edge.variantBasis === 'directory' ||
-      (edge.kind === 'fnptr' && edge.resolution !== 'exact');
-    if (possible) edge.levelEvidence = unknown ? 'unknown' : 'possible';
+    const evidence = edgeEvidence(edge);
+    if (evidence) edge.levelEvidence = evidence;
+    delete edge.levelBack;
     callers.get(edge.to).add(edge.from);
     calls.push(edge);
   }
@@ -47,6 +46,7 @@ export function callLevels(nodes, edges) {
       else add(id, e.to);
     }
   }
+  if (markOnly) return;
   // 变量跟随使用者。不让读写关系倒过来改变函数的深度。
   for (const e of variables) {
     if (byId.get(e.to).kind === 'var' && byId.get(e.from).kind !== 'var' && !reaches(e.to, e.from)) add(e.from, e.to);

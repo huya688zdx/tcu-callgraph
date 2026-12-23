@@ -51,7 +51,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export function labelText(label) {
   if (!label) return '';
   if (label.preset === 'conn') return CONN_PREFIX + (Number(label.num) || 1);
-  return String(label.text || '');
+  return (label.uncertain ? '? ' : '') + String(label.text || '');
 }
 
 /**
@@ -156,8 +156,9 @@ export function visibleCallOrderMap(view, callerId) {
   for (const edge of calls) {
     if (map.has(edge.to)) continue;
     // 同一处调用在各车型的实现共用一个序号。
-    const order = edge.variants && bySite.get(edge.siteId) || next++;
-    if (edge.variants) bySite.set(edge.siteId, order);
+    const site = (edge.variants || edge.variantBasis === 'ambiguous') && edge.siteId;
+    const order = site && bySite.get(site) || next++;
+    if (site) bySite.set(site, order);
     map.set(edge.to, { order, edge });
   }
   return map;
@@ -188,7 +189,7 @@ export function displayEdgeLabels(edge, labels = [], viewOrCaller) {
   }
   if (!orderNum) return labels;
   const label = normalizeLabel({ id: 'auto', preset: 'call', text: `${LABEL_PRESETS.call.text}${orderNum}` });
-  return [...labels, { ...label, id: 'auto', auto: true, orderNum }];
+  return [...labels, { ...label, id: 'auto', auto: true, orderNum, ...(edge.levelEvidence && { uncertain: true }) }];
 }
 
 /** 下一张结合点的编号：同一画面内取最小未占用值 */

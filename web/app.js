@@ -22,8 +22,8 @@ import { positionPopover } from './lib/ui-select.js';
 import './lib/appearance.js';
 // 交互模块在加载时注册画布事件，没有导出给入口使用，纯副作用导入
 import './lib/interact.js';
-import { analyseDataflow, clearDataflow } from './lib/df.js';
-import { previewAddition } from './lib/expand.js';
+import { clearDataflow } from './lib/df.js';
+import './lib/expand.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
@@ -676,6 +676,18 @@ document.addEventListener('cg:history', syncUndo);
 
 // 保留画布顶部图例的位置。仅过滤绘制与命中，不从底层图或书签移除连线。
 const kinds = ['call', 'var'];
+const clearLegend = document.createElement('button');
+clearLegend.id = 'clearLegend';
+clearLegend.type = 'button';
+clearLegend.hidden = true;
+document.getElementById('legend').append(clearLegend);
+function clearLegendFilter() {
+  if (!state.view) return;
+  delete state.view.legendFilter;
+  syncCanvasControls();
+  draw();
+}
+clearLegend.onclick = clearLegendFilter;
 for (const kind of kinds) {
   const button = document.getElementById('lg-' + kind).parentElement;
   if (window.__EXPORT) continue;
@@ -689,22 +701,14 @@ for (const kind of kinds) {
   button.addEventListener('click', () => {
     const view = state.view;
     if (!view) return;
-    if (view.legendFilter === kind) {
-      delete view.legendFilter;
-      draw();
-      return;
-    }
-    const fn = view.nodes.find(n => n.id === state.selected && n.kind !== 'var');
-    if (fn && !state.at && !view.comparison) {
-      if (kind === 'var') return analyseDataflow(fn.id, button);
-      return previewAddition(fn, { up: 1, down: 1 });
-    }
+    if (view.legendFilter === kind) return clearLegendFilter();
     if (state.selectedEdge || state.multiSelection) {
       dropObjectSelection(state);
       state.multiSelection = null;
       renderLabelPanel();
     }
     view.legendFilter = kind;
+    syncCanvasControls();
     draw();
   });
 }
@@ -727,6 +731,8 @@ function syncCanvasControls() {
   visibility.hidden = !!window.__EXPORT || !!state.at || !!state.view?.comparison;
   document.getElementById('showOmitted').disabled = !state.omitted.length;
   syncUndo();
+  clearLegend.hidden = !state.view?.legendFilter;
+  clearLegend.textContent = t('quick.clearFilter') + ' ×';
   for (const kind of kinds) {
     const control = document.getElementById('lg-' + kind).parentElement;
     control.title = t(kind === 'call' ? 'quick.legendCall' : 'quick.legendFlow');

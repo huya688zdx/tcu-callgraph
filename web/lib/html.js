@@ -28,6 +28,10 @@ async function source(url) {
 
 const legend = () => {
   const copy = document.getElementById('legend').cloneNode(true);
+  copy.querySelector('#clearLegend')?.remove();
+  for (const el of copy.querySelectorAll('[role=button]')) {
+    for (const attr of ['role', 'tabindex', 'aria-pressed', 'title']) el.removeAttribute(attr);
+  }
   for (const el of copy.querySelectorAll('*')) for (const { name } of [...el.attributes]) if (name.startsWith('data-i18n')) el.removeAttribute(name);
   return copy.outerHTML;
 };

@@ -483,6 +483,11 @@
   /* 删除图例画的是「线 + 中央 X」的小 SVG，颜色由主题同步写到 color（currentColor） */
   #legend #lg-del { border-top: 0; height: auto; color: #2C2C2A; display: inline-flex; align-items: center; }
   #legend em { font-style: normal; }
+  #legend #lg-candidate { width:24px; border:0; height:2px; background:repeating-linear-gradient(to right,#B75C06 0 11px,transparent 11px 15px,#B75C06 15px 17px,transparent 17px 21px); }
+  #legend #lg-back { border-color:#803FAB; }
+  #legend [role=button] { text-decoration:underline dotted; text-underline-offset:3px; }
+  #clearLegend { pointer-events:auto; color:#0C477C; font-size:11px; padding:1px 6px; border-color:#a9c5e2; }
+  #clearLegend[hidden] { display:none; }
   #legend span[role=button] { pointer-events:auto; cursor:pointer; border-radius:8px; padding:1px 4px; }
   #legend span[role=button]:hover, #legend [aria-pressed=true] { background:#DDEFFD; color:#0C477C; }
   #canvasUndo { position:absolute; left:12px; bottom:27px; z-index:4; color:#194F7D; padding:5px 9px;
@@ -496,7 +501,7 @@
   .quick-actions button:disabled { color:#657582; background:white; }
   .search-counts { font-size:11px; color:#4B6981; white-space:nowrap; margin-left:4px; }
   #results li .meta .definition-link { display:block; height:auto; font-size:11.5px; line-height:1.5; }
-  #results li.same-name { margin:0; padding:6px 8px; border:0; background:#F8FAFC; border-radius:6px; }
+  #results li.same-name { margin-left:6px; padding:6px 8px; border-left:2px solid #C7D9EF; background:#F8FAFC; border-radius:6px; }
   #results li.same-name:hover { background:#ECF5FD; }
   #labelPanel .lbl-adds { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr)); gap:5px; }
   #labelPanel .lbl-adds .lbl-add { text-align:start; padding:6px; line-height:1.4; height:auto; white-space:normal; overflow-wrap:anywhere; }
@@ -606,6 +611,7 @@
   #definitionPreview:not([hidden]) { position:absolute; inset:auto 8px 8px; z-index:9; max-height:44%; padding:10px;
     background:#FFF; border:1px solid #B7C7D3; border-radius:8px; box-shadow:0 3px 20px #283B4F24;
     display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); gap:8px; }
+  #definitionPreview .source-actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; max-width:190px; }
   #definitionPreview strong { overflow-wrap:anywhere; align-self:center; }
   #definitionPreview .df-code { grid-column:1/-1; overflow:auto; max-height:30vh; margin:0; }
   #definitionPreview [aria-current] { background:#FFF1BE; }
@@ -2310,6 +2316,8 @@
       <div id="legend">
         <span><i id="lg-call" style="border-color:#2C2C2A"></i><em data-i18n="legend.call">函数调用</em></span>
         <span><i id="lg-var" style="border-color:#2C2C2A;border-top-style:dashed"></i><em data-i18n="legend.var" title="写入函数 → 变量 → 读取函数，双箭头表示读写" data-i18n-title="legend.varHint">数据流向</em></span>
+        <span data-i18n-title="legend.candidateHint"><i id="lg-candidate"></i><em data-i18n="legend.candidate">候选 / 未解析</em></span>
+        <span><i id="lg-back"></i><em data-i18n="legend.back">回边</em></span>
         <span><i id="lg-added" style="border-color:#D9303E"></i><em data-i18n="legend.added">新增</em></span>
         <span><i id="lg-del"><svg viewBox="0 0 20 8" width="16" height="8" aria-hidden="true"><line x1="0" y1="4" x2="20" y2="4" stroke="currentColor" stroke-width="2"/><path d="M8 1l4 6M12 1l-4 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></i><em data-i18n="legend.deleted">删除</em></span>
       </div>

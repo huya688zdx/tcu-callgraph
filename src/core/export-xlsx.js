@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stats, tarjan } from './index.js';
 import { buildXlsx } from './xlsx.js';
+import { edgeEvidence } from '../../web/lib/edge-flow.js';
 import { countCalls, variantsOf } from './variants.js';
 
 const KIND_LABEL = {
@@ -87,6 +88,8 @@ export function exportXlsx(model, outPath) {
       { header: '文件', key: 'file', width: 22 },
       { header: '调用点行号', key: 'line', width: 12 },
       { header: '类型', key: 'kind', width: 12 },
+      { header: '证据', key: 'evidence', width: 14 },
+      { header: '目标定义', key: 'definition', width: 34 },
       { header: '宏 / 指针来源', key: 'via', width: 30 },
       { header: '条件编译', key: 'cond', width: 26 },
     ],
@@ -99,6 +102,7 @@ export function exportXlsx(model, outPath) {
         file: fromFn ? fromFn.file : '',
         line: e.line || '',
         kind: KIND_LABEL[e.kind] || e.kind,
+        evidence: ({ unknown: '未解析', possible: '候选' })[edgeEvidence(e)] || '确定', definition: e.to,
         via: e.via || '',
         cond: e.cond || '',
       };
