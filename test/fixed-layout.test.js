@@ -42,6 +42,32 @@ test('已有三百个节点，再接入三十个与旧坐标冲突的节点', ()
   restorePositions(view, anchors);
   check(view, anchors);
 });
+test('整图适配给可点击的顶部图例留出空间，首行节点中心可直接双击', async t => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  await ws.srv.close();
+  const tree = Array.from({ length: 80 }, (_, i) => 'void Shift' + i + '(void) { ' +
+    [1, 2, 3].map(k => 3 * i + k).filter(j => j < 80).map(j => 'Shift' + j + '();').join(' ') + ' }');
+  fs.writeFileSync(path.join(ws.one, 'Shift.c'), tree.reverse().join('\n'));
+  await ws.start();
+  await ws.post('/api/bookmarks', { name: 'TCU', roots: ['Shift.c::Shift0'], up: 0, down: 6, groupMode: 'flat' });
+  const u = await ws.window({ width: 1680, height: 1000 });
+  await u.open('TCU');
+  const point = await u.evaluate(`(() => {
+    const { view, cam } = window.__cg;
+    const n = view.nodes.find(n => n.id === 'Shift.c::Shift0'), r = cv.getBoundingClientRect();
+    const x = r.left + cam.x + (n.x + n.w / 2) * cam.k, y = r.top + cam.y + (n.y + n.h / 2) * cam.k;
+    const clear = view.nodes.every(node => r.top + cam.y + node.y * cam.k >= legend.getBoundingClientRect().bottom);
+    return { x, y, clear, count: view.nodes.length, target: document.elementFromPoint(x, y)?.id };
+  })()`);
+  assert.equal(point.count, 80);
+  assert.equal(point.clear, true);
+  assert.equal(point.target, 'cv');
+  const { x, y } = point;
+  for (const type of ['mousePressed', 'mouseReleased']) await u.br.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 2 });
+  assert.equal(await u.evaluate('window.__cg.selected.node'), 'Shift.c::Shift0');
+});
+
 test('双击后手拖、添加、存书签、刷新、切换、重排、撤销均保留可恢复的位置', async t => {
   const ws = await openWorkspace(t);
   if (!ws) return;
