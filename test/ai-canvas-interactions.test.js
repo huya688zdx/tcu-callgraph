@@ -162,7 +162,8 @@ test('浏览器中的 AI 链路、数据流上下文与跨窗口书签', async t
           return new Response(JSON.stringify({ type: 'done', answer: '已处理。' }) + '\\n');
         };
       });
-      [...document.querySelectorAll('#aiSelectionQuestions button')].find(b => b.textContent === '呈示交互大图').click();
+      [...document.querySelectorAll('#aiSelectionQuestions button')].find(b => b.textContent.startsWith('呈示交互大图')).click();
+      document.querySelector('.confirm-modal [data-ok]')?.click();
       return await send;
     })()`);
     assert.ok(sent.prompt.includes('「' + to + '」'), sent.prompt);

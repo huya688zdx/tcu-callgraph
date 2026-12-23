@@ -20,7 +20,7 @@ import { focusBox, stopCamAnim } from './camera.js';
 import { hooks } from './hooks.js';
 import { outsideActive } from './variants.js';
 import { refreshAfterAiUndo } from './live.js';
-import { locateBox } from './locate.js';
+import { locateBox, locateNode } from './locate.js';
 import { selectNode } from './menu.js';
 import { confirmDialog, esc, isModalOpen } from './modal.js';
 import { runSearch } from './panels.js';
@@ -169,6 +169,11 @@ const DEFAULT_MAX_TOKENS = 8192;
 
 const LABELS_FOLLOWUP = { label: 'ai.follow.labels', prompt: 'ai.quickPrompt.labels', edit: true };
 const FOLLOWUPS = new Map([
+  ['inspect_function', [
+    { label: 'ai.follow.reviewCalls', prompt: 'ai.follow.reviewCallsPrompt' },
+    { label: 'ai.follow.callers', prompt: 'ai.action.callers' },
+    LABELS_FOLLOWUP,
+  ]],
   ['add_to_canvas', [
     LABELS_FOLLOWUP,
     { label: 'ai.follow.tidy', prompt: 'ai.action.tidy', edit: true },
@@ -236,6 +241,14 @@ const QUICK_CONFIG_ACTION = '__ai_open_config__';
 const MAX_PENDING_IMAGES = 2;
 const MAX_PENDING_FILES = MAX_CODE_ATTACHMENTS;
 let currentGhostSuggestion = null;
+let acceptedSuggestion = null;
+let confirmingEdit = false;
+
+function suggestionLabel(option) {
+  if (!option) return '';
+  const label = option.label || option.draft || option.prompt;
+  return option.edit ? label + ' · ' + t('ai.access.edit') : label;
+}
 let readOnlyDraft = null;
 const pendingImages = []; // [{ id, dataUrl, label, width, height }]
 const pendingFiles = [];  // [{ id, name, lines, startLine, endLine }]
@@ -691,7 +704,7 @@ function computeInputSuggestion() {
   const latest = thread?.messages?.at(-1);
   if (latest?.role === 'assistant' && !latest.error && !Array.isArray(latest.questionOptions)) {
     const dynamic = sanitizeSuggestions(latest.suggestions);
-    const first = dynamic[0] || buildFallbackFollowups(latest)[0];
+    const first = dynamic.length ? { ...dynamic[0], dynamic: true } : buildFallbackFollowups(latest)[0];
     if (first?.prompt || first?.draft) return first;
   }
   if (canvasSelection) {
@@ -701,9 +714,9 @@ function computeInputSuggestion() {
   const nodes = state.view?.nodes || [];
   if (nodes.length) {
     const root = nodes.find((n) => n.id === state.roots?.[0]) || nodes[0];
-    if (root?.name) return { prompt: t('ai.suggest.root', { name: root.name }), readOnly: true };
+    if (root?.name) return { label: t('ai.suggest.shortRoot', { name: root.name }), prompt: t('ai.suggest.root', { name: root.name }), readOnly: true };
   }
-  return { prompt: t('ai.suggest.git'), readOnly: true };
+  return { label: t('ai.follow.git'), prompt: t('ai.suggest.git'), readOnly: true };
 }
 
 function syncInputSuggestion() {
@@ -715,7 +728,7 @@ function syncInputSuggestion() {
     return;
   }
   currentGhostSuggestion = computeInputSuggestion();
-  inputEl.placeholder = currentGhostSuggestion?.prompt || currentGhostSuggestion?.draft || '';
+  inputEl.placeholder = suggestionLabel(currentGhostSuggestion);
   if (ghostTabHintEl) {
     ghostTabHintEl.hidden = !currentGhostSuggestion || Boolean(inputEl.value);
   }
@@ -723,7 +736,9 @@ function syncInputSuggestion() {
 
 function acceptGhostSuggestion() {
   if (!inputEl || inputEl.value || !currentGhostSuggestion) return false;
-  prefillPrompt(currentGhostSuggestion.prompt || currentGhostSuggestion.draft, currentGhostSuggestion.readOnly);
+  const option = currentGhostSuggestion;
+  prefillPrompt(option.draft || (option.dynamic ? option.prompt : option.label || option.prompt), option.readOnly);
+  if (!option.draft) acceptedSuggestion = { option, thread: activeChatId, value: inputEl.value };
   return true;
 }
 
@@ -786,8 +801,24 @@ function canvasNodesBySymbol(rawSym) {
   return own.length ? own : matches;
 }
 
+// 只对完整的源文件符号提供直接入图。实际写入前还要向当前项目核验 ID。
+const sourceSymbol = /^[^:\r\n]+\.(?:c|h|cpp|hpp|cc|cxx)::[a-z_]\w*$/i;
+async function addChatSymbol(id) {
+  const view = state.view, canvas = state.canvas;
+  const missing = () => setChatStatus(() => t('ai.addMissing', { name: id }), true);
+  if (!sourceSymbol.test(id) || !view || state.at || view.comparison) return missing();
+  try {
+    const data = await api.node(id);
+    if (view !== state.view || canvas !== state.canvas || state.at) return;
+    if (data.node?.id !== id || data.hidden) return missing();
+    if (!await locateNode(id)) return missing();
+    revealCanvas();
+  } catch { missing(); }
+}
+
 function isClickableSymbolToken(raw) {
   const token = String(raw || '').trim();
+  if (token.length <= 512 && sourceSymbol.test(token.replace(/\(\s*\)$/, ''))) return true;
   if (!token || token.length < 2 || token.length > 160 || /\s/.test(token)) return false;
   if (token.startsWith('/') || token.startsWith('-')) return false;
   const clean = token.replace(/\(\s*\)$/, '');
@@ -845,7 +876,10 @@ function inlineFormatter(evidence = []) {
       if (source) return source;
       if (isClickableSymbolToken(inner)) {
         const clean = inner.trim().replace(/\(\s*\)$/, '');
-        return `<button type="button" class="ai-sym-link" data-ai-sym="${esc(clean)}" title="${esc(t('ai.symbolLocate', { name: clean }))}">${esc(inner)}</button>`;
+        const addTitle = esc(t('ai.addExact', { name: clean }));
+        const add = sourceSymbol.test(clean) && !canvasNodesBySymbol(clean).length
+          ? `<button type="button" class="ai-add-symbol" data-ai-add="${esc(clean)}" title="${addTitle}" aria-label="${addTitle}"></button>` : '';
+        return `<button type="button" class="ai-sym-link" data-ai-sym="${esc(clean)}" title="${esc(t('ai.symbolLocate', { name: clean }))}">${esc(inner)}</button>${add}`;
       }
       return `<code>${esc(inner)}</code>`;
     }
@@ -940,6 +974,7 @@ function renderQuestion(text, message, thread) {
 }
 
 function prefillPrompt(draft, readOnly = false) {
+  acceptedSuggestion = null;
   readOnlyDraft = readOnly ? draft : null;
   inputEl.value = draft;
   inputEl.focus();
@@ -966,7 +1001,7 @@ function sanitizeSuggestions(raw) {
 
 function translateFollowup(option) {
   return option.draft ? { label: t(option.label), draft: option.draft }
-    : { ...option, label: t(option.label), prompt: t(option.prompt) };
+    : { ...option, readOnly: !option.edit, label: t(option.label), prompt: t(option.prompt) };
 }
 
 function buildFallbackFollowups(message) {
@@ -1004,7 +1039,6 @@ function readOnlyRetry(message, thread) {
   const original = thread.messages[thread.messages.indexOf(message) - 1];
   if (original?.role !== 'user' || !original.text) return null;
   return () => {
-    composerAccess = 'edit';
     const { files, images, attachments, stagedImages, uiContext, history } = sentInputs.get(original) || {};
     void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history } });
   };
@@ -1048,8 +1082,8 @@ function renderFollowups(box, message, thread) {
     button.type = 'button';
     button.className = 'ai-followup-chip';
     if (isDynamic) button.dataset.aiDynamic = 'true';
-    button.textContent = option.label;
-    button.title = option.prompt || option.draft || option.label;
+    button.textContent = suggestionLabel(option);
+    button.title = button.textContent;
     button.addEventListener('click', () => {
       if (compacting || activeChatId !== thread.id || thread.messages.at(-1) !== message) return;
       if (chatProjectId !== (state.view?.projectId ?? chatProjectId)) return;
@@ -1058,6 +1092,7 @@ function renderFollowups(box, message, thread) {
         if (option.draft.startsWith(BOOKMARK_COMMAND)) setChatStatus(() => t('ai.bookmarkEnter'));
       } else {
         void sendPrompt(option.prompt, undefined, {
+          displayText: isDynamic ? null : option.label,
           ...(!isDynamic && option.edit ? { accessMode: 'edit' } : {}),
           readOnly: option.readOnly === true || (!isDynamic && !option.edit),
         });
@@ -1411,8 +1446,8 @@ function renderSelectionBar() {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'ai-followup-chip';
-      button.textContent = label;
-      button.title = prompt;
+      button.textContent = suggestionLabel({ label, edit });
+      button.title = button.textContent;
       button.disabled = Boolean(compacting);
       button.addEventListener('click', () => {
         const stagedOk = pinSelectionSnapshot(canvasSelection, { quiet: true });
@@ -1420,7 +1455,7 @@ function renderSelectionBar() {
         if (!stagedOk && pinnedSelections.length >= MAX_PINNED_SELECTIONS) {
           setChatStatus(() => t('ai.pin.full', { n: MAX_PINNED_SELECTIONS }), false);
         }
-        void sendPrompt(prompt, frozenCtx, { readOnly, ...(edit ? { accessMode: 'edit' } : {}) });
+        void sendPrompt(prompt, frozenCtx, { displayText: label, readOnly, ...(edit ? { accessMode: 'edit' } : {}) });
       });
       selectionQuestions.appendChild(button);
     }
@@ -1999,7 +2034,7 @@ function renderEvidence(box, evidence) {
   for (const item of evidence.slice(list.children.length)) {
     const block = document.createElement('details');
     const label = document.createElement('summary');
-    label.textContent = `${item.file}:${item.startLine}–${item.endLine}${item.traceVersion ? ' [' + item.traceVersion + ']' : ''}`;
+    label.textContent = `${t('ai.sourceEvidence')} · ${item.file}:${item.startLine}–${item.endLine}${item.traceVersion ? ' [' + item.traceVersion + ']' : ''}`;
     label.title = t('ai.sourceRead');
     const pre = document.createElement('pre');
     item.source.split('\n').forEach((line, i) => {
@@ -2147,7 +2182,7 @@ function renderChainCards(box, chains) {
     addBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const targetIds = nodeIds;
-      void sendPrompt(t('ai.addChainPrompt', { ids: targetIds.join(', ') }), undefined, { accessMode: 'edit' });
+      void sendPrompt(t('ai.addChainPrompt', { ids: targetIds.join(', ') }), undefined, { accessMode: 'edit', displayText: t('ai.follow.addChain') });
     });
 
     actions.append(hlBtn, flowBtn, addBtn);
@@ -2995,7 +3030,14 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     readOnly ||= uiContext.readOnly === true;
     uiContext = uiContext.uiContext ?? currentUiContext();
   }
-  const rawInput = String(rawText ?? inputEl.value).trim();
+  if (confirmingEdit) return;
+  const accepted = rawText == null && acceptedSuggestion?.thread === activeChatId &&
+    acceptedSuggestion.value === inputEl.value ? acceptedSuggestion.option : null;
+  if (accepted) {
+    readOnly ||= accepted.readOnly === true;
+    options = { ...options, displayText: accepted.dynamic ? null : accepted.label, ...(accepted.edit ? { accessMode: 'edit' } : {}) };
+  }
+  const rawInput = String(accepted?.prompt ?? rawText ?? inputEl.value).trim();
   if (rawText == null && rawInput === readOnlyDraft) readOnly = true;
   if (!rawInput) return;
   const submittedProjectId = state.view?.projectId ?? chatProjectId;
@@ -3005,6 +3047,21 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
     restoredTurn?.threadId === submittedThreadId ? restoredTurn : null;
   const restoring = rawText == null ? restored : null;
   let accessMode = readOnly || restored?.accessMode === 'read' ? 'read' : options.accessMode ?? composerAccess;
+  // 所有临时写入都在发送前确认，排队任务沿用这一次的明确授权。
+  if (accessMode === 'edit' && composerAccess === 'read' && !options.consent) {
+    const canvas = state.canvas, draft = inputEl.value;
+    confirmingEdit = true;
+    try {
+      const ok = await confirmDialog({
+        title: t('ai.editOnce'), okText: t('ai.editOnce'),
+        message: t('ai.editOnceBody', { action: options.displayText || rawInput.slice(0, 100) }),
+      });
+      if (!ok || activeChatId !== submittedThreadId || state.canvas !== canvas ||
+          (state.view?.projectId ?? chatProjectId) !== submittedProjectId || inputEl.value !== draft ||
+          restoredTurn?.accessMode === 'read') return;
+      options = { ...options, consent: true };
+    } finally { confirmingEdit = false; }
+  }
   if (restoring?.retryOf && restoring.accessMode === accessMode && rawInput === restoring.draft) {
     options = { ...options, retryOf: restoring.retryOf };
   }
@@ -3069,7 +3126,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   if (activeAbort) {
     pendingSteer = {
       text: rawInput,
-      options: { ...options, accessMode, queued: true },
+      options: { ...options, accessMode, queued: true, consent: accessMode === 'edit' },
       uiContext,
       readOnly,
       threadId: activeChatId,
@@ -3120,7 +3177,7 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   const sentContext = chipLabels(sentItems, Object.fromEntries(twinLabels))
     .map(({ icon: iconName, name, tag }, i) => ({ icon: iconName, name, ...(tag && { tag }), id: sentItems[i].edgeKey || sentItems[i].path || describeChip(sentItems[i]).ids?.join(' ↔ ') || '' }));
   const userEntry = {
-    role: 'user', text: rawInput,
+    role: 'user', text: options.displayText || rawInput,
     pendingTurn: { turnId, mode: accessMode, hasContext: Boolean(images.length || attachments.length || uiContext) },
     ...(selectionSummary ? { selectionSummary } : {}),
     ...(sentContext.length ? { sentContext } : {}),
@@ -3136,7 +3193,8 @@ async function sendPrompt(rawText, uiContext = currentUiContext(), options = {})
   readOnlyDraft = null;
   if (!options.original || inputEl.value.trim() === rawInput) inputEl.value = '';
   stickToBottom = true;
-  appendUserMessage(rawInput, images, attachments, sentContext);
+  acceptedSuggestion = null;
+  appendUserMessage(userEntry.text, images, attachments, sentContext);
   const ui = createAssistantBox();
   const controller = new AbortController();
   activeAbort = controller;
@@ -3935,6 +3993,8 @@ messagesEl.addEventListener('click', (event) => {
     }
     return;
   }
+  const add = event.target?.closest?.('[data-ai-add]');
+  if (add) return void addChatSymbol(add.dataset.aiAdd);
   const symBtn = event.target?.closest?.('.ai-sym-link[data-ai-sym]');
   if (!symBtn) return;
   locateSymbolFromChat(symBtn.dataset.aiSym);
@@ -4092,7 +4152,7 @@ for (const quick of document.querySelectorAll('[data-ai-quick]')) {
     } else if (kind === 'find') {
       prefillPrompt(t('ai.findDraft'));
     } else if (kind === 'labels') {
-      sendPrompt(t('ai.quickPrompt.labels'), undefined, { accessMode: 'edit' });
+      sendPrompt(t('ai.quickPrompt.labels'), undefined, { accessMode: 'edit', displayText: t('ai.follow.labels') });
     } else if (kind === 'build') {
       sendPrompt(t('ai.quickPrompt.build'), { readOnly: true });
     }
@@ -4123,6 +4183,7 @@ if (quickReasoningEl) quickReasoningEl.addEventListener('change', () => {
 });
 if (inputEl) {
   inputEl.addEventListener('input', () => {
+    acceptedSuggestion = null;
     readOnlyDraft = null;
     if (restoredTurn && (!inputEl.value || (restoredTurn.retryOf && inputEl.value.trim() !== restoredTurn.draft))) {
       restoredTurn = null;

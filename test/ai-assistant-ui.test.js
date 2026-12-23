@@ -385,8 +385,9 @@ test('只读模式拦下的修改可一键授权重做，断线时已收到的�
   const nodes = await browser.evaluate('__cg.view.nodes.length');
   assert.equal(await browser.evaluate("document.querySelectorAll('.ai-step.blocked').length"), 1);
   await browser.evaluate("document.querySelector('[data-ai-redo]').click()");
+  await browser.evaluate("document.querySelector('.confirm-modal [data-ok]').click()");
   await idle(2);
-  assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'true');
+  assert.equal(await browser.evaluate("aiAccessMode.getAttribute('aria-pressed')"), 'false');
   assert.equal(await browser.evaluate("document.querySelectorAll('.ai-msg.assistant:last-child .ai-step.blocked').length"), 0);
   assert.equal(await browser.evaluate("document.querySelectorAll('[data-ai-redo]').length"), 0);
   await browser.waitFor(`__cg.view.nodes.some(n => n.id === ${JSON.stringify(target)}) && __cg.view.nodes.length > ${nodes}`);

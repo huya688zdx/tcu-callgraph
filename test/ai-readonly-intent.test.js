@@ -116,6 +116,7 @@ test('Chromium 三语解释按钮、追问与草稿把本次意图传到本地�
     const check = async (action, readOnly) => {
       const index = requests.length;
       await browser.evaluate(action);
+      await browser.evaluate("document.querySelector('.confirm-modal [data-ok]')?.click()");
       await browser.waitFor('window.intentRequests.length === ' + (index + 1) +
         " && !aiSendChat.classList.contains('steering') && aiMessages.lastElementChild?.textContent.includes('fixture answer')");
       const body = await browser.evaluate('window.intentRequests.at(-1)');

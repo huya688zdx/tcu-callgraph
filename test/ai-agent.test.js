@@ -4100,6 +4100,11 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
   await br.evaluate("aiPromptInput.value = '你好'; aiSendChat.click()");
   await br.waitFor("aiStopChat.hidden && Boolean(aiMessages.lastElementChild?.querySelector('.ai-followups'))");
   await br.evaluate("Array.from(aiMessages.lastElementChild.querySelectorAll('.ai-followups button')).find(b => b.textContent.includes('整理画布')).click()");
+  assert.equal(await br.evaluate("window.followupRequests.length"), 1);
+  await br.evaluate("document.querySelector('.confirm-modal [data-cancel]').click()");
+  assert.equal(await br.evaluate("window.followupRequests.length"), 1);
+  await br.evaluate("Array.from(aiMessages.lastElementChild.querySelectorAll('.ai-followups button')).find(b => b.textContent.includes('整理画布')).click()");
+  await br.evaluate("document.querySelector('.confirm-modal [data-ok]').click()");
   await br.waitFor("window.followupRequests.length === 2 && aiStopChat.hidden");
   const request = await br.evaluate('window.followupRequests.at(-1)');
   assert.equal(request.accessMode, 'edit');
@@ -4141,6 +4146,7 @@ test('选区和追问的数据流呈示操作保留编辑授权，只读解释�
   let sent = 0;
   const send = async action => {
     await br.evaluate(action);
+    await br.evaluate("document.querySelector('.confirm-modal [data-ok]')?.click()");
     await br.waitFor(`window.flowRequests.length === ${++sent} && aiStopChat.hidden`);
     return br.evaluate('window.flowRequests.at(-1)');
   };
