@@ -483,6 +483,28 @@
   /* 删除图例画的是「线 + 中央 X」的小 SVG，颜色由主题同步写到 color（currentColor） */
   #legend #lg-del { border-top: 0; height: auto; color: #2C2C2A; display: inline-flex; align-items: center; }
   #legend em { font-style: normal; }
+  #legend span[role=button] { pointer-events:auto; cursor:pointer; border-radius:8px; padding:1px 4px; }
+  #legend span[role=button]:hover, #legend [aria-pressed=true] { background:#DDEFFD; color:#0C477C; }
+  #canvasUndo { position:absolute; left:12px; bottom:27px; z-index:4; color:#194F7D; padding:5px 9px;
+    background:#FFFFFFF5; box-shadow:0 2px 5px #22334410; max-width:calc(100% - 24px); }
+  #canvasUndo:disabled { opacity:.62; }
+  #quickStart { display:block; font-size:20px; color:#185FA5; }
+  #quickStart[hidden] { display:none; }
+  #quickStart:not([hidden]) + h2 { font-size:12px; margin-top:5px; color:#616C79; font-weight:400; }
+  .quick-actions { display:flex; flex-wrap:wrap; gap:4px; margin:7px 0; }
+  .quick-actions button { font-size:11.5px; padding:4px 6px; border:1px solid #D1E1F1; color:#185FA5; background:#F3F9FF; }
+  .quick-actions button:disabled { color:#657582; background:white; }
+  .search-counts { font-size:11px; color:#4B6981; white-space:nowrap; margin-left:4px; }
+  #results li .meta .definition-link { display:block; height:auto; font-size:11.5px; line-height:1.5; }
+  #results li.same-name { margin:0; padding:6px 8px; border:0; background:#F8FAFC; border-radius:6px; }
+  #results li.same-name:hover { background:#ECF5FD; }
+  #labelPanel .lbl-adds { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr)); gap:5px; }
+  #labelPanel .lbl-adds .lbl-add { text-align:start; padding:6px; line-height:1.4; height:auto; white-space:normal; overflow-wrap:anywhere; }
+  #labelPanel .lbl-add small { display:block; font-size:10.5px; margin-top:3px; font-weight:400; color:#566574; }
+  #labelPanel .lbl-mode summary { color:#395C79; font-size:11.5px; cursor:pointer; padding-bottom:4px; }
+  #labelPanel .lbl-head { font-weight:600; border-left:3px solid #185FA5; color:#143E60; padding:7px 9px; background:#F0F7FC; }
+  .tn.fn .nm { font-family:Consolas,monospace; }
+  .tn.fn.shown .nm:before { content:'● '; color:#34854F; font-size:9px; }
 
   /* 文件区自己滚：aside 固定占满一列，避免 aside 与 tree-sec 两条滚动条叠在一起 */
   .tree-sec { flex: 1 1 0; min-height: 0; overflow: auto; }
@@ -2206,6 +2228,7 @@
     <canvas id="cv" tabindex="-1"></canvas>
     <section id="definitionPreview" aria-live="polite" hidden></section>
     <section id="canvasEmptyGuide" aria-labelledby="canvasEmptyTitle" hidden>
+      <strong id="quickStart" data-i18n="quick.start">从一个函数开始</strong>
       <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">当前画布为空</h2>
       <p id="canvasEmptyHint" data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>
       <div class="canvas-guide-actions">
@@ -2213,6 +2236,7 @@
         <button id="emptyGuideCompare" type="button" data-i18n="canvas.emptyCompare">⚖️ 工程比较</button>
       </div>
     </section>
+    <button id="canvasUndo" type="button" hidden aria-keyshortcuts="Control+z Meta+z"></button>
     <div id="multiSelectBar" hidden>
       <span id="multiSelectCount" role="status"></span>
       <button id="multiSelectRemove" class="primary" type="button" data-i18n="canvas.removeSelected">移出画布 (Del)</button>

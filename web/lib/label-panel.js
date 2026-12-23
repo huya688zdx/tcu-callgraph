@@ -448,13 +448,13 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
           ? `<div class="field"><label for="lblNum">${t('label.mode')}</label><input id="lblNum" type="number" min="1" max="999" value="${selLabel.num}"></div>`
           : `<div class="field"><label for="lblText">${isTask ? t('label.periodText') : t('label.text')}</label><input id="lblText" type="text" maxlength="40" value="${esc(selLabel.text || '')}"></div>${quickCallNums}${quickTaskPeriods}`
       }
-      ${isConn ? `<div class="lbl-mode">
-        <div class="lbl-mode-title">${t('label.numberRule')}</div>
+      ${isConn ? `<details class="lbl-mode">
+        <summary>${t('label.numberRule')}</summary>
         <div class="lbl-segs" role="group" aria-label="${t('label.connRule')}">
           <button type="button" class="lbl-seg${connMode === 'fixed' ? ' on' : ''}" data-mode="fixed" aria-pressed="${connMode === 'fixed'}">${t('label.mode.fixed')}</button>
           <button type="button" class="lbl-seg${connMode === 'renumber' ? ' on' : ''}" data-mode="renumber" aria-pressed="${connMode === 'renumber'}">${t('label.mode.renumber')}</button>
         </div>
-      </div>` : ''}
+      </details>` : ''}
       ${isCall || isFree ? '' : `<div class="field">
         <label for="lblNote">${t('label.optionalNote')}</label>
         <input id="lblNote" type="text" maxlength="80" value="${esc(selLabel.note || '')}">
@@ -483,17 +483,17 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   const addArea = `<section class="lbl-add-area">
     <h4>${t('label.addTitle')}</h4>
     <div class="lbl-adds">
-      <button type="button" class="lbl-add" data-add="call" data-preset="call">${t('label.addCall')}</button>
-      <button type="button" class="lbl-add" data-add="task" data-preset="task">${t('label.addTask')}</button>
-      <button type="button" class="lbl-add${connPick ? ' on' : ''}" data-add="conn" data-preset="conn" aria-expanded="${Boolean(connPick)}">${t('label.addConn')}</button>
-      <button type="button" class="lbl-add" data-add="free" data-preset="free">${t('label.addFree')}</button>
+      <button type="button" class="lbl-add" data-add="call" data-preset="call">${t('label.addCall')}<small>${t('label.exampleCall')}</small></button>
+      <button type="button" class="lbl-add" data-add="task" data-preset="task">${t('label.addTask')}<small>${t('label.exampleTask')}</small></button>
+      <button type="button" class="lbl-add${connPick ? ' on' : ''}" data-add="conn" data-preset="conn" aria-expanded="${Boolean(connPick)}">${t('label.addConn')}<small>${t('label.exampleConn')}</small></button>
+      <button type="button" class="lbl-add" data-add="free" data-preset="free">${t('label.addFree')}<small>${t('label.exampleFree')}</small></button>
     </div>
     ${connPick ? `<div class="lbl-picknum" role="group" aria-label="${t('label.chooseConn')}">
       ${connChoices(state.view, edge).map((n) => `<button type="button" class="lbl-num" data-num="${n}">${n}</button>`).join('')}
     </div>` : ''}
   </section>`;
 
-  box.innerHTML = head + existing + editor + addArea;
+  box.innerHTML = head + existing + addArea + editor;
   bindStatusControl(box, edge, true, renderLabelPanel);
   bindTrunkNavigator(box, trunkHits, trunkScrollTop, scrollToTrunkBranch);
 

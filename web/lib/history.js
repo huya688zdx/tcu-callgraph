@@ -90,6 +90,7 @@ function pushHistory() {
   history.stack.push(snap);
   if (history.stack.length > history.limit) history.stack.shift();
   history.idx = history.stack.length - 1;
+  document.dispatchEvent(new Event('cg:history'));
 }
 
 /** 后台精修换上更好的折线后，更新这次操作的记录，不另算一步。current 为操作完成时的 history 位置和内容。 */

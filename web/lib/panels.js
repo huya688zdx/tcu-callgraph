@@ -20,7 +20,7 @@ import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
 import { nodePlace } from './variant-text.js';
 import { sourceButton } from './definition.js';
-import { countCallSites, locationHtml, nameHtml, outsideActive, variantCaption, variantTag } from './variants.js';
+import { countCallSites, locationHtml, nameHtml, outsideActive, variantCaption, variantTag, variantsOfFile } from './variants.js';
 
 export function nodeAiDetail(node) {
   return {
@@ -432,7 +432,7 @@ function addFunctionButton(id, node) {
   const inView = inCanvas(id);
   const label = inView ? t('tree.locateManage') : t('tree.addOrOpen');
   const key = esc(id);
-  return `<button type="button" class="add-function" data-add-function="${key}"${node?.variant === undefined ? '' : ` data-variant="${esc(variantCaption(node))}"`} title="${label}" aria-label="${label}" aria-haspopup="menu" aria-expanded="false" ${window.__EXPORT ? 'hidden' : ''}>${inView ? t('tree.manage') : t('tree.add')}</button>`;
+  return `<button type="button" class="add-function" data-add-function="${key}"${node?.file && node.line ? ` data-place="${esc(node.file + ':' + node.line)}"` : ''}${node?.variant === undefined ? '' : ` data-variant="${esc(variantCaption(node))}"`} title="${label}" aria-label="${label}" aria-haspopup="menu" aria-expanded="false" ${window.__EXPORT ? 'hidden' : ''}>${inView ? t('tree.manage') : t('tree.add')}</button>`;
 }
 
 async function removeShownFunction(id) {
@@ -473,6 +473,7 @@ function handleFunctionViewAction(value, id, fromRelation = false) {
   if (value === 'single') return addSingleFunction(id);
   if (value === 'alone') return openFunctionAlone(id);
   if (value === 'relations') return previewAddition({ id });
+  if (value === 'up' || value === 'down') return previewAddition({ id }, { up: +(value === 'up'), down: +(value === 'down') });
   if (value === 'remove') return removeShownFunction(id);
 }
 
@@ -482,8 +483,12 @@ function openFunctionAddMenu(button) {
   const fromRelation = !!button.closest('#edges, #detail');
   const items = functionViewActions(id);
   const rect = button.getBoundingClientRect();
-  const title = [id.split('::').pop(), button.dataset.variant].filter(Boolean).join(' · ');
-  showMenuSections(rect.left, rect.bottom + 4, title, [{ items }],
+  const title = [id.split('::').pop(), button.dataset.variant, button.dataset.place].filter(Boolean).join(' · ');
+  const sections = [{ items }];
+  if (!state.at && !state.view?.comparison) sections.push({ label: 'quick.one', items: [
+    { value: 'up', label: 'quick.up' }, { value: 'down', label: 'quick.down' },
+  ] });
+  showMenuSections(rect.left, rect.bottom + 4, title, sections,
     (value) => handleFunctionViewAction(value, id, fromRelation), button);
 }
 
@@ -644,7 +649,8 @@ function buildTreeNode(node, depth, expanded = new Map()) {
 
   const nm = document.createElement('span');
   nm.className = 'nm';
-  nm.textContent = node.name;
+  if (node.type === 'dir' && variantsOfFile(node.path).includes(node.name)) nm.innerHTML = variantTag({ variant: node.name });
+  else nm.textContent = node.name;
   nm.title = node.path || node.name;
   row.appendChild(nm);
   if (node.type === 'file') {
@@ -674,7 +680,7 @@ function buildTreeNode(node, depth, expanded = new Map()) {
       lab.textContent = f.name;
       lab.title = f.manual ? `${node.path} · ${t('node.manualFn')}` : `${node.path}:${f.line}`;
       fr.appendChild(lab);
-      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id, f) + sourceButton({ ...f, file: node.path }, true));
+      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id, { ...f, file: node.path }) + sourceButton({ ...f, file: node.path }, true));
       fr.classList.toggle('shown', shown.has(f.id));
       const treeFn = { ...f, file: node.path };
       fr.addEventListener('click', () => {
@@ -748,14 +754,14 @@ function renderFunctionResults(list, batch = false) {
   els.results.innerHTML = list.length ? list.map((f, i) => {
     const same = i > 0 && f.variant !== undefined && list[i - 1].variant !== undefined && list[i - 1].name === f.name;
     const name = esc(f.displayName || f.name);
-    const place = variantTag(f) + (sourceButton(f) || esc((f.file || '') + ':' + (f.line ?? ''))) +
-      (Number.isInteger(f.inCount) ? ` · ↑${f.inCount} ↓${f.outCount}` : '');
+    const place = sourceButton(f) || esc((f.file || '') + ':' + (f.line ?? ''));
+    const counts = Number.isInteger(f.inCount) ? `<small class="search-counts">↑${f.inCount} ↓${f.outCount}</small>` : '';
     return `<li data-id="${esc(f.id)}" class="${[same && 'same-name', outsideActive(f.file) && 'outside'].filter(Boolean).join(' ')}" title="${esc(`${f.file || ''}:${f.line || ''}\n${t('search.itemHint')}`)}">
     <div class="search-summary">
       ${batch ? `<input type="checkbox" data-batch-function aria-label="${esc(t('tree.selectFunction', { name: [f.displayName || f.name, variantCaption(f)].filter(Boolean).join(' · ') }))}"
         ${checkedFunctions.has(f.id) ? 'checked' : ''}>` : ''}
-      <div class="fn"${same ? ` aria-label="${name}"` : ''}>${same ? place : name}</div>${addFunctionButton(f.id, f)}</div>
-    ${same ? '' : `<div class="meta">${place}</div>`}
+      <div class="fn"${same ? ` aria-label="${name}"` : ''}>${same ? variantTag(f) : name}</div>${same ? counts : variantTag(f)}${addFunctionButton(f.id, f)}</div>
+    <div class="meta">${place}${same ? '' : counts}</div>
     </li>`;
   }).join('') : `<li class="empty">${shownOnly ? t('tree.noShownMatch') : t('empty.noMatch')}</li>`;
 }
@@ -1114,6 +1120,35 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
 
   const inE = (d.inEdges || []).filter(e => !isDataEdge(e));
   const outE = (d.outEdges || []).filter(e => !isDataEdge(e));
+  if (!state.at && !comparison && !window.__EXPORT && !n.external) {
+    const actions = document.createElement('div');
+    actions.className = 'quick-actions';
+    for (const [direction, edges, key] of [['up', inE, 'from'], ['down', outE, 'to']]) {
+      const targets = new Set(edges.map(e => e[key]));
+      const missing = [...targets].filter(peer => !inViewIds.has(peer)).length;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.quick = direction;
+      button.textContent = t('quick.' + direction) + ' ' + (missing ? '+' + missing : targets.size);
+      button.title = t(missing ? 'quick.count' : 'quick.allShown', { n: missing });
+      button.disabled = !targets.size;
+      button.addEventListener('click', () => {
+        if (missing) return handleFunctionViewAction(direction, id);
+        const dir = direction === 'up' ? 'in' : 'out';
+        els.edges.querySelector('.call-group-heading.' + dir)?.scrollIntoView({ block: 'nearest' });
+        for (const row of els.edges.querySelectorAll('[data-rel-dir="' + dir + '"]')) {
+          row.animate([{ backgroundColor: '#CFE5FB' }, { backgroundColor: 'transparent' }], 1600);
+        }
+      });
+      actions.appendChild(button);
+    }
+    const flow = document.createElement('button');
+    flow.type = 'button';
+    flow.textContent = t('quick.flow');
+    flow.addEventListener('click', () => analyseDataflow(id, flow));
+    actions.appendChild(flow);
+    els.detail.querySelector('.detail-meta')?.after(actions);
+  }
   const callsByPeer = new Map();
   for (const edge of state.view.edges) {
     if (isDataEdge(edge) || (edge.from !== id && edge.to !== id)) continue;
@@ -1143,13 +1178,17 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     return `<div class="edge-item call-relation${inView ? ' in-view' : ''}${outside}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${variantTag(e.peer)}<span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other, e.peer)}</div>`;
   };
 
+  const sites = countCallSites(outE);
+  const outTitle = sites < outE.length
+    ? t('edge.outTargets', { n: sites, targets: new Set(outE.map(e => e.to)).size })
+    : t('edge.calls', { n: sites });
   els.edges.innerHTML =
     (inE.length
       ? `<div class="call-group-heading in">${t('edge.calledBy', { n: countCallSites(inE) })}</div>` +
         inE.map((e) => item(e, 'in')).join('')
       : '') +
       (outE.length
-        ? `<div class="call-group-heading out">${t('edge.calls', { n: countCallSites(outE) })}</div>` +
+        ? `<div class="call-group-heading out">${outTitle}</div>` +
           outE.map((e) => item(e, 'out')).join('')
         : '') || `<div class="empty">${t('empty.noEdges')}</div>`;
 }

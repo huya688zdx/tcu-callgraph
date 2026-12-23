@@ -22,7 +22,8 @@ import { positionPopover } from './lib/ui-select.js';
 import './lib/appearance.js';
 // 交互模块在加载时注册画布事件，没有导出给入口使用，纯副作用导入
 import './lib/interact.js';
-import { clearDataflow } from './lib/df.js';
+import { analyseDataflow, clearDataflow } from './lib/df.js';
+import { previewAddition } from './lib/expand.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
@@ -636,6 +637,52 @@ async function postDelete(body) {
 }
 
 const clearButton = document.getElementById('clearCanvas');
+const canvasUndo = document.getElementById('canvasUndo');
+canvasUndo.addEventListener('click', () => undoStep(false));
+function syncUndo() {
+  canvasUndo.hidden = !!window.__EXPORT || !!state.at;
+  const deleted = canRestoreDelete(), edited = history.idx > 0;
+  canvasUndo.disabled = canvasAction || !(edited || deleted || navStack.length);
+  const hint = deleted ? 'quick.undoRemove' : edited ? 'quick.undoEdit' : 'quick.undoView';
+  canvasUndo.title = t(hint) + ' (Ctrl+Z)';
+  canvasUndo.textContent = '↶ ' + t('common.undo');
+}
+document.addEventListener('cg:history', syncUndo);
+
+// 保留画布顶部图例的位置。仅过滤绘制与命中，不从底层图或书签移除连线。
+const kinds = ['call', 'var'];
+for (const kind of kinds) {
+  const button = document.getElementById('lg-' + kind).parentElement;
+  if (window.__EXPORT) continue;
+  button.setAttribute('role', 'button');
+  button.tabIndex = 0;
+  button.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    button.click();
+  });
+  button.addEventListener('click', () => {
+    const view = state.view;
+    if (!view) return;
+    if (view.legendFilter === kind) {
+      delete view.legendFilter;
+      draw();
+      return;
+    }
+    const fn = view.nodes.find(n => n.id === state.selected && n.kind !== 'var');
+    if (fn && !state.at && !view.comparison) {
+      if (kind === 'var') return analyseDataflow(fn.id, button);
+      return previewAddition(fn, { up: 1, down: 1 });
+    }
+    if (state.selectedEdge || state.multiSelection) {
+      dropObjectSelection(state);
+      state.multiSelection = null;
+      renderLabelPanel();
+    }
+    view.legendFilter = kind;
+    draw();
+  });
+}
 const emptyGuide = document.getElementById('canvasEmptyGuide');
 const emptyGuideTitle = document.getElementById('canvasEmptyTitle');
 const emptyGuideHint = document.getElementById('canvasEmptyHint');
@@ -652,6 +699,12 @@ function canEditCanvas() {
 
 function syncCanvasControls() {
   clearButton.disabled = canvasAction || !canEditCanvas();
+  syncUndo();
+  for (const kind of kinds) {
+    const control = document.getElementById('lg-' + kind).parentElement;
+    control.title = t(kind === 'call' ? 'quick.legendCall' : 'quick.legendFlow');
+    control.setAttribute('aria-pressed', String(state.view?.legendFilter === kind));
+  }
   els.groupMode.disabled = !!state.at;
   els.layoutGroupSelect.disabled = !!state.at;
   els.parserSelect.disabled = parserBusy || !!state.at || !!state.view?.comparison || els.parserSelect.options.length < 2;
@@ -660,6 +713,7 @@ function syncCanvasControls() {
   emptyGuide.hidden = !!state.view?.nodes.length || !!state.view?.comparison;
   // 范围里的函数都找不到时画布也是空的，但不能说成还没加过函数
   const gone = state.missing.length > 0;
+  document.getElementById('quickStart').hidden = gone;
   emptyGuideTitle.textContent = t(gone ? 'canvas.missingTitle' : 'canvas.emptyTitle');
   emptyGuideHint.textContent = gone ? t('canvas.missingHint', { names: shortNames(state.missing) }) : t('canvas.emptyHint');
   emptyGuideCompare.disabled = !!state.at;

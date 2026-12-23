@@ -6,6 +6,7 @@ import { t } from '../i18n.js';
 import { state, esc } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
+import { nodeTag } from './node-tag.js';
 import { nodePlace, variantColor } from './variant-text.js';
 
 const picker = document.getElementById('variantPicker');
@@ -24,15 +25,15 @@ export const dimensionText = id => {
 /** 车型标签。variant 缺省表示名字不需要区分，空串是公共代码里的那一份。 */
 export function variantTag(node) {
   if (node?.variant === undefined) return '';
-  if (!node.variant) return `<span class="vtag common">${esc(t('variant.common'))}</span>`;
-  return node.variant.split('/').map((label) => {
+  if (!nodeTag(node)) return `<span class="vtag common">${esc(t('variant.common'))}</span>`;
+  return nodeTag(node).split('/').map((label) => {
     const [fill, ink] = variantColor(label, dimensionOf(label)?.values.map(v => v.value));
     return `<span class="vtag" style="background:${fill};color:${ink}">${esc(label)}</span>`;
   }).join('');
 }
 
 /** 标签与定位路径的纯文本，用于标题和菜单。 */
-export const variantCaption = node => (node?.variant === undefined ? '' : node.variant || t('variant.common'));
+export const variantCaption = node => (node?.variant === undefined ? '' : nodeTag(node) || t('variant.common'));
 /** 名字后面跟车型标签；不需要区分时就是名字本身。 */
 export const nameHtml = (name, node) => [esc(name), variantTag(node)].filter(Boolean).join(' ');
 export const locationHtml = node => `${variantTag(node)}${esc(nodePlace(node))}:${esc(node.line ?? '')}`;

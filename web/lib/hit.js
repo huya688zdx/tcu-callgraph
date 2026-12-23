@@ -4,7 +4,7 @@
  */
 import { els, state, cam } from './state.js';
 import { edgePoints } from './geometry.js';
-import { sceneOf, segmentDistance } from './scene-index.js';
+import { visibleScene as sceneOf, segmentDistance } from './scene-index.js';
 import { titlePlan } from './paint.js';
 import { hitLabel } from './edge-labels.js';
 import { hintAt } from './render.js';

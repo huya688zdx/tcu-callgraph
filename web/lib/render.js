@@ -18,7 +18,7 @@ import { drawEdgeLabels, labelBoxes, labelLayout, setShownLabels } from './edge-
 import { flowPulseColor, mergeFlowStreams } from './flow-geometry.js';
 import { edgeDirection } from './edge-flow.js';
 import { mixHex, roleColor, focusModel, sharedRoles } from './relation-focus.js';
-import { sceneOf } from './scene-index.js';
+import { visibleScene as sceneOf } from './scene-index.js';
 import { Layer, MARGIN } from './layer-cache.js';
 import { pickedBox } from './selection-state.js';
 import { exitPoint, offscreenHints, placeHints } from './offscreen-hints.js';
@@ -486,7 +486,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const { k } = cam;
   const focus = focusModel(scene, state);
   const titles = titlePlan(scene, k);
-  const labels = labelBoxes(scene, labelLayout(v, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
+  const labels = labelBoxes(scene, labelLayout(scene.view, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
   setShownLabels(v, labels);
 
   // 有焦点时底图整体退淡，相关的框在两层之间补回原样，函数框始终压在框的底色上。
