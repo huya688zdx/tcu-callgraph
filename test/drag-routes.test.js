@@ -9,7 +9,7 @@ test('拖动函数时只有相连的线跟着走，松手后线路合法，取�
   t.after(() => server.close());
   const chrome = await launchCdp({ url: server.baseUrl });
   t.after(() => chrome.close());
-  await chrome.waitFor('Boolean(window.__cg?.hooks || document.querySelector("#cv"))');
+  await chrome.waitFor('Boolean(window.__cg?.view)');
   const result = await chrome.evaluate(`(async () => {
     const { state, els, cam } = await import('/lib/state.js'), { draw } = await import('/lib/render.js');
     const { hooks } = await import('/lib/hooks.js'), { pathCrossesBody, portAt } = await import('/core/routing.js');

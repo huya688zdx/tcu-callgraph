@@ -86,7 +86,7 @@ test('助手的 /bookmark 只新建，重名不覆盖，变量显隐一起保存
     await u.evaluate(`(() => { const el = document.getElementById('aiPromptInput'); el.value = '/bookmark ${name}';
       el.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('aiSendChat').click(); })()`);
     await u.settle();
-    return u.evaluate("document.getElementById('aiChatStatus').textContent");
+    return u.evaluate("document.getElementById('aiNotice').textContent");
   };
   assert.match(await command('油压'), /名称已存在/);
   assert.equal((await ws.marks()).油压, 'r1 oil_top /  / file');
