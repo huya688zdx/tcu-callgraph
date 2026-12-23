@@ -188,10 +188,10 @@ export function moveHierarchy(drag, dx, dy, tolerance = 0) {
       }
       if (hit) [bestX, bestY] = hit;
     };
-    slideAxis(clampedDx, clampedDy);
+    slideAxis(dx, dy);
     if (bestX === drag.dx && bestY === drag.dy) {
-      slideAxis(clampedDx, bestY);
-      slideAxis(bestX, clampedDy);
+      slideAxis(dx, bestY);
+      slideAxis(bestX, dy);
     }
     apply(bestX, bestY);
     accepted = [bestX, bestY];

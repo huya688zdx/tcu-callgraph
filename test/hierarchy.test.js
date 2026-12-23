@@ -50,6 +50,16 @@ test('层级移动不能与其他同级框重叠', () => {
   assert.deepEqual(view, before);
 });
 
+test('右边和下边都被挡住时，目录沿拖动方向贴过去，不停在原地', () => {
+  const view = fixture(), dir = view.containers[1];
+  view.containers[0].h = view.height = 440;
+  view.groups.push({ id: 'c.c', depth: 2, x: 40, y: 300, w: 300, h: 100 });
+  const drag = beginHierarchyMove(view, { kind: 'dir', box: dir });
+  assert.equal(moveHierarchy(drag, 440, 100), true);
+  assert.ok(dir.x > 40 && dir.y > 60, `${dir.x}, ${dir.y}`);
+  assert.ok(dir.x + dir.w <= 500 && dir.y + dir.h <= 300, `${dir.x}, ${dir.y}`);
+});
+
 test('同级框位于 ELK 根容器边距边界时仍允许拖动另一文件框', () => {
   const view = {
     width: 400,
