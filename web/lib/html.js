@@ -29,6 +29,12 @@ async function source(url) {
 const legend = () => {
   const copy = document.getElementById('legend').cloneNode(true);
   for (const el of copy.querySelectorAll('*')) for (const { name } of [...el.attributes]) if (name.startsWith('data-i18n')) el.removeAttribute(name);
+  // 导出的页面没有服务端也没有这些开关，图例只作说明
+  for (const button of copy.querySelectorAll('button')) {
+    const span = document.createElement('span');
+    span.append(...button.childNodes);
+    button.replaceWith(span);
+  }
   return copy.outerHTML;
 };
 

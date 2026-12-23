@@ -180,6 +180,40 @@ test('没找到也有回答；它自己没有共用变量时指给看它调用�
   assert.equal(await u.shown(), 'press_show+shift_leaf+shift_mid+shift_top');
 });
 
+test('图例的位置、大小和文字不变，点一下只看这一种线，选中函数时就是旁边那一句', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['main.c::shift_top'], up: 0, down: 2, vars: ['var::g_press'] });
+  const u = await ws.window();
+  await u.go();
+  // 同一页里把按钮换回原来的写法，量两次：位置和大小都不能变
+  const sizes = await u.evaluate(`(() => {
+    const legend = document.getElementById('legend'), main = document.querySelector('main').getBoundingClientRect();
+    const measure = () => { const r = legend.getBoundingClientRect(); return [r.x - main.x, r.y - main.y, r.width, r.height, ...[...legend.children].map((el) => el.querySelector('em').getBoundingClientRect().x)].map(Math.round).join(); };
+    const text = legend.innerText.replace(/\\s+/g, ' ').trim(), now = measure(), buttons = [...legend.querySelectorAll('button')];
+    const spans = buttons.map((b) => { const s = document.createElement('span'); s.append(...[...b.childNodes].map((n) => n.cloneNode(true))); b.replaceWith(s); return s; });
+    const before = measure();
+    spans.forEach((s, i) => s.replaceWith(buttons[i]));
+    return { text, now, before };
+  })()`);
+  assert.equal(sizes.text, '函数调用 数据流向 新增 删除');
+  assert.equal(sizes.now, sizes.before);
+  const pressed = () => u.evaluate("[...document.querySelectorAll('#legend [data-lines]')].map((b) => b.getAttribute('aria-pressed')).join()");
+  const only = () => u.evaluate(`Promise.all([import('/lib/relation-focus.js'), import('/lib/scene-index.js'), import('/lib/state.js')]).then(([{ focusModel }, { sceneOf }, { state }]) => {
+    const { linesOnly, edges } = focusModel(sceneOf(state.view), state); return [linesOnly, [...edges.keys()].map((e) => e.kind === 'var').join()].join(' '); })`);
+  await u.click(button('数据流向'));
+  assert.deepEqual([await pressed(), await only()], ['false,true', 'true true']);
+  await u.click(button('函数调用'));
+  assert.deepEqual([await pressed(), await only()], ['true,false', 'true false,false']);
+  await u.click(button('函数调用'));
+  assert.deepEqual([await pressed(), await only()], ['false,false', 'false ']);
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('main.c::shift_mid'))");
+  await u.settle();
+  await u.click(button('数据流向'));
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"data\"]')?.getAttribute('aria-pressed') === 'true'");
+  assert.equal(await pressed(), 'false,true');
+});
+
 test('点行号就在画布下方打开源码，要看的那一行标黄；Esc 收起，画面、点选和焦点都回到原处', async (t) => {
   const ws = await openWorkspace(t, { bookmarks: false });
   if (!ws) return;
