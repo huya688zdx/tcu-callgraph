@@ -319,3 +319,34 @@ test('连按几次撤销就退几步，不因为上一步没做完而漏掉', as
   await u.br.waitFor('!window.requests.open && performance.now() - window.requests.at > 600');
   assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
 });
+
+test('撤销刚把函数放回来、还在存档时就按删除，存完照样删掉；换选了别的就不删', async (t) => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window(), leaf = JSON.stringify(fn('shift_leaf')), mid = JSON.stringify(fn('shift_mid'));
+  const shown = `window.__cg.view.nodes.some(n => n.id === ${leaf})`;
+  const press = (key, code, vk, modifiers) => u.br.pressKey({ key, code, vk, modifiers });
+  const pick = (id) => u.evaluate(`import('/lib/menu.js').then(m => m.selectNode(${id}))`);
+  await u.open('换挡');
+  await u.evaluate('document.activeElement.blur()');
+  await pick(leaf);
+  await press('Delete', 'Delete', 46);
+  await u.br.waitFor(`!${shown}`);
+  for (const other of [true, false]) {
+    await u.settle();
+    await u.hold('/api/page');
+    await press('z', 'KeyZ', 90, 2);
+    await u.br.waitFor(`${shown} && window.__cg.selected.node === ${leaf} && window.requests.held.length`, { interval: 20 });
+    await press('Delete', 'Delete', 46);
+    if (other) await pick(mid);
+    await u.release();
+    await u.settle();
+    if (!other) await u.br.waitFor(`!${shown}`);
+    else {
+      assert.equal(await u.evaluate(shown), true);
+      await pick(leaf);
+      await press('Delete', 'Delete', 46);
+      await u.br.waitFor(`!${shown}`);
+    }
+  }
+});

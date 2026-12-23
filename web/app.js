@@ -730,8 +730,8 @@ async function syncExampleHint() {
 const selectBar = document.getElementById('multiSelectBar');
 const selectCount = document.getElementById('multiSelectCount');
 let canvasAction = false;
-/** 上一步还在存档时按下的撤销，等它做完按次序逐个执行；记的是有没有按 Shift。 */
-const queuedUndo = [];
+/** 上一步还在存档时按下的撤销、重做和删除，等它做完按次序逐个执行。 */
+const queued = [];
 
 function canEditCanvas() {
   return !state.at && state.view?.reviewSnapshot === undefined && !state.view?.comparison && !!state.view?.nodes.length;
@@ -755,8 +755,8 @@ function syncCanvasControls() {
   const count = state.multiSelection?.kind === 'nodes' ? state.multiSelection.nodes.size : 0;
   selectBar.hidden = !count || !canEditCanvas();
   if (!selectBar.hidden) selectCount.textContent = t('canvas.selectedCount', { n: count });
-  if (queuedUndo.length && !canvasAction) setTimeout(() => {
-    while (!canvasAction && queuedUndo.length) undoStep(queuedUndo.shift());
+  if (queued.length && !canvasAction) setTimeout(() => {
+    while (!canvasAction && queued.length) queued.shift()();
   });
 }
 
@@ -769,7 +769,7 @@ document.addEventListener('cg:review-mode', () => {
 });
 
 function reportCanvasError(error) {
-  queuedUndo.length = 0; // 那一步没做成，再撤销就会退掉更早的一步
+  queued.length = 0; // 那一步没做成，再撤销就会退掉更早的一步
   alert(error.message || t('common.removeFailed'));
 }
 
@@ -860,7 +860,7 @@ async function travel(redoing) {
     const { roots, expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas } = target;
     view = await loadView(roots, { expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas, binding, discard,
       back: target, nav: false, recordOp: 'view.snapshot' });
-    if (!view) { queuedUndo.length = 0; return false; }
+    if (!view) { queued.length = 0; return false; }
     undoList.moved(redoing, here);
     if (changed) loadStats().catch(() => {});
     if (binding) void recheckBinding().catch((error) => console.warn(error));
@@ -877,9 +877,19 @@ async function reloadKeepCam({ keepViewport = false } = {}) {
   return loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, keepViewport });
 }
 
+/** 此刻选中的是什么，用来判断等候期间有没有换过。 */
+const pickedNow = () => JSON.stringify([state.selected, state.selectedEdge && edgeKey(state.selectedEdge), state.selectedLabel,
+  state.moveTarget?.item.id, [...state.multiSelection?.nodes ?? []]]);
+
 async function deleteSelection() {
   const v = state.view;
-  if (!v || v.comparison || state.at || canvasAction) return;
+  if (!v || v.comparison || state.at) return;
+  if (canvasAction) {
+    // 上一步还在存盘：等它做完再删；那时选中的已经不是这个，就不删
+    const picked = pickedNow();
+    queued.push(() => { if (pickedNow() === picked) deleteSelection().catch(reportCanvasError); });
+    return;
+  }
   if (state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
     return removeFunctions(state.multiSelection.nodes);
   }
@@ -935,7 +945,7 @@ const stepText = (step) => step ? t(step.key, step.params) : '';
 
 function undoStep(redoing = false) {
   if (state.at) return;
-  if (canvasAction) { queuedUndo.push(redoing); return; }
+  if (canvasAction) { queued.push(() => undoStep(redoing)); return; }
   closeSource();
   const step = nextStep(redoing);
   if (!step) { showNotice(t(redoing ? 'redo.none' : 'undo.none')); return; }
@@ -976,7 +986,7 @@ window.addEventListener('keydown', (e) => {
     if (state.selected || state.selectedEdge || state.selectedLabel || state.moveTarget?.kind === 'file' ||
         state.multiSelection?.kind === 'nodes') {
       e.preventDefault();
-      deleteSelection().catch(reportCanvasError);
+      if (!(e.repeat && canvasAction)) deleteSelection().catch(reportCanvasError);
     }
   }
 });
