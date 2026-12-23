@@ -8,6 +8,7 @@ import { sourceLink } from './source-pane.js';
 import { ASK_ICONS } from './ask-icons.js';
 import { showNotice } from './add-notice.js';
 import { peekNode } from './locate.js';
+import { nameHtml, outsideActive } from './variants.js';
 
 export const df = { root: null, result: null, selected: 0, query: '' };
 let querySeq = 0;
@@ -218,7 +219,7 @@ function renderDataflowResult(error = '') {
       const hint = comparison ? t('common.relAdd') : t('df.toggleHint');
       const html = `<div class="edge-item df-relation${df.selected === index ? ' selected' : ''}" data-search="${esc(search)}" data-added="${present}"><label class="df-choice" title="${esc(peer.file)}${line && !evidence ? `:${line}` : ''} · ${hint}">
         <input type="radio" name="dfRelation" value="${index}" ${df.selected === index ? 'checked' : ''}>
-        ${comparison ? `<span>${mode === 'read' ? '←' : '→'}</span> ` : ''}<b class="df-peer-name">${esc(peer.name)}</b>${comparison ? '' : ` <span>${esc(access?.indirect ? accessLabel(peerWrites ? 'write' : 'read', access) : t(peerWrites ? 'df.verb.write' : 'df.verb.read'))}</span>`}${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
+        ${comparison ? `<span>${mode === 'read' ? '←' : '→'}</span> ` : ''}<b class="df-peer-name">${nameHtml(peer.name, peer)}</b>${comparison ? '' : ` <span>${esc(access?.indirect ? accessLabel(peerWrites ? 'write' : 'read', access) : t(peerWrites ? 'df.verb.write' : 'df.verb.read'))}</span>`}${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
         ${period ? `<span class="compare-badge period" title="${t('df.period')}">${esc(period)}</span>` : ''}
         ${line && !evidence ? (comparison ? `<span class="df-access-line">:${line}</span>` : sourceLink(peer.file, line)) : ''}
         <span class="chip df-via" ${comparison ? '' : 'hidden'} data-var="${esc(v.id)}" style="--df-var-hue:${hue}" title="${esc(t('df.via', { name: v.name }))} · ${esc(v.file)}:${v.line}${v.indirect ? ` · ${t('df.viaPtr')}` : ''}">${esc(v.name)}</span>${variableVersion && !evidence ? `<span class="chip">${esc(variableVersion)}</span>` : ''}
@@ -244,7 +245,7 @@ function renderDataflowResult(error = '') {
     : res.vars.some((v) => fromVariable(res, v)) ? group('write', 'df.writersOf') + group('read', 'df.readersOf')
     : group('write', 'df.downstream') + group('read', 'df.upstream');
   const missing = comparison || window.__EXPORT ? 0 : missingItems(res).length;
-  showPanel(`<div data-df-list><div class="detail-title" title="${esc(res.fn.file || '')}:${res.fn.line || ''}">${esc(res.fn.name)}</div>
+  showPanel(`<div data-df-list><div class="detail-title" title="${esc(res.fn.file || '')}:${res.fn.line || ''}">${nameHtml(res.fn.name, res.fn)}</div>
     <div class="df-tools"><input id="dfFilter" type="search" aria-label="${t('df.filter')}" placeholder="${t('df.filter')}" value="${esc(df.query)}">
     <div class="df-actions"><button class="primary" data-df="toggle">${t('common.relAdd')}</button>
       ${missing ? `<button type="button" data-df="all">${t('df.drawAll', { n: missing })}</button>` : ''}
@@ -333,16 +334,22 @@ export async function analyseDataflow(fnId, opener = null) {
   }
 }
 
+/** 一次画出时要用的变量和变量另一头的函数。选定车型以后，别的车型的那几份不算在内，要看时逐个加入。 */
+export function drawableFlow(res) {
+  const vars = (res.vars || []).filter((v) => !outsideActive(v.file)).map((v) => ({ id: v.id, peers: v.peers.filter((peer) => !outsideActive(peer.file)) })).filter((v) => v.peers.length);
+  return { vars: [...new Set(vars.map((v) => v.id))], peers: [...new Set(vars.flatMap((v) => v.peers.map((peer) => peer.id)))] };
+}
+
 /** 这份结果里还没画到画布上的变量和函数。 */
 function missingItems(res) {
-  const shown = new Set((state.view?.nodes || []).map((n) => n.id));
-  return [...new Set(res.vars.flatMap((v) => [v.id, ...v.peers.map((peer) => peer.id)]))].filter((id) => !shown.has(id));
+  const shown = new Set((state.view?.nodes || []).map((n) => n.id)), { vars, peers } = drawableFlow(res);
+  return [...vars, ...peers].filter((id) => !shown.has(id));
 }
 
 async function drawAll() {
   const res = df.result;
   if (updating || !res) return;
-  const vars = [...new Set(res.vars.map((v) => v.id))], peers = [...new Set(res.vars.flatMap((v) => v.peers.map((peer) => peer.id)))];
+  const { vars, peers } = drawableFlow(res);
   updating = true;
   try {
     await hooks.addFunction(peers, { varIds: vars, step: { key: 'step.data', params: { name: res.fn.name } } });

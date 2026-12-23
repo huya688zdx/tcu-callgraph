@@ -1,15 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isUtf8 } from 'node:buffer';
+import { isAscii, isUtf8 } from 'node:buffer';
 
 export const SRC_EXT = /\.(c|cc|cpp)$/i;
 export const HDR_EXT = /\.(h|hh|hpp)$/i;
+// 机种一览表。不是源码，不进文件清单，但决定车型划分，见 project-def.js。
+const PROJECT_DEF = /^project\.def$/i;
 
 const CJK_KANA = /[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]/g;
 const MOJIBAKE_HINT = /[\u0080-\u009f\ufffd]/;
 
 function preferCp932OverUtf8(buf, hint) {
-  if (!buf.some((b) => b >= 0x80)) return false;
+  if (isAscii(buf)) return false;
   let sjis;
   try {
     sjis = new TextDecoder('shift_jis', { fatal: true, ignoreBOM: true }).decode(buf);
@@ -56,7 +58,17 @@ export function decodeSource(buf, options = {}) {
   return decoder.decode(buf.subarray(decoder.bomLength));
 }
 
-export function listSourceFiles(root) {
+/**
+ * 源文件的固定次序：逐级按名字的大写形式比较，NTFS 本来就这样排列。
+ * 同名宏以排在后面的头文件为准，逐文件缓存也据此认定头文件的先后不变，所以不能取决于文件系统或调用方。
+ */
+export function compareSourcePaths(a, b) {
+  const x = a.toUpperCase().replaceAll('/', '\0'), y = b.toUpperCase().replaceAll('/', '\0');
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** defs 用来接收沿途遇到的 Project.def，省去再遍历一次目录。 */
+export function listSourceFiles(root, defs = null) {
   const out = [];
   const walk = (dir) => {
     let entries;
@@ -65,11 +77,12 @@ export function listSourceFiles(root) {
     } catch {
       return;
     }
-    for (const e of entries) {
+    for (const e of entries.sort((a, b) => compareSourcePaths(a.name, b.name))) {
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p);
       else if (SRC_EXT.test(e.name) || HDR_EXT.test(e.name)) out.push(p);
+      else if (defs && PROJECT_DEF.test(e.name)) defs.push(p);
     }
   };
   walk(root);
@@ -78,10 +91,12 @@ export function listSourceFiles(root) {
 
 /**
  * 一次扫描取得路径、大小与文件时间戳，供解析缓存和冷启动共用。
+ * Project.def 单独放进 defs，格式相同；解析缓存的 key 也要算上它。
  */
-export function scanSources(root, warnings = []) {
-  const out = [];
-  for (const abs of listSourceFiles(root)) {
+export function scanSources(root, warnings = [], defs = []) {
+  const out = [], found = [];
+  const sources = listSourceFiles(root, found);
+  for (const abs of [...sources, ...found]) {
     const rel = path.relative(root, abs).replace(/\\/g, '/');
     let st;
     try {
@@ -90,7 +105,7 @@ export function scanSources(root, warnings = []) {
       warnings.push({ file: rel, error: `读取失败：${err.message}` });
       continue;
     }
-    out.push({
+    (PROJECT_DEF.test(path.basename(abs)) ? defs : out).push({
       abs,
       rel,
       bytes: st.size,
@@ -100,4 +115,11 @@ export function scanSources(root, warnings = []) {
     });
   }
   return out;
+}
+
+/** 只要 Project.def，用于没有事先扫描的场合。 */
+export function listProjectDefs(root) {
+  const found = [];
+  listSourceFiles(root, found);
+  return found.map(abs => ({ abs, rel: path.relative(root, abs).replace(/\\/g, '/') }));
 }

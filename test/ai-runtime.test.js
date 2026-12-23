@@ -267,6 +267,13 @@ test('服务端窗口小于配置值时缩短较早内容后重试，仍放不�
   assert.equal(sizes.length, 3);
 });
 
+test('历史不论多长都能放进窗口：写明省略几条的那句话也算在内', async () => {
+  for (let size = 400; size < 1200; size += 25) {
+    const history = Array.from({ length: 14 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: '温度'.repeat(size) }));
+    assert.equal((await runAiAgent({ config, prompt: '继续', history, fetchImpl: async () => answer() })).answer, '完成。', String(size));
+  }
+});
+
 test('取消时立即结束等待中的查询，写入仍等它完成', async () => {
   for (const [name, args, waits] of [['find_symbols', { query: 'x' }, false], ['add_to_canvas', { functions: ['f'] }, true]]) {
     const abort = new AbortController();

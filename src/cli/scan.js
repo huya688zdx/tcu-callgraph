@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { loadModel, stats, subgraph } from '../core/index.js';
+import { callNote } from '../core/variants.js';
 
 const target = process.argv[2] || 'samples/tcu';
 const root = path.resolve(target);
@@ -35,7 +36,9 @@ for (const fn of model.functions) {
   for (const e of out) {
     const tag = e.kind === 'direct' ? '' : ` [${e.kind}${e.via ? ':' + e.via : ''}]`;
     const cond = e.cond ? ` {${e.cond}}` : '';
-    console.log(`  → ${pad(e.callee, 22)} :${e.line}${tag}${cond}`);
+    const variants = e.variants ? ` <${e.variants.join(', ')}>` : '';
+    const note = callNote(e);
+    console.log(`  → ${pad(e.callee, 22)} :${e.line}${tag}${cond}${variants}${note && ` （${note}）`}`);
   }
 }
 console.log('');

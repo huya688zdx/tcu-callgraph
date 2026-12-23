@@ -17,6 +17,8 @@ export const hooks = {
   toggleVar: () => {},
   /** 换工程之前：有事没做完时先问用户，返回 false 表示不换。 */
   leaveProject: async () => true,
+  /** 当前车型变化后刷新画布、搜索和详情 */
+  variantChanged: async () => {},
   /** 换工程后整体重载（统计 / 文件树 / 变量 / 视图） */
   reloadAll: async () => {},
   /** 在原图中加入明确选中的比较结果。 */

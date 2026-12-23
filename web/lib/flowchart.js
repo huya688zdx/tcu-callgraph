@@ -165,6 +165,8 @@ function refreshControls() {
     }
     ui.crumbs.append(part);
   }
+  // 几份同名函数的流程图标题一样，写明画的是哪个文件里的那一份。
+  if (graph) ui.crumbs.append(Object.assign(document.createElement('small'), { textContent: `${graph.fn.file}:${graph.fn.line}` }));
 }
 
 // ---------------- 记住与接回位置 ----------------
@@ -620,7 +622,9 @@ const edgeItem = (edge, id) => {
 
 function chooseCallee(node) {
   if (node.callees.length === 1) return openCallee(node.callees[0]);
-  chooser(t('flowchart.callees'), node.callees.map(callee => [callee.name, callee.id, () => openCallee(callee)]));
+  // 同名的几份写出各自的文件和行号
+  const twin = callee => node.callees.some(other => other !== callee && other.name === callee.name);
+  chooser(t('flowchart.callees'), node.callees.map(callee => [callee.name + (twin(callee) ? ` · ${callee.file}:${callee.line}` : ''), callee.id, () => openCallee(callee)]));
 }
 
 /** 画面下方固定高度的一行：选中了什么、能往哪走；没有选中时提示怎么操作。 */

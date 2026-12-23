@@ -2,15 +2,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildIndex, rebuildIndex } from './index.js';
+import { buildIndex, openModel, rebuildIndex } from './index.js';
+import { FactsCache } from './parsers/facts-cache.js';
 import { comparisonFiles } from './compare-files.js';
 import { resolveBuildProfileOptions, selectedBuildProfile } from './build-profile-options.js';
-import { HDR_EXT } from './source-files.js';
+import { HDR_EXT, listProjectDefs } from './source-files.js';
 import { isScheduleFile, readScheduleFiles } from './tcu-schedule.js';
 import { buildDataflowIndex, dataflowFor } from './dataflow.js';
 import { getParser } from './parsers/registry.js';
 import { fingerprint } from './parsers/builtin-comparison.js';
 import { nodeTaskPeriods, periodLabels, taskPeriods, withTaskPeriods } from './task-periods.js';
+import { detectProjectVariants, nodeWorlds, variantsOf } from './variants.js';
 import { removeTempDir } from './temp-dir.js';
 
 export { fingerprint };
@@ -169,7 +171,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
   const snapshots = options.snapshots;
   const profile = options.buildProfile === undefined
     ? selectedBuildProfile(projectPath, options.parserOptions) : options.buildProfile;
-  const { baseFiles, beforeFiles, afterFiles, mappings } = snapshots || comparisonFiles(projectPath, beforePath, afterPath);
+  const { baseFiles, beforeFiles, afterFiles, mappings, defs = listProjectDefs(projectPath) } = snapshots || comparisonFiles(projectPath, beforePath, afterPath);
   const scope = new Set([...beforeFiles.keys(), ...afterFiles.keys()]);
   if (!snapshots && !scope.size) throw new Error('对照目录中没有可解析的 C 文件或调度配置');
   if (!snapshots && !baseFiles.size) throw new Error('请先打开包含完整 C 源码的总代码目录');
@@ -182,7 +184,15 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     }
     return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
   };
+  // 两侧按同一份车型划分编号，新增或删掉整个车型目录时其余变量的身份不变。
+  const parserId = options.parserId || 'builtin';
+  const variants = profile || parserId === 'dot' ? undefined
+    : detectProjectVariants([...new Map([...withOverrides(beforeFiles), ...withOverrides(afterFiles)])].filter(([rel]) => !isScheduleFile(rel))
+      .map(([rel, abs]) => ({ rel, abs, isHeader: HDR_EXT.test(rel) })), { defs });
   const sameSources = snapshots ? snapshots.sameSources === true : [...scope].every(isScheduleFile);
+  let factsCache = null;
+  try { if (options.factsCache) factsCache = new FactsCache(options.factsCache); }
+  catch { /* 没有缓存时从头解析 */ }
   const buildSide = async (overrides, reuse) => {
     const sources = new Map(), schedules = new Map();
     for (const [rel, abs] of withOverrides(overrides)) {
@@ -197,11 +207,14 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
       const files = profile ? [...sources.keys()].map(rel => ({
         rel, abs: path.join(projectPath, rel), isHeader: HDR_EXT.test(rel),
       })) : [];
-      const parserId = options.parserId || 'builtin';
       const cacheDir = profile && parserId === 'clang-ast' ? fs.mkdtempSync(path.join(os.tmpdir(), 'cg-compare-db-')) : null;
       try {
         const parserOptions = resolveBuildProfileOptions(projectPath, parserId, options.parserOptions, files, profile, cacheDir);
-        model = await buildIndex(projectPath, sources, null, { parserId, parserOptions });
+        if (variants !== undefined) parserOptions.variants = variants;
+        // 两侧通常只差几个文件，沿用打开工程时留下的逐文件事实。只读不写，免得历史版本挤掉当前版本。
+        model = factsCache && !profile && parserId === 'builtin'
+          ? rebuildIndex((await openModel(projectPath, null, { parserId, parserOptions, sourceFiles: sources, cache: factsCache })).model)
+          : await buildIndex(projectPath, sources, null, { parserId, parserOptions });
       } finally {
         if (cacheDir) await removeTempDir(cacheDir);
       }
@@ -217,7 +230,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     const df = await buildDataflowIndex(model);
     if (df.failedFiles) throw new Error('部分源码分析失败，无法发布不完整的比较结果');
   };
-  const beforeModel = await buildSide(beforeFiles);
+  const beforeModel = await buildSide(beforeFiles).catch((error) => { factsCache?.close(); throw error; });
   const parser = getParser(beforeModel.parserId);
   const fingerprint = parser.fingerprint || ((value) => value.trim());
   const definitionsOf = parser.id === 'builtin' ? parser.compareDefinitions
@@ -243,6 +256,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     delete afterModel._analysisSources;
     if (parser.id === 'builtin') delete beforeDefs._byFile;
   } finally {
+    factsCache?.close();
     for (const model of [beforeModel, afterModel]) {
       if (!model) continue;
       delete model._analysisSources;
@@ -254,6 +268,8 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
   const addPoint = (point) => points.set(point.id, { point, seeds: new Set() });
   for (const point of enumChangePoints(beforeModel, afterModel)) addPoint(point);
   const bodyText = (value) => value ?? '—';
+  const space = variantsOf(afterModel);
+  const applies = (macro, node) => (space.mask(macro.file) & nodeWorlds(space, node)) !== 0n;
   const macroReason = (m) => `宏/LSB 展开变化: ${m.name} (${bodyText(m.before)} → ${bodyText(m.after)})`;
   for (const m of macroDetails) {
     addPoint({ id: m.id, kind: 'macro_lsb', name: m.name, file: m.file,
@@ -307,8 +323,8 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
           warnings.push(`${id} 的完整定义未能解析`);
         }
         if (oldRaw && newRaw && oldExpanded && newExpanded && oldExpanded.value !== newExpanded.value) {
-          const names = change === 'existing' ? macrosIn(newRaw.text) : changedExpansion(newRaw.text);
-          const macros = macroDetails.filter(m => names.has(m.name));
+          const names = change === 'existing' ? macrosIn(newRaw.text, b.file) : changedExpansion(newRaw.text, b.file);
+          const macros = macroDetails.filter(m => names.has(m.name) && applies(m, b));
           macroImpact = (change === 'existing' && !enumChanges.length) || macros.length > 0;
           macroNames = macros.map(m => m.name);
           if (macroImpact) reasons.push(...(macros.length ? macros.map(macroReason) : ['宏展开变化（宏定义来源待核对）']));

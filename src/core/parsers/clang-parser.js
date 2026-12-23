@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { decodeSource, scanSources } from '../source-files.js';
+import { decodeSource, listProjectDefs, scanSources } from '../source-files.js';
 import { clangCacheKey, completeCompileUnits, dependencyStamp, detectClang, fileKey,
   findCompileCommands, readCompileCommands, relativeFile } from './clang-config.js';
 import { children, collectAssignmentWrites, conditionalValues, evaluatedChildren, fnRef, functionModel, functionSignature, pointerExpression, pointerSlots,
@@ -13,9 +13,11 @@ import { collectDataflow } from './clang-dataflow.js';
 import { applyDataflow } from './ir.js';
 import { lex } from '../lexer.js';
 import { fingerprint } from '../source-fingerprint.js';
-import { fileMacroScope, preprocess } from '../preproc.js';
+import { plainMacro, fileMacroScope, preprocess } from '../preproc.js';
 import { applyTaskEvidence, collectTaskEvidence } from '../task-periods.js';
 import { applyStaticSchedule, staticSchedule } from '../tcu-schedule.js';
+import { detectProjectVariants, isHostSimFile, isSpareFile, isTestFile, settleDivision, variantIndex } from '../variants.js';
+import { assembleVariants, exportedFunctions, overlayArgs, variantIncludeArgs, worldsOfUnit } from './clang-variants.js';
 import { removeTempDir } from '../temp-dir.js';
 
 export { detectClang, findCompileCommands, readCompileCommands };
@@ -27,15 +29,27 @@ function hasConstSlots(node) {
   return pointer ? /\bconst\b/.test(pointer[1]) : /^const\b/.test(type);
 }
 
-function resolveDecl(ref, context, byDecl, exported) {
+/** 声明对应的定义 { ids, aside }。通常只有一个；几份同名外部定义分不清时全部返回，由调用边注明。 */
+function resolveDecls(ref, context, byDecl, exported) {
+  const own = byDecl.get(context)?.get(ref?.id);
+  // 本文件里的弱定义会被别处的强定义顶替。
+  if (own && !exported.isReplaced(ref.name, own)) return { ids: [own], aside: null };
   const declaration = context.declarations.get(ref?.id);
-  return byDecl.get(context)?.get(ref?.id)
-    || (declaration && declaration.node.storageClass !== 'static' ? exported.get(ref.name) : undefined);
+  return declaration && declaration.node.storageClass !== 'static' ? exported.get(ref.name, context.unit.rel) : { ids: [], aside: null };
+}
+const resolveDecl = (...args) => resolveDecls(...args).ids[0];
+
+/** 工程里写了哪些直接调用：[调用者文件, 函数名]。只在有几份同名定义要取舍时才遍历。 */
+function* writtenCalls(units) {
+  for (const unit of units) for (const { body, fn } of unit.functions) for (const node of walkEvaluated(body)) {
+    const name = node.kind === 'CallExpr' && node.inner?.length && fnRef(node.inner[0])?.referencedDecl?.name;
+    if (name) yield [fn.file, name];
+  }
 }
 
-function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispatchPolicy = 'expand') {
+function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispatchPolicy = 'expand', space = variantIndex(null)) {
   const functions = new Map(), defs = new Map(), externals = new Map();
-  const fnDecls = new Map(), varDecls = new Map(), publicFns = new Map();
+  const fnDecls = new Map(), varDecls = new Map(), publicFns = exportedFunctions(space, () => writtenCalls(units));
   const functionRecords = [], recordsById = new Map();
   const addExternal = (id, name) => {
     if (!externals.has(id)) externals.set(id, { id, name, file: '<external>', line: 0, external: true, params: [] });
@@ -50,7 +64,7 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
       record.fn = functions.get(fn.id) || fn;
       functions.set(fn.id, record.fn);
       localFns.set(record.node.id, fn.id);
-      if (!fn.isStatic) publicFns.set(fn.name, fn.id);
+      if (!fn.isStatic) publicFns.add(fn);
       functionRecords.push(record);
       if (!recordsById.has(fn.id)) recordsById.set(fn.id, []);
       recordsById.get(fn.id).push(record);
@@ -64,7 +78,7 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
         def.isStatic = true;
       }
       const prev = defs.get(def.id);
-      if (!prev || (prev.isExtern && !def.isExtern)) defs.set(def.id, def);
+      if (!prev || (prev.isExtern && !def.isExtern) || (prev.isExtern === def.isExtern && isSpareFile(prev.file) && !isSpareFile(def.file))) defs.set(def.id, def);
       localVars.set(node.id, def.id);
     }
     for (const [decls, locals] of [[unit.functions.map((r) => r.node), localFns], [unit.globals, localVars]]) {
@@ -78,8 +92,15 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
       }
     }
   }
-  const resolveFunction = (ref, unit) => resolveDecl(ref, unit, fnDecls, publicFns)
-    || addExternal(`ext::${ref.name}`, ref.name);
+  // 取函数地址时一个槽位只放一个目标；同名定义不止一份又分不清时，其余的记在 alternates，连边时一起列出。
+  const alternates = new Map();
+  const resolveFunction = (ref, unit) => {
+    const { ids } = resolveDecls(ref, unit, fnDecls, publicFns);
+    if (!ids.length) return addExternal(`ext::${ref.name}`, ref.name);
+    const chosen = ids.find(id => !isSpareFile(functions.get(id).file)) ?? ids[0];
+    if (ids.length > 1) alternates.set(chosen, new Set([...alternates.get(chosen) || [], ...ids]));
+    return chosen;
+  };
   // 局部变量即使与全局同名也不能从名字回退到全局定义。
   const resolveVariable = (ref, unit) => ref?.kind === 'VarDecl' ? varDecls.get(unit).get(ref.id) : undefined;
 
@@ -162,9 +183,21 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
     const slots = pointerSlots(node, unit, resolveFunction, candidateSlots,
       (id, slot, target, unionId) => indexField(fields, unit, id, slot, target, unionId), sourceSlots);
     if (slots.size || candidateSlots.size) {
-      const key = objectKey(node, unit), id = resolveVariable(node, unit);
-      tables.set(key, { slots, candidateSlots, sourceSlots, constant: hasConstSlots(node), def: defs.get(id),
-        translationUnit: id && key !== id ? unit.unit.rel : null });
+      const key = objectKey(node, unit), id = resolveVariable(node, unit), file = unit.loc.loc(node).file, prior = tables.get(key);
+      let table = { slots, candidateSlots, sourceSlots, constant: hasConstSlots(node), def: defs.get(id), file,
+        translationUnit: id && key !== id ? unit.unit.rel : null };
+      const rivals = prior && typeof key === 'string' && prior.file !== file, isStub = name => isTestFile(name) || isHostSimFile(name);
+      if (rivals && isStub(file) && !isStub(prior.file)) return;
+      // 两个文件各定义了一张同名外部表，说不清链接的是哪一张：几张的函数都是候选，没有一格是确定的。
+      if (rivals && isStub(file) === isStub(prior.file)) {
+        const all = [...prior.rivals ?? [prior], table], merged = new Map(), names = new Map();
+        for (const own of all) {
+          for (const [slot, ids] of [...[...own.slots].map(([slot, to]) => [slot, [to]]), ...own.candidateSlots]) merged.set(slot, [...new Set([...merged.get(slot) || [], ...ids])]);
+          for (const [slot, name] of own.sourceSlots) names.set(slot, name);
+        }
+        table = { ...table, slots: new Map(), candidateSlots: merged, sourceSlots: names, constant: false, rivals: all };
+      }
+      tables.set(key, table);
     }
   };
   const definitionOf = (ref, unit) => {
@@ -395,9 +428,12 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
     const { context, fn } = record;
     const pos = context.loc.begin(node);
     const line = pos?.line ?? fn.line;
-    let candidates, kind, via, siteId, resolution, dynamicDispatch = false;
+    let candidates, kind, via, siteId, resolution, dynamicDispatch = false, ambiguous = false, aside = null;
     if (ref) {
-      candidates = [resolveFunction(ref.referencedDecl, context)];
+      ({ ids: candidates, aside } = resolveDecls(ref.referencedDecl, context, fnDecls, publicFns));
+      ambiguous = candidates.length > 1;
+      if (ambiguous) siteId = sourceSite(fn, pos);
+      if (!candidates.length) candidates = [resolveFunction(ref.referencedDecl, context)];
       const macro = [pos, context.loc.end(node), context.loc.begin(ref)].find((p) => p?.macro && !p.macroArgument);
       kind = macro ? 'macro' : 'direct';
       if (macro) via = context.loc.token(macro) || ref.referencedDecl.name;
@@ -410,6 +446,7 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
       const signature = functionSignature(typeOf(callee), context);
       const varKey = objectKey(pointer?.decl, context);
       const table = tables.get(varKey);
+      ambiguous = !!table?.rivals;
       const tracked = pointer?.decl ? readerFor(record).atCall(pointer, node) : null;
       // 空数组表示追踪过该成员，但目前的值未知；不能重新引入旧初始化值。
       const exact = tracked === null && (headerTargets?.size ?? 1) === 1 && fixedTarget(pointer, table);
@@ -515,6 +552,11 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
         }
       }
     }
+    const unsure = new Set(ref ? [] : candidates.flatMap(id => [...alternates.get(id) || []]));
+    if (unsure.size) {
+      candidates = [...new Set([...candidates, ...unsure])];
+      if (resolution === 'exact') resolution = 'possible';
+    }
     callTargets.set(node, candidates.flatMap((id) => {
       const records = recordsById.get(id);
       if (!records) return [];
@@ -523,7 +565,8 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
     for (const to of candidates) {
       const edge = {
         from: fn.id, to, callee: (functions.get(to) || externals.get(to)).name, kind, line, col: pos?.col, via,
-        ...(siteId ? { siteId, resolution, ...(dynamicDispatch ? { dynamicDispatch: true } : {}) } : {}),
+        ...(kind !== 'fnptr' ? ambiguous && { siteId } : { siteId, resolution, ...(dynamicDispatch && { dynamicDispatch: true }) }),
+        ...((ambiguous || unsure.has(to)) && { ambiguous: true }), ...(aside && { setAside: aside }),
       };
       edges.set(JSON.stringify([edge.from, to, line, kind, via, pos?.offset]), edge);
     }
@@ -547,7 +590,8 @@ function assemble(root, files, units, warnings, failedFiles, sourcePaths, dispat
   const model = { root, files, functions: [...functions.values()], externals: [...externals.values()],
     edges: [...edges.values()], macros, externalDeps, _df: df, includes: [...includes.values()], warnings, indirectCalls,
     enumConstants: [...enumConstants.values()], enumDeclarations: [...enumDeclarations.values()],
-    fnptrTables: [...tables.values()].filter(t => t.def).map(({ def, slots, sourceSlots, translationUnit }) => ({
+    // 几个文件各有一张同名的表时，列出变量定义所在的那一张。
+    fnptrTables: [...tables.values()].filter(t => t.def).map(t => ({ ...t, ...t.rivals?.find(own => own.file === t.def.file) })).map(({ def, slots, sourceSlots, translationUnit }) => ({
       id: def.id, name: def.name, file: def.file, ...(translationUnit ? { translationUnit } : {}),
       map: Object.fromEntries([...slots].map(([slot, to]) => [sourceSlots.get(slot) ?? slot, (functions.get(to) || externals.get(to)).name])),
     })),
@@ -613,7 +657,7 @@ function addSchedulingEvidence(functions, records, units, defs, edges, files, so
       else if (defs.has(global)) counter.variable = global;
     }
   }
-  return [...macros.values()];
+  return [...macros.values()].map(plainMacro);
 }
 
 function readDependencies(file, cwd) {
@@ -649,7 +693,8 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     const found = !sourceFiles && scan?.files ? scan.files : scanSources(workRoot, warnings);
     const names = new Map(found.map((f) => [fileKey(f.rel), f.rel]));
     const headers = found.filter((f) => f.isHeader);
-    const includeArgs = [...new Set([workRoot, ...headers.map((f) => path.dirname(f.abs))])].flatMap((dir) => ['-I', dir]);
+    const includeDirs = [...new Set([workRoot, ...headers.map((f) => path.dirname(f.abs))])];
+    const includeArgs = includeDirs.flatMap((dir) => ['-I', dir]);
     if (!database && options.strictCompileCommands) {
       throw new Error('严格编译数据库模式需要有效的 compile_commands.json');
     }
@@ -668,12 +713,31 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
       }
       throw new Error('Clang AST 未找到当前工程的编译单元');
     }
+    // 编译数据库已经给出文件和搜索目录；没有数据库时按车型排列头文件目录，避免取到别的车型的同名头文件。
+    // 按构建配置严格编译时，给定的文件就是一次构建，不再划分。
+    const variants = database && options.strictCompileCommands ? null : options.variants !== undefined ? settleDivision(options.variants, found.filter(f => f.isHeader || selected.has(f.rel)))
+      : detectProjectVariants(found.filter(f => f.isHeader || selected.has(f.rel)), { headerOnly: !database, defs: scan?.defs ?? listProjectDefs(root), warnings });
+    const space = variantIndex(variants);
+    const written = new Map();
+    const argsFor = worlds => [...variantIncludeArgs(space, workRoot, includeDirs, worlds), ...overlayArgs(space, workRoot, worlds, (name, text) => {
+      if (!written.has(name)) {
+        dependenciesDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'callgraph-deps-'));
+        written.set(name, path.join(dependenciesDir, name));
+        fs.writeFileSync(written.get(name), text);
+      }
+      return written.get(name);
+    })];
+    for (const unit of units) {
+      unit.worlds = space.mask(unit.rel);
+      unit.guessed = !space.none && unit.args === includeArgs;
+      if (unit.guessed) unit.args = argsFor(unit.worlds);
+    }
     const parsed = [];
-    if (!execClang) dependenciesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callgraph-deps-'));
+    if (!execClang) dependenciesDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'callgraph-deps-'));
     let failedFiles = warnings.length;
     for (const [i, unit] of units.entries()) {
       // 每个编译单元各写一份：共用一份就得先删旧的，删除被拒时会把整个单元算成解析失败。
-      const dependencyFile = dependenciesDir && path.join(dependenciesDir, `${i}.d`);
+      const dependencyFile = !execClang && path.join(dependenciesDir, `${i}.d`);
       const dependencyArgs = dependencyFile ? ['-MD', '-MF', dependencyFile, '-MT', 'callgraph'] : [];
       const args = ['-fsyntax-only', '-Xclang', '-ast-dump=json', ...unit.args, ...dependencyArgs, '--', unit.file];
       try {
@@ -683,6 +747,16 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
         const output = result?.stdout ?? result;
         const ast = Buffer.isBuffer(output) || typeof output === 'string' ? JSON.parse(output.toString()) : output;
         const parsedUnit = readTranslationUnit(ast, workRoot, unit, names);
+        const again = (worlds, first) => { if (worlds) units.push({ ...unit, worlds, first, args: argsFor(worlds) }); };
+        const valid = unit.guessed ? worldsOfUnit(space, unit.worlds, parsedUnit.loc.includes.values()) : unit.worlds, single = unit.worlds & -unit.worlds;
+        if (!valid && single !== unit.worlds) {
+          // 公共文件包含的几份头文件分属不同车型，这一遍拼不成任何一个车型，逐个重来。
+          again(single, unit.first);
+          again(unit.worlds & ~single, unit.first);
+          continue;
+        }
+        parsedUnit.worlds = valid || unit.worlds;
+        again(unit.worlds & ~parsedUnit.worlds, unit.first || parsedUnit);
         if (dependencyFile) for (const dep of readDependencies(dependencyFile, unit.cwd)) {
           const rel = relativeFile(workRoot, dep);
           if (rel === null || !names.has(fileKey(rel))) parsedUnit.loc.externalFiles.add(dep);
@@ -690,6 +764,8 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
         parsed.push(parsedUnit);
         for (const { target } of parsedUnit.loc.includes.values()) selected.add(target);
       } catch (error) {
+        // 个别车型没有这份头文件（可能由构建生成）时沿用已经解析成功的那一份。
+        if (unit.first) { unit.first.worlds |= unit.worlds; continue; }
         failedFiles++;
         const details = String(error.stderr || error.message || error).trim().slice(0, 4000);
         warnings.push({ file: unit.rel, error: `Clang 解析失败：${details}` });
@@ -697,7 +773,13 @@ async function parseClang(root, { sourceFiles, scan, parserOptions: options }) {
     }
     if (!parsed.length) throw new Error(warnings.map((w) => `${w.file}：${w.error}`).join('；'));
     const files = found.filter((f) => f.isHeader || selected.has(f.rel)).map(({ abs, ...f }) => f);
-    return { ...assemble(root, files, parsed, warnings, failedFiles, new Map(found.map(f => [f.rel, f.abs])), options.dispatchPolicy === 'strict' ? 'strict' : 'expand'),
+    const sourcePaths = new Map(found.map(f => [f.rel, f.abs])), policy = options.dispatchPolicy === 'strict' ? 'strict' : 'expand';
+    const model = assembleVariants(space, parsed, files, (list, own) => assemble(root, own, list, warnings, failedFiles, sourcePaths, policy, space));
+    if (variants) {
+      model.variants = variants;
+      applyDataflow(model, model._df);
+    }
+    return { ...model,
       ...(responseFiles.size && { responseFiles: [...responseFiles] }), elapsedMs: Date.now() - started };
   } finally {
     if (dependenciesDir) await removeTempDir(dependenciesDir);

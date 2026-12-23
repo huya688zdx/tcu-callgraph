@@ -1,3 +1,5 @@
+import { shortFile } from './variant-text.js';
+
 /**
  * 全局状态与常量：画布 DOM 引用、视图状态、配色、小工具函数
  * 所有模块共享同一个 state / cam 对象（引用可变，不做整体替换）
@@ -43,6 +45,8 @@ const state = {
   vars: new Set(),
   /** 手动取消勾选（即使视图里有函数引用它也不显示） */
   hiddenVars: new Set(),
+  /** 互斥的车型目录与当前选择（/api/variants），没有变体时 dimensions 为空 */
+  variants: null,
   /** 时间轴回看：0 表示看当前状态，>0 表示看这个事件之后的历史状态 */
   at: 0,
   /** 当前绑定的书签：{ id, name, revision, baseFingerprint }，未绑定为 null */
@@ -211,12 +215,6 @@ export function applyTheme(saved = {}, prefix = '') {
 }
 
 const FONT = '-apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
-
-const shortFile = (f) => {
-  if (!f) return '';
-  const parts = String(f).split(/[\\/]/);
-  return parts.slice(-2).join('/');
-};
 
 const esc = (s) =>
   String(s)

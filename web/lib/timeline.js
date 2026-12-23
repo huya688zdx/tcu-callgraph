@@ -140,6 +140,8 @@ function describe(e) {
       return t('op.restore_point');
     case 'manual.variable.bind':
       return t('op.manual.variable.bind');
+    case 'variable.rebind':
+      return t('op.variable.rebind');
     case 'bookmark.save': {
       const act = e.ctx?.action === 'update' ? t('timeline.updateBookmark') : e.ctx?.action === 'rename' ? t('timeline.renameBookmark')
         : e.ctx?.action === 'restore' ? t('timeline.undeleteBookmark') : t('op.bookmark.save');

@@ -32,7 +32,8 @@ async function check(run, rows, options) {
 const dup = (names = all()) => ({ outcome: 'dup', count: 3, candidates: names, errorCode: 'ambiguous' });
 
 test('查询类工具：成功、重名、找不到、没有结果、不完整、部分成功都以字段说明', async t => {
-  const { run } = await toolBench(t, threeVehicles());
+  const wide = Array.from({ length: 30 }, (_, i) => i);
+  const { run } = await toolBench(t, { ...threeVehicles(), 'common/wide.c': `${wide.map(i => `void Wide_Leaf${i}(void) {}`).join('\n')}\nvoid Wide_Root(void)\n{\n${wide.map(i => `    Wide_Leaf${i}();`).join('\n')}\n}\n` });
   await run([['find_symbols', { query: 'g_Slip', kind: 'var' }]]);
   await check(run, [
     ['read_function', { name: X }, { ids: [X], file: 'vehicle/x223/app/shift.c', range: [4, 8], outcome: 'ok' }],
@@ -62,7 +63,8 @@ test('查询类工具：成功、重名、找不到、没有结果、不完整�
     ['trace_upstream', { functions: ['Lib_Sat'], direction: 'both' }, { action: 'both', ids: ['common/lib.c::Lib_Sat'], outcome: 'ok', count: 3, total: 3, reach: VEHICLES.map(taskId) }],
     ['trace_upstream', { functions: ['Shift_Calc'] }, { query: 'Shift_Calc', ...dup() }],
     ['trace_upstream', { functions: [X, 'Zzz_None'] }, { ids: [X], query: 'Zzz_None', outcome: 'some', count: 2, total: 1, reach: [TASK], parts: [{ query: 'Zzz_None', errorCode: 'notFound' }] }],
-    ['trace_upstream', { functions: ['Fan_Root'], direction: 'down' }, { op: 'trace_downstream', action: 'down', ids: ['common/fan.c::Fan_Root'], outcome: 'part', count: 6 }],
+    ['trace_upstream', { functions: ['Fan_Root'], direction: 'down' }, { op: 'trace_downstream', action: 'down', ids: ['common/fan.c::Fan_Root'], outcome: 'ok', count: 8 }],
+    ['trace_upstream', { functions: ['Wide_Root'], direction: 'down' }, { op: 'trace_downstream', action: 'down', ids: ['common/wide.c::Wide_Root'], outcome: 'part', count: 30 }],
     ['trace_upstream', { functions: ['Fan_Root'] }, { ids: ['common/fan.c::Fan_Root'], outcome: 'none', count: 0 }],
     ['trace_upstream', { functions: ['Fan_Leaf0'] }, { ids: ['common/fan.c::Fan_Leaf0'], outcome: 'ok', count: 1 }],
 
@@ -125,7 +127,7 @@ test('写入类工具：报告画布实际变化，已在画布上的对象不�
   await one('add_call_edge', { edges: [edge] }, { action: 'add', ids, outcome: 'edit', count: 1, effect: { added: 2, edges: 1 } });
   await one('add_call_edge', { edges: [edge] }, { action: 'add', ids, outcome: 'ok', count: 0 });
   await one('add_call_edge', { edges: [edge], remove: true }, { action: 'remove', ids, outcome: 'edit', count: 1, effect: { edgesRemoved: 1 } });
-  await one('add_call_edge', { edges: [edge], remove: true }, { action: 'remove', ids, outcome: 'none', count: 0 });
+  await one('add_call_edge', { edges: [edge], remove: true }, { ids, outcome: 'none', errorCode: 'notFound' });
   await one('add_call_edge', { edges: [{ from: edge.from, to: 'Shift_Calc' }] }, { ids: [edge.from], query: 'Shift_Calc', ...dup() });
 
   await one('arrange_canvas', { action: 'move', moves: [{ id: 'Fan_Leaf3', dx: 300 }] }, { action: 'move', ids: ['common/fan.c::Fan_Leaf3'], query: 'Fan_Leaf3', outcome: 'fail', errorCode: 'offCanvas' });
@@ -167,14 +169,14 @@ test('没有执行的写入说明原因和原计划的对象', async t => {
 });
 
 test('Git 改动：干净、有改动、数量超过一次列出的上限', async t => {
-  const files = { ...threeVehicles(), 'many.c': Array.from({ length: 60 }, (_, i) => `int Many_${i}(void) { return ${i}; }`).join('\n') + '\n' };
+  const files = { ...threeVehicles(), 'many.c': Array.from({ length: 230 }, (_, i) => `int Many_${i}(void) { return ${i}; }`).join('\n') + '\n' };
   const git = (dir, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' });
   const { run, dir } = await toolBench(t, files, { prepare: root => { git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base'); } });
   const ask = async () => { const { events } = await run([['get_git_changes', { baseRef: 'HEAD', targetRef: 'WORKTREE' }]]); return factsOf(ends(events)[0]); };
   const base = { op: 'get_git_changes', ids: [], query: 'HEAD..WORKTREE' };
   assert.deepEqual(await ask(), { ...base, outcome: 'ok', count: 0, files: 0 });
   fs.writeFileSync(path.join(dir, 'many.c'), files['many.c'].replaceAll('return ', 'return 1 + '));
-  assert.deepEqual(await ask(), { ...base, outcome: 'part', count: 60, shown: 40, total: 60, files: 1 });
+  assert.deepEqual(await ask(), { ...base, outcome: 'part', count: 230, shown: 200, total: 230, files: 1 });
 });
 
 test('分头调查：每一路都带对象、当前步骤和失败原因，结果保持提出时的顺序', async t => {

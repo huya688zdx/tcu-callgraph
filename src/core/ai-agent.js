@@ -1787,8 +1787,10 @@ async function runTurn({
     const excess = () => (countTokens(request) - inputBudget) / tokenScale;
     if (excess() <= 0) return countTokens(request);
     // 先移除本轮之前的消息，附件全文和已执行工具的调用/返回配对始终保留。
-    const omitted = trimOldTurns(request.messages, 1, request.messages.indexOf(userMessage), excess());
-    if (omitted) {
+    // 写明省略了几条的那句话也占地方，所以要移到真的放得下为止。
+    for (let omitted = 1; omitted && excess() > 0;) {
+      omitted = trimOldTurns(request.messages, 1, request.messages.indexOf(userMessage), excess());
+      if (!omitted) break;
       omittedHistory += omitted;
       request.messages[0].content = systemPrompt();
     }

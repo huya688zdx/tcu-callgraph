@@ -130,7 +130,9 @@ export function preprocessProfile(root, files, options, load, visit, expand = fa
             isUnknown: name => scope.isUnknown(name, line),
           }, macrosOnly, { dirs, index });
           if (changed) for (const [name, def] of changed) {
-            if (uncertain || def === undefined) scope.forget(name, line);
+            // 不确定是否包含的头文件只在它所处的分支更可能编译时，才用它的定义去展开调用。
+            if (uncertain === 'other') scope.forget(name, line, scope.get(name, line));
+            else if (uncertain || def === undefined) scope.forget(name, line, def);
             else if (def) scope.set(name, def, line);
             else scope.delete(name, line);
           }

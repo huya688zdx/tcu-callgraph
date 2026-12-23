@@ -144,7 +144,7 @@ test('OSEK TASK 定义自动入表，无调用者也显示，保留真实函数�
   assert.deepEqual(leaf.taskPeriods.map(c => c.us), [10000, null]);
   const caller = tasks[0].id;
   const groups = callSequence(model, caller);
-  assert.deepEqual(groups.map(g => g.map(c => c.name)), [['A'],['B'],['A'],['B'],['C'],['C','A','B']]);
+  assert.deepEqual(groups.map(g => g.map(c => c.name)), [['A'],['B'],['A'],['B'],['C'],['A','B'],['C']]);
   const numbers = callNumbers(groups);
   assert.deepEqual(numbers.get('tasks.c::A'), ['1']);
   assert.deepEqual(numbers.get('tasks.c::B'), ['2']);

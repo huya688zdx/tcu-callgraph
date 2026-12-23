@@ -3,13 +3,14 @@
  * 状态对应的样式在 visual-states.js，谁处于什么状态由 relation-focus.js 决定，图层与重绘时机在 render.js。
  */
 import { t, getLang } from '../i18n.js';
-import { els, THEME, FONT, hexToRgba, shortFile } from './state.js';
+import { els, THEME, FONT, hexToRgba } from './state.js';
 import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { midAnchor } from '/core/labels.js';
 import { mixHex } from './relation-focus.js';
 import { createNamer } from './short-name.js';
 import { nodeTag, nodeTagBox, TAG_COLORS } from './node-tag.js';
+import { nodeSubtitle as placeText } from './variant-text.js';
 import {
   NODE_STATES, LOD, pixel, BASE_LINE, BASE_ARROW, markRadius, CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, RECENT_COLOR,
 } from './visual-states.js';
@@ -436,7 +437,7 @@ export function nodeSubtitle(n) {
   if (n.external) return t('node.external');
   if (n.manual) return n.kind === 'var' ? n.typeText || t('node.manualVar') : t('node.manualFn');
   if (n.kind === 'var') return n.typeText || t('node.variable');
-  return `${shortFile(n.file)}:${n.line}`;
+  return placeText(n);
 }
 
 export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = false, framed = false } = {}) {
@@ -485,7 +486,7 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
   const tag = k >= 0.35 && nodeTag(n), lift = tag && name.lines.length > 1 ? 1.5 : 0;
   const top = y + (subtitle ? h / 2 - 8 : h / 2) - lift - (name.lines.length - 1) * name.size * 0.51;
   name.lines.forEach((line, i) => ctx.fillText(line, cx, top + i * name.size * 1.02, w - 4));
-  const caption = subtitle ? period || nodeSubtitle(n) : '';
+  const caption = !subtitle ? '' : period ? placeText(n, period) : nodeSubtitle(n);
   if (subtitle) {
     ctx.font = period ? `600 ${Math.max(11, 7 / k)}px ${FONT}` : `10.5px ${FONT}`;
     ctx.fillStyle = period ? '#124B71' : '#888780';

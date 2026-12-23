@@ -12,13 +12,14 @@ import { draw } from './render.js';
 import { onScreen } from './camera.js';
 import { isDataEdge, edgeDirection } from './edge-flow.js';
 import { previewAddition } from './expand.js';
-import { analyseDataflow } from './df.js';
+import { analyseDataflow, drawableFlow } from './df.js';
 import { openNodeMenu } from './interact.js';
 import { locateNode } from './locate.js';
 import { selectNode } from './menu.js';
 import { ASK_ICONS } from './ask-icons.js';
 import { showNotice, hideNotice } from './add-notice.js';
 import { openSource } from './source-pane.js';
+import { activeValues, outsideActive } from './variants.js';
 
 /** 一次直接加入的上限；更多就先打开清单挑选。 */
 const DIRECT = 12;
@@ -42,12 +43,12 @@ function peersOf(calls, id, isVar) {
   return { in: unique(plain.filter((e) => e.to === id).map((e) => e.from)), out: unique(plain.filter((e) => e.from === id).map((e) => e.to)) };
 }
 
-/** 数据流这句话要画的东西：变量和变量另一头的函数。 */
-const flowOf = (flow) => ({ vars: unique((flow.vars || []).map((v) => v.id)), peers: unique((flow.vars || []).flatMap((v) => v.peers.map((p) => p.id))) });
+/** 当前车型没有定义的那一处不是函数；别的车型的那几份，除非已经在图上，也不算在内。 */
+const counted = (here) => (e) => !e.absent && (!outsideActive(e.peer?.file) || here.has(e.from === info.id ? e.to : e.from));
 
 async function load(node) {
   const id = node.id, isVar = node.kind === 'var', fixed = readOnly();
-  const mine = info = { id, isVar, fixed, view: fixed ? state.view : null, name: node.displayName || node.name, manual: !!node.manual, file: node.file, line: node.line };
+  const mine = info = { id, isVar, fixed, vehicles: activeValues().join(), view: fixed ? state.view : null, name: node.displayName || node.name, manual: !!node.manual, file: node.file, line: node.line };
   if (fixed) {
     mine.peers = peersOf(state.view.edges.filter((e) => e.from === id || e.to === id), id, isVar);
     if (!isVar) mine.peers.data = unique(state.view.edges.filter((e) => e.from === id && isDataEdge(e)).map((e) => e.to));
@@ -56,13 +57,13 @@ async function load(node) {
   try {
     const detail = await api.node(id);
     if (info !== mine || detail?.error) return;
-    mine.peers = peersOf([...(detail.inEdges || []), ...(detail.outEdges || [])], id, isVar);
+    mine.peers = peersOf([...(detail.inEdges || []), ...(detail.outEdges || [])].filter(counted(shown())), id, isVar);
     sync();
     if (isVar || node.manual || node.external) return;
     // 变量要全工程分析过才知道；还没分析时不写数字，也不为了一个数字就去分析
     const flow = await api.dataflowReady(id);
     if (info !== mine || !flow?.ok || flow.pending) return;
-    mine.flow = flowOf(flow);
+    mine.flow = drawableFlow(flow);
     mine.peers.data = [...mine.flow.vars, ...mine.flow.peers];
     sync();
   } catch { /* 没拿到数字时按钮照样可用 */ }
@@ -138,7 +139,7 @@ function sync() {
   const node = current();
   if (state.ask && state.ask.id !== state.selected) state.ask = null;
   if (!node) { bar.hidden = true; written = ''; if (!state.selected) info = { id: null }; return; }
-  if (info.id !== node.id || info.fixed !== readOnly() || info.view && info.view !== state.view) { side = ''; void load(node); }
+  if (info.id !== node.id || info.fixed !== readOnly() || info.vehicles !== activeValues().join() || info.view && info.view !== state.view) { side = ''; void load(node); }
   write(node);
   bar.hidden = false;
   place(node);
@@ -222,7 +223,7 @@ async function pickData(mine) {
   const { id, name } = mine, flow = await api.dataflow(id, 'both');
   if (!flow?.ok) throw new Error(flow?.error || t('df.failed'));
   if (state.selected !== id) return;
-  mine.flow = flowOf(flow);
+  mine.flow = drawableFlow(flow);
   mine.peers = { ...mine.peers, data: [...mine.flow.vars, ...mine.flow.peers] };
   if (!mine.flow.vars.length) return nothingShared(mine);
   const here = shown(), missing = mine.peers.data.filter((peer) => !here.has(peer));

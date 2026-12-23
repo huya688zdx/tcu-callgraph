@@ -64,21 +64,21 @@ const readers = {
     const side = (map, write) => [...(map || [])].map(([id, { lines }]) => ({ ...describe(model, lens, id), kind: 'var', file: node.file || '', lines: [...lines].sort((a, b) => a - b).slice(0, MAX_LINES), write, cert: 'sure', origin: 'source' }));
     return { items: [...side(record?.writes, true), ...side(record?.reads, false)], unknown: [] };
   },
-  paths(model, lens, node) {
-    const { upstreamChains } = traceToTasks(model, node.id, { limit: Infinity });
+  paths(model, lens, node, { worlds }) {
+    const { upstreamChains } = traceToTasks(model, node.id, { limit: Infinity, worlds });
     return { unknown: [], items: upstreamChains.filter(({ path }) => path.length > 1).map(({ path, edges }) => ({ ...describe(model, lens, path[0]), path, edgeKeys: edges.map(edge => edge.edgeKey), cert: edges.every(certainEdge) ? 'sure' : 'maybe', origin: 'source' })) };
   },
 };
 
 /**
- * hidden(id)：用户从工程里移除了的节点。isCall(edge)：这条边算不算调用证据。
+ * hidden(id)：用户从工程里移除了的节点。isCall(edge)：这条边算不算调用证据。worlds：选定的车型，任务路径只走它。
  * 返回 { items, total, truncated, unknown }；没有这个节点时返回 null。
  * 每项的 file 和 lines 是调用或读写发生的地方，periods 是对方所在的任务周期，maybe 表示只经过候选调用到达。
  */
-export function relationList(model, { kind, id }, { lens = variantLens(model), hidden = () => false, isCall = () => true } = {}) {
+export function relationList(model, { kind, id }, { lens = variantLens(model), hidden = () => false, isCall = () => true, worlds } = {}) {
   const node = nodeOf(model, id);
   if (!node || !readers[kind]) return null;
-  const { items, unknown } = readers[kind](model, lens, node, { hidden, shown: (edge, other) => isCall(edge) && !hidden(other) });
+  const { items, unknown } = readers[kind](model, lens, node, { hidden, worlds, shown: (edge, other) => isCall(edge) && !hidden(other) });
   return { total: items.length, items: items.slice(0, MAX_ITEMS).map(item => ({ ...item, periods: periodsFor(model, item.id) })), ...(items.length > MAX_ITEMS && { truncated: true }), unknown };
 }
 
@@ -99,7 +99,7 @@ export const unknownSites = sites => sites.slice(0, 4).map(({ from, caller, file
 export function relationCounts(model, id, kinds, options = {}) {
   const lens = { distinguish: () => null }, out = {};
   for (const kind of kinds) {
-    const list = readers[kind] && nodeOf(model, id) ? readers[kind](model, lens, nodeOf(model, id), { hidden: options.hidden || (() => false), shown: (edge, other) => (options.isCall?.(edge) ?? true) && !options.hidden?.(other) }) : null;
+    const list = readers[kind] && nodeOf(model, id) ? readers[kind](model, lens, nodeOf(model, id), { hidden: options.hidden || (() => false), worlds: options.worlds, shown: (edge, other) => (options.isCall?.(edge) ?? true) && !options.hidden?.(other) }) : null;
     if (list) out[kind] = { total: list.items.length, maybe: list.items.filter(item => item.cert === 'maybe').length, unknown: list.unknown.length };
   }
   return out;

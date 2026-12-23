@@ -34,8 +34,7 @@ export function distinguishingSegment(file, otherFiles) {
   return file;
 }
 
-/** active 为当前选定的车型，形如 { 维度编号: 取值 }；未选定时传 null。 */
-export function variantLens(model, active = null) {
+export function variantLens(model) {
   const space = model?._index?.variants ?? NONE;
   const cache = new Map();
   const peersOf = node => ((node.kind === 'var' ? variablesByName(model) : model._index.byName).get(node.name) || [])
@@ -61,14 +60,6 @@ export function variantLens(model, active = null) {
       const base = '/' + file.split('/').pop();
       const twins = files.filter(other => ('/' + other).endsWith(base));
       return twins.length < 2 || !twins.includes(file) ? null : { tag: space.tag(file) || distinguishingSegment(file, twins), count: twins.length };
-    },
-    /** 重名候选中恰好一个属于当前车型时选它；选不出唯一一个就返回 null，由调用方询问用户。 */
-    preferActive(nodes) {
-      if (space.none || !active || !space.select) return null;
-      const world = space.select(active);
-      if (world === space.all) return null;
-      const inside = nodes.filter(node => node.file && (space.mask(node.file) & world));
-      return inside.length === 1 ? inside[0] : null;
     },
   };
 }

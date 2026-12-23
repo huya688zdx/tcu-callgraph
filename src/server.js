@@ -18,8 +18,9 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { fork } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { loadModel, stats, subgraph, search, dataflowOf, rebuildIndex } from './core/index.js';
+import { loadModel, stats, subgraph, search, searchPage, dataflowOf, rebuildIndex } from './core/index.js';
 import { decodeSource, sourceDecoder } from './core/source-files.js';
+import { definitionsNamed, identify } from './core/definitions.js';
 import { isFlowchartFunction } from './core/flowchart.js';
 import { dataflowAttachment, dataflowFor, sharedVariables, listGlobals } from './core/dataflow.js';
 import { comparisonDataflow, comparisonGlobals } from './core/compare.js';
@@ -30,10 +31,13 @@ import { exportXlsx } from './core/export-xlsx.js';
 import { exportHtml, publicNode } from './core/export.js';
 import { exportSvg } from './core/export-svg.js';
 import { callSequence, callNumbers } from './core/call-sequence.js';
-import { needsCounterAnalysis, projectTasks, taskPeriods, withTaskPeriods } from './core/task-periods.js';
+import { needsCounterAnalysis, periodsWithin, projectTasks, taskPeriods, withTaskPeriods } from './core/task-periods.js';
 import { nearbyCallers, traceToTasks } from './core/task-trace.js';
 import { readChangeQuery, changesPage } from './core/mcp-changes.js';
 import { analysisJob, analysisModel } from './core/analysis-jobs.js';
+import { takeOpenThread } from './core/open-thread.js';
+import { canvasGraph, createCanvasMemory } from './core/canvas-memory.js';
+import { factsCachePath } from './core/data-dir.js';
 import { createMcpServer } from './mcp.js';
 import {
   DEFAULT_AI_CONFIG,
@@ -61,6 +65,8 @@ import { detectClang, fileKey, findCompileCommands } from './core/parsers/clang-
 import { readBuildConfigFile, resolveBuildFile, scanBuildConfig, summarizeCproject, summarizeDotProject } from './core/build-inspect.js';
 import { discoverBuildProfiles, materializeCompileCommands, selectProfileSourceFiles } from './core/build-config.js';
 import { resolveBuildProfileOptions } from './core/build-profile-options.js';
+import { activeValue, countCalls, describeVariants, distinguish, exclusive, isAlternative, nodeWorlds, projectModel, tellAbsent, variantWalk, variantsOf } from './core/variants.js';
+import { hasStaleVariables, variableRemapper } from './core/remap-symbols.js';
 import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
 import {
@@ -98,6 +104,9 @@ let root = '';
 let ROOT_LABEL = '';
 let MODEL = null;
 let S = null;
+// 打开工程时统计在解析线程里稍后算完，不让首屏等它。
+let statsPending = null;
+const currentStats = async () => S ?? await statsPending ?? S;
 let PROJECT = null;
 let overlay = { nodes: {}, edges: {}, notes: [], deleted: { nodes: {}, edges: {} }, layout: {} };
 // 工程切换互斥：openTarget 里有 await，不挡的话两个切换请求会交错改写上面这批变量
@@ -140,7 +149,10 @@ const reviewWriteResult = () => reviewingPage(pageState)
 
 // 单库多工程：所有状态按 project_id 隔离，见 docs/superpowers/specs/2026-10-22-persistence-design.md
 const store = openStore();
+const canvasMemory = createCanvasMemory(store);
+const viewLayouts = new WeakMap(); // 视图 → 产生它的排版，供页面实际显示之后保存
 const modelCacheKeys = new WeakMap();
+const modelProjectDefs = new WeakMap(); // 打开工程时见到的 Project.def，界面据此说明没有用上的情况
 const analysisPending = new WeakMap();
 const configuredParser = () => store.getSetting('parser.active', 'builtin');
 const scanRootFor = target => fs.statSync(target, { throwIfNoEntry: false })?.isFile() ? path.dirname(target) : target;
@@ -169,10 +181,35 @@ const parserOptionsFor = (id, scanRoot = scanRootFor(root)) => {
   }
   return { dispatchPolicy, ...(buildProfileId ? { buildProfileId } : {}) };
 };
+// 当前车型：每个工程各存一份，只影响展开、搜索和 AI 工具看到的范围，模型不需要重新解析。
+const activeVariantsKey = projectId => 'variants.active.' + projectId;
+const activeVariants = () => store.getSetting(activeVariantsKey(PROJECT.id), {}) || {};
+const activeWorlds = (model = MODEL) => variantsOf(model).select(variantsOf(model).none ? {} : activeVariants());
+const variantInfo = () => ({ projectId: PROJECT.id, ...describeVariants(MODEL, activeVariants(), modelProjectDefs.get(MODEL)) });
+const builtVehicles = new WeakMap();
+/**
+ * 选了构建配置时，车型由它编译了哪些文件决定，不再从目录推断：{ config, vehicles, rest }。
+ * vehicles 是编译到的车型；一个也没有时编译的只有公共文件，即 rest。工程没有车型目录或没有选配置时为 null。
+ */
+function buildSelection(model) {
+  const scanRoot = scanRootFor(root), profileId = configuredBuildProfile(scanRoot);
+  if (COMPARISON || model.source === 'dot' || !(profileId || configuredStrictCompile(scanRoot))) return Promise.resolve(null);
+  if (!builtVehicles.has(model)) builtVehicles.set(model, analysisJob('vehicles', () => ({ root: scanRoot, inside: model.files.filter(file => !file.manual && !file.isHeader).map(file => file.rel) }))
+    .then(({ total, vehicles, rest }) => {
+      const profile = profileId && discoverBuildProfiles(scanRoot).profiles.find(p => p.id === profileId);
+      return total ? { config: profile?.label || profileId || 'compile_commands.json', vehicles, rest, evidence: 'build' } : null;
+    }).catch((error) => { builtVehicles.delete(model); console.warn('[车型] 没能从构建配置得出车型：', error.message); return null; }));
+  return builtVehicles.get(model);
+}
+/** 给 AI 取证用的图。明确点名的函数属于别的车型时仍用完整的图，不当成不存在。 */
+const activeModel = (model, ids = []) => {
+  const projected = projectModel(model, activeWorlds(model), rebuildIndex);
+  return ids.every(id => projected._index.byId.has(id)) ? projected : model;
+};
 const parserInfo = () => ({ id: MODEL.parserId, name: MODEL.parserName });
 let parserFallback = null;
-async function compareProjects(...args) {
-  const comparison = await analysisJob('compare', () => args);
+async function compareProjects(projectPath, beforePath, afterPath, options) {
+  const comparison = await analysisJob('compare', () => [projectPath, beforePath, afterPath, { ...options, factsCache: factsCachePath(store.file) }]);
   for (const model of [comparison.model, comparison.beforeModel, comparison.afterModel]) rebuildIndex(model);
   return comparison;
 }
@@ -186,7 +223,17 @@ function analyzeTasks(model, opts = {}) {
 }
 
 // Electron 停止服务时断开 IPC，让服务先终止正在扫描源码的子进程。
-if (process.connected) process.once('disconnect', () => process.exit(0));
+const cacheWrites = new Set();
+function trackWrite(promise) {
+  const write = promise.catch(() => {}).finally(() => cacheWrites.delete(write));
+  cacheWrites.add(write);
+}
+if (process.connected) process.once('disconnect', async () => {
+  try { canvasMemory.flush(); } catch { /* 下次打开时少一张预览 */ }
+  // 刚解析完就关闭时让缓存写完，下次才不用重来；主进程最多等 2 秒。
+  if (cacheWrites.size) await Promise.race([Promise.all(cacheWrites), new Promise(resolve => setTimeout(resolve, 1500))]);
+  process.exit(0);
+});
 
 /** 变量/数据流查询或失效标注检查需要 AST 时再构建；完成后升级磁盘缓存。 */
 async function ensureAnalysis(model) {
@@ -432,8 +479,9 @@ async function changedSinceScan(model, file) {
   return !entry || sourceStamp(entry) !== stamp;
 }
 
-async function loadTargetModel(abs, isFile, parserId, parserOptions) {
+async function loadTargetModel(abs, isFile, parserId, parserOptions, onProgress = () => {}) {
   const t0 = performance.now();
+  onProgress({ phase: 'scan' });
   const parser = resolveParserForTarget(isFile ? abs : abs + path.sep, parserId);
   const status = parser.available(parserOptions);
   if (!status.ok) throw new Error(status.reason || `解析器不可用：${parser.id}`);
@@ -442,47 +490,61 @@ async function loadTargetModel(abs, isFile, parserId, parserOptions) {
   const isDot = parser.id === 'dot';
   const scanRoot = isFile ? path.dirname(abs) : abs;
   const focus = isFile ? path.relative(path.dirname(abs), abs).replace(/\\/g, '/') : '';
-  const scan = isDot ? null : await analysisJob('scan', () => scanRoot);
+  const thread = isDot ? null : takeOpenThread(scanRoot, factsCachePath(store.file));
+  const scan = thread && await thread.scan();
   const resolvedOptions = isDot ? (parserOptions || {}) : resolveBuildProfileOptions(scanRoot, parser.id, parserOptions, scan?.files || []);
   const parserKey = parser.cacheKey?.(scanRoot, resolvedOptions, status) ?? parser.id + ':2';
-  const key = scan && !scan.warnings.length ? cacheKey(scan.files, focus, parserKey) : '';
+  const key = scan && !scan.warnings.length ? cacheKey([...scan.files, ...scan.defs], focus, parserKey) : '';
   const scanMs = performance.now() - t0;
 
   const readAt = performance.now();
-  let model = key ? await store.getCachedModelAsync(key) : null;
-  const fromCache = !!model;
+  let opened = key ? await store.openCachedModel(key) : null;
+  const fromCache = !!opened;
+  if (fromCache || !parser.load) thread?.close();
   const cacheReadMs = performance.now() - readAt;
   const parseAt = performance.now();
-  if (model) {
+  if (opened) {
+    const { model } = opened;
     model.root = isFile ? path.dirname(abs) : abs;
     model.parserId = parser.id;
     model.parserName = parser.name;
     if (focus) model.focusFile = focus;
-    rebuildIndex(model);
-  } else if (parser.id === 'builtin' || parser.id === 'clang-ast') {
-    model = rebuildIndex(await scanInProcess(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }));
+  } else if (parser.load) {
+    opened = await thread.parse({ target: abs, parserId: parser.id, parserOptions: resolvedOptions }, onProgress);
+  } else if (parser.id === 'clang-ast') {
+    opened = { model: await scanInProcess(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }) };
   } else {
-    model = await loadModel(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions });
+    opened = { model: await loadModel(abs, scan, { parserId: parser.id, parserOptions: resolvedOptions }) };
   }
+  const model = rebuildIndex(opened.model);
   const analyzeMs = performance.now() - parseAt;
 
   if (scan) scanStamps.set(model, new Map(scan.files.map(file => [file.rel, sourceStamp(file)])));
   // 首屏只需要调用关系；变量清单/数据流由 ensureAnalysis 按需构建。
-  const saveAt = performance.now();
   modelCacheKeys.set(model, key);
-  if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
-    try {
-      const r = await store.putCachedModelAsync(key, model);
-      if (!r.cached) console.log(`[缓存] 未缓存：${r.reason}`);
-    } catch (error) {
-      console.warn('[缓存] 解析缓存写入失败：', error.message);
-    }
-  }
-  const cacheWriteMs = performance.now() - saveAt;
+  // 选定的构建配置已经定好编译哪些文件，不划分车型，机种表自然没有用上，不必说明。
+  const divides = !resolvedOptions.activeFiles && !resolvedOptions.strictCompileCommands;
+  modelProjectDefs.set(model, divides && scan ? scan.defs.map(({ rel }) => rel) : []);
   const loadMs = Math.round(performance.now() - t0);
   model.elapsedMs = loadMs;
-  if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms / 缓存写入 ${Math.round(cacheWriteMs)}ms`);
-  return { model, fromCache, loadMs };
+  if (scan) console.log(`[耗时] 文件清单 ${Math.round(scanMs)}ms / 缓存读取 ${Math.round(cacheReadMs)}ms / ${fromCache ? '索引重建' : '源码分析'} ${Math.round(analyzeMs)}ms${
+    opened.extracted === undefined ? '' : ` / 重新提取 ${opened.extracted} 个文件`}${opened.threads > 1 ? `（${opened.threads} 线程）` : ''}`);
+  // 落盘不影响结果，不让首屏等它。外部解析器重做一遍代价很高，仍等写完再继续。
+  if (key && !fromCache && !model.warnings.length && !model._df?.failedFiles) {
+    const saving = opened.bytes ? opened.stats.then(summary => store.saveOpenedModel(key, opened.bytes, summary))
+      : store.putCachedModelAsync(key, model);
+    const saved = saving.then(r => { if (!r.cached) console.log(`[缓存] 未缓存：${r.reason}`); })
+      .catch(error => console.warn('[缓存] 解析缓存写入失败：', error.message));
+    if (opened.bytes) trackWrite(Promise.all([saved, thread.closed]));
+    else await saved;
+  }
+  // 没有补过手工节点和推断边时，统计可以直接沿用。
+  const { _index: index } = model;
+  const statsOf = async (current) => {
+    const summary = current._index === index && await Promise.resolve(opened.stats).catch(() => null);
+    return summary ? { ...summary, elapsedMs: loadMs } : stats(current);
+  };
+  return { model, fromCache, loadMs, statsOf };
 }
 
 const manualNodesKey = (projectId) => `manual.nodes.${projectId}`;
@@ -721,10 +783,10 @@ async function getOrBuildFlowchart(projectId, model, fn, opts = {}) {
     const models = [model, otherFn ? otherModel : null].map((item, i) => {
       if (!item) return null;
       if (previous[i]?.deref() === item._index) return undefined;
-      const { root, parserId, files, includes, functions, externals, edges, headerSymbols,
+      const { root, parserId, files, includes, functions, externals, edges, headerSymbols, variants,
         externalHeaders, buildDefines, macroArgs, compilationUnits, pruneInactive, includeDirs,
         includeOptions, forcedIncludes, macroIncludes, languageStandard, workingDirectory, _sourceFiles, _sourceBuffers } = item;
-      return analysisModel({ root, parserId, files, includes, functions, externals, edges, headerSymbols,
+      return analysisModel({ root, parserId, files, includes, functions, externals, edges, headerSymbols, variants,
         externalHeaders, buildDefines, macroArgs, compilationUnits, pruneInactive, includeDirs,
         includeOptions, forcedIncludes, macroIncludes, languageStandard, workingDirectory, _sourceFiles, _sourceBuffers });
     });
@@ -880,8 +942,49 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
   return { list: remaining, page, overlay: { ...next, manualNodes: manualNodesMap(remaining) } };
 }
 
+const variantSignatureKey = projectId => 'variants.ids.' + projectId;
+const variantSignature = model => JSON.stringify(model.variants?.dimensions.map(({ id, values, entries }) => [id, values, entries]) ?? null);
+const usesVariants = (text, model) => !variantsOf(model).none || text.includes('var::@');
+
+/** 车型划分变化后，存档里 var::名字 这类 id 需要改到各车型的变量上；只有真的引用了变量才分析。 */
+async function prepareVariableIds(model, projectId, { force = false } = {}) {
+  const saved = store.getSetting(variantSignatureKey(projectId), 'null');
+  if (model.source === 'dot' || (!force && saved === variantSignature(model))) return null;
+  const read = () => ({ overlay: store.loadOverlay(projectId), page: store.getSetting('ui.last-view.' + projectId), bookmarks: store.listBookmarks(projectId) });
+  const text = JSON.stringify(read());
+  if (!usesVariants(text, model) || !hasStaleVariables(text, model)) return { signature: variantSignature(model) };
+  await ensureAnalysis(model);
+  return { signature: variantSignature(model), read };
+}
+
+/** 在事务里写回改过的 id，并在时间轴留一份全量状态，之后的回放从它继续。 */
+function migrateVariableIds(model, projectId, prepared) {
+  if (!prepared) return;
+  store.setSetting(variantSignatureKey(projectId), prepared.signature);
+  if (!prepared.read) return;
+  const before = prepared.read(), remap = variableRemapper(model);
+  const overlay = remap.overlay(before.overlay), page = remap.page(before.page);
+  const bookmarks = before.bookmarks.map(remap.page);
+  if (isDeepStrictEqual({ overlay, page, bookmarks }, before)) return;
+  store.replaceOverlay(projectId, overlay);
+  if (page) store.setSetting('ui.last-view.' + projectId, page);
+  bookmarks.forEach((bookmark, i) => { if (!isDeepStrictEqual(bookmark, before.bookmarks[i])) store.saveBookmark(projectId, bookmark); });
+  store.appendEvent(projectId, { op: 'variable.rebind', actor: 'system', target: 'variants',
+    after: { ...overlay, manualNodes: manualNodesMap(loadManualNodes(projectId)), ...(page && { view: viewSnapshot(page) }) } });
+}
+
+/** 时间轴里的旧快照保持原样，读取时换成当前的变量 id。 */
+async function historyAt(at, model = MODEL) {
+  const history = { overlay: store.overlayAt(PROJECT.id, at), view: store.viewAt(PROJECT.id, at) };
+  const text = JSON.stringify(history);
+  if (model.source === 'dot' || !usesVariants(text, model) || !hasStaleVariables(text, model)) return history;
+  await ensureAnalysis(model);
+  const remap = variableRemapper(model);
+  return { overlay: { ...history.overlay, ...remap.overlay(history.overlay) }, view: remap.page(history.view) };
+}
+
 /** 加载完成后整体切换会话，工程标注仍以 project_id 为准。 */
-async function openTarget(targetPath, { first = false, selection, refreshCurrent } = {}) {
+async function openTarget(targetPath, { first = false, selection, refreshCurrent, onProgress } = {}) {
   const abs = path.resolve(targetPath);
   const entry = await fs.promises.stat(abs).catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -894,14 +997,14 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   console.log(`[加载] ${abs}`);
   let loaded, fallback = null;
   try {
-    loaded = await loadTargetModel(abs, isFile, parserId, selection?.parserOptions ?? parserOptionsFor(parserId, isFile ? path.dirname(abs) : abs));
+    loaded = await loadTargetModel(abs, isFile, parserId, selection?.parserOptions ?? parserOptionsFor(parserId, isFile ? path.dirname(abs) : abs), onProgress);
   } catch (error) {
     if (selection || parserId === 'builtin' || (isFile && /\.(dot|gv)$/i.test(abs))) throw error;
     fallback = `${parserId} 加载失败，已回退到内置快速解析：${error.message}`;
     console.warn(`[解析器] ${fallback}`);
-    loaded = await loadTargetModel(abs, isFile, 'builtin', parserOptionsFor('builtin', isFile ? path.dirname(abs) : abs));
+    loaded = await loadTargetModel(abs, isFile, 'builtin', parserOptionsFor('builtin', isFile ? path.dirname(abs) : abs), onProgress);
   }
-  const { model, fromCache, loadMs } = loaded;
+  const { model, fromCache, loadMs, statsOf } = loaded;
   // 同工程刷新期间照常接受写入。先在局部构建模型，发布前再检查会话并读最新存档。
   if (refreshCurrent) {
     refreshCurrent();
@@ -910,6 +1013,8 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
       refreshCurrent();
     }
   }
+  const variableIds = refreshCurrent ? await prepareVariableIds(model, PROJECT.id) : null;
+  refreshCurrent?.();
   const project = store.upsertProject({
     path: abs,
     name: label,
@@ -920,7 +1025,9 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   const list = loadManualNodes(project.id);
   if (!refreshCurrent && model.source !== 'dot' && list.some((item) => item.kind === 'var')) await ensureAnalysis(model);
   const pageKey = 'ui.last-view.' + project.id;
+  const preparedIds = refreshCurrent ? variableIds : await prepareVariableIds(model, project.id);
   const reconciled = store.transaction(() => {
+    migrateVariableIds(model, project.id, preparedIds);
     const savedPage = store.getSetting(pageKey);
     const result = reconcileManualVariables(model, project.id, list, savedPage);
     if (result.overlay) {
@@ -935,8 +1042,6 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   });
   applyManualNodes(model, project.id, reconciled.list);
   applyInferredEdges(model, project.id);
-  const st = stats(model);
-
   const ov = store.loadOverlay(project.id);
   ov.deleted = ov.deleted || { nodes: {}, edges: {} };
   ov.deleted.nodes = ov.deleted.nodes || {};
@@ -960,7 +1065,7 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
   ROOT_LABEL = project.name;
   MODEL = model;
   parserFallback = fallback;
-  S = st;
+  S = null;
   if (PROJECT?.id !== project.id) gitBeforeSnapshotByProject.clear();
   PROJECT = project;
   COMPARISON = null;
@@ -974,20 +1079,24 @@ async function openTarget(targetPath, { first = false, selection, refreshCurrent
     store.appendEvent(project.id, { op: 'baseline', target: 'open', after: { ...ov, manualNodes: manualNodesMap(reconciled.list) }, actor: 'system' });
   }
 
-  console.log(
-    `[就绪] 文件 ${st.files} / 函数 ${st.functions} / 边 ${st.edges} / 宏 ${st.macros} / 耗时 ${loadMs}ms${
-      fromCache ? '（解析缓存）' : ''
-    }`
-  );
+  statsPending = statsOf(model).then((st) => {
+    if (MODEL === model) S ??= st;
+    console.log(
+      `[就绪] 文件 ${st.files} / 函数 ${st.functions} / 边 ${st.edges} / 宏 ${st.macros} / 耗时 ${loadMs}ms${
+        fromCache ? '（解析缓存）' : ''
+      }`
+    );
+    return st;
+  });
   console.log(`[存储] ${store.file} · 工程 #${project.id} ${project.isNew ? '(新建)' : ''}`);
   // Git 监听异步安装，不阻塞切换工程接口返回；同时后台预热已有变更标记的函数流程图
-  if (refreshCurrent) return { project, stats: st };
+  if (refreshCurrent) return { project, stats: await statsPending };
   void startGitWatch(abs, project.id);
   const prewarmEntries = Object.entries(ov.nodes || {})
     .filter(([, data]) => data && ['modified', 'added'].includes(data.change))
     .map(([id, data]) => ({ id, change: data.change }));
   if (prewarmEntries.length) prewarmChangedFlowcharts(project.id, model, prewarmEntries);
-  return { project, stats: st };
+  return { project, stats: first ? null : await statsPending };
 }
 
 let liveRefresh;
@@ -1239,6 +1348,9 @@ function normalizeAiLabel(raw) {
   return { preset, text, ...style, ...(cleanNote === undefined ? {} : { note: cleanNote }), ...(num === undefined ? {} : { num }), id, dx, dy };
 }
 
+/** 同一处调用的几个候选，本来就是同一个顺序号。 */
+const sameCallSite = (a, b) => isAlternative(a) && isAlternative(b) && a.siteId === b.siteId;
+
 function checkAiCallOrders(index, updates) {
   const pending = new Map();
   for (const [key, labels] of updates) {
@@ -1248,8 +1360,8 @@ function checkAiCallOrders(index, updates) {
       const order = callLabelOrder(label.text);
       if (!Number.isSafeInteger(order) || order < 1) continue;
       const id = JSON.stringify([edge.from, order]);
-      if (pending.has(id)) throw new Error(`${edge.from} 的 ${label.text} 重复`);
-      pending.set(id, key);
+      if (pending.has(id) && !sameCallSite(pending.get(id), edge)) throw new Error(`${edge.from} 的 ${label.text} 重复`);
+      pending.set(id, edge);
     }
   }
   if (!pending.size) return;
@@ -1260,7 +1372,8 @@ function checkAiCallOrders(index, updates) {
         updates.has(canvasEdgeKey(edge)) || overlay.deleted.edges[key] || overlay.deleted.edges[canvasEdgeKey(edge)] ||
         overlay.deleted.nodes[edge.from] || overlay.deleted.nodes[edge.to]) continue;
     for (const label of normalizeLabels(annotation.labels ?? annotation.label)) {
-      if (pending.has(JSON.stringify([edge.from, callLabelOrder(label.text)]))) {
+      const claimed = pending.get(JSON.stringify([edge.from, callLabelOrder(label.text)]));
+      if (claimed && !sameCallSite(claimed, edge)) {
         throw new Error(`${edge.from} 的 ${label.text} 已用于 ${key}`);
       }
     }
@@ -1308,14 +1421,15 @@ async function readMcpChanges(q, req, { bypassMcpAccess = false, forceGit = fals
       snapshot.comparison = analyzed;
     } finally { delete snapshot.pending; }
   }
-  const result = changesPage(snapshot.comparison, query);
+  const result = changesPage(snapshot.comparison, query, activeWorlds);
   if (requestId !== undefined) readSnapshots.set(MODEL, snapshot);
   return { ok: true, source: !forceGit && COMPARISON ? 'active-comparison' : 'git', snapshotId: snapshot.id,
     comparisonId: !forceGit ? (COMPARISON?.id ?? null) : null, ...result };
 }
 
-function callEvidenceSides(model, comparison) {
-  return comparison ? [['before', comparison.beforeModel], ['after', comparison.afterModel]] : [['current', model]];
+function callEvidenceSides(model, comparison, ids = []) {
+  const sides = comparison ? [['before', comparison.beforeModel], ['after', comparison.afterModel]] : [['current', model]];
+  return sides.map(([version, side]) => [version, activeModel(side, ids.filter(id => side._index.byId.has(id)))]);
 }
 
 function isCallEvidence(edge) {
@@ -1331,11 +1445,11 @@ function evidenceEdgeKey(edge, version, comparison) {
 }
 
 function possibleCall(edge) {
-  return edge.inferred || edge.dynamicDispatch || (edge.kind === 'fnptr' && edge.resolution !== 'exact');
+  return edge.inferred || edge.ambiguous || edge.dynamicDispatch || (edge.kind === 'fnptr' && edge.resolution !== 'exact');
 }
 
 function taskCallEvidence(model, id, limit) {
-  const { upstreamTasks, upstreamChains } = traceToTasks(model, id, { limit });
+  const { upstreamTasks, upstreamChains } = traceToTasks(model, id, { limit, worlds: activeWorlds(model) });
   return new Map(upstreamTasks.map((task, i) => [task.id, {
     name: task.name, possible: upstreamChains[i].edges.some(possibleCall),
   }]));
@@ -1343,17 +1457,19 @@ function taskCallEvidence(model, id, limit) {
 
 function shortestCallPath(model, from, to, version, comparison) {
   if (overlay.deleted.nodes[from] || overlay.deleted.nodes[to]) return null;
-  const queue = [{ id: from, path: [from], possible: false }], seen = new Set([from]);
+  // 与子图同一口径：一条路径上的函数必须能同时出现在一次构建里。
+  const walk = variantWalk(model), queue = [{ id: from, path: [from], possible: false, worlds: walk.start(from) }];
   const deletedEdges = Object.keys(overlay.deleted.edges).length > 0;
   for (let i = 0; i < queue.length; i++) {
-    const { id, path, possible } = queue[i];
+    const { id, path, possible, worlds } = queue[i];
     if (path.length > 5) continue;
     for (const edge of model._index.outAdj.get(id) || []) {
       if (!isCallEvidence(edge) || overlay.deleted.nodes[edge.to] ||
-          (deletedEdges && overlay.deleted.edges[evidenceEdgeKey(edge, version, comparison)]) || seen.has(edge.to)) continue;
-      const next = { id: edge.to, path: [...path, edge.to], possible: Boolean(possible || possibleCall(edge)) };
+          (deletedEdges && overlay.deleted.edges[evidenceEdgeKey(edge, version, comparison)])) continue;
+      const onward = walk.next(worlds, edge, edge.to);
+      if (!onward) continue;
+      const next = { id: edge.to, path: [...path, edge.to], possible: Boolean(possible || possibleCall(edge)), worlds: onward };
       if (edge.to === to) return next;
-      seen.add(edge.to);
       queue.push(next);
     }
   }
@@ -1447,8 +1563,8 @@ async function readMcpSource(q, { analysisWait } = {}) {
     requestedEndLine, truncated: endLine < requestedEndLine, sourceEncoding: decoder.encoding,
     totalLines: lines.length,
     source: lines.slice(startLine - 1, endLine).join('\n'),
-    taskPeriods: fn ? taskPeriods(model).get(id) || [] : [],
-    traceVersion, ...(fn ? traceToTasks(model, id) : {}),
+    taskPeriods: fn ? periodsWithin(model, taskPeriods(model).get(id) || [], activeWorlds(model)) : [],
+    traceVersion, ...(fn ? traceToTasks(model, id, { worlds: activeWorlds(model) }) : {}),
     calls: fn ? (model._index.outAdj.get(id) || []).filter((edge) => edge.kind !== 'var')
       .map((edge) => ({ ...edge, edgeKey: edgeKeyOf(edge) })) : [],
     varAccess: fn?.varAccess || [],
@@ -1456,8 +1572,8 @@ async function readMcpSource(q, { analysisWait } = {}) {
   };
 }
 
-/** 关系清单里不列用户移除了的节点，也不列没有调用证据的边。 */
-const shownRelations = () => ({ hidden: node => Boolean(!COMPARISON && overlay.deleted.nodes[node]), isCall: isCallEvidence });
+/** 关系清单里不列用户移除了的节点，也不列没有调用证据的边和「这个车型没有定义」的占位。 */
+const shownRelations = (model = MODEL) => ({ worlds: activeWorlds(model), hidden: node => Boolean(!COMPARISON && overlay.deleted.nodes[node]), isCall: edge => isCallEvidence(edge) && !edge.absent });
 
 /** 首次变量分析尚未完成，此时查不到变量不等于没有。 */
 const variablesMissing = () => !COMPARISON && !MODEL._df && MODEL.source !== 'dot';
@@ -1684,7 +1800,8 @@ function fallbackCallerPaths(model, id, isNode, includePaths, excludePaths) {
   const maxNodes = 25; // 目标函数和最多 24 个上游调用者
   const maxDepth = 6;
   const matches = file => includePaths.some(prefix => fileMatchesPathPrefix(file, prefix));
-  const queue = [{ id, path: [], matched: !includePaths.length || matches(fileOfNodeId(model, id)) }];
+  const walk = variantWalk(model);
+  const queue = [{ id, path: [], matched: !includePaths.length || matches(fileOfNodeId(model, id)), worlds: walk.start(id, activeWorlds(model)) || walk.start(id) }];
   const seenMatched = new Set([id]), seenUnmatched = new Set([id]);
   const retained = new Set([id]), roots = new Set();
 
@@ -1699,8 +1816,9 @@ function fallbackCallerPaths(model, id, isNode, includePaths, excludePaths) {
       if (excludePaths.some(prefix => fileMatchesPathPrefix(file, prefix))) continue;
       const matched = current.matched || matches(file);
       const seen = matched ? seenMatched : seenUnmatched;
-      if (seen.has(caller) || path.some(step => step.id === caller)) continue;
-      const next = { id: caller, path, matched };
+      const worlds = walk.step(current.worlds, edge, caller);
+      if (!worlds || seen.has(caller) || path.some(step => step.id === caller)) continue;
+      const next = { id: caller, path, matched, worlds };
       if (matched) {
         // 只有完整链路命中所选目录后才占用名额，共通中间函数随链路一起保留。
         const newNodes = Number(!retained.has(caller)) + path.filter(step => !retained.has(step.id)).length;
@@ -1766,7 +1884,7 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
     // 两侧独立寻路。比较图中存在的边可能分属不同版本。
     for (const [version, side] of sides) {
       if (!side._index.byId.has(id)) continue;
-      const trace = traceToTasks(side, id, { limit: 81 });
+      const trace = traceToTasks(side, id, { limit: 81, worlds: activeWorlds(side) });
       if (trace.traceTruncated) throw new Error('入口过多，请按版本分页选链，分批传 functionIds 和 changedFunctionIds: []');
       if (!trace.totalTasks) untracedVersions.push({ id, version });
       for (const chain of trace.upstreamChains) {
@@ -2051,6 +2169,17 @@ function buildFileTree(model) {
   return toObj(root);
 }
 
+/**
+ * 页面用的文件树：路径和函数 ID 都能由层级推出，几万个函数时响应从数 MB 减到几百 KB。
+ * 展开见 web/lib/file-tree.js。
+ */
+const compactTrees = new WeakMap();
+function compactTree({ name, type, path: at, functions, children }) {
+  if (type === 'dir') return [name, children.map(compactTree)];
+  return [name, functions.flatMap(({ id, name: fn, line, manual }) =>
+    (id === `${at}::${fn}` && !manual ? [fn, line] : [[id, fn, line, manual ? 1 : 0]])), 0];
+}
+
 const MIME = {  '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -2059,14 +2188,14 @@ const MIME = {  '.html': 'text/html; charset=utf-8',
   '.png': 'image/png',
 };
 
-const json = (res, obj, code = 200) => {
-  const body = JSON.stringify(obj);
+const sendJson = (res, body, code = 200) => {
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
   res.end(body);
 };
+const json = (res, obj, code = 200) => sendJson(res, JSON.stringify(obj), code);
 
 const bad = (res, msg) => json(res, { ok: false, error: msg }, 400);
 
@@ -2580,16 +2709,74 @@ function applyArrangedPositions(view, positions, groupMode, previous) {
   for (const box of view.containers) if (box.root) Object.assign(box, { w: view.width, h: view.height });
 }
 
-// 旧存档的外部占位节点若已有真实定义，优先绑定到生产源码。
+/**
+ * 旧存档的外部占位节点若已有真实定义，优先绑定到生产源码；各车型都有实现时取所选车型，未选则全部列出。
+ * 仍有几份说不清是哪一份的同名定义时一份也不取，由页面请用户选择（见 ambiguousNames）。
+ */
 function remapLegacyExt(id, model) {
-  if (typeof id !== 'string' || !id.startsWith('ext::')) return id;
+  if (typeof id !== 'string' || !id.startsWith('ext::')) return [id];
   const list = model._index?.byName?.get(id.slice(5));
-  if (!list?.length) return null;
-  const prod = list.find((f) => !/(^|\/)(tests?|unit|stubs?|mocks?|host|sim)(\/|_|-)/i.test(f.file));
-  return (prod || list[0]).id;
+  if (!list?.length) return [];
+  const prod = list.filter((f) => !/(^|\/)(tests?|unit|stubs?|mocks?|host|sim)(\/|_|-)/i.test(f.file));
+  const space = variantsOf(model), found = prod.length ? prod : list, worlds = activeWorlds(model);
+  // 选定的车型没有这个函数时不拿别的车型的代替，同样请用户指明。
+  const matches = found.filter(f => nodeWorlds(space, f) & worlds);
+  return matches.length === 1 || (!space.none && exclusive(space, matches)) ? matches.map(f => f.id) : [];
 }
 
-const remapLayoutRoot = (root, model) => root.split('+').map((id) => remapLegacyExt(id, model) ?? id).join('+');
+/**
+ * 指不到哪一份定义、但工程里有这个名字的入口：旧画布只存了名字而对应几份，或者原来的文件挪走、改名了。
+ * 不替用户挑，也不悄悄丢掉：留在画布的展开范围里，用户指明或放弃之后才去掉。
+ */
+function unresolvedEntries(ids, model) {
+  return [...new Set(ids)].flatMap((id) => {
+    const node = model._index.byId.get(id);
+    if (typeof id !== 'string' || id.startsWith('var::') || (node && !node.external)) return [];
+    const at = id.indexOf('::'), moved = !id.startsWith('ext::'), name = id.slice(at + 2);
+    if (at < 0 || id.startsWith('header::') || !model._index.byName.has(name) || (!moved && remapLegacyExt(id, model).length)) return [];
+    return [{ id, name, moved }];
+  });
+}
+
+/** 从画布移出或恢复函数与连线：存档、时间轴、当前状态和其他页面一起更新。 */
+function setRemoved({ nodes = [], edges = [] }, restore, actor) {
+  const counts = store.transaction(() => {
+    const counts = store.setDeleted(PROJECT.id, { nodes, edges }, restore);
+    store.appendEvent(PROJECT.id, {
+      op: restore ? 'delete.restore' : 'delete',
+      target: nodes.length === 1 && !edges.length ? nodes[0] : null,
+      // 回放要区分节点和边，不能只留一个拼接字符串
+      after: { nodes, edges, view: currentViewSnapshot() },
+      ctx: canvasCtx(currentPage()),
+      actor,
+    });
+    return counts;
+  });
+  for (const [ids, removed] of [[nodes, overlay.deleted.nodes], [edges, overlay.deleted.edges]]) for (const id of ids) {
+    if (restore) delete removed[id];
+    else removed[id] = 1;
+  }
+  broadcastChange(restore ? 'delete.restore' : 'delete', actor);
+  return counts;
+}
+
+const outsideSources = new WeakMap();
+/**
+ * 当前构建配置没有编译的源文件，没有选配置时为 null。
+ * 函数只在这些文件里时文件树、搜索和层级都找不到它，页面据此说明原因。
+ */
+function sourcesOutsideBuild(model) {
+  const scanRoot = scanRootFor(root), profileId = configuredBuildProfile(scanRoot);
+  if (COMPARISON || model.source === 'dot' || !(profileId || configuredStrictCompile(scanRoot))) return Promise.resolve(null);
+  if (!outsideSources.has(model)) outsideSources.set(model, analysisJob('scan', () => scanRoot).then(({ files }) => {
+    const inside = new Set(model.files.filter(file => !file.manual).map(file => file.rel));
+    const profile = profileId && discoverBuildProfiles(scanRoot).profiles.find(p => p.id === profileId);
+    return { config: profile?.label || profileId || '', files: files.filter(file => !file.isHeader && !inside.has(file.rel)) };
+  }).catch((error) => { outsideSources.delete(model); throw error; }));
+  return outsideSources.get(model);
+}
+
+const remapLayoutRoot = (root, model) => root.split('+').map((id) => remapLegacyExt(id, model).join('+') || id).join('+');
 
 function legacyManualKeys(layout, root, mode, model) {
   const suffix = `::${mode}`;
@@ -2600,35 +2787,73 @@ function legacyManualKeys(layout, root, mode, model) {
 
 const CALL_KINDS = new Set(['direct', 'macro', 'fnptr']);
 
-function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edges) {
+/** 预览可临时指定车型："all" 或标签列表，如 "Z144"、"Z144/hw1"。 */
+function chosenWorlds(model, variant) {
+  const space = variantsOf(model);
+  return variant === 'all' ? space.all : space.maskOf(variant.split(',').filter(Boolean)) || space.all;
+}
+
+/** 同样的展开范围不限车型时会遇到哪些车型的函数，供用户选择按哪个车型添加。 */
+function variantChoices(model, root, { up, down }) {
+  const space = variantsOf(model);
+  if (space.none) return [];
+  const names = new Map(), replaced = new Set();
+  for (const node of subgraph(model, root, { up, down, maxNodes: 600, includeVariables: false }).nodes) {
+    if (space.replacedBy(node.file).length) replaced.add(node.name);
+    for (const label of space.tag(node.file).split('/').filter(Boolean)) {
+      if (!names.has(label)) names.set(label, new Set());
+      names.get(label).add(node.name);
+    }
+  }
+  return space.dimensions.map(({ id, name, values }, d) => {
+    const own = values.filter(value => names.has(value)).map(value => ({ value, functions: names.get(value).size }));
+    // 有的车型没有自己的一份时，它们用公共的那份，或者根本没有这个函数；这也是一种选择。
+    const uneven = own.length && (replaced.size || own.length < values.length || new Set(own.map(({ functions }) => functions)).size > 1);
+    return { id, name, values: [...own, ...(uneven ? [{ value: space.rests[d], functions: replaced.size, rest: true }] : [])] };
+  }).filter(({ values }) => values.length > 1);
+}
+
+function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edges, worlds) {
   const sourceModel = comparison ? (comparison.afterModel._index.byId.has(root)
     ? comparison.afterModel : comparison.beforeModel) : model;
-  const periods = taskPeriods(sourceModel);
+  const contexts = taskPeriods(sourceModel);
+  const periods = { has: id => contexts.has(id), get: id => periodsWithin(sourceModel, contexts.get(id) || [], worlds) };
   const { byId, inAdj, outAdj } = sourceModel._index;
   const nodeInfo = (id) => {
     const fn = byId.get(id);
-    return fn ? { id, name: fn.name, file: fn.file, line: fn.line } : { id, name: id };
+    return fn ? { id, name: fn.name, file: fn.file, line: fn.line, ...identify(sourceModel, fn) } : { id, name: id };
   };
+  // 建议只看所选车型；预览起点自己属于某个车型时，也不推荐别的车型的函数。
+  const walk = variantWalk(sourceModel), here = walk.start(root, worlds) || walk.start(root);
+  const reachable = (edge, id) => (walk.step(here, edge, id) & worlds) !== 0n;
   const candidate = (id) => ({ ...nodeInfo(id), taskPeriods: periods.get(id) || [] });
   // 预览只附第一页，入口较多时通过 trace-to-task 续查完整路径。
-  const trace = traceToTasks(sourceModel, root);
+  const trace = traceToTasks(sourceModel, root, { worlds });
   const taskChains = trace.upstreamChains.flatMap(({ path, taskId }, i) => {
     const task = trace.upstreamTasks[i];
     const nodes = path.map(nodeInfo);
     return task.periods.map(({ us, source }) => ({ taskId, taskName: task.name, us, source, path, nodes }));
   });
   const isRealFn = (id) => !id.startsWith('ext::') && !byId.get(id)?.external;
-  const directCalls = (outAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.to));
+  const directCalls = (outAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.to) && reachable(e, e.to));
+  // 只写了名字、链接不到任何一份的直接调用：工程里有同名定义时告诉页面有几份，由用户指明。
+  // 所看的车型没有这个函数、别的车型才有时，另外写明是哪些车型没有。
+  const space = variantsOf(sourceModel), gaps = new Map();
+  for (const e of outAdj.get(root) || []) if (CALL_KINDS.has(e.kind) && e.to.startsWith('ext::')) {
+    const absentIn = tellAbsent(space, e, here & worlds || worlds);
+    if (!e.absent || absentIn) gaps.set(e.to.slice(5), absentIn);
+  }
+  const unlinked = [...gaps].map(([name, absentIn]) => ({ name, definitions: sourceModel._index.byName.get(name)?.length || 0, ...(absentIn && { absentIn }) })).filter(item => item.definitions);
   const numbers = callNumbers(callSequence(sourceModel, root));
   const callees = [...new Set(directCalls.map(e => e.to))].map(id => ({
     ...candidate(id), callNumbers: numbers.get(id) || [],
   })).sort((a, b) => (parseInt(a.callNumbers[0], 10) || Infinity) - (parseInt(b.callNumbers[0], 10) || Infinity));
-  const callers = [...new Set((inAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.from)).map(e => e.from))].slice(0, 8);
+  const callers = [...new Set((inAdj.get(root) || []).filter(e => CALL_KINDS.has(e.kind) && isRealFn(e.from) && reachable(e, e.from)).map(e => e.from))].slice(0, 8);
   const siblings = callers.flatMap(callerId => {
     const orders = callNumbers(callSequence(sourceModel, callerId));
     const target = orders.get(root);
     if (!target?.length) return [];
-    return [...orders].filter(([id]) => id !== root && isRealFn(id)).map(([id, callNumbers]) => {
+    return [...orders].filter(([id]) => id !== root && isRealFn(id) && (nodeWorlds(variantsOf(sourceModel), byId.get(id)) & here)).map(([id, callNumbers]) => {
       const position = parseInt(callNumbers.at(-1), 10) < parseInt(target[0], 10) ? 'before'
         : parseInt(callNumbers[0], 10) > parseInt(target.at(-1), 10) ? 'after' : 'same';
       return { ...candidate(id), callerId, callerName: nodeInfo(callerId).name, callNumbers, position };
@@ -2637,7 +2862,7 @@ function previewRecommendations(root, model, comparison, hiddenNodes, nodes, edg
   return {
     target: { id: root, name: model._index.byId.get(root)?.name || root, taskPeriods: periods.get(root) || [] },
     taskChains, taskChainTotal: trace.totalTasks, taskChainNextOffset: trace.nextOffset,
-    callSequence: { callees, siblings }, hiddenIds: Object.keys(hiddenNodes),
+    callSequence: { callees, siblings }, hiddenIds: Object.keys(hiddenNodes), ...(unlinked.length ? { unlinked } : {}),
     // 周边建议沿用预览节点与边的精简协议，周期和序号单独返回。
     relatedPeriods: nodes.filter(node => periods.has(node.id)).map(node => [node.id, periods.get(node.id)]),
     edgeOrders: edges.map(callOrderForEdges(model, comparison)),
@@ -2687,19 +2912,25 @@ async function buildView(
     void ensureAnalysis(model).catch(() => {});
   }
   // 多个入口各自取子图，并将旧占位入口迁移为工程内定义。
-  const roots = requestedRoots.map((id) => remapLegacyExt(id, model)).filter(Boolean);
+  const roots = [...new Set(requestedRoots.flatMap((id) => remapLegacyExt(id, model)))].filter(Boolean);
+  // 回看和比较时画布上缺了什么由那时的代码决定，不提示。
+  const pending = viewOverlay !== overlay || COMPARISON ? [] : unresolvedEntries([...requestedRoots, ...(varSel.expansions || []).map(s => s.root)], model);
+  const unresolved = pending.length ? { ambiguousNames: [...new Set(pending.map(({ name }) => name))],
+    ...(pending.some(({ moved }) => moved) && { movedFrom: Object.fromEntries(pending.filter(({ moved }) => moved).map(({ name, id }) => [name, id.slice(0, id.indexOf('::'))])) }) } : {};
+  const waiting = pending.map(({ id }) => ({ root: id, up: 0, down: 0 }));
   const perRoot = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
   const nodeMap = new Map();
   const edgeList = [];
   const seenEdge = new Set();
   let truncated = false;
   const cleanExpansions = normalizeExpansions((varSel.expansions || [])
-    .map((s) => ({ ...s, root: remapLegacyExt(s.root, model) }))
+    .flatMap((s) => remapLegacyExt(s.root, model).map((root) => ({ ...s, root })))
     .filter((s) => model._index.byId.has(s.root) && model._index.byId.get(s.root).kind !== 'var'));
   const scopes = [...roots.map((root) => ({ root, up, down })), ...cleanExpansions];
+  const worlds = varSel.variant === undefined ? activeWorlds(model) : chosenWorlds(model, varSel.variant);
   for (const scope of scopes) {
     const part = subgraph(model, scope.root, { up: scope.up, down: scope.down,
-      maxNodes: perRoot, includeVariables: !!COMPARISON });
+      maxNodes: perRoot, includeVariables: !!COMPARISON, worlds });
     truncated ||= part.truncated;
     for (const n of part.nodes) if (!nodeMap.has(n.id)) nodeMap.set(n.id, n);
     for (const e of part.edges) {
@@ -2716,7 +2947,8 @@ async function buildView(
     edges: edgeList,
   };
   const recommendations = (nodes, edges) => g.root ? {
-    recommendations: previewRecommendations(g.root, model, COMPARISON, viewOverlay.deleted.nodes, nodes, edges),
+    recommendations: { ...previewRecommendations(g.root, model, COMPARISON, viewOverlay.deleted.nodes, nodes, edges, worlds),
+      variantChoices: variantChoices(model, g.root, { up, down }) },
   } : {};
   // 局部范围补当前已显示节点之间的关系，不带入邻接函数；同时补齐当前可见节点之间经 AI 核实的推断调用边。
   const allowedIds = new Set(nodeMap.keys());
@@ -2738,10 +2970,14 @@ async function buildView(
   }
   // 过滤用户删掉的函数与连线。文件框 / 目录容器是从节点推导出来的，
   // 所以某个文件或目录里的函数被删空时，对应层级会自动消失
-  const wantVars = new Set(varSel.want || []);
-  const skipVars = new Set(varSel.skip || []);
+  // 页面、脚本或旧书签仍可能提交车型划分变化前的变量 id。
+  const stale = [...(varSel.want || []), ...(varSel.skip || [])].some(id => !model._index.byId.has(id) && !model._df?.byId.has(id));
+  const currentIds = stale && model._df && !COMPARISON ? variableRemapper(model).idsOf : id => [id];
+  const wantVars = new Set((varSel.want || []).flatMap(currentIds));
+  const skipVars = new Set((varSel.skip || []).flatMap(currentIds));
 
-  let alive = g.nodes.filter((n) => !viewOverlay.deleted.nodes[n.id] &&
+  // 挑选窗口要列出移出过的函数并注明，不能让它们悄悄消失。
+  let alive = g.nodes.filter((n) => (varSel.picker || !viewOverlay.deleted.nodes[n.id]) &&
     !(viewOverlay !== overlay && n.manual && !viewOverlay.manualNodes?.[n.id]));
   // 时间轴回看：补回当时存在但后来被永久删除的手工函数
   if (viewOverlay !== overlay && viewOverlay.manualNodes) {
@@ -2832,8 +3068,8 @@ async function buildView(
 
   // 画布范围里有、当前代码里没有的函数和变量（改了名、换了分支）：告诉页面，免得当成用户移走的
   const known = (id) => model._index.byId.has(id) || model._df?.byId.has(id) || !!viewOverlay.manualNodes?.[id];
-  const missing = COMPARISON ? [] : [...new Set([...roots, ...(varSel.expansions || []).map((s) => remapLegacyExt(s.root, model)),
-    ...wantVars])].filter((id) => id && !known(id));
+  const missing = COMPARISON ? [] : [...new Set([...roots, ...(varSel.expansions || []).flatMap((s) => remapLegacyExt(s.root, model)),
+    ...wantVars])].filter((id) => id && !known(id) && !pending.some((entry) => entry.id === id));
 
   if (!clean.length) {
     if (varSel.preview) return { nodes: [], edges: [], projectId, truncated, ...recommendations([], []),
@@ -2842,8 +3078,8 @@ async function buildView(
     const emptyLayout = previous ? await layoutElk([], [], { group, groupMode, rootLabel: ROOT_LABEL, previous })
       : emptyCanvasView(groupMode);
     assertCurrent();
-    return { ...emptyLayout, root: g.root, roots, groupMode,
-      empty: true, projectId, expansions: cleanExpansions, missing, comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: 0, truncated } : null };
+    return { ...emptyLayout, ...unresolved, root: g.root, roots, groupMode,
+      empty: true, projectId, expansions: [...cleanExpansions, ...waiting], missing, comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: 0, truncated } : null };
   }
 
   // 数据流（按需展开）：把相关的函数也拉进视图，否则只有连线看不到两端
@@ -2908,15 +3144,16 @@ async function buildView(
   const macroNameMode = macroNameDefault();
   clean = clean.map((n) => withMacroName(n, viewOverlay, macroNameMode));
   if (varSel.preview) return {
-    nodes: clean.map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind,
+    nodes: clean.map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind, ...identify(model, n),
+      ...(viewOverlay.deleted.nodes[n.id] ? { hidden: true } : {}),
       ...(COMPARISON ? comparisonItem(n) : {}) })),
-    edges: viewEdges.map(({ from, to, kind, line, change }) => ({ from, to, kind, line, change })),
+    edges: viewEdges.map(({ from, to, kind, line, change, ambiguous }) => ({ from, to, kind, line, change, ...(ambiguous ? { ambiguous } : {}) })),
     projectId,
     truncated,
     ...(COMPARISON ? { comparison: comparisonInfo() } : {}),
     ...recommendations(clean, viewEdges),
   };
-  clean = withTaskPeriods(clean, model, COMPARISON).map(publicNode);
+  clean = withTaskPeriods(clean, model, COMPARISON, worlds).map((n) => ({ ...publicNode(n), ...identify(model, n) }));
   const visibleNodes = new Set(clean.map((n) => n.id));
   const getCallOrder = callOrderForEdges(model, COMPARISON, visibleNodes);
   for (const e of viewEdges) {
@@ -2926,8 +3163,14 @@ async function buildView(
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
   const positions = COMPARISON ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
-  const laid = await layoutElk(clean, viewEdges, { group, groupMode, rootLabel: ROOT_LABEL, previous });
+  const layoutOptions = { group, groupMode, rootLabel: ROOT_LABEL };
+  const ordinary = !COMPARISON && viewOverlay === overlay;
+  const graph = ordinary ? canvasGraph(clean, viewEdges, layoutOptions) : null;
+  const last = varSel.restore && ordinary && !previous ? canvasMemory.layout(projectId) : null;
+  if (last && last.graph !== graph && last.laid.groupMode === groupMode) previous = last.laid;
+  const laid = last?.graph === graph ? last.laid : await layoutElk(clean, viewEdges, { ...layoutOptions, previous });
   assertCurrent();
+  const arrangement = ordinary ? { graph, laid: structuredClone({ ...laid, groupMode }) } : null;
   applyArrangedPositions(laid, positions, groupMode, previous);
 
   // 合并标注 + 变更状态
@@ -2950,9 +3193,11 @@ async function buildView(
       e.label = labels[0];
     }
   }
-  return { ...laid, root: g.root, roots, groupMode, expansions: cleanExpansions, missing, truncated, layoutEngine: 'elk', projectId, macroNameMode,
+  const view = { ...laid, ...unresolved, root: g.root, roots, groupMode, expansions: [...cleanExpansions, ...waiting], missing, truncated, layoutEngine: 'elk', projectId, macroNameMode,
     ...(!roots.length && !cleanExpansions.length ? { empty: true } : {}),
     comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: laid.nodes.length, truncated } : null };
+  if (arrangement) viewLayouts.set(view, arrangement);
+  return view;
 }
 
 // ---- MCP（AI 访问）----
@@ -2989,16 +3234,36 @@ function readRawBody(req, limit = 4 * 1024 * 1024) {
   });
 }
 
-await openTarget(target, { first: true });
+// ---- 启动 ----
+// 端口先开，工程在后台打开。页面立刻可以显示上次的画布和真实进度；依赖模型的接口一律等工程就绪后再回答，
+// 不返回半成品。页面侧见 web/lib/startup.js。
+const startup = { ready: false, phase: 'scan', done: 0, total: 0, error: null, startedAt: Date.now() };
+const opening = openTarget(target, { first: true, onProgress: progress => Object.assign(startup, { done: 0, total: 0 }, progress) })
+  .then(() => { startup.ready = true; });
+opening.catch((error) => {
+  startup.error = String(error?.message || error);
+  console.error('[启动] 工程未能打开：', error);
+  process.send?.({ failed: startup.error });
+  process.exitCode = 1;
+  // 留出时间让页面取到原因。
+  setTimeout(() => process.exit(1), 400);
+});
+
+function startupState(withCanvas) {
+  const { startedAt, ...state } = startup;
+  const abs = path.resolve(target), project = PROJECT || store.getProjectByPath(abs);
+  return { ...state, elapsedMs: Date.now() - startedAt, project: { name: project?.name || path.basename(abs), path: abs },
+    ...(withCanvas && !startup.ready && project && { canvas: canvasMemory.view(project.id), page: store.getSetting('ui.last-view.' + project.id) }) };
+}
+/** 静态文件、启动进度和推送通道与工程内容无关，工程打开之前就能回答。 */
+const servedWhileOpening = pathname => pathname === '/api/startup' || pathname === '/api/stream' ||
+  !(pathname.startsWith('/api/') || pathname === '/mcp');
 
 // 回调是 async：/mcp 端点里要 await body 读取；其他端点不受影响（同步 return 路径不变）
 export const server = http.createServer(async (req, res) => {
   if (!/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(req.headers.host || '')) {
     return json(res, { ok: false, error: 'forbidden host' }, 403);
   }
-  // 请求体可能稍后才读完，工程身份必须在进入请求时固定。
-  req.projectId = PROJECT.id;
-  req.sessionRevision = sessionRevision;
   // 畸形请求目标（如 "//["）会让 new URL 抛异常，必须挡在 try 内，
   // 否则异常冒泡成未捕获异常，整个进程退出
   let u;
@@ -3010,8 +3275,17 @@ export const server = http.createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('bad request');
   }
+  if (!startup.ready && !servedWhileOpening(u.pathname)) {
+    await opening.catch(() => {});
+    if (res.destroyed) return;
+    if (!startup.ready) return json(res, { ok: false, error: startup.error }, 503);
+  }
+  // 请求体可能稍后才读完，工程身份必须在进入请求时固定。
+  req.projectId = PROJECT?.id;
+  req.sessionRevision = sessionRevision;
 
   try {
+    if (u.pathname === '/api/startup') return json(res, startupState(u.searchParams.get('canvas') === '1'));
     if (req.method === 'GET' && req.headers['x-callgraph-session'] !== undefined && !currentSession(req)) {
       return sessionConflict(res);
     }
@@ -3145,7 +3419,7 @@ export const server = http.createServer(async (req, res) => {
       try { p = await readJson(req, res); } catch { return; }
       const id = typeof p.id === 'string' ? p.id : '', counted = Array.isArray(p.counts) ? p.counts.filter(kind => LIST_KINDS.includes(kind)) : null;
       if (p.kind === 'changes') {
-        const comparison = COMPARISON, quick = await quickGitChanges(MODEL);
+        const comparison = COMPARISON, quick = await quickGitChanges(MODEL.root);
         if (COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
         const lens = variantLens(MODEL);
         const items = (quick?.changedFunctions || []).map(({ id: fn, name, file, line, change }) => {
@@ -3159,7 +3433,7 @@ export const server = http.createServer(async (req, res) => {
       // 变量要等首次变量分析。只要数字时先答其余的，页面随后带 waitVariables 再问。
       if (needsVariables && !model._df && MODEL.source !== 'dot' && (!counted || p.waitVariables === true)) await ensureAnalysis(model).catch(() => {});
       if (!currentSession(req)) return sessionConflict(res);
-      const options = shownRelations();
+      const options = shownRelations(model);
       if (counted) return json(res, { ok: true, projectId: PROJECT.id, counts: relationCounts(model, id, model._df ? counted : counted.filter(kind => !['access', 'uses'].includes(kind)), options), ...(needsVariables && !model._df && { variablesPending: true }) });
       const list = relationList(model, { kind: p.kind, id }, options);
       if (!list) return json(res, { ok: false, errorCode: 'notFound', error: localizeToolError(`无法找到函数源码：${id}`, p.language) }, 404);
@@ -3392,7 +3666,7 @@ export const server = http.createServer(async (req, res) => {
         if (images.length === 2) break;
       }
       const attachments = sanitizeCodeAttachments(p.attachments);
-      const canvasLayoutRoots = (ids) => ids.map(id => remapLegacyExt(id, MODEL)).filter(Boolean);
+      const canvasLayoutRoots = (ids) => ids.flatMap(id => remapLegacyExt(id, MODEL)).filter(Boolean);
       let canvasSnapshot = reviewingPage(pageState) ? null : sanitizeCanvasLayout(p.canvasLayout);
       const snapshotPage = canvasSnapshot && latestPage();
       const snapshotView = snapshotPage ? viewSnapshot(snapshotPage) : null;
@@ -3449,87 +3723,65 @@ export const server = http.createServer(async (req, res) => {
         return { count: total, cut: total > listed || files > GIT_LIST, ...(total > listed && { shown: listed, total }) };
       };
 
-      /** 名字唯一时返回完整 ID，供界面在执行前就写明对象；重名和不存在都返回空。同名时优先取没有隐藏的。 */
-      const identifySymbol = (text) => {
-        const name = text.replace(/\(\s*\)$/, ''), { byId, byName } = MODEL._index;
-        const usable = node => node && !node.external;
-        const exact = byId.get(name) ?? byId.get('var::' + name);
-        if (usable(exact)) return exact.id;
-        const pick = (list) => {
-          const all = list.filter(usable), shown = all.filter(node => !overlay.deleted.nodes[node.id]);
-          return shown.length ? shown : all;
-        };
-        const functions = pick(byName.get(name) || []);
-        const same = functions.length ? functions : pick((MODEL.variables || []).filter(node => node.name === name));
-        return same.length === 1 ? same[0].id : '';
+      // 重名时先看当前车型；仍不唯一就把候选连同车型交给调用方，绝不取第一个。
+      const narrowToActive = (model, nodes) => {
+        const space = variantsOf(model), worlds = activeWorlds(model);
+        if (nodes.length < 2 || worlds === space.all) return nodes;
+        const live = nodes.filter(n => nodeWorlds(space, n) & worlds), own = live.filter(n => space.size(n.file));
+        return own.length ? own : live.length ? live : nodes;
       };
-
-      /**
-       * 隐藏只影响画布显示。查询照常认得隐藏的对象（canHide），结果里用 hiddenOnCanvas 注明；
-       * 要加入画布时不能悄悄恢复，写进 hidden 由调用方说明。同名时优先取没有隐藏的。
-       */
-      const resolveSymbols = (model, rawList, kind, matchPath, { canHide = false } = {}) => {
-        const resolved = [];
-        const seen = new Set();
-        const ambiguous = [];
-        const notFound = [];
-        const hidden = [];
-        const isHidden = node => Boolean(overlay.deleted.nodes[node.id]);
-        const visibleFirst = (query, nodes) => {
-          const shown = nodes.filter(node => !isHidden(node));
-          if (shown.length || canHide) return shown.length ? shown : nodes;
-          if (nodes.length) hidden.push(query);
-          return [];
-        };
-        const addAmbiguous = (query, nodes) => {
-          const chosen = variantLens(model).preferActive(nodes);
-          if (chosen) {
-            if (!seen.has(chosen.id)) { seen.add(chosen.id); resolved.push(chosen.id); }
-            return;
-          }
-          ambiguous.push({ query, candidates: nodes.slice(0, 16).map(node => node.id), ...(nodes.length > 16 && { candidateCount: nodes.length }) });
-        };
+      const ambiguity = (model, query, nodes) => {
+        const candidates = nodes.slice(0, 24), tags = candidates.map(n => distinguish(model, n).variant);
+        return { query, candidates: candidates.map(n => n.id), ...(tags.some(Boolean) ? { variants: tags.map(tag => tag || '') } : {}),
+          ...(nodes.length > candidates.length ? { candidateCount: nodes.length } : {}) };
+      };
+      // 从画布移出过不改变名字指的是谁：裸名字照样有歧义，完整 ID 照样读得到，结果由 markHidden 注明。
+      const resolveSymbols = (model, rawList, kind, matchPath) => {
+        const resolved = [], seen = new Set(), ambiguous = [], notFound = [], { byId, byName, varsByName } = model._index;
+        const take = (id) => { if (!seen.has(id)) { seen.add(id); resolved.push(id); } };
         const items = Array.isArray(rawList) ? rawList : typeof rawList === 'string' && rawList.trim() ? [rawList] : [];
         for (const raw of items) {
           const text = String(raw || '').trim();
           if (!text) continue;
           const clean = kind === 'fn' ? text.replace(/\(\s*\)$/, '').trim() : text;
-          const exact = model._index.byId.get(clean) ?? (kind === 'var' ? model._index.byId.get('var::' + clean) : undefined);
-          const validExact = exact && !exact.external &&
-            (kind === 'var' ? exact.kind === 'var' : exact.kind !== 'var' && !exact.headerSymbol);
-          if (validExact) {
-            if (isHidden(exact) && !canHide) hidden.push(text);
-            else if (!seen.has(exact.id)) { seen.add(exact.id); resolved.push(exact.id); }
+          const exact = byId.get(clean);
+          if (exact && !exact.external && (kind === 'var' ? exact.kind === 'var' : exact.kind !== 'var' && !exact.headerSymbol)) {
+            take(exact.id);
             continue;
           }
-          const known = hidden.length;
+          let matches;
           if (kind === 'var') {
-            let byName = visibleFirst(text, (model.variables || []).filter(v =>
-              v.name === clean || v.name.toLowerCase() === clean.toLowerCase()));
-            if (byName.length > 1 && matchPath) byName = byName.filter(matchPath);
-            if (byName.length === 1) {
-              if (!seen.has(byName[0].id)) { seen.add(byName[0].id); resolved.push(byName[0].id); }
-            } else if (byName.length > 1) {
-              addAmbiguous(text, byName);
-            } else if (hidden.length === known) notFound.push(text);
+            const common = byId.get('var::' + clean);
+            // 公共定义与各车型定义并存时，裸名字不能直接当成公共的那个。
+            if (common?.kind === 'var' && !varsByName?.get(clean)?.some(v => v.id !== common.id && !v.isStatic)) {
+              take(common.id);
+              continue;
+            }
+            matches = (model.variables || []).filter(v => v.name === clean || v.name.toLowerCase() === clean.toLowerCase());
           } else {
-            let matches = (model._index.byName.get(clean) || []).filter(n => !n.external);
+            matches = (byName.get(clean) || []).filter(n => !n.external);
             if (!matches.length) {
               const lower = clean.toLowerCase();
               matches = (model.functions || []).filter(n => !n.external && n.name.toLowerCase() === lower);
             }
-            matches = visibleFirst(text, matches);
-            if (matches.length > 1 && matchPath) matches = matches.filter(matchPath);
-            if (matches.length === 1) {
-              if (!seen.has(matches[0].id)) { seen.add(matches[0].id); resolved.push(matches[0].id); }
-            } else if (matches.length > 1) {
-              addAmbiguous(text, matches);
-            } else if (hidden.length === known) notFound.push(text);
           }
+          if (matches.length > 1 && matchPath) matches = matches.filter(matchPath);
+          matches = narrowToActive(model, matches);
+          if (matches.length === 1) take(matches[0].id);
+          else if (matches.length) ambiguous.push(ambiguity(model, text, matches));
+          else notFound.push(text);
         }
-        return { resolved, ambiguous, notFound, hidden };
+        return { resolved, ambiguous, notFound };
       };
-      const hiddenError = names => ({ ok: false, error: tr('hiddenOnCanvas', { names: names.join(', ') }), hiddenOnCanvas: names });
+
+      /** 名字唯一时返回完整 ID，供界面在执行前就写明对象；重名和不存在都返回空。 */
+      const identifySymbol = (text) => {
+        for (const kind of ['fn', 'var']) {
+          const { resolved, ambiguous } = resolveSymbols(MODEL, [text], kind);
+          if (resolved.length || ambiguous.length) return resolved[0] || '';
+        }
+        return '';
+      };
 
       /** 没找到的名字附上最接近的完整 ID，模型不必再单独搜索一次。 */
       const missing = (model, names) => {
@@ -3539,9 +3791,9 @@ export const server = http.createServer(async (req, res) => {
       };
 
       const collectCanvasLabelContext = async (model, page) => {
-        const roots = (page?.roots || []).map((id) => remapLegacyExt(id, model)).filter((id) => model._index.byId.has(id));
+        const roots = (page?.roots || []).flatMap((id) => remapLegacyExt(id, model)).filter((id) => model._index.byId.has(id));
         const expansions = normalizeExpansions((page?.expansions || [])
-          .map((s) => ({ ...s, root: remapLegacyExt(s.root, model) }))
+          .flatMap((s) => remapLegacyExt(s.root, model).map((root) => ({ ...s, root })))
           .filter((s) => model._index.byId.has(s.root) && model._index.byId.get(s.root).kind !== 'var'));
         const scopes = [
           ...roots.map((r) => ({ root: r, up: Number(page?.up) || 0, down: Number(page?.down) || 0 })),
@@ -3551,7 +3803,7 @@ export const server = http.createServer(async (req, res) => {
         const edgeMap = new Map();
         const perRoot = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
         for (const scope of scopes) {
-          const part = subgraph(model, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false });
+          const part = subgraph(model, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false, worlds: activeWorlds(model) });
           for (const n of part.nodes) {
             if (!overlay.deleted.nodes[n.id] && n.kind !== 'var') nodeIds.add(n.id);
           }
@@ -3660,7 +3912,7 @@ export const server = http.createServer(async (req, res) => {
           }
           const fnTasks = new Set();
           try {
-            const trace = traceToTasks(model, id, { limit: 30 });
+            const trace = traceToTasks(model, id, { limit: 30, worlds: activeWorlds(model) });
             for (const chain of trace.upstreamChains || []) {
               if (chain.taskId) fnTasks.add(chain.taskId);
               for (const nodeId of chain.path || []) claim(`fn:${nodeId}`, id);
@@ -3807,7 +4059,7 @@ export const server = http.createServer(async (req, res) => {
         const own = new Set(targets.map(branchOf).filter(Boolean));
         if (includeUpstream && targets.length) {
           await breathe();
-          const { callers, taskIds } = nearbyCallers(model, targets, 6);
+          const { callers, taskIds } = nearbyCallers(model, targets, 6, activeWorlds(model));
           for (const id of callers) if (twins.size || !own.has(branchOf(id))) note(id, taskIds.has(id));
         }
         const competing = competingBranches(byPrefix.keys());
@@ -3834,6 +4086,9 @@ export const server = http.createServer(async (req, res) => {
           if (selectedIds.has(id)) continue;
           const fn = model._index?.byId?.get(id);
           if (!fn?.name) continue;
+          // 用户已经在界面上选定了这个车型，不必再问。
+          const active = activeWorlds(model), space = variantsOf(model);
+          if (active !== space.all && space.size(fn.file) && (nodeWorlds(space, fn) & active)) continue;
           // 只有车型目录之间的同名函数需要确认；模型已用完整 ID 指明的普通同名函数不再追问。
           const own = variantBranchOf(model, fileOfNodeId(model, id));
           const siblings = !own ? [] : (model._index.byName.get(fn.name) || [])
@@ -4564,7 +4819,7 @@ export const server = http.createServer(async (req, res) => {
         }
         if (name === 'trace_upstream') {
           const rawFns = Array.isArray(args.functions) ? args.functions : (args.name ? [args.name] : []);
-          const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, rawFns, 'fn', null, { canHide: true });
+          const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, rawFns, 'fn');
           if (!resolved.length) {
             return {
               ok: false,
@@ -4604,11 +4859,11 @@ export const server = http.createServer(async (req, res) => {
           const offset = listOffset(args);
           const trace = (side, version, id) => {
             const keyFor = edge => evidenceEdgeKey(edge, version, COMPARISON);
-            const upstream = direction === 'down' ? null : traceToTasks(side, id, { limit });
+            const worlds = activeWorlds(side), upstream = direction === 'down' ? null : traceToTasks(side, id, { limit, worlds });
             // 分派表候选过多时图上没有连线，入口要从表的调用点继续向上找。
             const tableCallers = unlinkedTableCallers(side).get(id) || [];
             if (upstream && !upstream.totalTasks) for (const { from, line } of tableCallers.slice(0, 3)) {
-              const found = traceToTasks(side, from, { limit });
+              const found = traceToTasks(side, from, { limit, worlds });
               for (const [i, chain] of found.upstreamChains.entries()) {
                 if (upstream.upstreamTasks.some(task => task.id === chain.taskId)) continue;
                 upstream.upstreamTasks.push(found.upstreamTasks[i]);
@@ -4622,16 +4877,18 @@ export const server = http.createServer(async (req, res) => {
             // 隐藏只影响画布显示，调用关系照常列出，隐藏的连线单独标明。
             const relations = (edges, end) => (edges || []).filter(isCallEvidence).map(e => ({ [end]: e[end], kind: e.kind, line: e.line,
               ...(e.via && { via: e.via }), ...(e.inferred && { inferred: true }), ...(e.resolution && { resolution: e.resolution }),
+              ...(e.ambiguous && { ambiguous: true }), ...(e.absent && { absent: true }), ...(e.variants && { variants: e.variants }),
               ...(overlay.deleted.edges[keyFor(e)] && { hiddenEdge: true }) }));
             const callers = relations(side._index?.inAdj?.get(id), 'from');
             const callees = direction === 'up' ? null : relations(side._index?.outAdj?.get(id), 'to');
             const downstreamPaths = [], seenPaths = new Set();
             let reachedEnds = 0, unexplored = 0;
             if (direction === 'down' || direction === 'both') {
-              const stack = [{ node: id, path: [id], edgeKeys: [], maybe: [] }];
+              const walk = variantWalk(side);
+              const stack = [{ node: id, path: [id], edgeKeys: [], maybe: [], worlds: walk.start(id) }];
               while (stack.length && downstreamPaths.length < 24 && reachedEnds < 200) {
                 const cur = stack.shift();
-                const outs = (side._index?.outAdj?.get(cur.node) || []).filter((e) => isCallEvidence(e) && !cur.path.includes(e.to));
+                const outs = (side._index?.outAdj?.get(cur.node) || []).filter((e) => isCallEvidence(e) && !cur.path.includes(e.to) && walk.step(cur.worlds, e, e.to));
                 if (!outs.length || cur.path.length > depth) {
                   if (cur.path.length > 1) {
                     // 同一条路径的多个调用点各有链路卡，但只占一个路径名额。
@@ -4644,7 +4901,7 @@ export const server = http.createServer(async (req, res) => {
                 for (const e of outs) {
                   if (stack.length >= 2000) { unexplored++; continue; }
                   stack.push({ node: e.to, path: [...cur.path, e.to], edgeKeys: [...cur.edgeKeys, keyFor(e)],
-                    maybe: [...cur.maybe, Boolean(possibleCall(e))] });
+                    maybe: [...cur.maybe, Boolean(possibleCall(e))], worlds: walk.step(cur.worlds, e, e.to) });
                 }
               }
               unexplored += stack.length;
@@ -4664,7 +4921,7 @@ export const server = http.createServer(async (req, res) => {
               ...(tableCallers.length && { tableCallers: tableCallers.slice(0, 20), tableNote: tr('trace.table') }),
             };
           };
-          const sides = callEvidenceSides(MODEL, COMPARISON);
+          const sides = callEvidenceSides(MODEL, COMPARISON, resolved);
           const traces = [];
           for (const [version, side] of sides) for (const id of resolved.slice(0, TRACED_FUNCTIONS)) {
             if (!side._index.byId.has(id)) continue;
@@ -4686,7 +4943,7 @@ export const server = http.createServer(async (req, res) => {
           }
           assertActive();
           // 只问一个函数时写明一共几个直接调用者、哪些没有确认，界面据此给出清单。
-          const callers = resolved.length === 1 && direction !== 'down' && !COMPARISON ? uncertainCallers(MODEL, resolved[0], shownRelations()) : null;
+          const callers = resolved.length === 1 && direction !== 'down' && !COMPARISON ? uncertainCallers(sides[0][1], resolved[0], shownRelations()) : null;
           const cut = resolved.length > TRACED_FUNCTIONS || traces.some(item => item.downstreamPathsTruncated || item.upstreamTasksOmitted ||
             item.directCallersOmitted || item.directCalleesOmitted);
           return {
@@ -4720,9 +4977,9 @@ export const server = http.createServer(async (req, res) => {
           }
           // 展开当前画布实际可见节点，确保通过 up/down 带进来的被排除车型节点也能彻底去掉。
           const visibleFnIds = new Set();
-          const baseRoots = (before.roots || []).map((id) => remapLegacyExt(id, MODEL)).filter((id) => MODEL._index.byId.has(id));
+          const baseRoots = (before.roots || []).flatMap((id) => remapLegacyExt(id, MODEL)).filter((id) => MODEL._index.byId.has(id));
           const baseExps = normalizeExpansions((before.expansions || [])
-            .map((s) => ({ ...s, root: remapLegacyExt(s.root, MODEL) }))
+            .flatMap((s) => remapLegacyExt(s.root, MODEL).map((root) => ({ ...s, root })))
             .filter((s) => MODEL._index.byId.has(s.root)));
           const scopes = [
             ...baseRoots.map((r) => ({ root: r, up: Number(before.up) || 0, down: Number(before.down) || 0 })),
@@ -4730,7 +4987,7 @@ export const server = http.createServer(async (req, res) => {
           ];
           const perRoot = Math.max(120, Math.floor(600 / Math.max(1, baseRoots.length)));
           for (const scope of scopes) {
-            const part = subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false });
+            const part = subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false, worlds: activeWorlds() });
             for (const n of part.nodes) {
               if (!overlay.deleted.nodes[n.id] && n.kind !== 'var') visibleFnIds.add(n.id);
             }
@@ -4744,10 +5001,11 @@ export const server = http.createServer(async (req, res) => {
             const exact = [clean, 'var::' + clean].find(id => visibleFnIds.has(id) || shownVars.includes(id));
             const nameOf = id => MODEL._index.byId.get(id).name;
             const matching = test => [...visibleFnIds, ...shownVars].filter(id => test(nameOf(id)));
-            let matches = exact ? [exact] : matching(name => name === clean);
-            if (!matches.length) matches = matching(name => name.toLowerCase() === clean.toLowerCase());
-            if (matches.length > 1) ambiguous.push({ query: clean, candidates: matches });
-            else if (matches.length) removeIdSet.add(matches[0]);
+            let found = exact ? [exact] : matching(name => name === clean);
+            if (!found.length) found = matching(name => name.toLowerCase() === clean.toLowerCase());
+            const matches = narrowToActive(MODEL, found.map(id => MODEL._index.byId.get(id)));
+            if (matches.length > 1) ambiguous.push(ambiguity(MODEL, clean, matches));
+            else if (matches.length) removeIdSet.add(matches[0].id);
             else notFound.push(clean);
           }
           if (ambiguous.length) {
@@ -4866,9 +5124,11 @@ export const server = http.createServer(async (req, res) => {
             }));
             const page = latestPage();
             const labelCtx = await collectCanvasLabelContext(activeModel, page);
+            const { dimensions } = variantInfo();
             return {
               ok: true,
               project: PROJECT.name,
+              ...(dimensions.length ? { vehicles: dimensions.map(({ id, active, values }) => ({ dimension: id, active, values: values.map(v => v.value) })) } : {}),
               ...listPage('canvasRoots', page?.roots || [], 40),
               ...listPage('tasks', tasks, 40),
               ...labelCtx,
@@ -4879,7 +5139,8 @@ export const server = http.createServer(async (req, res) => {
             const twin = lens.distinguish(node);
             return twin ? { variant: twin.tag, sameName: twin.count } : {};
           };
-          const functions = kind === 'var' ? [] : search(activeModel, query, Infinity);
+          const space = variantsOf(activeModel), worlds = activeWorlds(activeModel);
+          const functions = kind === 'var' ? [] : search(activeModel, query, Infinity, { worlds });
           // 首次变量分析在大工程里要十几秒。没有指明要查变量时只等片刻，变量在后台继续分析，结果里注明。
           const analyzed = kind === 'fn' || COMPARISON || activeModel.source === 'dot' || Boolean(activeModel._df) ||
             await analysisWithin(activeModel, kind === 'var' ? 300_000 : functions.length ? ANALYSIS_GRACE_MS : ANALYSIS_EMPTY_GRACE_MS);
@@ -4890,15 +5151,19 @@ export const server = http.createServer(async (req, res) => {
           const accesses = COMPARISON && variables.length ? new Map(comparisonGlobals(COMPARISON).map(v => [v.id, v])) : null;
           const countOf = (id, key) => (accesses ? accesses.get(id)?.[key]?.length : activeModel._df?.[key].get(id)?.size) || 0;
           // 函数很多时仍给变量留几个位置，避免全局变量完全不出现。
-          const variableSlots = Math.min(variables.length, Math.max(limit - functions.length, Math.min(5, Math.floor(limit / 4))));
+          // limit 按名字计：一个函数或变量在各车型里的几份一起返回，只占一个名额。
+          const entries = new Set(functions.map(fn => `${fn.name}\0${space.family(fn.file)}`)).size;
+          const variableSlots = Math.min(variables.length, Math.max(limit - entries, Math.min(5, Math.floor(limit / 4))));
+          const names = new Set([...new Set(variables.map(v => v.name))].slice(0, variableSlots));
+          const listedVariables = space.none ? variables.slice(0, variableSlots) : variables.filter(v => names.has(v.name));
           // 比较时行号属于其中一个版本：已删除的定义只在修改前，其余取修改后。
           const versionOf = node => !COMPARISON || !node.change || node.change === 'existing' ? {}
             : { change: node.change, lineVersion: node.change === 'deleted' ? 'before' : 'after' };
           const tableCallers = COMPARISON ? null : unlinkedTableCallers(activeModel);
           const matches = [
-            ...functions.slice(0, limit - variableSlots).map(fn => ({ id: fn.id, name: fn.name, kind: 'fn', file: fn.file, line: fn.line, fanIn: fn.fanIn, fanOut: fn.fanOut,
+            ...search(activeModel, kind === 'var' ? '' : query, limit - variableSlots, { worlds }).map(fn => ({ id: fn.id, name: fn.name, kind: 'fn', file: fn.file, line: fn.line, fanIn: fn.fanIn, fanOut: fn.fanOut,
               ...(tableCallers?.has(fn.id) && { tableCallers: tableCallers.get(fn.id).length }), ...versionOf(fn), ...describe(fn) })),
-            ...variables.slice(0, variableSlots).map(v => ({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, writers: countOf(v.id, 'writers'), readers: countOf(v.id, 'readers'), ...versionOf(v), ...describe(v) })),
+            ...listedVariables.map(v => ({ id: v.id, name: v.name, kind: 'var', file: v.file, line: v.line, writers: countOf(v.id, 'writers'), readers: countOf(v.id, 'readers'), ...versionOf(v), ...describe(v) })),
           ];
           const total = functions.length + variables.length;
           let edited = null;
@@ -4913,6 +5178,9 @@ export const server = http.createServer(async (req, res) => {
             ...(!analyzed && { variablesPending: tr('variablesPending') }),
             ...(!total && { similar: nearMisses(activeModel, query, 5) }) };
         }
+        /** 调用边交给助手时不能丢掉的几项：说不清是哪一份、只在哪些车型成立、这里没有定义。 */
+        const callMarks = ({ ambiguous, variants, absent, setAside, callee }) => ({ ...(ambiguous && { ambiguous: true }), ...(variants && { variants }), ...(setAside && { setAside }),
+          ...(absent && { absent: true, definedIn: (MODEL._index.byName.get(callee) || []).map(fn => fn.id).slice(0, 12) }) });
         if (name === 'read_function') {
           const readSingleFunction = async (fnId, encoding) => {
             const q = new URLSearchParams({ id: fnId });
@@ -4952,7 +5220,8 @@ export const server = http.createServer(async (req, res) => {
               taskPeriods: src.taskPeriods,
               upstreamTasks: src.upstreamTasks?.slice(0, 12) || [],
               ...(src.totalTasks > 12 && { upstreamTasksOmitted: src.totalTasks - 12 }),
-              ...listPage('calls', (src.calls || []).map(c => ({ to: c.to, callee: c.callee, line: c.line })), CALL_LIST),
+              ...listPage('calls', (src.calls || []).map(c => ({ to: c.to, callee: c.callee, line: c.line, ...callMarks(c) })), CALL_LIST),
+              ...((src.calls || []).some(c => c.ambiguous) && { callsNote: tr('calls.ambiguous') }),
               ...listPage('indirectCalls', (MODEL.indirectCalls || []).filter(ic => ic.caller === src.id), 40),
               ...listPage('varAccess', src.varAccess || [], CALL_LIST),
               ...(twin && { variant: twin.tag, sameName: twin.count }),
@@ -4963,7 +5232,7 @@ export const server = http.createServer(async (req, res) => {
             ? args.names
             : [String(args.name || args.id || '').trim()].filter(Boolean);
           if (!rawNames.length) return { ok: false, error: '请提供函数名 name 或批量 names 列表' };
-          const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, rawNames, 'fn', null, { canHide: true });
+          const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, rawNames, 'fn');
           if (!resolved.length) {
             return { ok: false, error: ambiguous.length ? '函数名重名，请改用候选中的完整「文件::函数名」' : `未找到函数：${rawNames[0]}`, ambiguous, ...missing(MODEL, notFound) };
           }
@@ -5039,7 +5308,7 @@ export const server = http.createServer(async (req, res) => {
           let targetFnNames = new Set();
           let unknownFn = false;
           if (fnQuery) {
-            const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, [fnQuery], 'fn', null, { canHide: true });
+            const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, [fnQuery], 'fn');
             unknownFn = notFound.length > 0;
             for (const id of [...resolved, ...ambiguous.flatMap(a => a.candidates)]) {
               targetFnIds.add(id);
@@ -5118,8 +5387,8 @@ export const server = http.createServer(async (req, res) => {
           const skipped = rawEdges.slice(MAX_CALL_EDGES).map(item => `${item?.from ?? ''} -> ${item?.to ?? ''}`);
           for (const item of rawEdges.slice(0, MAX_CALL_EDGES)) {
             if (!item || typeof item !== 'object') continue;
-            const fromRes = resolveSymbols(MODEL, [item.from], 'fn', null, { canHide: true });
-            const toRes = resolveSymbols(MODEL, [item.to], 'fn', null, { canHide: true });
+            const fromRes = resolveSymbols(MODEL, [item.from], 'fn');
+            const toRes = resolveSymbols(MODEL, [item.to], 'fn');
             if (fromRes.ambiguous.length) { ambiguous.push(...fromRes.ambiguous); continue; }
             if (toRes.ambiguous.length) { ambiguous.push(...toRes.ambiguous); continue; }
             if (!fromRes.resolved.length) { notFound.push(String(item.from || '')); continue; }
@@ -5151,7 +5420,7 @@ export const server = http.createServer(async (req, res) => {
           const existingPairs = new Set(currentList.map(pairOf));
           const absent = removing ? resolvedEdges.filter(edge => !existingPairs.has(pairOf(edge))) : [];
           if (removing && absent.length === resolvedEdges.length) {
-            return { ok: false, error: tr('edges.missing'), notRemoved: absent.map(({ from, to }) => ({ from, to })), ...(notFound.length && { notFound }) };
+            return { _step: { errorCode: 'notFound' }, ok: false, error: tr('edges.missing'), notRemoved: absent.map(({ from, to }) => ({ from, to })), ...(notFound.length && { notFound }) };
           }
           let nextList;
           let newlyAddedCount = 0;
@@ -5343,7 +5612,6 @@ export const server = http.createServer(async (req, res) => {
           const explicitGroups = [];
           for (const g of args.groups || []) {
             const fns = resolveGroupSymbols(g.functions, 'fn'), vars = resolveGroupSymbols(g.vars, 'var');
-            if (fns.hidden.length || vars.hidden.length) return hiddenError([...fns.hidden, ...vars.hidden]);
             if (!fns.resolved.length || fns.ambiguous.length || vars.ambiguous.length || fns.notFound.length || vars.notFound.length) {
               return { ok: false, error: '分组符号无法确定：' + g.name, ambiguous: [...fns.ambiguous, ...vars.ambiguous],
                 notFound: [...fns.notFound, ...vars.notFound] };
@@ -5352,10 +5620,8 @@ export const server = http.createServer(async (req, res) => {
             if (explicitGroups.some(group => group.name === name)) return { ok: false, error: '分组书签名称重复：' + name };
             explicitGroups.push({ name, fnIds: fns.resolved, varIds: vars.resolved, taskNames: [] });
           }
-          const fnRes = hasExplicitFns ? resolveGroupSymbols(args.functions, 'fn') : { resolved: filterByPath(defaultFnIds), ambiguous: [], notFound: [], hidden: [] };
-          const varRes = hasExplicitVars ? resolveGroupSymbols(args.vars, 'var') : { resolved: filterByPath(defaultVarIds), ambiguous: [], notFound: [], hidden: [] };
-          const hiddenNames = [...fnRes.hidden, ...varRes.hidden];
-          if (hiddenNames.length && !fnRes.resolved.length && !varRes.resolved.length) return hiddenError(hiddenNames);
+          const fnRes = hasExplicitFns ? resolveGroupSymbols(args.functions, 'fn') : { resolved: filterByPath(defaultFnIds), ambiguous: [], notFound: [] };
+          const varRes = hasExplicitVars ? resolveGroupSymbols(args.vars, 'var') : { resolved: filterByPath(defaultVarIds), ambiguous: [], notFound: [] };
           // 按改动自动分组时每组各存一个书签，不受一张画布 80 个函数的限制；其余情况先取前 80 个，剩下的在结果里列出。
           const splitting = !custom && !COMPARISON && args.fromGit && args.splitByGroup !== false && !hasExplicitFns;
           let actualFnIds = custom ? [...new Set(explicitGroups.flatMap(g => g.fnIds))]
@@ -5418,6 +5684,9 @@ export const server = http.createServer(async (req, res) => {
           if (!grouped) actualFnIds = actualFnIds.slice(0, MAX_CANVAS_BATCH);
           const scopes = grouped ? splitGroups : [{ name: '', fnIds: actualFnIds, varIds }];
           const pathFilter = { includePaths, excludePaths };
+          // 点名要加入的函数以前移出过：先恢复，否则加入以后仍然看不见。
+          const removedEarlier = COMPARISON || snapshotId ? [] : [...new Set([...actualFnIds, ...varIds])].filter(id => overlay.deleted.nodes[id]);
+          if (removedEarlier.length) write(() => setRemoved({ nodes: removedEarlier }, true, 'ai'));
           const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
           const isNode = id => targetModel._index.byId.has(id) && !hidden[id] && !targetModel._index.byId.get(id).external;
           const assignedFns = new Set(actualFnIds);
@@ -5614,7 +5883,7 @@ export const server = http.createServer(async (req, res) => {
             addedNames: [...new Set(addedNames)].slice(0, 30),
             ...(notAdded.length && { ...listPage('notAdded', notAdded, 200), notAddedNote: tr('notAdded', { max: MAX_CANVAS_BATCH }) }),
             ...(deletedFnIds.length && listPage('deletedFunctions', deletedFnIds, 60)),
-            ...(hiddenNames.length && { hiddenOnCanvas: hiddenNames }),
+            ...(removedEarlier.length && { shownAgain: removedEarlier, shownAgainNote: tr('shownAgain') }),
             autoTaskLabels,
             ...(createdBookmarks.length ? { bookmarks: createdBookmarks, activeBookmark: createdBookmarks[0].name } : {}),
             ...listPage('roots', composed.page.roots, 30),
@@ -5699,9 +5968,9 @@ export const server = http.createServer(async (req, res) => {
           if (exact && !exact.external) {
             return { resolved: [exact.id], ambiguous: [], notFound: [] };
           }
-          const fnRes = resolveSymbols(MODEL, [text], 'fn', null, { canHide: true });
+          const fnRes = resolveSymbols(MODEL, [text], 'fn');
           if (fnRes.resolved.length || fnRes.ambiguous.length) return fnRes;
-          return resolveSymbols(MODEL, [text], 'var', null, { canHide: true });
+          return resolveSymbols(MODEL, [text], 'var');
         };
         if (name === 'inspect_dataflow') {
           const rawTarget = String(args.target || '').trim();
@@ -5842,7 +6111,7 @@ export const server = http.createServer(async (req, res) => {
           const addToCanvas = args.addToCanvas !== false;
           if (addToCanvas && COMPARISON) return { ok: false, error: tr('walk.compare'), _step: { errorCode: 'comparison' } };
           // 一份导览只能讲述一个版本。优先修改后，删除的根可回到修改前。
-          const side = callEvidenceSides(MODEL, COMPARISON).reverse().find(([, m]) => !COMPARISON || seedIds.every(id => m._index.byId.has(id)));
+          const side = callEvidenceSides(MODEL, COMPARISON, seedIds).reverse().find(([, m]) => !COMPARISON || seedIds.every(id => m._index.byId.has(id)));
           if (!side) return { ok: false, error: tr('walk.versions'), _step: { errorCode: 'comparison' } };
           const [traceVersion, source] = side;
           const sliceNodes = new Map(); // 节点 ID → 相对根的有向层级
@@ -5874,10 +6143,10 @@ export const server = http.createServer(async (req, res) => {
           };
           for (const upstream of [true, false]) {
             if (upstream ? direction === 'down' : direction === 'up') continue;
-            const visited = new Set(seedIds.filter(id => sliceNodes.has(id)));
-            const queue = [...visited].map(id => ({ id, d: 0 }));
+            const walk = variantWalk(source);
+            const queue = seedIds.filter(id => sliceNodes.has(id)).map(id => ({ id, d: 0, worlds: walk.start(id) })).filter(item => item.worlds);
             while (queue.length && sliceNodes.size < 40) {
-              const { id, d } = queue.shift();
+              const { id, d, worlds } = queue.shift();
               if (d >= depth) continue;
               let edges;
               if (source._index.byId.get(id)?.kind === 'var') {
@@ -5892,11 +6161,12 @@ export const server = http.createServer(async (req, res) => {
               for (const e of edges) {
                 const peer = upstream ? e.from : e.to;
                 const key = presentationEdgeKey(e);
-                if (!allowId(peer) || overlay.deleted.edges[key]) continue;
+                if (!allowId(peer) || overlay.deleted.edges[key] || !walk.step(worlds, e, peer)) continue;
                 const relation = e.df ? e.kind + ':' + key : key;
                 if (!seenEdge.has(relation)) { seenEdge.add(relation); sliceEdges.push(e); }
                 if (!sliceNodes.has(peer)) sliceNodes.set(peer, (upstream ? -1 : 1) * (d + 1));
-                if (!visited.has(peer)) { visited.add(peer); queue.push({ id: peer, d: d + 1 }); }
+                const onward = walk.next(worlds, e, peer);
+                if (onward) queue.push({ id: peer, d: d + 1, worlds: onward });
                 if (sliceNodes.size >= 40) break;
               }
             }
@@ -6352,7 +6622,8 @@ export const server = http.createServer(async (req, res) => {
           ...(message && !step?.errorCode && { errorCode: toolErrorCode(message) }) });
         try {
           const result = await executeAiTool(name, args, call);
-          const output = isReadOnlyAiTool(name, args) ? markHidden(result) : result;
+          // 改图的工具没做成时列出的候选也要注明，用户才知道其中一份是自己移出过的
+          const output = edits && result.ok !== false ? result : markHidden(result);
           const { error, note } = output;
           return { ...output, _step: facts(output._step, output.ok === false && error),
             ...(typeof error === 'string' && { error: localizeToolError(error, p.language) }),
@@ -6916,7 +7187,7 @@ export const server = http.createServer(async (req, res) => {
     function pickEntryId() {
       if (!MODEL.functions.length) return null;
       const pool = MODEL.focusFile ? MODEL.functions.filter((f) => f.file === MODEL.focusFile) : MODEL.functions;
-      const deg = (id) => (MODEL._index.outAdj.get(id) || []).length;
+      const deg = (id) => countCalls(MODEL._index.outAdj.get(id) || []);
       const entries = pool
         .filter((f) => !(MODEL._index.inAdj.get(f.id) || []).length)
         .sort((a, b) => deg(b.id) - deg(a.id));
@@ -7216,6 +7487,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/stats') {
+      const S = await currentStats();
       const tasks = () => COMPARISON ? [
         ...projectTasks(COMPARISON.beforeModel).map(task => ({ ...task, version: 'before' })),
         ...projectTasks(COMPARISON.afterModel).map(task => ({ ...task, version: 'after' })),
@@ -7254,8 +7526,41 @@ export const server = http.createServer(async (req, res) => {
       });
     }
 
+    // 车型：列出识别到的维度与取值，设置当前车型（value 为 null 表示全部）。
+    if (u.pathname === '/api/variants') {
+      if (req.method !== 'POST') {
+        const model = MODEL, build = await buildSelection(model);
+        if (!currentSession(req) || MODEL !== model) return sessionConflict(res);
+        return json(res, { ...variantInfo(), ...(build && { build }) });
+      }
+      if (!guardWrite(req, res)) return;
+      let p;
+      try { p = await readJson(req, res); } catch { return; }
+      if (p.projectId != null && p.projectId !== PROJECT.id) return json(res, { ok: false, error: '工程已切换，请重试' }, 409);
+      const { dimensions, rests } = variantsOf(MODEL);
+      if (!dimensions.length) return bad(res, '当前工程没有识别到互斥的车型目录');
+      const wanted = isPlainObject(p.active) ? p.active : { [p.dimension ?? dimensions[0].id]: p.value ?? null };
+      // 维度改过名的旧选择换成现在的叫法，留着会在清除以后又冒出来。
+      const optionsOf = d => [...dimensions[d].values, rests[d]], saved = activeVariants();
+      const next = Object.fromEntries(dimensions.flatMap(({ id }, d) => { const value = activeValue({ id }, optionsOf(d), saved); return value === null ? [] : [[id, value]]; }));
+      for (const [id, value] of Object.entries(wanted)) {
+        const at = dimensions.findIndex(d => d.id === id);
+        if (at < 0) return bad(res, `没有这个维度：${id}，可选：${dimensions.map(d => d.id).join('、')}`);
+        if (value !== null && !optionsOf(at).includes(value)) return bad(res, `没有这个取值：${value}，可选：${optionsOf(at).join('、')}`);
+        if (value === null) delete next[id];
+        else next[id] = value;
+      }
+      store.setSetting(activeVariantsKey(PROJECT.id), next);
+      broadcastChange('variants.active', p.actor === 'ai' ? 'ai' : 'user', { active: next, clientId: req.headers['x-callgraph-client'] });
+      return json(res, { ok: true, ...variantInfo() });
+    }
+
     if (u.pathname === '/api/tree') {
-      return json(res, buildFileTree(MODEL));
+      if (u.searchParams.get('compact') !== '1') return json(res, buildFileTree(MODEL));
+      // 工程可以改名，只缓存根目录以下的部分。
+      const { _index: index } = MODEL;
+      if (!compactTrees.has(index)) compactTrees.set(index, JSON.stringify(compactTree(buildFileTree(MODEL))[1]));
+      return sendJson(res, `[${JSON.stringify(ROOT_LABEL)},${compactTrees.get(index)}]`);
     }
 
     // 当前工程身份：前端用它显示工程名、判断是否需要提示「代码已变更」
@@ -7450,7 +7755,7 @@ export const server = http.createServer(async (req, res) => {
           if (!currentSession(req) || MODEL !== model || requestId !== comparisonRequest) return sessionConflict(res);
           const candidates = (comparison.git?.noSourceChanges ? [] : [...comparison.model.functions, ...comparison.model.variables])
             .filter((n) => !n.external)
-            .map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind, ...comparisonItem(n) }));
+            .map((n) => ({ id: n.id, name: n.name, file: n.file, line: n.line, kind: n.kind, ...distinguish(comparison.model, n), ...comparisonItem(n) }));
           comparisonPreview = comparison.model ? { id: randomUUID(), projectId: PROJECT.id, model: MODEL, comparison,
             refresh, candidateIds: new Set(candidates.map((n) => n.id)) } : null;
           return json(res, { ok: true, preview: { id: comparisonPreview?.id ?? null, projectId: PROJECT.id, refresh,
@@ -7719,6 +8024,7 @@ export const server = http.createServer(async (req, res) => {
     // 导出会话：标注 + 删除记录 + 手工布局 + 书签 + 操作历史，打成单个 .cgx
     if (u.pathname === '/api/session/export') {
       const withEvents = u.searchParams.get('events') !== '0';
+      const S = await currentStats();
       const eventsTotal = store.countEvents(PROJECT.id);
       const savedPage = store.getSetting('ui.last-view.' + PROJECT.id);
       const payload = {
@@ -7767,6 +8073,18 @@ export const server = http.createServer(async (req, res) => {
           if (MODEL.source !== 'dot' && Array.isArray(p.manualNodes) && p.manualNodes.some((item) => item?.kind === 'var')) {
             await ensureAnalysis(MODEL);
             if (!currentSession(req)) return sessionConflict(res);
+          }
+
+          // 会话可能导出自车型划分不同的旧版本，变量 id 先换成当前的。
+          const importedText = JSON.stringify([p.overlay, p.bookmarks]) || '';
+          if (MODEL.source !== 'dot' && usesVariants(importedText, MODEL) && hasStaleVariables(importedText, MODEL)) {
+            await ensureAnalysis(MODEL);
+            if (!currentSession(req)) return sessionConflict(res);
+            const remap = variableRemapper(MODEL);
+            if (p.overlay) p.overlay = remap.overlay(p.overlay);
+            p.bookmarks = p.bookmarks?.map((bookmark) => {
+              try { return isPlainObject(bookmark) ? remap.page(bookmark) : bookmark; } catch { return bookmark; }
+            });
           }
 
           const ov = p.overlay || {};
@@ -7940,8 +8258,8 @@ export const server = http.createServer(async (req, res) => {
           const at = Number(p.eventId);
           if (!Number.isSafeInteger(at) || at <= 0) return bad(res, 'eventId 必须是正整数');
           if (!store.hasEvent(PROJECT.id, at)) return bad(res, '当前工程没有此历史事件');
-          let restored = store.overlayAt(PROJECT.id, at);
-          let restoredView = store.viewAt(PROJECT.id, at);
+          let { overlay: restored, view: restoredView } = await historyAt(at);
+          if (!currentSession(req)) return sessionConflict(res);
           let restoredPage, checkpointId, bookmark;
           // 覆盖状态与记 restore_point 必须同事务：否则中途崩溃会留下
           // 「状态已回退、时间轴上却看不出发生过恢复」的库，后续回放全乱
@@ -8012,24 +8330,59 @@ export const server = http.createServer(async (req, res) => {
         return json(res, { ok: true, projectId: PROJECT.id, ...searchObjects(MODEL, q, { kinds: u.searchParams.get('kinds').split(','), limit }),
           ...(variablesMissing() && { variablesPending: true }) });
       }
-      // 界面只取前 40 条。MCP 带 offset 查询，需要知道总数、有没有列完、哪些在画布上隐藏了。
+      // 界面只取前 40 条，all 为 1 时全部给出。MCP 带 offset 查询，需要知道总数、有没有列完、哪些从画布移出过。
       const paged = u.searchParams.has('offset');
       const offset = Math.max(0, Math.trunc(Number(u.searchParams.get('offset'))) || 0);
-      const limit = paged ? Math.max(1, Math.min(200, Math.trunc(Number(u.searchParams.get('limit'))) || 40)) : 40;
-      const found = search(MODEL, q, paged ? Infinity : limit);
-      const results = found.slice(offset, offset + limit).map((f) => ({
+      const limit = Math.max(1, Math.min(200, Math.trunc(Number(u.searchParams.get('limit'))) || 40));
+      const { list: found, total } = searchPage(MODEL, q, paged || u.searchParams.get('all') === '1' ? Infinity : 40, { worlds: activeWorlds() });
+      const list = (paged ? found.slice(offset, offset + limit) : found).map((f) => ({
         id: f.id,
         name: f.name,
         file: f.file,
         line: f.line,
         isStatic: f.isStatic,
-        inCount: (MODEL._index.inAdj.get(f.id) || []).length,
-        outCount: (MODEL._index.outAdj.get(f.id) || []).length,
+        ...identify(MODEL, f),
+        inCount: countCalls(MODEL._index.inAdj.get(f.id) || []),
+        outCount: countCalls(MODEL._index.outAdj.get(f.id) || []),
         ...(paged && overlay.deleted.nodes[f.id] && { hidden: true }),
       }));
-      if (!paged) return json(res, results);
-      const nextOffset = offset + results.length < found.length ? offset + results.length : null;
-      return json(res, { results, total: found.length, truncated: nextOffset !== null, nextOffset });
+      if (paged) {
+        const nextOffset = offset + list.length < total ? offset + list.length : null;
+        return json(res, { results: list, total, truncated: nextOffset !== null, nextOffset });
+      }
+      return json(res, u.searchParams.get('detail') === '1' ? { list, total } : list);
+    }
+
+    // 一个名字的全部定义；带 id 时给出这份定义的源码，供选择前核对。
+    if (u.pathname === '/api/definitions' && req.method === 'GET') {
+      const id = u.searchParams.get('id'), model = MODEL, comparison = COMPARISON;
+      if (id === null) {
+        const name = u.searchParams.get('name') || '';
+        // 完整的「文件::函数名」只对应它自己。
+        const exact = model._index.byId.get(name), only = exact && exact.kind !== 'var' && !exact.external;
+        return json(res, { ok: true, projectId: PROJECT.id, name, definitions: definitionsNamed(model, only ? exact.name : name)
+          .filter(item => !only || item.id === name)
+          .map(item => ({ ...item, ...(!comparison && overlay.deleted.nodes[item.id] ? { hidden: true } : {}) })) });
+      }
+      const { model: side } = traceContext(id), fn = side._index.byId.get(id);
+      if (!fn?.file || fn.external || fn.manual) return json(res, { ok: false, error: '找不到这个函数的源码' }, 404);
+      const lines = decodeSource(await readIndexedSourceBytes(side, fn.file, comparison)).split(/\r\n|\n|\r/);
+      if (!currentSession(req)) return sessionConflict(res);
+      // 同一个文件里按条件写了几份时，line 指明看哪一份。
+      const { line, endLine = line } = fn.branches?.find(branch => branch.line === Number(u.searchParams.get('line'))) ?? fn;
+      const last = Math.min(endLine, line + 199, lines.length);
+      return json(res, { ok: true, id, file: fn.file, line, endLine, lines: lines.slice(line - 1, last) });
+    }
+
+    // 当前构建配置之外的源文件：不带 q 只给数量，带 q 在里面找函数定义。
+    if (u.pathname === '/api/definitions/outside' && req.method === 'GET') {
+      const model = MODEL, query = (u.searchParams.get('q') || '').trim(), outside = await sourcesOutsideBuild(model);
+      if (!currentSession(req) || MODEL !== model) return sessionConflict(res);
+      const { config, files } = outside || { config: '', files: [] };
+      const found = query && files.length ? await analysisJob('outside', () => ({ files, query })) : { matches: [], total: 0 };
+      if (!currentSession(req) || MODEL !== model) return sessionConflict(res);
+      return json(res, { ok: true, projectId: PROJECT.id, active: !!outside, config, files: files.length,
+        ...(query ? {} : { paths: files.slice(0, 2000).map(file => file.rel) }), ...found });
     }
 
     if (u.pathname === '/api/view') {
@@ -8100,14 +8453,23 @@ export const server = http.createServer(async (req, res) => {
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
-      const varSel = { want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
-        groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res) };
+      // 页面主画布的请求：show 会成为下次打开时的预览，restore 是打开工程后的第一张，沿用上次的排版。
+      const canvas = u.searchParams.get('canvas');
+      const varSel = { restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+        groupMode, preview: u.searchParams.get('preview') === '1', picker: u.searchParams.get('picker') === '1', signal: responseSignal(res),
+        ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
       if (COMPARISON && at > 0) return bad(res, '比较视图不支持回看普通工程历史');
-      const reviewSnapshot = at > 0 && useSnapshot ? store.viewAt(PROJECT.id, at) : undefined;
+      const history = at > 0 ? await historyAt(at) : null;
+      if (history && !currentSession(req)) return sessionConflict(res);
+      const reviewSnapshot = history && useSnapshot ? history.view : undefined;
       const withReviewSnapshot = (view) => reviewSnapshot === undefined ? view
         : { ...view, reviewSnapshot, reviewBookmark: bookmarkCtx(store.bookmarkAt(PROJECT.id, at)) };
-      const viewOverlay = at > 0 ? store.overlayAt(PROJECT.id, at) : overlay;
+      const viewOverlay = history?.overlay ?? overlay;
+      const reply = (view) => {
+        if (canvas && !COMPARISON && !at && !varSel.preview) canvasMemory.remember(PROJECT.id, view, viewLayouts.get(view));
+        return json(res, withReviewSnapshot(view));
+      };
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
@@ -8120,39 +8482,34 @@ export const server = http.createServer(async (req, res) => {
         return json(res, withReviewSnapshot(view));
       }
       if (emptyRequested && !roots.length && !expansions.length && !varSel.want.length) {
-        return json(res, withReviewSnapshot({
-          ...emptyCanvasView(groupMode), ...(COMPARISON ? { comparison: comparisonInfo() } : {}),
-        }));
+        return reply({ ...emptyCanvasView(groupMode), ...(COMPARISON ? { comparison: comparisonInfo() } : {}) });
       }
       if (!roots.length) {
         if (COMPARISON) return json(res, await buildView(COMPARISON.roots, 0, 0, group, null, varSel, viewOverlay, previous));
         if (expansions.length) {
-          return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+          return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
         }
         if (emptyRequested) {
-          return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+          return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
         }
         if (!MODEL.functions.length && !MODEL.headerSymbols?.length) {
           if (varSel.want.length) {
-            return json(res, withReviewSnapshot(await buildView([], up, down, group, df, varSel, viewOverlay, previous)));
+            return reply(await buildView([], up, down, group, df, varSel, viewOverlay, previous));
           }
-          return json(res, withReviewSnapshot(emptyCanvasView(groupMode)));
+          return reply(emptyCanvasView(groupMode));
         }
         // 默认：入度为 0 的入口函数（如 main / ISR）；单文件模式优先该文件
         const pool = MODEL.focusFile
           ? [...MODEL.functions, ...(MODEL.headerSymbols || [])].filter((f) => f.file === MODEL.focusFile)
           : MODEL.functions.length ? MODEL.functions : MODEL.headerSymbols;
-        const deg = (id) => (MODEL._index.outAdj.get(id) || []).length;
+        const deg = (id) => countCalls(MODEL._index.outAdj.get(id) || []);
         const entries = pool
           .filter((f) => !(MODEL._index.inAdj.get(f.id) || []).length)
           .sort((a, b) => deg(b.id) - deg(a.id));
         const pick = entries[0] || [...pool].sort((a, b) => deg(b.id) - deg(a.id))[0] || MODEL.functions[0] || MODEL.headerSymbols?.[0];
-        return json(
-          res,
-          withReviewSnapshot(await buildView([pick.id], up, down, group, df, varSel, viewOverlay, previous))
-        );
+        return reply(await buildView([pick.id], up, down, group, df, varSel, viewOverlay, previous));
       }
-      return json(res, withReviewSnapshot(await buildView(roots, up, down, group, df, varSel, viewOverlay, previous)));
+      return reply(await buildView(roots, up, down, group, df, varSel, viewOverlay, previous));
     }
 
     if (u.pathname === '/api/trace-to-task' && req.method === 'GET') {
@@ -8167,7 +8524,7 @@ export const server = http.createServer(async (req, res) => {
       let context;
       try { context = traceContext(id, q.get('version')); } catch (err) { return bad(res, err.message); }
       if (!context.model._index.byId.has(id)) return json(res, { ok: false, error: '此版本找不到该节点' }, 404);
-      return json(res, { ok: true, id, traceVersion: context.traceVersion, ...traceToTasks(context.model, id, { offset, limit }) });
+      return json(res, { ok: true, id, traceVersion: context.traceVersion, ...traceToTasks(context.model, id, { offset, limit, worlds: activeWorlds(context.model) }) });
     }
 
     if (u.pathname === '/api/node') {
@@ -8176,17 +8533,27 @@ export const server = http.createServer(async (req, res) => {
       if (!fn) return json(res, { error: 'not found' }, 404);
       const { model: traceModel, traceVersion } = traceContext(id);
       const getCallOrder = callOrderForEdges(MODEL, COMPARISON);
+      // 只有名字的一端（ext::）也写明工程里有几份同名定义，由用户选择。
+      const peerOf = (peerId) => {
+        const peer = MODEL._index.byId.get(peerId);
+        if (!peer || peer.external) return { namesakes: MODEL._index.byName.get(peerId.slice(5))?.length || 0 };
+        return { file: peer.file, line: peer.line, ...identify(MODEL, peer) };
+      };
       const detailEdge = (e) => ({
         ...(COMPARISON ? comparisonStatus(e, COMPARISON.statusOverrides.edges, e.comparisonKey || edgeKeyOf(e))
           : { ...e, change: overlay.edges?.[annotationEdgeKey(overlay.edges, e, MODEL)]?.change || 'existing' }),
         callNumbers: getCallOrder(e),
         // 调用语句所在的文件：页面据此打开源码，不从标识里拆路径
         file: MODEL._index.byId.get(e.from)?.file || '',
+        peer: peerOf(e.from === id ? e.to : e.from),
+        ...(e.absent && { absentIn: tellAbsent(variantsOf(MODEL), e, activeWorlds()) }),
       });
+      // 选定车型以外的「这里没有定义」，以及每个车型都有实现时只差「其余车型」的，都不占一行。
+      const worthTelling = e => !e.absent || tellAbsent(variantsOf(MODEL), e, activeWorlds()) !== null;
       const chain = new Set(fn.impactChainIds);
       return json(res, {
-        node: publicNode(COMPARISON ? comparisonStatus(fn, COMPARISON.statusOverrides.nodes, id) : fn),
-        traceVersion, ...traceToTasks(traceModel, id),
+        node: { ...publicNode(COMPARISON ? comparisonStatus(fn, COMPARISON.statusOverrides.nodes, id) : fn), ...identify(MODEL, fn) },
+        traceVersion, ...traceToTasks(traceModel, id, { worlds: activeWorlds(traceModel) }),
         callSequence: callSequence(COMPARISON?.afterModel || MODEL, id),
         ...(COMPARISON ? { previousCallSequence: callSequence(COMPARISON.beforeModel, id),
           changePoints: COMPARISON.changePoints.filter(point => chain.has(point.id)),
@@ -8195,7 +8562,7 @@ export const server = http.createServer(async (req, res) => {
         inEdges: (fn.headerSymbol ? (MODEL.headerEdges || []).filter((e) => e.to === id) : MODEL._index.inAdj.get(id) || [])
           .map(detailEdge),
         outEdges: (fn.headerSymbol ? (MODEL.headerEdges || []).filter((e) => e.from === id) : MODEL._index.outAdj.get(id) || [])
-          .map(detailEdge),
+          .filter(worthTelling).map(detailEdge),
         overlay: overlay.nodes?.[id] || {},
       });
     }
@@ -8232,7 +8599,7 @@ export const server = http.createServer(async (req, res) => {
       return (comparison ? comparisonDataflow(comparison, fnId, dir) : dataflowFor(model, fnId, dir))
         .then((r) => {
           if (!currentSession(req)) return sessionConflict(res);
-          if (!comparison && r.fn) r.fn.taskPeriods = taskPeriods(model).get(r.fn.id) || [];
+          if (!comparison && r.fn) r.fn.taskPeriods = periodsWithin(model, taskPeriods(model).get(r.fn.id) || [], activeWorlds(model));
           return json(res, { ...r, projectId: PROJECT.id, comparisonId: comparison?.id ?? null, sessionRevision });
         })
         .catch((err) => {
@@ -8289,13 +8656,13 @@ export const server = http.createServer(async (req, res) => {
         await ensureAnalysis(model);
         if (revision !== sessionRevision || MODEL !== model) return sessionConflict(res);
       }
-      const g = subgraph(MODEL, rootId, { up, down, maxNodes: 600 });
+      const g = subgraph(MODEL, rootId, { up, down, maxNodes: 600, worlds: activeWorlds() });
       if (COMPARISON) {
         g.nodes = g.nodes.map((n) => comparisonStatus(n, COMPARISON.statusOverrides.nodes, n.id));
         g.edges = g.edges.map((e) => comparisonStatus(e, COMPARISON.statusOverrides.edges, e.comparisonKey || edgeKeyOf(e)));
       }
       g.nodes = g.nodes.map((n) => withMacroName(n, overlay, macroNameDefault()));
-      g.nodes = withTaskPeriods(g.nodes, MODEL, COMPARISON);
+      g.nodes = withTaskPeriods(g.nodes, MODEL, COMPARISON, activeWorlds()).map(n => ({ ...n, ...distinguish(MODEL, n) }));
       const getCallOrder = callOrderForEdges(MODEL, COMPARISON);
       g.edges = g.edges.map(e => ({ ...e, callNumbers: getCallOrder(e) }));
       const byId = new Map(g.nodes.map((n) => [n.id, n]));
@@ -8782,28 +9149,8 @@ export const server = http.createServer(async (req, res) => {
             edgeKeys = edgeKeys.filter((key) => Object.hasOwn(overlay.deleted.edges, key));
             if (!nodeIds.length && !edgeKeys.length) return json(res, { ok: true, nodes: 0, edges: 0 });
           }
-          const counts = store.transaction(() => {
-            const counts = store.setDeleted(PROJECT.id, { nodes: nodeIds, edges: edgeKeys }, restore);
-            store.appendEvent(PROJECT.id, {
-              op: restore ? 'delete.restore' : 'delete',
-              target: nodeIds.length === 1 && !edgeKeys.length ? nodeIds[0] : null,
-              // 回放要区分节点和边，不能只留一个拼接字符串
-              after: { nodes: nodeIds, edges: edgeKeys, view: currentViewSnapshot() },
-              ctx: canvasCtx(currentPage()),
-              actor: p.actor === 'ai' ? 'ai' : 'user',
-            });
-            return counts;
-          });
-          for (const id of nodeIds) {
-            if (restore) delete overlay.deleted.nodes[id];
-            else overlay.deleted.nodes[id] = 1;
-          }
-          for (const k of edgeKeys) {
-            if (restore) delete overlay.deleted.edges[k];
-            else overlay.deleted.edges[k] = 1;
-          }
-          broadcastChange(restore ? 'delete.restore' : 'delete', p.actor === 'ai' ? 'ai' : 'user');
-          json(res, { ok: true, nodes: counts.nodes, edges: counts.edges, ...(restore && { restored: { nodes: nodeIds, edges: edgeKeys } }) });
+          const counts = setRemoved({ nodes: nodeIds, edges: edgeKeys }, restore, p.actor === 'ai' ? 'ai' : 'user');
+          json(res, { ok: true, nodes: counts.nodes, edges: counts.edges });
         })
         .catch((err) => {
           if (!res.headersSent) json(res, { ok: false, error: String(err.message || err) }, 500);
@@ -8890,6 +9237,7 @@ server.once('listening', () => {
   const actual = server.address().port;
   console.log(`[服务] http://localhost:${actual}`);
   if (process.send) process.send({ ready: true, port: actual });
+  opening.then(() => process.send?.({ opened: true }), () => {});
 });
 
 if (PORT === 0) {
@@ -8917,3 +9265,7 @@ server.on('error', (err) => {
 });
 
 if (PORT !== 0) server.listen(PORT, '127.0.0.1');
+
+// 被其他模块导入时，导入完成仍表示工程已经打开。
+await opening.catch(() => {});
+await statsPending;

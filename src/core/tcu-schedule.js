@@ -3,6 +3,7 @@ import path from 'node:path';
 import { decodeSource } from './source-files.js';
 import { collectArgs, lex } from './lexer.js';
 import { matchBrace } from './extract.js';
+import { linkTargets, variantIndex } from './variants.js';
 
 const MAX_CONFIG_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
@@ -98,16 +99,11 @@ export function staticSchedule(tokens, file, macros) {
   return rows;
 }
 
-export function applyStaticSchedule(rows, byName) {
+export function applyStaticSchedule(rows, byName, space = variantIndex(null)) {
   for (const { names, file, us, source } of rows) {
-    const targets = new Set();
-    for (const name of names) {
-      const candidates = byName.get(name) || [];
-      const local = candidates.filter(fn => fn.file === file);
-      const visible = local.length ? local : candidates.filter(fn => !fn.isStatic);
-      if (visible.length === 1) targets.add(visible[0]);
-    }
-    if (targets.size === 1) ([...targets][0].scheduleRows ??= []).push({ us, source });
+    const found = names.map(name => linkTargets(space, byName.get(name) || [], file)).filter(list => list.length);
+    // 公共调度表里的任务在各车型各有实现时，每个实现都按这一行调度。
+    if (new Set(found.map(list => list[0].name)).size === 1) for (const fn of found[0]) (fn.scheduleRows ??= []).push({ us, source });
   }
 }
 

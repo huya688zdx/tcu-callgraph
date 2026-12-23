@@ -95,12 +95,12 @@ test('几百个调用者一次给全，数字和清单一致', async t => {
   assert.equal((await (await post('/api/ai/list', { id: 'lib.c::Lib_Pop', counts: ['callers'] })).json()).counts.callers.total, n);
 });
 
-test('Git 改动的清单不受回答里 40 个的上限限制', async t => {
+test('Git 改动的清单不受回答里 200 个的上限限制', async t => {
   const git = (dir, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' });
-  const body = k => Array.from({ length: 60 }, (_, i) => `int Many_${i}(void) { return ${i + k}; }`).join('\n') + '\n';
+  const body = k => Array.from({ length: 230 }, (_, i) => `int Many_${i}(void) { return ${i + k}; }`).join('\n') + '\n';
   const { post } = await toolBench(t, { 'many.c': body(0) }, { prepare: dir => { git(dir, 'init', '-q'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'base'); fs.writeFileSync(path.join(dir, 'many.c'), body(1)); } });
   const list = await (await post('/api/ai/list', { kind: 'changes' })).json();
-  assert.deepEqual([list.total, list.items.length, list.files, list.items[0].change], [60, 60, 1, 'modified']);
+  assert.deepEqual([list.total, list.items.length, list.files, list.items[0].change], [230, 230, 1, 'modified']);
   const none = await toolBench(t, { 'a.c': 'void A(void) {}\n' });
   assert.equal((await (await none.post('/api/ai/list', { kind: 'changes' })).json()).unavailable, true, '不是 Git 工程时写明，而不是写没有改动');
 });

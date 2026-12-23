@@ -13,8 +13,8 @@ function filesByName(model) {
   return fileIndexes.get(files);
 }
 
-/** 源码里就能确定是谁的调用；经函数表、指针或补上的连线到达的只是候选。 */
-export const certainEdge = edge => !edge.inferred && !edge.dynamicDispatch && !(edge.kind === 'fnptr' && edge.resolution !== 'exact') && edge.resolution !== 'unresolved';
+/** 源码里就能确定是谁的调用；经函数表、指针或补上的连线到达的、看不出是哪一份同名定义的，只是候选。 */
+export const certainEdge = edge => !edge.inferred && !edge.ambiguous && !edge.dynamicDispatch && !(edge.kind === 'fnptr' && edge.resolution !== 'exact') && edge.resolution !== 'unresolved';
 const surelyReached = new WeakMap(); // 调用边 → { 任务: 只沿确定的调用能到达的函数 }
 function reachedFrom(model, task) {
   const { outAdj } = model._index;

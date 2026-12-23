@@ -3,14 +3,17 @@
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
+import { finishOpening, showOpening, untilOpened } from './lib/startup.js';
 import { els, state, cam, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { shortNames } from './lib/scope-diff.js';
-import { fit, stopCamAnim, constrainCam, onScreen, showBoxes } from './lib/camera.js';
+import { fit, holdCommon, stopCamAnim, constrainCam, onScreen, showBoxes } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, saveHistory, restoreHistory, undo, redo } from './lib/history.js';
 import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
+import { loadVariants, variantCaption } from './lib/variants.js';
+import { chooseDefinition } from './lib/definitions.js';
 import { renderLabelPanel, deleteSelectedLabel } from './lib/label-panel.js';
 import { buildSVG } from './lib/svg.js';
 import { buildPNG, saveExport } from './lib/export.js';
@@ -103,6 +106,7 @@ function recordViewEvent(op = 'view.snapshot') {
     .catch((error) => console.warn(t('app.viewEventFailed'), error));
 }
 
+let ambiguousNames = [], movedFrom = {};
 /**
  * opts.binding：这份画布属于哪个书签，null 表示未命名。画布和绑定在同一步安装；
  * 不传表示仍是原来那份画布上的改动，绑定不变。
@@ -153,7 +157,7 @@ async function loadView(rootId, opts = {}) {
     const kept = !state.at && opts.back?.view && opts.back.view.sessionRevision === state.view?.sessionRevision ? opts.back.view : null;
     data = kept ? withPresentNotes(kept, state.view, edgeKey)
       : await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
-        at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
+        canvas: opts.restore ? 'restore' : 'show', at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
     if (seq !== viewSeq) return;
     pendingVarChoices.clear();
@@ -220,10 +224,14 @@ async function loadView(rootId, opts = {}) {
   if (!incremental && (empty || data.empty)) state.ctxBox = null;
   const rootNode = data.nodes.find((n) => n.id === state.root);
   els.rootName.textContent = rootNode
-    ? `· ${rootNode.name}${state.roots.length > 1 ? ` +${state.roots.length - 1}` : ''}`
+    ? `· ${[rootNode.name, variantCaption(rootNode)].filter(Boolean).join(' · ')}${state.roots.length > 1 ? ` +${state.roots.length - 1}` : ''}`
     : '';
   if (data.truncated && !data.comparison) els.rootName.textContent += ` · ${t('compare.truncated')}`;
   els.rootName.title = els.rootName.textContent;
+  // 还没指明的入口留在展开范围里，每次都由服务端重新给出，存档和重新打开以后仍在。
+  ambiguousNames = data.ambiguousNames || [];
+  movedFrom = data.movedFrom || {};
+  syncAmbiguousName();
   syncTreeSelection(state.roots);
   renderVars();
   const keepCam = !fitOnLoad && Boolean(priorView?.nodes.length);
@@ -244,13 +252,7 @@ async function loadView(rootId, opts = {}) {
   } else if (keepCam && !opts.keepViewport) {
     // 加入以后画面不动：选中的函数停在原处，没有选中的就按大家的共同位移。新增的在画面外时，由提示行带过去。
     const anchor = data.nodes.find((n) => n.id === startedSelected && oldNodes.has(n.id));
-    const common = anchor ? [anchor] : data.nodes.filter((n) => oldNodes.has(n.id));
-    if (common.length) {
-      for (const axis of ['x', 'y']) {
-        const shifts = common.map((n) => oldNodes.get(n.id)[axis] - n[axis]).sort((a, b) => a - b);
-        cam[axis] += shifts[Math.floor(shifts.length / 2)] * cam.k;
-      }
-    }
+    holdCommon(priorView.nodes, anchor ? [anchor] : data.nodes);
   }
   if (opts.selectAdded && !startedSelected && !selected && addedNodes.length === 1 && addedNodes[0].kind !== 'var') {
     applySelection(state, { node: addedNodes[0].id, group: addedNodes[0].group });
@@ -281,6 +283,38 @@ async function announceKept(left) {
     actionLabel: t('bookmark.draftOpen'), onAction: () => hooks.reopenDraft(left.canvas).catch(reportCanvasError) });
 }
 hooks.announceKept = announceKept;
+
+/** 旧画布里只存了名字、工程里却有几份定义的入口：不替用户取第一份，留一个按钮请他指明。 */
+const ambiguousName = document.getElementById('ambiguousName'), ambiguousDismiss = document.getElementById('ambiguousDismiss');
+function syncAmbiguousName() {
+  const [name] = ambiguousNames;
+  ambiguousName.hidden = !name;
+  ambiguousDismiss.hidden = !name;
+  if (!name) return;
+  ambiguousName.textContent = t(movedFrom[name] ? 'definition.moved' : 'definition.pending', { name });
+  ambiguousName.title = movedFrom[name] ? t('definition.movedHint', { file: movedFrom[name] }) : '';
+}
+const unresolvedRoot = (id, name) => (id === `ext::${name}` || (movedFrom[name] && id === `${movedFrom[name]}::${name}`));
+/** 从画布范围里去掉一个还没指明的入口。 */
+function settleName(name) {
+  state.expansions = state.expansions.filter(({ root }) => !unresolvedRoot(root, name));
+  state.roots = state.roots.filter((root) => !unresolvedRoot(root, name));
+  ambiguousNames = ambiguousNames.filter(other => other !== name);
+  syncAmbiguousName();
+}
+ambiguousDismiss?.addEventListener('click', () => {
+  settleName(ambiguousNames[0]);
+  void savePage(true).catch((error) => console.warn(t('app.scopeSaveFailed'), error));
+});
+ambiguousName?.addEventListener('click', () => {
+  const [name] = ambiguousNames;
+  void chooseDefinition(name, { pick: async (id) => {
+    settleName(name);
+    try { await (state.view?.nodes.length ? hooks.addFunction(id) : loadView(id, { recordOp: 'view.snapshot' })); }
+    catch (error) { reportCanvasError(error); }
+  } });
+});
+document.addEventListener('callgraph:langchange', syncAmbiguousName);
 
 // 面板与交互模块通过钩子回调入口，避免循环依赖
 hooks.loadView = loadView;
@@ -339,6 +373,14 @@ hooks.removeMissing = () => {
     step: { key: 'step.remove', params: { n: gone.size } },
     empty: !roots.length && !expansions.length });
 };
+// 上一个还在排版时又加一个：排队逐个加入，不互相顶掉。
+let lastAdd = Promise.resolve();
+const addNow = hooks.addFunction;
+hooks.addFunction = (...args) => {
+  const adding = lastAdd.then(() => addNow(...args));
+  lastAdd = adding.catch(() => {});
+  return adding;
+};
 hooks.removeFunction = (id) => removeFunctions([id]);
 hooks.removeFunctions = removeFunctions;
 hooks.clearCanvas = clearCanvas;
@@ -356,6 +398,10 @@ hooks.renderDetail = renderDetail;
 hooks.syncComparison = syncComparison;
 // live.js 收到 AI 改动推送后用它刷新画面（保留视角）；函数声明有提升，这里可以先引用
 hooks.reloadKeepCam = reloadKeepCam;
+hooks.variantChanged = async () => {
+  if (state.view) await reloadKeepCam();
+  if (els.search.value.trim()) await runSearch();
+};
 let comparisonPage = null;
 hooks.applyComparison = async (roots) => {
   pendingVarChoices.clear();
@@ -375,7 +421,7 @@ hooks.applyComparison = async (roots) => {
   // 之后每次 reloadKeepCam 都会按原层数展开全部保留+选中的根，把未选中的调用者/被调用者拉回图里
   state.up = 0; state.down = 0;
   resetVars();
-  await Promise.all([loadStats(), loadTree()]);
+  await Promise.all([loadStats(), loadTree(), loadVariants()]);
 };
 hooks.restoreComparison = async () => {
   pendingVarChoices.clear();
@@ -394,7 +440,7 @@ hooks.restoreComparison = async () => {
   resetVars();
   await loadView(saved.roots, { nav: false, incremental: true, expansions: saved.expansions,
     empty: !!saved.view?.empty && !saved.roots.length && !saved.expansions.length });
-  await Promise.all([loadStats(), loadTree()]);
+  await Promise.all([loadStats(), loadTree(), loadVariants()]);
 };
 
 const bookmarkSplit = document.getElementById('bookmarkSplit');
@@ -624,6 +670,7 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   if (!preserveAiChat) document.dispatchEvent(new CustomEvent('cg:project-changed'));
   void loadParsers();
   void loadBuildConfigs();
+  void loadVariants();
   const [result] = await Promise.all([
     restorePage({ isCurrent: (started) => epoch === reloadEpoch && seq + Number(started) === viewSeq }),
     loadTree(),
@@ -1334,9 +1381,24 @@ new ResizeObserver(([entry]) => {
 }).observe(document.querySelector('header'));
 resize();
 // 添加偏好与现有画布范围分开；没有已保存视图时，首屏使用默认查找层数。
+function showLastCanvas({ canvas, page }) {
+  if (!canvas?.nodes?.length || new URLSearchParams(location.search).get('root')) return false;
+  state.view = canvas;
+  state.group = canvas.groupMode !== 'flat';
+  state.groupMode = canvas.groupMode;
+  if (page?.cam) Object.assign(cam, page.cam);
+  else fit({ paint: false });
+  constrainCam();
+  draw();
+  return true;
+}
+
 (async () => {
   const myEpoch = reloadEpoch;
   const seq = viewSeq;
+  const opened = await untilOpened(showLastCanvas);
+  if (opened.error) return;
+  if (opened.preview) showOpening({ phase: 'layout' }, true);
   void loadParsers();
   void loadBuildConfigs();
   try {
@@ -1354,6 +1416,7 @@ resize();
     /* 服务端没有该接口或暂时不可达：用默认值 */
   }
   if (myEpoch !== reloadEpoch) return;
+  void loadVariants();
   const pendingRestore = restorePage({
     root: new URLSearchParams(location.search).get('root'),
     isCurrent: (started) => myEpoch === reloadEpoch && seq + Number(started) === viewSeq,
@@ -1361,6 +1424,7 @@ resize();
   void loadTree();
   void loadStats().catch((error) => console.warn(error));
   const res = await pendingRestore;
+  finishOpening();
   if (myEpoch !== reloadEpoch || res.status === 'superseded') return;
   if (res.status === 'error' || !state.view) {
     if (confirm(t('app.retryStart', { error: res.error || t('app.noView') }))) location.reload();

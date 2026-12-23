@@ -184,7 +184,7 @@ export function renderToolOutput(name, output, { maxChars = 12000, hint = '' } =
   const text = JSON.stringify(view);
   if (text.length <= maxChars) return text;
 
-  const marked = { ok: output.ok !== false, truncated: true, ...(hint && { more: hint }), ...view, truncated: true,
+  const marked = { ok: output.ok !== false, ...(hint && { more: hint }), ...view, truncated: true,
     ...(Array.isArray(view.pathBranches) && {
       pathBranches: view.pathBranches.map(branch => ({ prefix: typeof branch === 'string' ? branch : branch?.prefix })),
     }) };

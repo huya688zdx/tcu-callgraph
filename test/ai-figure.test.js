@@ -126,7 +126,8 @@ test('旧对话：没有行号的写明没有记录，已经删掉的函数按�
     { id: 'b', title: 'y', kind: 'dataflow', steps: [{ id: long }, { id: 'var::g_Slip' }] },
   ] }] }] });
   if (!page) return;
-  const { ev, read, press, settled, size } = page;
+  const { browser, ev, read, press, settled, size } = page;
+  await browser.waitFor("document.querySelector('.figs')"); // 保存的对话晚于模型设置载入
   await settled();
   assert.equal(await ev("document.querySelectorAll('.figs img').length"), 0);
   assert.deepEqual(await ev("[...document.querySelector('.figs').children].map(el => [el.querySelector('.ai-chain-title').getAttribute('aria-expanded'), el.querySelector('[data-fb=tour]')?.textContent ?? null])"),

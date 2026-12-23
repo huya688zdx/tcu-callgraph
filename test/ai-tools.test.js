@@ -98,7 +98,7 @@ test('服务端每条中文报错都有日文和英文，新增报错不会漏�
   assert.equal(localizeToolError('没有登记的报错', 'en'), '没有登记的报错');
 });
 
-test('区分标记取各自独有的目录，没有时给出最短路径；选定车型后重名自动归属', () => {
+test('区分标记取各自独有的目录，没有时给出最短路径；有车型索引时用它的标签', () => {
   assert.equal(distinguishingSegment('vehicle/Z144/calib/a.c', ['vehicle/Z144/calib/a.c', 'vehicle/Z155/calib/a.c']), 'Z144');
   assert.equal(distinguishingSegment('src/a.c', ['src/a.c', 'src/b.c']), 'a.c');
   assert.equal(distinguishingSegment('x/a/f.c', ['x/a/f.c', 'a/f.c']), 'x');
@@ -106,15 +106,13 @@ test('区分标记取各自独有的目录，没有时给出最短路径；选�
   const node = file => ({ id: file + '::f', name: 'f', file });
   const nodes = [node('v/Z1/a.c'), node('v/Z2/a.c'), node('common/a.c')];
   const model = { functions: nodes, _index: { byName: new Map([['f', nodes]]) } };
-  assert.equal(variantLens(model).preferActive(nodes), null);
   // 与车型识别模块约定的最小接口。
   const masks = { Z1: 1n, Z2: 2n };
   const tagOf = file => /v\/(Z\d)\//.exec(file)?.[1] ?? '';
   model._index.variants = { none: false, all: 3n, dimensions: [{ id: 'v', values: ['Z1', 'Z2'] }], tag: tagOf,
     mask: file => masks[tagOf(file)] ?? 0n, select: active => masks[active.v] ?? 3n };
-  const lens = variantLens(model, { v: 'Z2' });
+  const lens = variantLens(model);
   assert.deepEqual(lens.labels, ['Z1', 'Z2']);
-  assert.equal(lens.preferActive(nodes).file, 'v/Z2/a.c');
   assert.deepEqual(lens.distinguish(nodes[0]), { tag: 'Z1', count: 3 });
   assert.deepEqual(lens.distinguish(nodes[2]), { tag: 'common', count: 3 });
   assert.deepEqual(nearMisses(model, 'nothing-like-it'), []);

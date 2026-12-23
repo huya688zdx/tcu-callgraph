@@ -6,7 +6,6 @@ import { edgeCaption, isDataEdge, svgEdgeStroke } from '../../web/lib/edge-flow.
 import fs from 'node:fs';
 import path from 'node:path';
 import { stats } from './index.js';
-import { layoutElk } from './layout-elk.js';
 import { roundedPathD } from './routing.js';
 import { callNumbers, callSequence } from './call-sequence.js';
 import { needsCounterAnalysis, withTaskPeriods } from './task-periods.js';
@@ -14,6 +13,7 @@ import { buildDataflowIndex } from './dataflow.js';
 import { exportNodeFill, layoutExportEdgeLabels } from './export-svg.js';
 import { deletedEdgeMarkSvg, LABEL_PRESETS, labelSvg } from './labels.js';
 import { canvasPeriodBadge, nodePeriodBadge, periodBadgeSvg, periodSubtitle } from '../../web/lib/period-text.js';
+import { nodeSubtitle } from '../../web/lib/variant-text.js';
 
 export function buildSVGFromLayout(laid) {
   const pad = 24;
@@ -61,7 +61,7 @@ export function buildSVGFromLayout(laid) {
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(n.displayName || n.name)}</text>`
     );
     out.push(
-      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period || (n.external ? '外部符号' : `${n.file}:${n.line}`))}</text>`
+      `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 + 10).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" ${period ? 'font-size="11" font-weight="600" fill="#124B71"' : 'font-size="10.5" fill="#888780"'}>${esc(period ? nodeSubtitle(n, period) : n.external ? '外部符号' : `${n.file}:${n.line}`)}</text>`
     );
     const badge = !laid.comparison && !period && canvasPeriodBadge(n);
     if (badge) out.push(periodBadgeSvg(n, badge, esc));
@@ -108,6 +108,8 @@ async function layoutForExport(model, { root, ...opts }) {
     if (!orders.has(e.from)) orders.set(e.from, callNumbers(callSequence(model, e.from), visibleNodes));
     return { ...e, callNumbers: orders.get(e.from).get(e.to) };
   });
+  // ELK 有 1.5 MB，只在导出时才需要，不拖慢服务启动。
+  const { layoutElk } = await import('./layout-elk.js');
   return { ...await layoutElk(functions.map(publicNode), edges, { group: false, ...opts }), root };
 }
 
@@ -137,7 +139,7 @@ export async function exportHtml(model, outPath, opts = {}) {
     },
     nodes: laid.nodes.map((n) => ({
       id: n.id,
-      name: n.displayName || n.name,
+      name: [n.displayName || n.name, n.variant].filter(Boolean).join(' · '),
       file: n.file,
       line: n.line,
       period: periodSubtitle(n) || nodePeriodBadge(n)?.text || '',

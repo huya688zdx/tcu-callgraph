@@ -7,6 +7,7 @@ import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { chipLabels, describeChip, distinguishingPart, fitChips } from '../web/lib/ai-chips.js';
 import { describeUsage, USAGE_PARTS } from '../web/lib/ai-context-usage.js';
 import { ICON_NAMES, iconMarkup } from '../web/lib/ai-icons.js';
+import { removeThread } from './fixtures/ai-actions.js';
 
 const read = path => fs.readFileSync(new URL('../web/' + path, import.meta.url), 'utf8');
 
@@ -396,9 +397,7 @@ test('另一个窗口同时续写和新建对话：保存时合并并提示，�
   await send('A 再问');
   await browser.waitFor("aiStopChat.hidden && aiMessages.querySelectorAll('.ai-msg.assistant').length === 4");
   await browser.waitFor("fetch('/api/ai/chats').then(r => r.json()).then(r => r.threads.find(thread => thread.id === 't1').messages.length === 8)");
-  await browser.evaluate('aiDeleteChat.click()');
-  await browser.waitFor("document.querySelector('.confirm-modal [data-ok]')");
-  await browser.evaluate("document.querySelector('.confirm-modal [data-ok]').click()");
+  await browser.evaluate(removeThread('t1'));
   await browser.waitFor("fetch('/api/ai/chats').then(r => r.json()).then(r => !r.threads.some(thread => thread.id === 't1'))");
   assert.deepEqual((await stored()).map(thread => thread.id).sort(), ['t2', 't3'], '没有载入的 t2 仍然保留');
 });

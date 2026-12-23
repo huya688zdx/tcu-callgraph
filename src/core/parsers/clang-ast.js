@@ -373,7 +373,7 @@ export function functionModel({ node, body, context }) {
   const params = children(node).filter((child) => child.kind === 'ParmVarDecl');
   return {
     id: `${file}::${node.name}`, name: node.name, file, line, endLine: loc.end(node)?.line ?? line,
-    isStatic: node.storageClass === 'static',
+    isStatic: node.storageClass === 'static', ...(children(node).some(child => child.kind === 'WeakAttr') && { isWeak: true }),
     params: params.map((p) => loc.text(p) || [typeOf(p), p.name].filter(Boolean).join(' ')),
     signature: typeOf(node), sourceText: loc.text(node), ...fingerprintAST(body, context),
   };

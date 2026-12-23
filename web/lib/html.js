@@ -9,6 +9,10 @@ import { getLang, t } from '../i18n.js';
 import { bundle, stringsIn } from './bundle.js';
 import { outsideCounts, packView, undrawnRelations } from './light-view.js';
 
+/** 机种表列着整个工程的车型，是内部资料；离线文件只带标签和配色要用的取值清单。 */
+const withoutTable = data => data && { ...data, unmatched: undefined, dimensions: data.dimensions.map(({ source, absent, values, ...dimension }) =>
+  ({ ...dimension, values: values.map(({ label, rows, ...value }) => value) })) };
+
 export async function buildStandaloneHtml({ complete = false } = {}) {
   const view = structuredClone(state.view);
   const [content, project] = await Promise.all([(complete ? completePage : lightPage)(view), api.project()]);
@@ -113,7 +117,7 @@ async function completePage(view) {
   const snapshot = { view, cam: { ...cam }, width: els.cv.clientWidth, height: els.cv.clientHeight,
     selected: state.selected, ctxBox: state.ctxBox && { ...state.ctxBox },
     vars: [...state.vars], hiddenVars: [...state.hiddenVars],
-    theme: structuredClone(THEME), language: getLang() };
+    theme: structuredClone(THEME), language: getLang(), variants: structuredClone(withoutTable(state.variants)) };
   const right = document.getElementById('right').cloneNode(true);
   right.removeAttribute('data-mode');
   right.querySelectorAll('.fsel').forEach(wrap => wrap.replaceWith(wrap.querySelector('select')));

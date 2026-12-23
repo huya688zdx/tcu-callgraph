@@ -210,7 +210,7 @@ token 估算前后端共用 `ai-tokens.js`，权重由六个常用分词器实�
 5. 一个文件或函数都没查到时返回 `ok: false`，不能返回「0 个匹配」。没有搜索过的方向不写 0；
 6. 在 `ai-tool-outcome.js` 的 `TARGETS` / `FACTS` 里写明对象和数量，结果有上限时给出总数。
 
-查询回答的是代码，隐藏只影响画布：隐藏的函数照常出现在各项结果里，由 `markHidden` 统一写进 `hiddenOnCanvas`。加入画布时才拒绝。
+查询回答的是代码，移出画布不改变名字指的是谁：移出过的函数照常出现在各项结果里，由 `markHidden` 统一写进 `hiddenOnCanvas`，同名时仍算一个候选。点名加入画布时先恢复显示，恢复了哪几个写在 `shownAgain` 里，撤销这一轮后又回到移出的状态。
 
 源码以磁盘为准，关系以扫描为准。文件在扫描后改过时，`read_function` 按当前文件重新定位函数并写明 `editedAfterScan`；`find_symbols` 找不到时列出改过的文件里新出现的函数（`notScannedYet`）。
 
@@ -236,7 +236,7 @@ token 估算前后端共用 `ai-tokens.js`，权重由六个常用分词器实�
 
 ## 车型
 
-助手只经 `ai-variants.js` 了解车型。模型带有 `_index.variants`（`none`、`dimensions`、`tag(file)`、`mask(file)`、`select(active)`）时直接采用；没有时按同名定义所在目录的差异区分。`variantLens(model, active)` 的 `active` 形如 `{ 维度编号: 取值 }`，重名候选中恰好一个属于当前车型时自动选它，否则询问用户。
+助手只经 `ai-variants.js` 了解车型。模型带有 `_index.variants`（`none`、`dimensions`、`tag(file)`、`mask(file)`、`select(active)`）时直接采用；没有时按同名定义所在目录的差异区分。重名时先看工具栏选定的车型，仍不唯一就把候选连同车型交给模型去问用户，不取第一个（`narrowToActive`、`ambiguity`）。向上、向下的调用链只走选定的车型。
 
 没有 `_index.variants` 时，`variantBranchOf` 从目录结构推断：并列目录里过半文件的相对路径相同，或名字都是 z144、A88T、rh850 这类代号。`bsw/`、`os/` 之类的普通模块目录不算车型，不询问。
 

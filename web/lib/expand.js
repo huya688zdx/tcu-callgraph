@@ -4,7 +4,9 @@ import { state, edgeKey } from './state.js';
 import { hooks } from './hooks.js';
 import { api } from './api.js';
 import { openModal, closeModal, esc } from './modal.js';
+import { chooseDefinition } from './definitions.js';
 import { isDataEdge } from './edge-flow.js';
+import { activeValues, conflictsWith, dimensionText, dominantVariant, inListOrder, onlySome, sameDimension, variantCaption, variantsOfFile, variantTag, variantText, vehicleLabel } from './variants.js';
 
 const pickList = document.getElementById('addFunctionsList');
 const pickApply = document.getElementById('addFunctionsApply');
@@ -14,11 +16,13 @@ const pickModal = document.getElementById('addFunctionsModal');
 const pickScope = document.getElementById('addFunctionsScope');
 const pickControls = document.getElementById('addFunctionsControls');
 const pickCustomDepth = document.getElementById('addFunctionsCustomDepth');
+const pickVariants = document.getElementById('addFunctionsVariants');
 let previewOptions = null;
 let previewSequence = 0;
 let previewView = null;
 let previewTarget = null;
 let missingEdges = [];
+let previewHidden = [];
 
 function syncPickCount() {
   const inputs = [...pickList.querySelectorAll('input')];
@@ -43,8 +47,9 @@ function pickRow(node, { group, checked = false, varId, version, chips = [], des
   const key = JSON.stringify([group, node.id, varId, version]);
   const selected = previewOptions.checked.get(key) ?? checked;
   const details = [node.file && (node.line ? `${node.file}:${node.line}` : node.file), description].filter(Boolean);
+  if (node.hidden) chips = [...chips, chip(t('expand.removed'))];
   return `<label class="function-pick"><input type="checkbox" data-pick-key="${esc(key)}" data-function-id="${esc(node.id)}"${varId ? ` data-var-id="${esc(varId)}"` : ''}${selected ? ' checked' : ''}>
-    <span class="function-pick-info"><b>${esc(node.name)}</b>${chips.length ? `<span class="function-pick-chips">${chips.join('')}</span>` : ''}
+    <span class="function-pick-info"><b>${variantTag(node)}${esc(node.name)}</b>${chips.length ? `<span class="function-pick-chips">${chips.join('')}</span>` : ''}
     ${details.map(text => `<small>${esc(text)}</small>`).join('')}</span></label>`;
 }
 
@@ -54,6 +59,36 @@ function pickGroup(group, title, rows) {
   return `<section class="function-pick-group ${group}"><div class="function-pick-heading"><h3>${esc(title)}</h3>${toggle}</div>
     ${rows || `<p class="empty">${esc(t('expand.noCandidates'))}</p>`}</section>`;
 }
+
+/**
+ * 范围内的函数在几个车型各有实现时，先选车型再勾选。
+ * 默认用当前车型或画布上占多数的车型；都没有就列出全部，但不替用户勾选任何一个车型的函数。
+ */
+function renderVariantChoices(choices) {
+  previewOptions.choices = choices;
+  const { variant } = previewOptions;
+  pickVariants.innerHTML = choices.map(({ id, values }) => {
+    const { title, all } = dimensionText(id);
+    const button = (value, text, hint = '') => {
+      const on = value ? variant?.includes(value) : variant !== null && !values.some(v => variant.includes(v.value));
+      return `<button type="button" data-pick-variant="${esc(value)}" data-dimension="${esc(id)}" aria-pressed="${on}"${hint ? ` title="${esc(hint)}"` : ''}>${esc(text)}</button>`;
+    };
+    return `<div class="scope-row" role="group" aria-label="${esc(title)}"><span class="scope-label">${esc(title)}</span>
+      ${inListOrder(values).map(({ value, functions, rest }) => (rest ? button(value, variantText(value), t('variant.restHint')) : button(value, `${value} (${functions})`, vehicleLabel(value) === value ? '' : vehicleLabel(value)))).join('')}${button('', all)}</div>`;
+  }).join('') + (choices.length && previewOptions.reason && variant?.length
+    ? `<p class="detail-meta">${esc(t(previewOptions.reason, { variant: variant.map(variantText).join(' / ') }))}</p>` : '');
+}
+
+/** 先按哪个车型列：目标函数自己的，其次是选定的当前车型，再次是画布上占多数的。窗口里写明依据，换车型只要点一下。 */
+function startingVariant(fn) {
+  const usual = dominantVariant(), own = variantsOfFile(fn.id.replace(/^header::/, '').split('::')[0]);
+  const variant = [...own, ...usual.filter(label => !own.some(value => sameDimension(value, label)))];
+  return { variant: variant.length ? variant : null,
+    reason: own.length ? 'expand.byTarget' : activeValues().length ? 'expand.byActive' : usual.length ? 'expand.byMost' : '' };
+}
+
+/** 还没有车型依据、也没有明确选「全部」时，各车型的函数都不预先勾选。 */
+const undecided = node => previewOptions.variant === null && previewOptions.choices.length > 0 && (!!node.variant || onlySome(node.file));
 
 // 每个方向独立广搜，同一个函数在递归链上可能既是调用方也是被调函数。
 function callPaths(root, adjacent, depth) {
@@ -74,14 +109,25 @@ function callPaths(root, adjacent, depth) {
   return paths;
 }
 
+/** 工程里有这个函数、这些车型却没有。空数组表示正在看的车型都没有。 */
+export const absentText = variants => (variants.length ? t('definition.absent', { variants: variants.map(variantText).join(t('list.separator')) }) : t('definition.absentHere'));
+/** 凭较弱的依据只列出一份时，写明另有几份。 */
+export const asideText = ({ by, count }) => t(`definition.aside.${by}`, { n: count });
+
+/** 源码只写了名字、链接不到哪一份的调用。不列出来的话，窗口里就像没有这处调用一样。 */
+const unlinkedGroup = calls => `<section class="function-pick-group unlinked"><div class="function-pick-heading"><h3>${esc(t('expand.group.unlinked', { n: calls.length }))}</h3></div>
+  ${calls.map(({ name, definitions, absentIn }) => `<div class="function-pick"><span class="function-pick-info"><b>${esc(name)}</b><small>${esc([absentIn && absentText(absentIn), t('definition.count', { n: definitions })].filter(Boolean).join(' · '))}</small></span>
+    <button type="button" data-pick-name="${esc(name)}">${esc(t('manual.pickKnown'))}</button></div>`).join('')}</section>`;
+
 function renderRecommendations(fn, view, dataflow, shown) {
   const rec = view.recommendations || {};
+  // 移出过的函数照常列出并注明，只是不预先勾选；悄悄略过会让人以为工程里没有它。
   const hidden = new Set(rec.hiddenIds || []);
-  if (hidden.has(fn.id)) return;
-  const nodes = new Map(view.nodes.filter(node => node.kind !== 'var' && !hidden.has(node.id)).map(node => [node.id, node]));
+  const nodes = new Map(view.nodes.filter(node => node.kind !== 'var').map(node => [node.id, node]));
   const target = nodes.get(fn.id);
   const name = target?.name || fn.name;
-  document.getElementById('addFunctionsTarget').textContent = name;
+  document.getElementById('addFunctionsTarget').textContent = [name, variantCaption(target)].filter(Boolean).join(' · ');
+  renderVariantChoices(rec.variantChoices || []);
   const targetRow = target && !shown.has(fn.id)
     ? `<div class="function-pick-target">${pickRow(target, {
       group: 'target', checked: true, chips: [chip(t('expand.targetBadge'))],
@@ -90,8 +136,14 @@ function renderRecommendations(fn, view, dataflow, shown) {
 
   const incoming = new Map();
   const outgoing = new Map();
+  // 说不清指向哪一份的调用两头都在这里，经过它才到达的函数由用户自己勾选。
+  const unsure = new Set(), sure = new Set(), asides = new Map();
+  const step = (a, b) => JSON.stringify([a, b].sort());
   for (const edge of view.edges) {
     if (isDataEdge(edge) || !nodes.has(edge.from) || !nodes.has(edge.to)) continue;
+    // 只凭目录远近定下来的同样不替用户勾选。
+    (edge.ambiguous || edge.setAside?.by === 'near' ? unsure : sure).add(step(edge.from, edge.to));
+    if (edge.setAside) asides.set(edge.to, edge.setAside);
     if (!incoming.has(edge.to)) incoming.set(edge.to, []);
     if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
     incoming.get(edge.to).push(edge.from);
@@ -100,6 +152,8 @@ function renderRecommendations(fn, view, dataflow, shown) {
   const upstream = callPaths(fn.id, incoming, previewOptions.up);
   const downstream = callPaths(fn.id, outgoing, previewOptions.down);
   const callNumbers = new Map((rec.callSequence?.callees || []).map(node => [node.id, node.callNumbers]));
+  const guessed = path => path.some((id, i) => i > 0 && unsure.has(step(path[i - 1], id)) && !sure.has(step(path[i - 1], id)));
+  previewOptions.ambiguous = [...upstream.values(), ...downstream.values()].some(guessed);
   const callGroup = (paths, group, badge, style) => {
     const rows = [...paths].filter(([id]) => !shown.has(id)).map(([id, path]) => {
       const isUp = group === 'up';
@@ -107,7 +161,10 @@ function renderRecommendations(fn, view, dataflow, shown) {
       const order = !isUp && path.length === 2 ? callNumbers.get(id) : null;
       const chips = [chip(t(badge), style)];
       if (order?.length) chips.push(chip(t('expand.callOrder', { n: order.join(' / ') })));
-      return pickRow(nodes.get(id), { group, checked: true, chips, description: names.join(' → ') });
+      if (asides.has(id) && !isUp) chips.push(chip(asideText(asides.get(id))));
+      else if (guessed(path)) chips.push(chip(t('definition.ambiguous')));
+      return pickRow(nodes.get(id), { group, chips, description: names.join(' → '),
+        checked: !guessed(path) && !nodes.get(id).hidden && !path.some(step => step !== fn.id && undecided(nodes.get(step))) });
     });
     return pickGroup(group, t(`expand.group.${group}`, { name, n: rows.length }), rows.join(''));
   };
@@ -124,7 +181,9 @@ function renderRecommendations(fn, view, dataflow, shown) {
     pickRow(node, { group: 'siblings', chips: [...labels].map(label => chip(label)) })).join('');
 
   const canRestoreVars = !state.at && !state.view?.comparison;
-  const sharedVars = (dataflow?.vars || []).filter(v => canRestoreVars || !hidden.has(v.id));
+  const chosen = previewOptions.variant || [];
+  const sharedVars = (dataflow?.vars || []).filter(v => (canRestoreVars || !hidden.has(v.id)) && !conflictsWith(v.file || fn.file, chosen))
+    .map(v => ({ ...v, peers: v.peers.filter(peer => !conflictsWith(peer.file, chosen)) }));
   const accessByVariable = new Map();
   for (const v of sharedVars) {
     const key = `${v.version || ''}|${v.id}`;
@@ -154,6 +213,7 @@ function renderRecommendations(fn, view, dataflow, shown) {
   pickList.innerHTML = targetRow +
     (previewOptions.up ? callGroup(upstream, 'up', 'expand.callerBadge', 'caller-chip') : '') +
     (previewOptions.down ? callGroup(downstream, 'down', 'expand.calleeBadge', 'callee-chip') : '') +
+    (previewOptions.down && rec.unlinked ? unlinkedGroup(rec.unlinked) : '') +
     (siblingRows ? pickGroup('siblings', t('expand.group.siblings', { n: siblings.size }), siblingRows) : '') +
     (dataRows ? pickGroup('dataflow', t('expand.group.dataflow'), dataRows) : '');
 }
@@ -163,7 +223,8 @@ export async function previewAddition(fn, depths = state.addDepths) {
   if (!pickList || !state.view || window.__EXPORT) return;
   const name = fn.name || state.view.nodes.find(node => node.id === fn.id)?.name || fn.id.split('::').pop();
   const { up, down } = depths;
-  previewOptions = { fn: { ...fn, name }, up, down, customDepth: Math.max(up, down), checked: new Map() };
+  previewOptions = { fn: { ...fn, name }, up, down, customDepth: Math.max(up, down), checked: new Map(), ...startingVariant(fn), choices: [] };
+  pickVariants.replaceChildren();
   openModal('addFunctionsModal');
   const pending = loadPreview();
   const first = pickControls.querySelector('[data-scope-direction][aria-pressed="true"]') ||
@@ -206,7 +267,8 @@ async function loadPreview() {
   pickMessage.textContent = t('expand.previewLoading');
   try {
     const [view, dataflow] = await Promise.all([
-      api.view({ root: fn.id, up, down, group: false, at: state.at, preview: true }),
+      api.view({ root: fn.id, up, down, group: false, at: state.at, preview: true,
+        picker: true, ...(state.variants?.dimensions.length ? { variant: previewOptions.variant?.join('/') || 'all' } : {}) }),
       api.dataflow(fn.id, 'both').catch(() => null),
     ]);
     if (seq !== previewSequence || !pickModal.classList.contains('show')) return;
@@ -215,8 +277,12 @@ async function loadPreview() {
     const shown = new Set(previewView.nodes.map((node) => node.id));
     const existingEdges = new Set(previewView.edges.map(edgeKey));
     missingEdges = view.edges.filter((edge) => shown.has(edge.from) && shown.has(edge.to) && !existingEdges.has(edgeKey(edge)));
+    previewHidden = view.recommendations?.hiddenIds || [];
     renderRecommendations(fn, view, dataflow, shown);
     pickMessage.textContent = missingEdges.length ? t('expand.linkPreview', { n: missingEdges.length })
+      : previewOptions.variant === null && previewOptions.choices.length ? t('expand.variantHint')
+      : previewOptions.ambiguous ? t('definition.ambiguousPick')
+      : pickList.querySelector('[data-pick-name]') ? t('expand.unlinkedHint')
       : pickList.querySelector('input') ? (view.truncated ? t('expand.limit') : t('expand.cancelHint'))
       : t('expand.noItems');
     syncPickCount();
@@ -239,12 +305,33 @@ pickControls?.addEventListener('click', (event) => {
   void loadPreview();
 });
 
+pickVariants?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-pick-variant]');
+  if (!button || !previewOptions || pickControls.disabled) return;
+  const { choices } = previewOptions, value = button.dataset.pickVariant;
+  const own = choices.find(choice => choice.id === button.dataset.dimension).values.map(v => v.value);
+  previewOptions.variant = [...(previewOptions.variant || []).filter(label => !own.includes(label)), ...(value ? [value] : [])];
+  previewOptions.reason = '';
+  // 换车型等于换一批候选，之前的勾选不再适用。
+  previewOptions.checked.clear();
+  void loadPreview();
+});
+
 function ensureTargetForDataflow() {
   const target = pickList.querySelector('.function-pick-target input');
   if (target && pickList.querySelector('[data-var-id]:checked')) target.checked = true;
 }
 
+async function addDefinition(id) {
+  try {
+    await hooks.addFunction(id);
+    if (!state.view?.nodes.some(node => node.id === id)) throw new Error(t('tree.addRetry'));
+  } catch (error) { alert(error.message || t('tree.addFailed')); }
+}
+
 pickList?.addEventListener('click', (event) => {
+  const named = event.target.closest('[data-pick-name]');
+  if (named) return void chooseDefinition(named.dataset.pickName, { pick: addDefinition });
   const button = event.target.closest('[data-pick-group]');
   if (!button) return;
   const rows = [...button.closest('section').querySelectorAll('input')];
@@ -281,8 +368,9 @@ pickApply?.addEventListener('click', async () => {
   pickMessage.textContent = t('expand.adding');
   try {
     const edgeIds = edges.flatMap((edge) => [edge.from, edge.to]);
-    // 预览结果已经过滤了隐藏函数，无需为每个候选单独请求详情。
-    const view = await hooks.addFunction([...ids, ...edgeIds], { includeShown: true, restoreHidden: false, varIds });
+    // 预览已经写明哪些是移出过的，只有勾选了它们才需要逐个恢复。
+    const removed = new Set(previewHidden), restoreHidden = ids.some(id => removed.has(id));
+    const view = await hooks.addFunction([...ids, ...edgeIds], { includeShown: true, restoreHidden, varIds });
     const visible = new Set(view?.nodes.map(node => node.id));
     if (!view || ![...ids, ...varIds].every(id => visible.has(id)) ||
         !edges.every(edge => view?.edges.some(item => edgeKey(item) === edgeKey(edge)))) throw new Error(t('common.addFailed'));

@@ -21,3 +21,5 @@ export const followupTexts = `(() => {
 })()`;
 /** 从对话列表里打开一个对话。 */
 export const openThread = id => `aiThreads.click(); document.querySelector('.op[data-thread="${id}"]').click()`;
+/** 在对话列表里删除一个对话。 */
+export const removeThread = id => `aiThreads.click(); document.querySelector('.op[data-thread="${id}"]').parentElement.querySelector('.acts button:last-child').click()`;

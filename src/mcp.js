@@ -174,8 +174,15 @@ const TOOLS = [
     run: (_a, ctx) => get(ctx, '/api/tree'),
   },
   {
+    name: 'cg_variants',
+    description: '工程里互斥的车型 / 硬件目录（同名文件、同名函数各有一份，不会同时编译）：各维度的取值、函数数和当前选定的取值。active 为 null 表示未选定，此时同名函数须由用户指明车型，不能任取一个。rest 是没有自己目录的车型：全部使用公共文件，也是一个可选的取值；values 里的 replaces 是该车型顶替了几份公共文件，replaced 逐份列出。evidence 是车型的依据：build 构建配置、table 机种一览表、directory 只凭目录；build 是选定的构建配置编译到的车型。工程带有机种一览表 Project.def 时，取值按文件次序排列并附该行内容（label、rows），source 是来源文件，absent 是表里有但没有源码目录的车型；unmatched 表示有这份文件，但没有对上两个以上的车型目录；文件不说明当前是哪个车型。',
+    access: 'read',
+    inputSchema: { type: 'object', properties: {} },
+    run: (_a, ctx) => get(ctx, '/api/variants'),
+  },
+  {
     name: 'cg_search',
-    description: '按函数名搜索，返回 results（函数 id、所在文件行号、入度出度）和 total。truncated 为 true 时用 nextOffset 续查；hidden 表示该函数在画布上已隐藏。后续工具都吃这里的 id。',
+    description: '按函数名搜索，返回 results（函数 id、所在文件行号、入度出度）和 total。truncated 为 true 时用 nextOffset 续查；hidden 表示该函数从画布移出过。后续工具都吃这里的 id。同名函数在各车型的实现排在一起，variant 是所属车型（空串为公共代码），所选车型排最前；可用「z155 函数名」限定。',
     access: 'read',
     inputSchema: {
       type: 'object',
@@ -333,6 +340,19 @@ const TOOLS = [
       },
     },
     run: (a, ctx) => post(ctx, '/api/switch', { id: a.id, path: a.path }),
+  },
+  {
+    name: 'cg_set_variant',
+    description: '选定当前车型：展开、搜索排序和追踪只看这个车型与公共代码，页面同步更新。value 传 null 恢复全部车型。取值来自 cg_variants，包括 rest（其余车型）。调用里带 absent 的表示 variants 所列车型没有这个函数的定义，带 ambiguous 的表示说不清是哪一份。',
+    access: 'write',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['value'],
+      properties: {
+        dimension: { type: 'string', description: 'cg_variants 返回的维度 id，只有一个维度时可省略' },
+        value: { type: ['string', 'null'] },
+      },
+    },
+    run: (a, ctx) => post(ctx, '/api/variants', { dimension: a.dimension, value: a.value ?? null }),
   },
   {
     name: 'cg_detect_tasks',

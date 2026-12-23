@@ -2,14 +2,22 @@
  * 后端接口封装：所有 HTTP 调用集中在这里，便于统一处理错误与取消
  */
 import { state } from './state.js';
+import { expandTree } from './file-tree.js';
 
 // 页面标识用于识别延迟到达的自身切换广播，不依赖请求是否已经结束。
 export const clientId = crypto.randomUUID();
+
+/** 工程仍在后台打开时，其余请求在页面里等着，不占用浏览器有限的连接，也不会提前超时。 */
+let opened = null;
+export function holdRequestsUntil(promise) { opened = promise; }
 
 const REQUEST_TIMEOUT = 15_000;
 const ANALYSIS_TIMEOUT = 300_000;
 const MODEL_TIMEOUT = 200_000;
 function request(url, init, parse, timeout = REQUEST_TIMEOUT) {
+  return opened ? opened.then(() => send(url, init, parse, timeout)) : send(url, init, parse, timeout);
+}
+function send(url, init, parse, timeout) {
   const deadline = AbortSignal.timeout(timeout);
   const signal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   return fetch(url, { ...init, signal }).then(parse).catch(error => {
@@ -73,9 +81,12 @@ const guardWrite = (name) => {
 export const api = {
   /** 取子图：root 为空时由服务端挑选入口函数；at>0 时渲染历史某一刻的状态 */
   view({ root, roots, up = 1, down = 1, group = true, groupMode = group ? 'file' : 'flat', vars, hiddenVars, expansions = [], at = 0, previous = null,
-    preview = false, empty = false, useSnapshot = false, signal }) {
+    preview = false, picker = false, variant, empty = false, useSnapshot = false, canvas = '', signal }) {
     const q = new URLSearchParams({ down, up, group: groupMode === 'flat' ? '0' : '1', groupMode });
     if (preview) q.set('preview', '1');
+    if (picker) q.set('picker', '1');
+    if (variant) q.set('variant', variant);
+    if (canvas) q.set('canvas', canvas);
     if (empty) q.set('empty', '1');
     if (useSnapshot) q.set('useSnapshot', '1');
     // 支持多入口：勾选多个函数时一起入图
@@ -103,6 +114,8 @@ export const api = {
       layoutSlots: previous.layoutSlots,
     } : null }, { parse: parseView, timeout: ANALYSIS_TIMEOUT, signal });
   },
+  /** 工程打开进度；withCanvas 附上次的画布。不受 holdRequestsUntil 影响。 */
+  startup: withCanvas => send('/api/startup' + (withCanvas ? '?canvas=1' : ''), undefined, parseJson, REQUEST_TIMEOUT),
   stats: () => get('/api/stats?summary=1'),
   parsers: () => get('/api/parsers').then(result => result?.ok === false ? null : result).catch(() => null),
   setParser: parserId => post('/api/parsers', { parserId }, { timeout: ANALYSIS_TIMEOUT }),
@@ -163,8 +176,16 @@ export const api = {
   importSession: (body) => guardWrite('session') || post('/api/session/import', body),
   /** 全工程全局变量 / 常量清单 */
   vars: () => get('/api/vars', { timeout: ANALYSIS_TIMEOUT }),
-  tree: () => get('/api/tree'),
-  search: (q) => get('/api/search?q=' + encodeURIComponent(q)),
+  tree: () => get('/api/tree?compact=1').then(tree => (Array.isArray(tree) ? expandTree(tree) : tree)),
+  /** 互斥的车型目录：列出维度与取值；value 为 null 表示看全部 */
+  variants: () => get('/api/variants').catch(() => null),
+  setVariant: (dimension, value) => post('/api/variants', { dimension, value }),
+  /** 搜索函数：{ list, total }，all 为真时不设上限 */
+  search: (q, { all = false } = {}) => get(`/api/search?detail=1${all ? '&all=1' : ''}&q=` + encodeURIComponent(q)),
+  /** 一个名字的全部定义；某一份定义的源码；构建配置之外的源文件（带名字时在其中查找） */
+  definitions: (name) => get('/api/definitions?name=' + encodeURIComponent(name)),
+  definitionSource: (id, line = '') => get(`/api/definitions?id=${encodeURIComponent(id)}&line=${encodeURIComponent(line)}`),
+  definitionsOutside: (name = '') => get('/api/definitions/outside?q=' + encodeURIComponent(name), { timeout: ANALYSIS_TIMEOUT }),
   /** 函数、变量、文件和目录一起找，每类最多 limit 个，附各类的总数。 */
   aiSearch: (q, limit) => get('/api/search?' + new URLSearchParams({ q, kinds: 'fn,var,file,dir', limit })),
   node: (id) => get('/api/node?id=' + encodeURIComponent(id)),

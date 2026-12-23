@@ -31,7 +31,8 @@ import {
 import { showMenu, showMenuSections, hideMenu, fitMenu } from './ctxmenu.js';
 import { history, saveLayout, pushHistory, amendHistory, latestHistory, addManualEdge } from './history.js';
 import { pendingRefine, refineLater } from './refine-later.js';
-import { askAi, fileAiDetail, nodeAiDetail, publishAiSelection, renderDetail, renderVars, revealInTree } from './panels.js';
+import { analyseDataflow } from './df.js';
+import { askAi, fileAiDetail, nodeAiDetail, renderDetail, renderVars, revealInTree } from './panels.js';
 import { dragLabelTo, labelAnchor, saveLabels, edgeLabels } from './edge-labels.js';
 import { edgeAiDetail, renderLabelPanel } from './label-panel.js';
 import { statusLabel } from './change-status.js';

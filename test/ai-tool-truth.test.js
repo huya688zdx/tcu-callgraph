@@ -248,18 +248,20 @@ test('只在调用者分属不同车型时询问，普通模块目录不算车�
 });
 
 test('隐藏的函数在各项查询里都查得到并注明，不会说成不存在', async t => {
-  const { run, post } = await toolBench(t, { 'a.c': 'int g_V;\nstatic void s_Local(void)\n{\n}\nvoid Pub_A(void)\n{\n    s_Local();\n    g_V = 1;\n}\nvoid Task_10ms(void)\n{\n    Pub_A();\n}\nvoid Reader(void)\n{\n    int x = g_V; (void)x;\n}\n' });
+  const { run, post, get } = await toolBench(t, { 'a.c': 'int g_V;\nstatic void s_Local(void)\n{\n}\nvoid Pub_A(void)\n{\n    s_Local();\n    g_V = 1;\n}\nvoid Task_10ms(void)\n{\n    Pub_A();\n}\nvoid Reader(void)\n{\n    int x = g_V; (void)x;\n}\n' });
   const id = 'a.c::Pub_A';
   assert.ok((await (await post('/api/delete', { nodes: [id] })).json()).ok);
-  const { outputs: [found, read, traced, down, flow, added] } = await run([
+  const { outputs: [found, read, traced, down, flow, added], changeset } = await run([
     ['find_symbols', { query: 'Pub_A' }], ['read_function', { name: 'Pub_A' }], ['trace_upstream', { functions: ['s_Local'] }],
     ['trace_upstream', { functions: ['Task_10ms'], direction: 'down' }], ['inspect_dataflow', { target: 'g_V', dir: 'in' }], ['add_to_canvas', { functions: ['Pub_A'] }],
   ], { prompt: '请把函数加入画布' });
   assert.deepEqual([found.total, read.ok, base(traced.traces[0].directCallers[0].from), flow.writerCount], [1, true, 'Pub_A', 1]);
   assert.deepEqual(down.traces[0].downstreamPaths.map(list => list.map(base)), [['Task_10ms', 'Pub_A', 's_Local']]);
   for (const output of [found, read, traced, down, flow]) assert.deepEqual(output.hiddenOnCanvas, [id]);
-  assert.equal(added.ok, false);
-  assert.match(added.error, /已在画布上隐藏.*Pub_A/);
+  assert.deepEqual([added.ok, added.shownAgain], [true, [id]], '点名加入就恢复显示，并写明恢复了哪一个');
+  assert.equal((await get('/api/node?id=' + encodeURIComponent(id))).hidden, false);
+  assert.equal((await post('/api/ai/undo-changeset', { changesetId: changeset })).status, 200);
+  assert.equal((await get('/api/node?id=' + encodeURIComponent(id))).hidden, true, '撤销这一轮以后又回到移出的状态');
 });
 
 test('比较模式下查找结果写明改动状态和行号所属的版本', async t => {

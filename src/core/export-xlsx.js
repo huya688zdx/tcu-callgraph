@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stats, tarjan } from './index.js';
 import { buildXlsx } from './xlsx.js';
+import { callNote, countCalls, variantsOf } from './variants.js';
 
 const KIND_LABEL = {
   direct: '直接调用',
@@ -19,6 +20,12 @@ export function exportXlsx(model, outPath) {
   const S = stats(model);
   const { byId, outAdj, inAdj } = model._index;
   const sheets = [];
+  // 有互斥的车型目录时，同名函数要连同车型才能分清；其余工程的表格不变。
+  const space = variantsOf(model);
+  const vehicle = (key, header = '车型') => (space.none ? [] : [{ header, key, width: 14 }]);
+  const tagOf = node => (space.none || !node?.file ? '' : space.tag(node.file));
+  // 说不准的、没有定义的调用另加一列写明，不与确定的混在一起；没有这类调用时不多出这一列。
+  const noted = model.edges.some(callNote);
 
   // ---- 概览 ----
   const overview = [
@@ -50,6 +57,7 @@ export function exportXlsx(model, outPath) {
     name: '函数',
     columns: [
       { header: '函数名', key: 'name', width: 30 },
+      ...vehicle('variant'),
       { header: '文件', key: 'file', width: 26 },
       { header: '行号', key: 'line', width: 8 },
       { header: '扇入', key: 'fanIn', width: 8 },
@@ -60,10 +68,11 @@ export function exportXlsx(model, outPath) {
     ],
     rows: model.functions.map((f) => ({
       name: f.name,
+      variant: tagOf(f),
       file: f.file,
       line: f.line,
-      fanIn: (inAdj.get(f.id) || []).length,
-      fanOut: (outAdj.get(f.id) || []).length,
+      fanIn: countCalls(inAdj.get(f.id) || []),
+      fanOut: countCalls(outAdj.get(f.id) || []),
       isStatic: f.isStatic ? 'Y' : '',
       params: (f.params || []).join(', '),
       cond: f.cond || '',
@@ -76,22 +85,26 @@ export function exportXlsx(model, outPath) {
     columns: [
       { header: '调用方', key: 'from', width: 30 },
       { header: '被调方', key: 'to', width: 30 },
+      ...vehicle('variant', '被调方车型'),
       { header: '文件', key: 'file', width: 22 },
       { header: '调用点行号', key: 'line', width: 12 },
       { header: '类型', key: 'kind', width: 12 },
       { header: '宏 / 指针来源', key: 'via', width: 30 },
       { header: '条件编译', key: 'cond', width: 26 },
+      ...(noted ? [{ header: '说明', key: 'note', width: 34 }] : []),
     ],
     rows: model.edges.map((e) => {
       const fromFn = byId.get(e.from);
       return {
         from: fromFn ? fromFn.name : e.from,
         to: e.callee,
+        variant: tagOf(byId.get(e.to)) || (e.variants || []).join(', '),
         file: fromFn ? fromFn.file : '',
         line: e.line || '',
         kind: KIND_LABEL[e.kind] || e.kind,
         via: e.via || '',
         cond: e.cond || '',
+        note: callNote(e),
       };
     }),
   });

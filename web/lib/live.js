@@ -16,8 +16,9 @@ import { state, cam, els, currentViewScope, edgeKey, hasContent, isUnsaved, scop
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
+import { refreshVariants } from './variants.js';
 import { draw, pulseAdded } from './render.js';
-import { constrainCam, focusBox } from './camera.js';
+import { constrainCam, focusBox, holdCommon } from './camera.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition, syncReviewBookmark } from './timeline.js';
@@ -219,6 +220,10 @@ if (es) {
     }
     const projectId = m.projectId ?? m.page?.projectId;
     if (projectId != null && projectId !== state.view?.projectId) return;
+    if (m.op === 'variants.active') {
+      if (m.clientId !== clientId) void refreshVariants().catch(error => console.warn(error));
+      return;
+    }
     if (m.op.startsWith('bookmark.')) {
       // AI 工具的请求来自同一个窗口，但没有执行书签面板的本地更新。
       if (m.actor !== 'ai' && m.clientId === clientId) return;
@@ -481,6 +486,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       empty = !project?.focusFile && !project?.comparison;
     }
     started = true;
+    const shown = state.view?.nodes; // 打开工程期间显示的上次画布
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
       { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
@@ -498,6 +504,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     if (saved && state.view === view) {
       restoreSelection(state, saved);
       if (saved.cam) Object.assign(cam, saved.cam);
+      if (saved.cam && shown) holdCommon(shown, view.nodes);
       constrainCam();
       renderVars();
       void renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
