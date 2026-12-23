@@ -258,7 +258,10 @@ export const api = {
       const merged = new Set((result.merged || []).map(thread => thread.id));
       for (const { id: threadId, rev } of snapshot.threads || []) {
         const next = result.revs?.[threadId];
-        if (next !== undefined && next !== rev && !merged.has(threadId)) ownChatRevs.set(chatRevKey(id, threadId, rev), next);
+        if (next === undefined || next === rev || merged.has(threadId)) continue;
+        // 刚存下的就是最新的。对话删掉再恢复时版本号从头编起，不去掉它以前的去向，几个版本会互相指着转不出来。
+        ownChatRevs.delete(chatRevKey(id, threadId, next));
+        ownChatRevs.set(chatRevKey(id, threadId, rev), next);
       }
       return result;
     }).finally(() => {
