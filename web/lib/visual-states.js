@@ -60,6 +60,8 @@ export const NODE_STATES = {
 };
 
 export const EDGE_STATES = {
+  /** 图例上只看这一种线：样子不变，别的线退淡 */
+  kept: { rank: 0, width: 0 },
   hover: { rank: 1, width: 2.2 },
   recent: { rank: 2, width: 0, band: RECENT_COLOR },
   ai: { rank: 3, width: 0, band: AI_COLOR },
@@ -69,8 +71,11 @@ export const EDGE_STATES = {
   selected: { rank: 7, width: 3.2, casing: 2 },
 };
 
-/** 底图退淡的程度：线和框淡得多，函数框与标题仍可辨认，用来保持方位感。 */
-export const DIM = { under: 0.26, over: 0.42 };
+/**
+ * 底图退淡的程度：线和框淡得多，函数框与标题仍要读得出来，用来保持方位感。
+ * over 取 0.55 时，函数名和它的框的对比度约 3.2:1；原来的 0.42 只有 2.4:1，看上去像被移走或停用了。
+ */
+export const DIM = { under: 0.32, over: 0.55 };
 
 /** 关系不超过这么多条时，选中函数后沿线流动；再多就只流动鼠标指着的那条。 */
 export const FLOW_LIMIT = 3;

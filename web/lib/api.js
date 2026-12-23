@@ -194,6 +194,8 @@ export const api = {
   /** 按需数据流分析：out=它的写影响谁，in=谁的状态影响它 */
   dataflow: (fn, dir = 'out') =>
     get('/api/dataflow?fn=' + encodeURIComponent(fn) + '&dir=' + encodeURIComponent(dir), { timeout: ANALYSIS_TIMEOUT }),
+  /** 只问现成的结果，还没分析过就回答 pending，不会因此开始分析 */
+  dataflowReady: (fn) => get('/api/dataflow?dir=both&ready=1&fn=' + encodeURIComponent(fn)),
   dataflowSource: (scope, version, { file, line }, signal) => {
     const q = new URLSearchParams({ comparisonId: scope.comparisonId, version, file,
       startLine: Math.max(1, line - 2), endLine: line + 2 });

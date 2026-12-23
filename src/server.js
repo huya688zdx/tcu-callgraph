@@ -1467,7 +1467,8 @@ const SOURCE_VIEW_LINES = 400;
  * 助手回答里点开的源码：带未提交的旧行和所在函数。
  * 只读当前工程已索引的文件，与外部程序的访问级别无关，所以不走 /api/source。
  */
-async function readSourceView({ id, file, from, to, line, version, old: before }) {
+/** whole：只给文件和行号时，返回这一行所在的整个函数；不在函数里就给前后各 12 行。 */
+async function readSourceView({ id, file, from, to, line, version, old: before, whole: around }) {
   if (id?.startsWith('var::') && variablesMissing()) await ensureAnalysis(MODEL);
   const comparison = COMPARISON, notFound = message => Object.assign(new Error(message), { errorCode: 'notFound' });
   const has = side => id ? side._index.byId.has(id) : side.files?.some(entry => entry.rel === file);
@@ -1485,6 +1486,13 @@ async function readSourceView({ id, file, from, to, line, version, old: before }
   };
   const lines = split(await readIndexedSourceBytes(model, rel, comparison));
   const whole = value => Math.trunc(Number(value)) || 0;
+  if (around && !node) {
+    const here = Math.min(Math.max(1, whole(line)), Math.max(1, lines.length));
+    const fn = model.functions.find(f => f.file === rel && !f.external && f.line <= here && (f.endLine || f.line) >= here);
+    // 函数太长时让要看的那一行留在中间
+    from = fn ? Math.max(fn.line, here - SOURCE_VIEW_LINES / 2) : here - 12;
+    to = fn ? fn.endLine || fn.line : here + 12;
+  }
   const start = node ? (node.endLine ? node.line : node.line - 4) : whole(from) || 1;
   const first = Math.min(Math.max(1, start), Math.max(1, lines.length));
   const wanted = Math.min(lines.length, Math.max(first, node ? node.endLine || node.line + 4 : whole(to) || first + SOURCE_VIEW_LINES - 1));
@@ -3120,7 +3128,7 @@ export const server = http.createServer(async (req, res) => {
           const [a, b] = await Promise.all([p.a, p.b].map(id => view({ id })));
           const diff = lineDiff(a.lines, b.lines).map(part => ({ aLine: a.from + part.a[0], aCount: part.a[1], bLine: b.from + part.b[0], bCount: part.b[1] }));
           body = { a, b, diff, differing: diff.reduce((n, part) => n + Math.max(part.aCount, part.bCount), 0) };
-        } else if (text(p.id) || text(p.file)) body = await view({ id: text(p.id), file: text(p.file)?.replace(/\\/g, '/'), from: p.from, to: p.to, line: p.line, version: p.version, old: p.old });
+        } else if (text(p.id) || text(p.file)) body = await view({ id: text(p.id), file: text(p.file)?.replace(/\\/g, '/'), from: p.from, to: p.to, line: p.line, whole: p.whole === true, version: p.version, old: p.old });
         else return bad(res, localizeToolError('请传函数 id，或同时传 file、startLine、endLine', p.language));
         if (PROJECT.id !== projectId || COMPARISON !== comparison || !currentSession(req)) return sessionConflict(res);
         return json(res, { ok: true, projectId: PROJECT.id, ...body });
@@ -7212,13 +7220,15 @@ export const server = http.createServer(async (req, res) => {
         ...projectTasks(COMPARISON.beforeModel).map(task => ({ ...task, version: 'before' })),
         ...projectTasks(COMPARISON.afterModel).map(task => ({ ...task, version: 'after' })),
       ] : projectTasks(MODEL);
+      // 变量还没分析时的 0 是「没查」，不是「没有」，要让界面分得清
+      const counted = !COMPARISON && !MODEL._df && MODEL.source !== 'dot' ? { ...S, variablesPending: true } : S;
       if (u.searchParams.get('summary') === '1') {
-        const { cycleGroups, selfLoops, ...stats } = S;
+        const { cycleGroups, selfLoops, ...stats } = counted;
         return json(res, u.searchParams.get('tasks') === '1'
           ? { stats, parser: parserInfo(), projectId: PROJECT.id, tasks: tasks() } : { stats, parser: parserInfo() });
       }
       return json(res, {
-        stats: S,
+        stats: counted,
         parser: parserInfo(),
         projectId: PROJECT.id, tasks: tasks(),
         scheduleWarnings: COMPARISON ? [COMPARISON.beforeModel, COMPARISON.afterModel].flatMap(m => scheduleConfig(m).warnings)
@@ -8170,6 +8180,8 @@ export const server = http.createServer(async (req, res) => {
         ...(COMPARISON ? comparisonStatus(e, COMPARISON.statusOverrides.edges, e.comparisonKey || edgeKeyOf(e))
           : { ...e, change: overlay.edges?.[annotationEdgeKey(overlay.edges, e, MODEL)]?.change || 'existing' }),
         callNumbers: getCallOrder(e),
+        // 调用语句所在的文件：页面据此打开源码，不从标识里拆路径
+        file: MODEL._index.byId.get(e.from)?.file || '',
       });
       const chain = new Set(fn.impactChainIds);
       return json(res, {
@@ -8214,6 +8226,7 @@ export const server = http.createServer(async (req, res) => {
       if (!fnId) return json(res, { error: 'missing fn' }, 400);
       if (!MODEL._index) return json(res, { error: '该视图不支持数据流分析' }, 400);
       const comparison = COMPARISON, model = MODEL;
+      if (!comparison && !model._df && u.searchParams.get('ready') === '1') return json(res, { ok: true, pending: true, projectId: PROJECT.id });
       if (!comparison) await ensureAnalysis(model);
       if (!currentSession(req)) return sessionConflict(res);
       return (comparison ? comparisonDataflow(comparison, fnId, dir) : dataflowFor(model, fnId, dir))

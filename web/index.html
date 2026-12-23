@@ -231,8 +231,8 @@
   #emptyGuideExample button { margin-left: 6px; }
   .ask-icon { flex: none; }
 
-  /* 画布底部从上到下：一行说明、撤销和缩放。放在同一列里，窄窗口也不会互相压住。 */
-  #canvasFoot { container: foot / inline-size; position: absolute; inset: auto 0 0 0; z-index: 12; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px; pointer-events: none; }
+  /* 画布底部从上到下：一行说明、几句话（停靠时）、撤销和缩放。放在同一列里，窄窗口也不会互相压住。 */
+  #canvasFoot { container: foot / inline-size; position: absolute; inset: 0; z-index: 12; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 8px; padding: 8px; pointer-events: none; }
   #canvasFoot > * { pointer-events: auto; max-width: 100%; }
   #canvasFoot > [hidden], #canvasBar [hidden] { display: none; }
   #canvasBar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px; border: 1px solid #E4E1D8; border-radius: 8px; background: rgba(255, 255, 255, .94); }
@@ -248,8 +248,57 @@
   #addNotice button { height: 26px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .34); border-radius: 6px; background: none; color: #fff; font-size: 12px; }
   #addNotice button.primary { background: #2F7DC8; border-color: #2F7DC8; }
   #addNotice .notice-close { width: 26px; padding: 0; border: 0; font-size: 15px; }
-  @container foot (max-width: 420px) { #canvasCount { display: none; } }
-  @media (max-width: 900px) { #multiSelectBar { bottom: 52px; } }
+  #askBar { align-self: center; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border: 1px solid #C4C0B4; border-radius: 10px; background: #fff; box-shadow: 0 4px 14px rgba(44, 44, 42, .14); }
+  #askBar.beside { position: absolute; left: 0; top: 0; width: max-content; }
+  #askBar.beside .ask-name { display: none; }
+  #askBar button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 7px; background: none; font-size: 13px; white-space: nowrap; }
+  #askBar button:hover:not(:disabled) { background: #EFEDE6; }
+  #askBar button:focus-visible { outline: 2px solid #185FA5; outline-offset: -1px; }
+  #askBar button:disabled { color: #8A877C; cursor: default; }
+  #askBar :is(button:disabled, .none) .ask-icon { opacity: .4; }
+  #askBar .none, #askBar .none b { color: #6B685F; font-weight: 400; }
+  #askBar b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  #askBar b:empty { display: none; }
+  #askBar .ask-name { display: block; max-width: 220px; font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: #185FA5; overflow: hidden; text-overflow: ellipsis; }
+  #askBar :is(.ask-in, .ask-writers)[aria-pressed="true"] { background: #FBF2E5; border-color: #C26A08; color: #854707; }
+  #askBar :is(.ask-out, .ask-readers)[aria-pressed="true"] { background: #E6F1FB; border-color: #185FA5; color: #0C447C; }
+  #askBar .ask-data[aria-pressed="true"] { background: #F1F0EA; border: 1px dashed #2C2C2A; }
+  @container foot (max-width: 640px) {
+    #askBar button { padding: 0 6px; gap: 4px; font-size: 12.5px; }
+    #askBar:not(.named) .ask-name { display: none; }
+  }
+  @container foot (max-width: 420px) { #canvasCount { display: none; } #askBar { justify-content: center; } }
+  main:has(#sourcePane:not([hidden])) #canvasFoot { bottom: 44%; }
+
+  /* 源码在画布下半部；窄窗口里盖住下面两栏，画布整张留着。 */
+  #sourcePane { position: absolute; inset: auto 0 0 0; z-index: 14; height: 44%; display: flex; flex-direction: column; background: #fff; border-top: 1px solid #C4C0B4; box-shadow: 0 -6px 18px rgba(44, 44, 42, .10); }
+  #sourcePane[hidden] { display: none; }
+  .src-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 6px 8px 6px 12px; border-bottom: 1px solid #E4E1D8; }
+  .src-head b { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+  .src-path { flex: 1; min-width: 0; color: #55534B; font-size: 12px; overflow-wrap: anywhere; }
+  .src-head button { height: 26px; font-size: 12px; }
+  .src-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 0; font: 12.5px/20px var(--font-mono); outline-offset: -2px; }
+  .src-body[role] { padding: 12px; font-family: inherit; }
+  .src-row { display: flex; min-width: max-content; }
+  .src-row i { position: sticky; left: 0; flex: none; width: 5ch; margin-right: 1.5ch; padding-right: .5ch; background: #fff; color: #6B685F; font-style: normal; text-align: right; }
+  .src-row code { font: inherit; white-space: pre; }
+  .src-row.on, .src-row.on i { background: #FFF0B3; }
+  .src-link { display: inline; height: auto; padding: 3px 5px; margin: -3px -3px; border: 0; border-radius: 4px; background: none; color: #55534B; font: inherit; text-align: start; white-space: normal; overflow-wrap: anywhere; text-decoration: underline dotted #6B685F; text-underline-offset: 3px; }
+  .src-link:hover { background: #E6F1FB; color: #185FA5; text-decoration: underline; }
+  .src-link:focus-visible { outline: 2px solid #185FA5; }
+  .var-row button.vc { cursor: pointer; height: auto; text-decoration: none; }
+  .var-row button.vc:hover { text-decoration: underline; }
+  .rel-dir.both { color: #6D28D9; }
+  .io { white-space: nowrap; margin-left: 4px; }
+  .df-own { margin: 0 0 10px; padding: 6px 8px; border-radius: 6px; background: #F7F6F2; font-size: 12.5px; line-height: 1.7; }
+  .df-others { display: block; margin: 2px 0 6px; padding: 2px 4px; border: 0; background: none; color: #185FA5; font-size: 12px; text-align: start; cursor: pointer; }
+  .df-others:hover { text-decoration: underline; }
+  .df-group h4 .ask-icon { vertical-align: -3px; margin-right: 3px; }
+  @media (max-width: 900px) {
+    main:has(#sourcePane:not([hidden])) #canvasFoot { bottom: 0; }
+    #sourcePane { position: fixed; height: calc(100dvh - var(--toolbar-height, 76px) - max(18rem, 52vh)); min-height: 200px; }
+    #multiSelectBar { bottom: 52px; }
+  }
   canvas { display: block; width: 100%; height: 100%; cursor: default; }
   canvas.panning { cursor: grabbing; }
   canvas.linking { cursor: crosshair; }
@@ -505,6 +554,11 @@
   /* 删除图例画的是「线 + 中央 X」的小 SVG，颜色由主题同步写到 color（currentColor） */
   #legend #lg-del { border-top: 0; height: auto; color: #2C2C2A; display: inline-flex; align-items: center; }
   #legend em { font-style: normal; }
+  /* 「函数调用」「数据流向」可以点：位置、线样和文字都没变，按下的有底色。 */
+  #legend button { display: inline-flex; align-items: center; height: auto; margin: -2px -7px; padding: 2px 7px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; white-space: nowrap; pointer-events: auto; }
+  #legend button:hover { background: #EFEDE6; color: #23231F; }
+  #legend button[aria-pressed="true"] { background: #E6F1FB; color: #0C447C; font-weight: 600; }
+  #legend button:focus-visible { outline: 2px solid #185FA5; }
 
   /* 文件区自己滚：aside 固定占满一列，避免 aside 与 tree-sec 两条滚动条叠在一起 */
   .tree-sec { flex: 1 1 0; min-height: 0; overflow: auto; }
@@ -1352,8 +1406,8 @@
     <div id="compareEmpty" hidden></div>
     <div class="canvas-status">
       <div id="legend">
-        <span><i id="lg-call" style="border-color:#2C2C2A"></i><em data-i18n="legend.call">函数调用</em></span>
-        <span><i id="lg-var" style="border-color:#2C2C2A;border-top-style:dashed"></i><em data-i18n="legend.var" title="写入函数 → 变量 → 读取函数，双箭头表示读写" data-i18n-title="legend.varHint">数据流向</em></span>
+        <button type="button" data-lines="call" aria-pressed="false" title="只看函数调用，再点一下恢复" data-i18n-title="legend.callHint"><i id="lg-call" style="border-color:#2C2C2A"></i><em data-i18n="legend.call">函数调用</em></button>
+        <button type="button" data-lines="data" aria-pressed="false" title="只看数据流向，再点一下恢复。写入函数 → 变量 → 读取函数，双箭头表示读写" data-i18n-title="legend.dataHint"><i id="lg-var" style="border-color:#2C2C2A;border-top-style:dashed"></i><em data-i18n="legend.var">数据流向</em></button>
         <span><i id="lg-added" style="border-color:#D9303E"></i><em data-i18n="legend.added">新增</em></span>
         <span><i id="lg-del"><svg viewBox="0 0 20 8" width="16" height="8" aria-hidden="true"><line x1="0" y1="4" x2="20" y2="4" stroke="currentColor" stroke-width="2"/><path d="M8 1l4 6M12 1l-4 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></i><em data-i18n="legend.deleted">删除</em></span>
       </div>
@@ -1366,6 +1420,7 @@
     </div>
     <div id="canvasFoot">
       <div id="addNotice" role="status" hidden></div>
+      <div id="askBar" role="toolbar" hidden></div>
       <div id="canvasBar" role="toolbar" aria-label="画布" data-i18n-aria-label="view.bar" hidden>
         <button id="undoBtn" type="button" disabled><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3L2.5 6l3 3M2.8 6H10a3.5 3.5 0 0 1 0 7H6"/></svg><span data-i18n="common.undo">撤销</span></button>
         <button id="redoBtn" type="button" hidden><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3l3 3-3 3M13.2 6H6a3.5 3.5 0 0 0 0 7h4"/></svg><span data-i18n="redo.button">重做</span></button>
@@ -1377,6 +1432,7 @@
         <span id="canvasCount"></span>
       </div>
     </div>
+    <section id="sourcePane" role="region" aria-label="源码" data-i18n-aria-label="ask.source" hidden></section>
     <div id="tooltip"></div>
     <div id="ctxMenu" class="ctx-menu"></div>
     <div id="projectSwitchOverlay" role="status" aria-live="polite" hidden>

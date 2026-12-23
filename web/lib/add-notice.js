@@ -1,5 +1,6 @@
 /** 画布左下角的一行说明：刚才那一下做了什么、画面外还有几个、怎么退回去。留到下一次操作或点 ×。 */
 import { t } from '../i18n.js';
+import { hooks } from './hooks.js';
 
 const box = document.getElementById('addNotice');
 
@@ -21,5 +22,7 @@ export function showNotice(text, actions = []) {
     ...actions.map(({ label, run, primary }) => button(label, run, primary ? 'primary' : '')), close);
   box.hidden = false;
 }
+hooks.showNotice = showNotice;
+hooks.hideNotice = hideNotice;
 // 换了语言，旧的一行读不懂也改不了
 document.addEventListener('callgraph:langchange', hideNotice);

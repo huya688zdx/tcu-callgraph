@@ -4,6 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { openWorkspace } from './fixtures/workspace.js';
@@ -104,4 +106,32 @@ test('窗口窄于 900 时画布独占一行，文件和详情在下面并排', 
   assert.ok(main.width >= 740, `画布宽 ${main.width}`);
   assert.ok(left.y >= main.y + main.height - 1 && right.y >= main.y + main.height - 1, '两侧的栏在画布下面');
   assert.ok(Math.abs(left.y - right.y) < 1 && right.x >= left.x + left.width - 1, '两栏并排');
+});
+
+test('点行号就在画布下方打开源码，要看的那一行标黄；Esc 收起，画面、点选和焦点都回到原处', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['main.c::shift_top'], up: 0, down: 2 });
+  const u = await ws.window();
+  await u.go();
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('main.c::shift_mid'))");
+  await u.br.waitFor("document.querySelector('#edges .src-link')");
+  const pane = () => u.evaluate("(() => { const p = document.getElementById('sourcePane'); return p.hidden ? null : { place: p.querySelector('.src-path')?.textContent, name: p.querySelector('.src-head b')?.textContent, line: p.querySelector('.src-row.on code')?.textContent ?? null, rows: p.querySelectorAll('.src-row').length }; })()");
+  const cam = () => u.evaluate('JSON.stringify(window.__cg.cam)');
+  const before = await cam();
+  await u.click("(document.querySelector('#edges .src-link'))");
+  await u.br.waitFor("document.querySelector('#sourcePane .src-row.on')");
+  assert.deepEqual(await pane(), { place: 'main.c:5', name: 'shift_top()', line: 'void shift_top(void) { shift_mid(); }', rows: 1 }, '调用它的那一行，写明在哪个函数里');
+  // 源码盖住画布下半部时，选中的函数仍要看得见
+  assert.equal(await u.evaluate("(() => { const n = window.__cg.view.nodes.find((node) => node.name === 'shift_mid'), { y, k } = window.__cg.cam; return (n.y + n.h) * k + y <= document.querySelector('main').clientHeight - document.getElementById('sourcePane').offsetHeight; })()"), true);
+  await u.key('Escape', 'Escape', 27);
+  assert.equal(await pane(), null);
+  await u.br.waitFor(`JSON.stringify(window.__cg.cam) === ${JSON.stringify(before)}`);
+  assert.equal(await u.evaluate('window.__cg.selected.node'), 'main.c::shift_mid', 'Esc 先收源码，不清点选');
+
+  // 文件不在了也要说清楚，不能点了没反应
+  fs.rmSync(path.join(ws.one, 'main.c'));
+  await u.click("(document.querySelector('#edges .src-link'))");
+  await u.br.waitFor("document.querySelector('#sourcePane [role=alert]')");
+  assert.match(await u.evaluate("document.querySelector('#sourcePane [role=alert]').textContent"), /^打不开这段源码：./);
 });

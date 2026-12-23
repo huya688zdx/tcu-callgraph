@@ -18,6 +18,7 @@ import { setNodeName } from './node-name.js';
 import { statusControl, bindStatusControl, statusLabel } from './change-status.js';
 import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
+import { sourceLink } from './source-pane.js';
 
 export function nodeAiDetail(node) {
   return {
@@ -44,6 +45,8 @@ export function askAi(detail) {
   document.dispatchEvent(new CustomEvent('cg:ask-ai', { detail }));
 }
 
+// 变量第一次分析完，左上角的「—」就换成数字。
+document.addEventListener('cg:analysed', () => { if (els.stats?.querySelector('[data-vars-later]')) void loadStats().catch(() => {}); });
 let statsSeq = 0;
 async function loadStats() {
   const seq = ++statsSeq;
@@ -64,7 +67,10 @@ async function loadStats() {
     (s.files > 1500
       ? `<div class="stat-row" style="color:#993C1D"><span>${t('stat.hintTitle')}</span><span>${t('stat.hintSlow')}</span></div>`
       : '');
-  els.stats.innerHTML = row(t('stat.filesFnsVars'), `${s.files} / ${s.functions} / ${s.variables || 0}`) +
+  // 变量还没分析时写「—」：写 0 会让人以为工程里没有变量。
+  const later = s.variablesPending;
+  els.stats.innerHTML = row(t('stat.filesFnsVars'), later
+    ? `${s.files} / ${s.functions} / <span data-vars-later title="${esc(t('stat.varsLater'))}">—</span>` : `${s.files} / ${s.functions} / ${s.variables || 0}`) +
     `<details class="stat-more"><summary>${t('stat.more')}</summary>${metrics}</details>`;
 }
 
@@ -102,6 +108,7 @@ async function loadVars() {
     if (seq !== varsSeq) return;
     if (!Array.isArray(result?.list)) throw new Error(result?.error || t('vars.failed'));
     varList = result.list;
+    void loadStats().catch(() => {});
   } catch (err) {
     if (seq !== varsSeq) return;
     varsError = String(err.message || err);
@@ -244,7 +251,8 @@ export function renderVars() {
         ${x.isStatic ? '<span class="vg static">static</span>' : ''}
         <span class="vt">${esc(typeLabel(x))}${x.line ? ` :${esc(x.line)}` : ''}</span>
         ${linked ? `<span class="vg in-canvas">${t('vars.linked')}</span>` : ''}
-        <span class="vc ${x.writers.length ? 'rw' : 'ro'}">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</span>
+        ${window.__EXPORT || !x.writers.length && !x.readers.length ? `<span class="vc ro">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</span>`
+          : `<button type="button" class="vc src-link" data-var-access="${esc(x.id)}" title="${esc(t('df.openAccesses'))}">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</button>`}
       </span>
     </label>`);
   }
@@ -291,6 +299,9 @@ export function renderVars() {
       renderVars();
       el.querySelector(`.var-file[data-file="${CSS.escape(f)}"]`)?.focus({ preventScroll: true });
     });
+  });
+  el.querySelectorAll('[data-var-access]').forEach((button) => {
+    button.addEventListener('click', (event) => { event.preventDefault(); analyseDataflow(button.dataset.varAccess); });
   });
   el.querySelectorAll('.var-row input').forEach((cb) => {
     cb.addEventListener('change', async () => {
@@ -733,7 +744,7 @@ function renderFunctionResults(list, batch = false) {
       ${batch ? `<input type="checkbox" data-batch-function aria-label="${esc(t('tree.selectFunction', { name: f.displayName || f.name }))}"
         ${checkedFunctions.has(f.id) ? 'checked' : ''}>` : ''}
       <div class="fn">${esc(f.displayName || f.name)}</div>${addFunctionButton(f.id)}</div>
-    <div class="meta">${esc(shortFile(f.file || ''))}:${f.line || ''}${Number.isInteger(f.inCount) ? ` · ↑${f.inCount} ↓${f.outCount}` : ''}</div>
+    <div class="meta">${esc(shortFile(f.file || ''))}:${f.line || ''}${Number.isInteger(f.inCount) ? ` <span class="io" title="${esc(t('search.io', { in: f.inCount, out: f.outCount }))}">↑${f.inCount} ↓${f.outCount}</span>` : ''}</div>
     </li>`).join('') : `<li class="empty">${shownOnly ? t('tree.noShownMatch') : t('empty.noMatch')}</li>`;
 }
 
@@ -1016,8 +1027,11 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const dir = dataDir(e);
     const inView = inViewIds.has(peerId);
     const fullCaption = edgeCaption(e, nodeId => names.get(nodeId) || nodeId);
-    const caption = edgeCaption(e, nodeId => compactDetailText((names.get(nodeId) || nodeId).split('::').at(-1)));
-    return `<div class="df-dir-item call-relation${inView ? ' in-view' : ''}" data-peer-id="${esc(peerId)}" data-edge-key="${esc(edgeKey(e))}"${dir ? ` data-rel-dir="${dir}"` : ''}${inView ? ` title="${esc(t('common.locateClick'))}"` : ''}><span title="${esc(fullCaption)}">${esc(caption)}</span>${addFunctionButton(peerId)}</div>`;
+    // 用字说出读写，不让人猜 ↔ 和 ←。
+    const verb = dir === 'both' ? 'df.verb.both' : (dir === 'out') === (e.from === id) ? 'df.verb.write' : 'df.verb.read';
+    const caption = dir ? '' : edgeCaption(e, nodeId => compactDetailText((names.get(nodeId) || nodeId).split('::').at(-1)));
+    const words = `<b class="rel-dir ${dir === 'both' ? 'both' : dir}">${dir === 'both' ? '↔' : dir === 'in' ? '←' : '→'}</b> ${esc(e.from === id ? t(verb) : '')} ${esc(compactDetailText((names.get(peerId) || peerId).split('::').at(-1)))} ${esc(e.from === id ? '' : t(verb))}`;
+    return `<div class="df-dir-item call-relation${inView ? ' in-view' : ''}" data-peer-id="${esc(peerId)}" data-edge-key="${esc(edgeKey(e))}"${dir ? ` data-rel-dir="${dir}"` : ''}${inView ? ` title="${esc(t('common.locateClick'))}"` : ''}><span title="${esc(fullCaption)}">${dir ? words : esc(caption)}</span>${addFunctionButton(peerId)}</div>`;
   }).join('');
   const dataDirections = dataEdges.length > 4 ? `<details class="period-detail" open>
     <summary><span class="period-summary-label">${t('node.rwDirections')}</span><span class="period-summary-rate">(${dataEdges.length})</span></summary>
@@ -1027,7 +1041,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     if (els.secDetail) els.secDetail.style.display = '';
     if (els.secEdges) els.secEdges.style.display = 'none';
     els.detail.innerHTML = `<div class="detail-title">${esc(target.name)}</div>
-      <div class="detail-meta">${esc(target.file || '')}${target.manual ? ` · ${t('node.manualVar')}${target.typeText ? ' · ' + esc(target.typeText) : ''}` : `:${target.line || ''}`}</div>
+      <div class="detail-meta">${target.manual ? `${esc(target.file || '')} · ${t('node.manualVar')}${target.typeText ? ' · ' + esc(target.typeText) : ''}` : sourceLink(target.file, target.line, `${target.file || ''}:${target.line || ''}`)}</div>
       ${askAiButton}
       ${comparison ? comparisonDetail(target, comparison.changePoints ?? state.view?.comparison?.changePoints) : ''}
       ${dataDirections}
@@ -1055,7 +1069,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
 
   els.detail.innerHTML = `
     <div class="detail-title">${esc(target.displayName || n.name)}</div>
-    <div class="detail-meta">${esc(n.file)}${n.manual ? ' · ' + t('node.manualFn') : `:${n.line}`}${n.isStatic ? ' · ' + t('node.static') : ''}${n.external ? ' · ' + t('node.externalTag') : ''}</div>
+    <div class="detail-meta">${n.manual ? `${esc(n.file)} · ${t('node.manualFn')}` : n.external ? `${esc(n.file)}:${n.line}` : sourceLink(n.file, n.line, `${n.file}:${n.line}`)}${n.isStatic ? ' · ' + t('node.static') : ''}${n.external ? ' · ' + t('node.externalTag') : ''}</div>
     ${comparison?.git && !n.external && !n.manual && !n.headerSymbol && !window.__EXPORT ? `<button class="flowchart-detail" type="button" data-node-dataflow>${t('df.openAccesses')}</button>` : ''}
     ${canOpenFlowchart(n) ? `<button class="flowchart-detail" type="button" data-node-flowchart>${t('flowchart.menu')}</button>` : ''}
     ${askAiButton}
@@ -1094,20 +1108,19 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     else if (e.kind === 'manual') chip = `<span class="chip manual">${t('edge.chipManual')}</span>`;
     const cond = e.cond ? `<span class="chip">${esc(e.cond)}</span>` : '';
     const status = e.change && e.change !== 'existing' ? ` · ${statusLabel(e.change)}` : '';
-    const arrow = `<span class="rel-dir ${dir}">${dir === 'in' ? '←' : '→'}</span>`;
+    const arrow = `<span class="rel-dir ${dir}">${dir === 'in' ? '←' : '→'}</span> `;
     const route = visibleCallEdge(e, callsByPeer.get(other) || []);
-    const file = dir === 'out' ? n.file : nodeById(other)?.file;
-    const location = file && e.line > 0 ? ` title="${esc(file)}:${esc(e.line)}${e.col > 0 ? ':' + esc(e.col) : ''}"` : '';
-    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow} <b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> <span style="color:#B4B2A9"${location}>:${esc(e.line)}</span>${status} ${chip}${cond}</span>${addFunctionButton(other)}</div>`;
+    const file = e.file || (dir === 'out' ? n.file : nodeById(other)?.file);
+    return `<div class="edge-item call-relation${inView ? ' in-view' : ''}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow}<b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${sourceLink(file, e.line)}${status} ${chip}${cond}</span>${addFunctionButton(other)}</div>`;
   };
 
   els.edges.innerHTML =
     (inE.length
-      ? `<div class="call-group-heading in">${t('edge.calledBy', { n: inE.length })}</div>` +
+      ? `<div class="call-group-heading in">${t('edge.calledBy', { n: new Set(inE.map(e => e.from)).size })}</div>` +
         inE.map((e) => item(e, 'in')).join('')
       : '') +
       (outE.length
-        ? `<div class="call-group-heading out">${t('edge.calls', { n: outE.length })}</div>` +
+        ? `<div class="call-group-heading out">${t('edge.calls', { n: new Set(outE.map(e => e.to)).size })}</div>` +
           outE.map((e) => item(e, 'out')).join('')
         : '') || `<div class="empty">${t('empty.noEdges')}</div>`;
 }

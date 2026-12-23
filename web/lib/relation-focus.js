@@ -1,5 +1,5 @@
 /** 当前焦点是什么、每个对象因此处于什么状态（无 DOM 依赖，GUI 与离线导出共用）。样式见 visual-states.js。 */
-import { edgeDirection } from './edge-flow.js';
+import { edgeDirection, isDataEdge } from './edge-flow.js';
 import { pickedBox } from './selection-state.js';
 import { NODE_STATES, FLOW_LIMIT, CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR, NEUTRAL_COLOR, AI_COLOR, RECENT_COLOR } from './visual-states.js';
 
@@ -52,6 +52,12 @@ export function relationRole(edge, selId) {
   return (dir === 'forward') === (edge.from === selId) ? 'out' : 'in';
 }
 
+/** 这条线是不是在回答按下的那句话。 */
+const answers = (ask, e, role, selId) => (ask === 'data' ? isDataEdge(e)
+  : ask === 'writers' ? role === 'in' || role === 'both'
+  : ask === 'readers' ? role === 'out' || role === 'both'
+  : !isDataEdge(e) && (ask === 'in' ? e.to === selId : e.from === selId));
+
 /** 文件框 id 及其全部上级目录。 */
 export function boxAncestors(group, into = new Set()) {
   if (!group) return into;
@@ -63,20 +69,35 @@ export function boxAncestors(group, into = new Set()) {
 /**
  * 基于当前可见边，计算与选中节点直接相连的边角色、邻居角色与关联容器集合。
  * 传入场景索引时只访问选中函数自己的连线，耗时与整图大小无关。
+ * ask 是选中函数旁边按下的那句话，只看这一种关系：in 谁调用了它，out 它调用了谁，data 数据流向哪里，
+ * writers / readers 谁写入、谁读取这个变量。
  */
-export function classifySelectionRelations(view, selId, scene = null) {
+export function classifySelectionRelations(view, selId, scene = null, ask = null) {
   if (!view || !selId) return null;
   const edgeRoles = new Map();
   const nodeRoles = new Map();
-  for (const e of scene ? scene.edgesOf(selId) : view.edges || []) {
-    if (e.from !== selId && e.to !== selId) continue;
-    const role = relationRole(e, selId);
-    edgeRoles.set(e, role);
-    const peerId = e.from === selId ? e.to : e.from;
-    if (peerId === selId) continue;
+  const mark = (peerId, role) => {
+    if (peerId === selId) return;
     // 进出都有就是互相；方向不明的线不改变已知方向。
     const prior = nodeRoles.get(peerId);
     nodeRoles.set(peerId, !prior || prior === 'neutral' ? role : role === 'neutral' || role === prior ? prior : 'both');
+  };
+  const edgesOf = (id) => (scene ? scene.edgesOf(id) : view.edges || []);
+  for (const e of edgesOf(selId)) {
+    if (e.from !== selId && e.to !== selId) continue;
+    const role = relationRole(e, selId);
+    if (ask && !answers(ask, e, role, selId)) continue;
+    edgeRoles.set(e, role);
+    mark(e.from === selId ? e.to : e.from, role);
+  }
+  // 数据不停在变量上：它写入的变量再到读取者，它读取的变量再到写入者。
+  if (ask === 'data') for (const [own, mine] of [...edgeRoles]) for (const e of edgesOf(own.to)) {
+    if (e.to !== own.to || e.from === selId || !isDataEdge(e)) continue;
+    const dir = edgeDirection(e), feeds = mine !== 'out' && dir !== 'reverse', takes = mine !== 'in' && dir !== 'forward';
+    if (!feeds && !takes) continue;
+    const role = feeds && takes ? 'both' : feeds ? 'in' : 'out';
+    edgeRoles.set(e, role);
+    mark(e.from, role);
   }
   const activeBoxes = new Set();
   const touch = (n) => { if (n) boxAncestors(n.group, activeBoxes); };
@@ -151,7 +172,7 @@ export function focusModel(scene, s) {
     : kind === 'label' || kind === 'edge' ? [focusedEdgeOf(scene, s)].filter(Boolean) : [];
   const selected = kind === 'node' ? scene.node(s.selected) : null;
   let boxes = null, relations = null, labelEdges = null, counts = null;
-  let dim = false;
+  let dim = false, linesOnly = false;
 
   if (kind === 'pair') {
     const display = pair.display, result = pair.result;
@@ -195,7 +216,7 @@ export function focusModel(scene, s) {
     dim = true;
     labelEdges = new Set(edges.keys());
   } else if (selected) {
-    relations = classifySelectionRelations(view, selected.id, scene);
+    relations = classifySelectionRelations(view, selected.id, scene, s.ask?.id === selected.id ? s.ask.kind : null);
     // 右侧列表、画布上的对方函数、画布上的线，指着哪一处都突出同一条关系。
     const peerHover = s.hoverRelation || (relations.nodeRoles.has(s.hover) ? { peerId: s.hover } : null);
     const pointed = (e, role) => {
@@ -219,6 +240,13 @@ export function focusModel(scene, s) {
     labelEdges = new Set(relations.edgeRoles.keys());
   }
 
+  // 图例上按下了一种线：别的线退淡，函数和框照旧。
+  if (!dim && kind === 'none' && s.lines) {
+    for (const e of view.edges) if ((s.lines === 'data') === isDataEdge(e)) edges.set(e, { state: 'kept' });
+    boxes = { has: () => true };
+    linesOnly = dim = true;
+  }
+
   // AI 是独立的一层：没有点选时可以让其余内容退淡，有点选时只叠加荧光标记，不抢用户的焦点。
   const step = s.presentation?.steps?.[s.presentation.activeIndex ?? 0] || null;
   const action = s.aiOverlay?.action || '';
@@ -240,8 +268,10 @@ export function focusModel(scene, s) {
     if (item) Object.assign(item, { band: AI_COLOR, flow: item.flow || flow, played: item.played || flow });
     else edges.set(e, { state: 'ai', band: AI_COLOR, flow, played: flow });
   }
-  if (!dim && guided && (aiNodes.size || aiKeys.size)) {
+  if ((!dim || linesOnly) && guided && (aiNodes.size || aiKeys.size)) {
     dim = true;
+    linesOnly = false;
+    boxes = null;
     labelEdges = new Set(edges.keys());
   }
 
@@ -267,5 +297,5 @@ export function focusModel(scene, s) {
     for (const [id, { state }] of nodes) if (state !== 'hover') boxAncestors(scene.node(id).group, boxes);
   }
   const box = kind === 'box' ? s.ctxBox : null;
-  return { kind, dim, nodes, edges, boxes: dim ? boxes : null, relations, labelEdges, counts, box, selected };
+  return { kind, dim, linesOnly, nodes, edges, boxes: dim ? boxes : null, relations, labelEdges, counts, box, selected };
 }

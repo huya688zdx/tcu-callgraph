@@ -50,6 +50,10 @@ const state = {
   /** 画布上是哪一份画布：{ id, from, created, browsed, orphan, left }，见 drafts.js 的 installCanvas */
   canvas: { id: null },
   selected: null,
+  /** 选中函数上按下的那句话：{ id, kind: 'in'|'out'|'data'|'writers'|'readers' }，画布只标出这一种关系 */
+  ask: null,
+  /** 图例上按下的线型：'call' 只看函数调用，'data' 只看数据流向 */
+  lines: null,
   hover: null,
   /** 鼠标指着的连线（共线时有多条）；没有点选时加粗，选中函数时只突出这条关系。 */
   hoverEdges: null,

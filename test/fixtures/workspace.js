@@ -30,7 +30,8 @@ export const scopeText = (v) => [short(v.roots), short((v.expansions || []).map(
   ...(v.vars?.length ? [short(v.vars)] : [])].join(' / ');
 
 /** 没装 Chrome 时跳过用例并返回 null */
-export async function openWorkspace(t, { bookmarks = true } = {}) {
+/** extra：第一个工程里另外放的文件 { 文件名: 内容 } */
+export async function openWorkspace(t, { bookmarks = true, extra = {} } = {}) {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return null; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-workspace-'));
   const [one, two] = ['one', 'two'].map((name) => {
@@ -39,6 +40,7 @@ export async function openWorkspace(t, { bookmarks = true } = {}) {
     fs.writeFileSync(path.join(root, 'main.c'), SOURCE);
     return root;
   });
+  for (const [name, text] of Object.entries(extra)) fs.writeFileSync(path.join(one, name), text);
   const closers = [];
   t.after(async () => {
     for (const close of closers.reverse()) await close();

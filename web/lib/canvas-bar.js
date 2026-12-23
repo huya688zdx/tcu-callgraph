@@ -31,7 +31,7 @@ function sync() {
     t('view.lines', { n: lines })].filter(Boolean).join(' · ');
 }
 
-hooks.painted = sync;
+hooks.painted.push(sync);
 $('undoBtn').addEventListener('click', () => hooks.undo(false));
 $('redoBtn').addEventListener('click', () => hooks.undo(true));
 $('zoomOut').addEventListener('click', () => zoomBy(1 / 1.25));

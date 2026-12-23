@@ -37,6 +37,7 @@ import { applySelection, dropObjectSelection, restoreSelection } from './lib/sel
 import { createUndoList, withPresentNotes } from './lib/undo-list.js';
 import { hideNotice, showNotice } from './lib/add-notice.js';
 import './lib/canvas-bar.js';
+import { closeSource } from './lib/source-pane.js';
 import { ASK_ICONS } from './lib/ask-icons.js';
 
 wireFlowchart();
@@ -84,7 +85,7 @@ function currentViewSnapshot() {
 function navEntry(step, { show, hide } = {}) {
   return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, step, show, hide,
     view: state.view?.comparison ? undefined : state.view, drags: saveHistory(),
-    picked: { selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox } };
+    ask: state.ask, picked: { selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox } };
 }
 
 function recordViewEvent(op = 'view.snapshot') {
@@ -233,6 +234,7 @@ async function loadView(rootId, opts = {}) {
     Object.assign(cam, opts.back.cam);
     constrainCam();
     restoreSelection(state, opts.back.picked);
+    state.ask = opts.back.ask;
     renderVars();
   } else if (!keepCam && !opts.keepViewport) {
     fit({ paint: false });
@@ -286,7 +288,7 @@ hooks.openFunctionAlone = (id) => {
 };
 /** 标识里最后的名字，给步骤起名用。 */
 const shortName = (id) => state.view?.nodes.find((node) => node.id === id)?.name || String(id).split('::').at(-1);
-hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, varIds = [], step } = {}) => {
+hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, varIds = [], step, said } = {}) => {
   if (state.at || canvasAction) return;
   const shown = new Set(state.view?.nodes.map((n) => n.id));
   const ids = [...new Set(Array.isArray(root) ? root : [root])].filter((id) => includeShown || !shown.has(id));
@@ -312,15 +314,15 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
     .map((id) => ({ root: id, up: 0, down: 0 }))];
   const view = await loadView(state.roots, { incremental: true, selectAdded: true, expansions,
     addVars: varIds, recordOp: 'view.snapshot', step: name, undo: { hide: { nodes: hidden } } });
-  if (view && view === state.view) announceAdded(shown);
+  if (view && view === state.view) announceAdded(shown, said);
   return view;
 };
 /** 只加了一个而且看得见，就不用再说一遍；加了几个或落在画面外才提示。 */
-function announceAdded(before) {
+function announceAdded(before, said = null) {
   const added = state.view.nodes.filter((n) => !before.has(n.id)), outside = added.filter((n) => !onScreen(n)).length;
   if (!added.length || added.length === 1 && !outside) return hideNotice();
   const start = state.view.nodes.find((n) => n.id === state.selected);
-  showNotice((added.length === 1 ? t('add.doneOne', { name: added[0].displayName || added[0].name }) : t('add.done', { n: added.length })) +
+  showNotice((said ? said(added) : added.length === 1 ? t('add.doneOne', { name: added[0].displayName || added[0].name }) : t('add.done', { n: added.length })) +
     (outside ? t('add.offscreen', { n: outside }) : ''), [
     ...(outside ? [{ label: t('add.locate'), primary: true, run: () => showBoxes([...(start ? [start] : []), ...added]) }] : []),
     { label: t('common.undo'), run: () => undoStep() },
@@ -878,6 +880,7 @@ const stepText = (step) => step ? t(step.key, step.params) : '';
 function undoStep(redoing = false) {
   if (state.at) return;
   if (canvasAction) { queuedUndo.push(redoing); return; }
+  closeSource();
   const step = nextStep(redoing);
   if (!step) { showNotice(t(redoing ? 'redo.none' : 'undo.none')); return; }
   const done = () => showNotice(t(redoing ? 'redo.done' : 'undo.done', { step: stepText(step) }));
