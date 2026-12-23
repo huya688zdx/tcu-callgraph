@@ -4,6 +4,7 @@ import { usesGroups } from './lib/layout-mode.js';
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
+import { captureGeometry, restoreGeometry } from './lib/manual-geometry.js';
 import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
@@ -80,7 +81,7 @@ function currentViewSnapshot() {
 
 /** 跳转前的画布连同它的书签绑定，撤销时两者一起回来。 */
 function navEntry(extra) {
-  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, ...extra };
+  return { ...currentViewSnapshot(), manualGeometry: captureGeometry(state.view), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, ...extra };
 }
 
 function rememberView(prior) {
@@ -145,7 +146,7 @@ async function loadView(rootId, opts = {}) {
       if (seq !== viewSeq) return;
     }
     data = await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
-      aiLayout: opts.aiLayout, omitted, positions: opts.positions ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
+      aiLayout: opts.aiLayout, omitted, positions: opts.positions ?? opts.manualGeometry?.nodes.map(([id, x, y]) => [id, x, y]) ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
         ? previous.nodes.map(n => [n.id, n.x, n.y]) : undefined),
       at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
@@ -201,6 +202,7 @@ async function loadView(rootId, opts = {}) {
   const selected = incremental && priorView?.projectId === data.projectId &&
     priorView?.comparison?.id === data.comparison?.id ? state.selected : null;
   stopCamAnim();
+  if (!state.at) restoreGeometry(data, opts.manualGeometry ?? (anchors && captureGeometry(priorView)));
   state.view = data;
   syncFlowchart();
   state.expansions = [...data.expansions || [], ...expansions.filter(({ root }) => gone.has(root))];

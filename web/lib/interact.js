@@ -527,7 +527,7 @@ els.cv.addEventListener('contextmenu', (e) => {
       if (v === 'unlockBox') return selectBox(box, { unlock: true });
       if (v === 'fitBox') {
         pushHistory();
-        if (shrinkBoxToFit(state.view, box)) pushHistory();
+        if (shrinkBoxToFit(state.view, box)) { box.box.customSize = true; pushHistory(); hooks.savePage?.(true); }
         draw();
         return;
       }
@@ -1008,7 +1008,7 @@ els.cv.addEventListener('pointerup', (e) => {
   resetDragState();
 
   if (resize) {
-    if (resize.changed) pushHistory();
+    if (resize.changed) { resize.box.customSize = true; pushHistory(); hooks.savePage?.(true); }
     else if (moved) cancelBoxResize(resize);
     draw();
     return;
@@ -1087,7 +1087,7 @@ els.cv.addEventListener('pointerup', (e) => {
       points.some(([x, y], i) => x !== original[i][0] || y !== original[i][1]);
     edge.points = changed ? points : original;
     edge.custom = changed ? true : custom;
-    if (changed) pushHistory();
+    if (changed) { pushHistory(); hooks.savePage?.(true); }
     draw();
     return;
   }

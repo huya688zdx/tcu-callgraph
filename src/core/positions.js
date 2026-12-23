@@ -23,3 +23,27 @@ export function omittedFields(items) {
   const omitted = [...new Set(items.filter(id => typeof id === 'string' && /^(n|e):./.test(id) && id.length < 10000))].sort();
   return omitted.length ? { omitted } : {};
 }
+
+/** 最后打开页面的可选几何快照。仅接收有界的矩形、正交折线和端口方向。 */
+export function geometryFields(value) {
+  const coord = n => Number.isFinite(n) && Math.abs(n) <= 1e7;
+  const rects = list => Array.isArray(list) && list.length <= 1200 && list.every(a =>
+    Array.isArray(a) && a.length === 5 && typeof a[0] === 'string' && a[0].length <= 4096 &&
+    a.slice(1).every(coord) && a[3] > 0 && a[4] > 0);
+  if (!rects(value?.nodes) || !value.nodes.length || value.nodes.length > 600 ||
+      typeof value.groupMode !== 'string' || value.groupMode.length > 64 || !Array.isArray(value.edges)) return {};
+  const edges = [];
+  const side = s => ['top', 'bottom', 'left', 'right'].includes(s) ? s : undefined;
+  for (const e of value.edges.slice(0, 600)) {
+    if (typeof e?.id !== 'string' || e.id.length > 10000 || !Array.isArray(e.points) ||
+        e.points.length < 2 || e.points.length > 256 || !e.points.every((p, i, pts) =>
+          Array.isArray(p) && p.length === 2 && p.every(coord) &&
+          (!i || p[0] === pts[i - 1][0] || p[1] === pts[i - 1][1]))) continue;
+    edges.push({ id: e.id, points: e.points, fromSide: side(e.fromSide), toSide: side(e.toSide) });
+  }
+  const { nodes, groupMode, groups, containers } = value;
+  const resized = rects(groups) && rects(containers);
+  return edges.length || resized ? { manualGeometry: {
+    nodes, groupMode, edges, ...(resized && { groups, containers }),
+  } } : {};
+}

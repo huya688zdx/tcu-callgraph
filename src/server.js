@@ -48,7 +48,7 @@ import { aiTranslator } from './core/ai-messages.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
-import { positionFields, normalizePositions, omittedFields } from './core/positions.js';
+import { positionFields, normalizePositions, omittedFields, geometryFields } from './core/positions.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
 import { sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
@@ -6736,6 +6736,7 @@ export const server = http.createServer(async (req, res) => {
               : null;
             pageState = {
               ...viewSnapshot(p),
+              ...geometryFields(p.manualGeometry),
               projectId: PROJECT.id,
               ...(COMPARISON ? { comparisonId: COMPARISON.id } : {}),
               activeBookmark,

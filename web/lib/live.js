@@ -13,6 +13,7 @@ import { t } from '../i18n.js';
  * 回看历史（state.at > 0）时不刷新画面——历史是重放出来的，就地刷新会把
  * 「过去」和「现在」搅在一起；只弹提示，让用户自己决定何时回到最新。
  */
+import { captureGeometry } from './manual-geometry.js';
 import { state, cam, els, currentViewScope, edgeKey, hasContent, isUnsaved, scopeFingerprint } from './state.js';
 import { api, clientId } from './api.js';
 import { hooks } from './hooks.js';
@@ -412,6 +413,7 @@ export function savePage(force = false, placedRevision) {
     roots: state.roots,
     expansions: state.expansions,
     positions: currentViewScope().positions,
+    manualGeometry: captureGeometry(state.view),
     placedRevision,
     empty: !state.roots.length && !state.expansions.length,
     up: state.up,
@@ -497,7 +499,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, positions: saved?.positions, omitted: saved?.omitted || [], expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
+      { nav: false, empty, positions: saved?.positions, manualGeometry: saved?.manualGeometry, omitted: saved?.omitted || [], expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };
