@@ -31,7 +31,7 @@ export function describeChange(before, after) {
     modeOf(before) !== modeOf(after) ? t('scope.mode', { mode: modeLabel(after) }) : '',
   ].filter(Boolean);
   // 入口和局部展开互换、只改局部层数或变量显隐，看不出增减，归成一句。
-  if (!parts.length && !(same(before.roots, after.roots) && same(before.hiddenVars, after.hiddenVars) && depths(before) === depths(after))) {
+  if (!parts.length && !(same(before.roots, after.roots) && same(before.hiddenVars, after.hiddenVars) && same(before.omitted, after.omitted) && depths(before) === depths(after))) {
     parts.push(t('scope.detail'));
   }
   return parts.join(t('scope.join'));
@@ -53,5 +53,6 @@ export function mergeScope(base, mine, theirs) {
   const groupMode = modeOf(base) === modeOf(mine) ? modeOf(theirs) : modeOf(mine);
   const scope = { roots: merge('roots'), expansions: merge('expansions', (e) => e.root), up: pick('up'), down: pick('down'),
     groupMode, group: usesGroups(groupMode), vars: merge('vars'), hiddenVars: merge('hiddenVars') };
+  if (mine.omitted?.length || base.omitted?.length || theirs.omitted?.length) scope.omitted = merge('omitted');
   return { ...scope, ...(mine.positions?.length && { positions: mine.positions }), empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
 }

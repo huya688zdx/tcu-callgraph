@@ -252,7 +252,7 @@ async function loadPreview() {
     const existingEdges = new Set(previewView.edges.map(edgeKey));
     missingEdges = view.edges.filter((edge) => shown.has(edge.from) && shown.has(edge.to) && !existingEdges.has(edgeKey(edge)));
     renderRecommendations(fn, view, dataflow, shown);
-    pickMessage.textContent = previewOptions.restoreTarget ? t('expand.restoreTarget') : missingEdges.length ? t('expand.linkPreview', { n: missingEdges.length })
+    pickMessage.textContent = (previewOptions.restoreTarget || state.omitted.includes('n:' + fn.id)) ? t('expand.restoreTarget') : missingEdges.length ? t('expand.linkPreview', { n: missingEdges.length })
       : previewOptions.variant === null && previewOptions.choices.length ? t('expand.variantHint')
       : pickList.querySelector('input') ? (view.truncated ? t('expand.limit') : t('expand.cancelHint'))
       : t('expand.noItems');

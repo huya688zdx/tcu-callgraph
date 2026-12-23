@@ -193,7 +193,8 @@ for (const [first, second] of [['363', '281'], ['281', '363']]) {
     await u.type('#search', 'Ctrl');
     await u.click(result(first) + ' [data-add-function]');
     await u.click('#ctxMenu button[data-i="2"]');
-    assert.equal((await ws.get('/api/node?id='+encodeURIComponent(fn(first)))).hidden, true);
+    assert.equal((await ws.get('/api/node?id='+encodeURIComponent(fn(first)))).hidden, false);
+    assert.ok(!(await ids()).includes(fn(first)));
     await u.click(result(first) + ' [data-add-function]');
     await u.click('#ctxMenu button[data-i="1"]');
     await u.br.waitFor(`document.querySelector('${row}')?.checked`);

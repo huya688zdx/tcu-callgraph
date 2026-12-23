@@ -98,7 +98,7 @@ async function flushReload() {
       const view = await hooks.loadView(page.roots, {
         nav: true, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
-        vars: page.vars || [], hiddenVars: page.hiddenVars || [], ...pageOwner(page, compose.bookmark), created: compose.created,
+        vars: page.vars || [], hiddenVars: page.hiddenVars || [], omitted: page.omitted || [], ...pageOwner(page, compose.bookmark), created: compose.created,
       });
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
@@ -365,7 +365,7 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     acceptRestoredRevision(undone);
     settling++;
     try {
-      view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
+      view = await hooks.loadView(page.roots, { ...page, omitted: page.omitted || [], nav: false, incremental: true, keepViewport: true,
         ...pageOwner(page, latest.bookmark), discard: true, aiReset: !page.positions?.length });
     } finally {
       settling--;
@@ -420,6 +420,7 @@ export function savePage(force = false, placedRevision) {
     groupMode: state.groupMode,
     vars: [...state.vars],
     hiddenVars: [...state.hiddenVars],
+    omitted: [...state.omitted],
     activeBookmark: state.activeBookmark && { ...state.activeBookmark, remote: undefined },
     selected: state.selected,
     selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null,
@@ -496,7 +497,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, positions: saved?.positions, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
+      { nav: false, empty, positions: saved?.positions, omitted: saved?.omitted || [], expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };

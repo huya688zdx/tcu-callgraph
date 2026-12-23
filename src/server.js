@@ -48,7 +48,7 @@ import { aiTranslator } from './core/ai-messages.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
-import { positionFields, normalizePositions } from './core/positions.js';
+import { positionFields, normalizePositions, omittedFields } from './core/positions.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
 import { sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
@@ -1141,6 +1141,7 @@ function viewSnapshot(view) {
     roots: stringArray(view.roots),
     expansions: normalizeExpansions(view.expansions),
     ...positionFields(view.positions),
+    ...omittedFields(view.omitted),
     up: Math.max(0, Number(view.up) || 0),
     down: Math.max(0, Number(view.down) || 0),
     group: usesGroups(groupMode), groupMode,
@@ -1919,6 +1920,7 @@ function composeMcpView(p, { chatClientId } = {}) {
     vars: [...new Set([...(prior?.vars || []), ...vars])],
     hiddenVars: (prior?.hiddenVars || []).filter((id) => !vars.includes(id)),
     ...positionFields(prior?.positions),
+    ...omittedFields(prior?.omitted?.filter(key => ![...roots, ...functions].some(id => key === 'n:' + id))),
     selected: selected ?? prior?.selected ?? null,
     // 追加仍是原来那份画布；替换是另起一份，不再属于原来的书签，否则下次保存会盖掉它
     activeBookmark: mode === 'add' ? before?.activeBookmark ?? null : null,
@@ -2108,6 +2110,7 @@ const bookmarkEventPayload = (b) => ({
   ...(Array.isArray(b.hiddenVars) && b.hiddenVars.length && { hiddenVars: b.hiddenVars }),
   expansions: b.expansions || [],
   ...positionFields(b.positions),
+  ...omittedFields(b.omitted),
 });
 
 function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, action, canvas } = {}) {
@@ -2151,7 +2154,7 @@ const DRAFTS_MAX = 20;
 function worthKeeping(projectId, bookmarkId, scope) {
   if (!bookmarkId) {
     const { roots, expansions, vars, hiddenVars } = scope;
-    const single = roots.length === 1 && !expansions.length && !vars.length && !hiddenVars.length;
+    const single = roots.length === 1 && !expansions.length && !vars.length && !hiddenVars.length && !scope.omitted?.length;
     return !single && !store.listBookmarks(projectId).some((b) => sameViewScope(b, scope));
   }
   const saved = store.getBookmark(projectId, bookmarkId);
@@ -2726,6 +2729,15 @@ async function buildView(
     if (revision !== sessionRevision) throw new Error('工程已切换，请刷新后重试');
   };
   const layoutElk = (...args) => analysisJob('layout', () => args, { signal: varSel.signal });
+  if (varSel.omitted?.length && !COMPARISON) {
+    // 只给本次取图叠加局部遮罩，不向工程写入，也不影响调用查询。
+    const nodes = { ...viewOverlay.deleted.nodes }, edges = { ...viewOverlay.deleted.edges };
+    for (const key of varSel.omitted) {
+      const target = key.startsWith('n:') ? nodes : edges;
+      Object.defineProperty(target, key.slice(2), { value: 1, enumerable: true, configurable: true });
+    }
+    viewOverlay = { ...viewOverlay, deleted: { nodes, edges } };
+  }
   const requestedRoots = Array.isArray(rootIds) ? rootIds : rootIds ? [rootIds] : [];
   const mustAnalyzeForView = Boolean(varSel.want?.length || dfNode || requestedRoots.some((id) => id?.startsWith('var::')));
   const needCounter = Boolean((requestedRoots.length || varSel.expansions?.length) && needsCounterAnalysis(model));
@@ -3868,7 +3880,7 @@ export const server = http.createServer(async (req, res) => {
         if (action === 'inspect' && shown?.groups && shown.containers) {
           // 浏览器已随请求送来当前坐标，只需核对范围和关系。重新排版在大图上要十几秒。
           const scope = await buildView(roots, up, down, group, null, {
-            want: vars, skip: hiddenVars, expansions, groupMode, preview: true, signal: abort.signal,
+            want: vars, skip: hiddenVars, omitted: activeView.omitted, expansions, groupMode, preview: true, signal: abort.signal,
           });
           assertActive();
           if (scope.nodes.length && scope.nodes.every(n => shown.nodes.has(n.id)) && isDeepStrictEqual(activeView, viewSnapshot(latestPage() || {}))) {
@@ -3883,7 +3895,7 @@ export const server = http.createServer(async (req, res) => {
           }
         }
         const view = await buildView(roots, up, down, group, null, {
-          want: vars, skip: hiddenVars, expansions, groupMode, signal: abort.signal,
+          want: vars, skip: hiddenVars, omitted: activeView.omitted, expansions, groupMode, signal: abort.signal,
         });
         assertActive();
         const current = latestPage();
@@ -5987,7 +5999,7 @@ export const server = http.createServer(async (req, res) => {
           const expansions = historical?.empty ? [] : scope.expansions;
           const fallback = COMPARISON && !roots.length && !(scope.empty && !expansions.length && !scope.vars.length);
           const view = await buildView(fallback ? COMPARISON.roots : roots, fallback ? 0 : scope.up, fallback ? 0 : scope.down,
-            scope.group, null, { want: scope.vars, skip: scope.hiddenVars, expansions, groupMode: scope.groupMode,
+            scope.group, null, { want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, expansions, groupMode: scope.groupMode,
               preview: true, signal: abort.signal }, viewOverlay);
           assertActive();
           if (!view.nodes.length) {
@@ -7975,7 +7987,7 @@ export const server = http.createServer(async (req, res) => {
       let previous = null;
       let expansions = [];
       let bodyRoots = null;
-      let bodyVars = null, bodyHiddenVars = null, anchors = [], aiLayout = false;
+      let bodyVars = null, bodyHiddenVars = null, anchors = [], omitted, aiLayout = false;
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let body;
@@ -7993,6 +8005,7 @@ export const server = http.createServer(async (req, res) => {
         bodyVars = body.vars;
         bodyHiddenVars = body.hiddenVars;
         anchors = normalizePositions(body.positions);
+        omitted = omittedFields(body.omitted).omitted;
         aiLayout = body.aiLayout === true;
         if (body.previous == null && !expansions.length && !bodyRoots?.length && !bodyVars?.length &&
             !bodyHiddenVars?.length && !u.searchParams.has('root') && !u.searchParams.has('roots') &&
@@ -8037,7 +8050,7 @@ export const server = http.createServer(async (req, res) => {
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
-      const varSel = { anchors, aiLayout, want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      const varSel = { anchors, aiLayout, omitted, want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', signal: responseSignal(res),
         ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
@@ -8050,7 +8063,7 @@ export const server = http.createServer(async (req, res) => {
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
-          anchors: reviewSnapshot.positions, expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
+          anchors: reviewSnapshot.positions, omitted: reviewSnapshot.omitted, expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
         if (!histRoots?.length && !histVars.expansions.length && !histVars.want.length) {
           return json(res, withReviewSnapshot(emptyCanvasView(reviewSnapshot.groupMode)));
         }

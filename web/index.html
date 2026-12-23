@@ -1045,11 +1045,13 @@
     display: inline-flex; align-items: center; font-size: 11.5px; color: #5F5E5A; padding: 0 8px;
   }
   #bookmarkDiscard[hidden] { display: none; }
-  /* 窗口不够宽时只留图标，少占一行 */
-  @media (max-width: 1599px) {
-    #bookmarkDiscard span { display: none; }
-  }
-  @media (min-width: 1600px) { #bookmarkDiscard svg { display: none; } }
+  #bookmarkDiscard svg { display:none; }
+  #bookmarkDiscard:hover:enabled { color:#ad301a; background:#fff1ee; }
+  #visibilityActions { line-height:1.45; color:#536276; font-size:12px; flex:none; border-top:1px solid #e3e8ef; }
+  #visibilityActions summary { cursor:pointer; }
+  #visibilityActions button { width:100%; padding:5px; margin:2px 0; white-space:normal; }
+  #visibilityActions p { margin:.45em 0; }
+  #hideInProject { color:#993514; }
   .bm-summary {
     margin: 10px 12px 0; padding: 8px 10px; border: 1px solid #DFEAF4;
     border-radius: 8px; background: #F4F8FC; color: #124B71; font-size: 12px;
@@ -2207,7 +2209,7 @@
         <button id="buildConfigBtn" type="button" title="选择机种构建配置（.cproject / .mak / QAC）、设置便携版 Clang 路径或导出 compile_commands.json" data-i18n-title="build.hint" hidden data-i18n="build.button">⚙ 构建配置</button>
       </div>
       <div class="tool-group">
-        <button id="resetLayout" class="primary" title="重新排列整张图，清除手拖位置。可按 Ctrl+Z 撤销" data-i18n-title="toolbar.relayoutHint" data-i18n="btn.reset">重新排版</button>
+        <button id="resetLayout" title="重新排列整张图，清除手拖位置。可按 Ctrl+Z 撤销" data-i18n-title="toolbar.relayoutHint" data-i18n="btn.reset">重新排版</button>
         <button id="clearCanvas" type="button" disabled data-i18n="timeline.kindClearCanvas">清空画布</button>
       </div>
       <div class="top-actions" aria-label="工程工具" data-i18n-aria-label="toolbar.projectTools">
@@ -2276,6 +2278,13 @@
       <ul id="results" class="results-list"></ul>
       <div id="tree"><div class="empty" data-i18n="tree.loading">加载中…</div></div>
     </div>
+    <details id="visibilityActions" class="sec">
+      <summary data-i18n="project.visibility">移出与隐藏</summary>
+      <p data-i18n="project.localHint"></p>
+      <button type="button" id="showOmitted" data-i18n="project.showOmitted"></button>
+      <button type="button" id="hideInProject" data-i18n="project.hide"></button>
+      <button type="button" id="unhideProject" data-i18n="project.restore"></button>
+    </details>
   </aside>
 
   <main>
@@ -2685,7 +2694,7 @@
       <button class="modal-close" data-close="bookmarkModal" aria-label="关闭" data-i18n-aria-label="common.close">&times;</button>
     </div>
     <div id="bookmarkSummary" class="bm-summary"></div>
-    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存：入口、加入的函数、深度、分组、变量。标注、标签和隐藏的函数属于整个工程，拖动的位置不保存。</p>
+    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存入口、函数、深度、分组、变量、节点位置和本图移出项。备注、标签和全工程隐藏项共享。手调折点和框大小不随书签保存。</p>
     <div class="modal-body" id="bookmarkList"></div>
     <div id="bookmarkFeedback" class="bm-feedback" role="status"></div>
     <div class="modal-foot">

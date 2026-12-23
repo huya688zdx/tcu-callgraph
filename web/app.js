@@ -35,7 +35,7 @@ import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live
 import { syncComparison } from './lib/compare.js';
 import { clearPairFlow } from './lib/pair-flow.js';
 import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
-import { openModal, closeModal } from './lib/modal.js';
+import { openModal, closeModal, confirmDialog } from './lib/modal.js';
 import { applySelection, dropObjectSelection } from './lib/selection-state.js';
 
 wireFlowchart();
@@ -73,7 +73,7 @@ function currentViewSnapshot() {
     positions: currentViewScope().positions,
     roots: [...state.roots], expansions: structuredClone(state.expansions),
     up: state.up, down: state.down, group: state.group, groupMode: state.groupMode,
-    vars: [...state.vars], hiddenVars: [...state.hiddenVars],
+    vars: [...state.vars], hiddenVars: [...state.hiddenVars], omitted: [...state.omitted],
     empty: !state.roots.length && !state.expansions.length,
   };
 }
@@ -129,6 +129,7 @@ async function loadView(rootId, opts = {}) {
   const group = usesGroups(groupMode);
   const vars = new Set(opts.vars ?? state.vars);
   const hiddenVars = new Set(opts.hiddenVars ?? state.hiddenVars);
+  const omitted = opts.omitted ?? (opts.binding !== undefined ? [] : state.omitted);
   const choices = opts.vars === undefined && opts.hiddenVars === undefined ? [...pendingVarChoices] : [];
   const addVars = opts.addVars || [];
   const restoreIds = new Set();
@@ -144,7 +145,7 @@ async function loadView(rootId, opts = {}) {
       if (seq !== viewSeq) return;
     }
     data = await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
-      aiLayout: opts.aiLayout, positions: opts.positions ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
+      aiLayout: opts.aiLayout, omitted, positions: opts.positions ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
         ? previous.nodes.map(n => [n.id, n.x, n.y]) : undefined),
       at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
@@ -181,6 +182,7 @@ async function loadView(rootId, opts = {}) {
   const gone = new Set(state.missing);
   state.vars = new Set([...(snapshot?.vars ?? vars)].filter((id) => visibleVars.has(id) || gone.has(id)));
   state.hiddenVars = new Set(snapshot?.hiddenVars ?? hiddenVars);
+  state.omitted = snapshot ? snapshot.omitted || [] : omitted;
   // 请求期间旧画布仍可交互；安装新视图时清除可能重新创建的旧双点查询。
   if (state.pairFlow) clearPairFlow({ paint: false });
   const priorView = state.view;
@@ -312,7 +314,7 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
   const expansions = [...state.expansions, ...ids.filter((id) => !expanded.has(id))
     .map((id) => ({ root: id, up: 0, down: 0 }))];
   return loadView(state.roots, { incremental: true, selectAdded: true, expansions,
-    addVars: varIds, recordOp: 'view.snapshot' });
+    omitted: state.omitted.filter(key => !ids.some(id => key === 'n:' + id)), addVars: varIds, recordOp: 'view.snapshot' });
 };
 /** 用户确认不要那些找不到的函数了：从画布范围里去掉，和移出别的函数一样是一次可撤销的改动。 */
 hooks.removeMissing = () => {
@@ -349,7 +351,7 @@ hooks.applyComparison = async (roots) => {
   pendingVarChoices.clear();
   if (!comparisonPage) comparisonPage = {
     view: structuredClone(state.view), roots: [...state.roots], expansions: structuredClone(state.expansions),
-    vars: [...state.vars], hiddenVars: [...state.hiddenVars], up: state.up, down: state.down,
+    vars: [...state.vars], hiddenVars: [...state.hiddenVars], omitted: [...state.omitted], up: state.up, down: state.down,
     cam: { ...cam }, nav: [...navStack], deleted: [...deleteStack],
   };
   state.at = 0;
@@ -376,6 +378,7 @@ hooks.restoreComparison = async () => {
   state.expansions = saved.expansions;
   state.vars = new Set(saved.vars);
   state.hiddenVars = new Set(saved.hiddenVars);
+  state.omitted = saved.omitted || [];
   state.up = saved.up; state.down = saved.down;
   Object.assign(cam, saved.cam);
   navStack.splice(0, navStack.length, ...saved.nav);
@@ -519,9 +522,13 @@ async function saveActiveBookmark({ saveAs = false } = {}) {
 bookmarkQuickSave?.addEventListener('click', () => {
   saveActiveBookmark().catch(reportCanvasError);
 });
-bookmarkDiscard?.addEventListener('click', () => {
-  hooks.applyBookmark(state.activeBookmark, { discard: true }).catch(reportCanvasError);
-});
+async function confirmDiscard(bookmark) {
+  const canvas = state.canvas;
+  if (!bookmark || !await confirmDialog({ title: t('bookmark.discard'),
+    message: t('bookmark.discardConfirm', { name: bookmark.name }), okText: t('bookmark.discard'), danger: true })) return;
+  if (state.canvas === canvas && state.activeBookmark?.id === bookmark.id) await hooks.applyBookmark(bookmark, { discard: true });
+}
+bookmarkDiscard?.addEventListener('click', () => confirmDiscard(state.activeBookmark).catch(reportCanvasError));
 document.addEventListener('callgraph:langchange', syncBookmarkBadge);
 window.addEventListener('resize', syncBookmarkBadge); // 更新按钮放不放得下名字要重新量
 
@@ -536,7 +543,7 @@ function openCanvas(scope, opts) {
   const expansions = scope.expansions || [];
   return loadView(roots.length ? roots : null, {
     ...opts,
-    positions: scope.positions,
+    positions: scope.positions, omitted: scope.omitted || [],
     empty: !roots.length && !expansions.length,
     expansions,
     up,
@@ -566,7 +573,7 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
     binding: bookmarkBindingAt(bookmark, draft) });
   if (view && draft && state.activeBookmark?.id === id && isBookmarkDirty()) {
     toast(t('bookmark.draftOpened', { name: bookmark.name }), { duration: 6000, canvasOnly: true,
-      actionLabel: t('bookmark.discard'), onAction: () => hooks.applyBookmark(bookmark, { discard: true }).catch(reportCanvasError) });
+      actionLabel: t('bookmark.discard'), onAction: () => confirmDiscard(bookmark).catch(reportCanvasError) });
   }
 };
 
@@ -637,6 +644,24 @@ async function postDelete(body) {
 }
 
 const clearButton = document.getElementById('clearCanvas');
+const visibility = document.getElementById('visibilityActions');
+visibility.addEventListener('click', event => {
+  const action = event.target.closest('button')?.id;
+  if (!action || state.at || state.view?.comparison || canvasAction) return;
+  visibility.open = false;
+  const view = state.view;
+  if (action === 'hideInProject') deleteSelection(true).catch(reportCanvasError);
+  if (action === 'showOmitted') loadView(state.roots, { incremental: true, omitted: [], recordOp: 'view.snapshot' }).catch(reportCanvasError);
+  if (action === 'unhideProject') confirmDialog({ title: t('project.restore'), message: t('project.restoreHint'),
+    okText: t('project.restore') }).then(async yes => {
+    if (!yes || view !== state.view || state.at || canvasAction) return;
+    await postDelete({ clear: true, projectId: view.projectId });
+    if (view !== state.view) return;
+    deleteStack.length = 0;
+    await reloadKeepCam();
+    await loadStats();
+  }).catch(reportCanvasError);
+});
 const canvasUndo = document.getElementById('canvasUndo');
 canvasUndo.addEventListener('click', () => undoStep(false));
 function syncUndo() {
@@ -699,6 +724,8 @@ function canEditCanvas() {
 
 function syncCanvasControls() {
   clearButton.disabled = canvasAction || !canEditCanvas();
+  visibility.hidden = !!window.__EXPORT || !!state.at || !!state.view?.comparison;
+  document.getElementById('showOmitted').disabled = !state.omitted.length;
   syncUndo();
   for (const kind of kinds) {
     const control = document.getElementById('lg-' + kind).parentElement;
@@ -767,42 +794,40 @@ async function removeFunctions(ids) {
   const expansions = prior.expansions.filter((scope) => !removed.has(scope.root));
   const vars = prior.vars.filter((id) => !varIds.has(id));
   const hiddenVars = [...new Set([...prior.hiddenVars, ...varIds])];
+  // 移出唯一入口时保留已经展开的其他函数。清空整图另有明确的按钮。
+  if (!roots.length && !expansions.length && fnIds.length) {
+    for (const node of state.view.nodes) {
+      if (node.kind !== 'var' && !removed.has(node.id) && !node.external) expansions.push({ root: node.id, up: 0, down: 0 });
+    }
+  }
   const empty = !roots.length && !expansions.length;
   const projectId = state.view.projectId;
   const seq = viewSeq;
-  let deleted = [];
+  const omitted = new Set(empty ? [] : prior.omitted);
   canvasAction = true;
   syncCanvasControls();
   try {
     if (!empty && fnIds.length) {
-      // 先验证缩小后的范围，仅隐藏仍会被展开带回来的函数。
+      // 仅在这张画布排除缩小范围后仍会被自动展开带回的函数。
       const preview = await api.view({ roots, expansions, vars, hiddenVars, up: prior.up, down: prior.down,
         groupMode: prior.groupMode, preview: true });
       if (seq !== viewSeq || state.at || projectId !== state.view?.projectId) return;
       if (!Array.isArray(preview?.nodes)) throw new Error(preview?.error || t('app.viewFailed'));
       const remaining = new Set(preview.nodes.map((node) => node.id));
       const childIds = fnIds.filter((id) => remaining.has(id));
-      if (childIds.length) {
-        await postDelete({ nodes: childIds, projectId });
-        deleted = childIds;
-      }
+      for (const id of childIds) omitted.add('n:' + id);
     }
     if (seq !== viewSeq || state.at || projectId !== state.view?.projectId) return;
-    const entry = { ...prior, deleted };
+    const entry = prior;
     await loadView(roots, { nav: false, incremental: true, empty, expansions, vars, hiddenVars,
-      prior: entry, recordOp: 'view.snapshot' });
+      omitted: [...omitted], prior: entry, recordOp: 'view.snapshot' });
     if (!navStack.includes(entry)) {
       if (seq + 1 === viewSeq) throw new Error(t('app.viewFailed'));
       return;
     }
-    if (deleted.length) loadStats().catch(() => {});
-    deleted = [];
   } finally {
     canvasAction = false;
     syncCanvasControls();
-    if (deleted.length && !state.at && !state.view?.comparison && projectId === state.view?.projectId) {
-      await postDelete({ nodes: deleted, projectId, restore: true });
-    }
   }
 }
 
@@ -813,7 +838,6 @@ async function navigateBack() {
   canvasAction = true;
   syncCanvasControls();
   try {
-    if (prev.deleted?.length) await postDelete({ nodes: prev.deleted, restore: true });
     // 还是同一份画布时，撤销的是改动，不是归属：另存、脱离书签或保存之后的绑定都留着。
     const binding = prev.canvas === state.canvas ? undefined : catchUp(prev.binding);
     // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动、从草稿里打开的画布仍要留下。
@@ -824,7 +848,6 @@ async function navigateBack() {
     Object.assign(cam, prev.cam);
     constrainCam();
     draw();
-    if (prev.deleted?.length) loadStats().catch(() => {});
     if (binding) void recheckBinding().catch((error) => console.warn(error));
     return true;
   } finally {
@@ -838,17 +861,19 @@ async function reloadKeepCam({ keepViewport = false, aiLayout = false, aiReset =
   return loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, keepViewport, aiLayout, aiReset });
 }
 
-async function deleteSelection() {
+async function deleteSelection(projectWide = false) {
   const v = state.view;
   if (!v || v.comparison || state.at || canvasAction) return;
-  if (state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
+  if (!projectWide && state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
     return removeFunctions(state.multiSelection.nodes);
   }
   // 选中标签时 Delete 只删标签，不删整条连线
-  if (!state.selected && state.selectedEdge && state.selectedLabel && (await deleteSelectedLabel())) return;
+  if (!projectWide && !state.selected && state.selectedEdge && state.selectedLabel && (await deleteSelectedLabel())) return;
   let body = null;
 
-  if (state.selected) {
+  if (state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
+    body = { nodes: [...state.multiSelection.nodes] };
+  } else if (state.selected) {
     body = { nodes: [state.selected] };
   } else if (state.selectedEdge) {
     body = { edges: [edgeKey(state.selectedEdge)] };
@@ -857,9 +882,18 @@ async function deleteSelection() {
     body = { nodes: v.nodes.filter(n => n.group === state.moveTarget.item.id).map(n => n.id) };
     if (!body.nodes.length) return;
   } else {
+    if (projectWide) toast(t('project.pick'));
     return;
   }
 
+  if (!projectWide) {
+    if (body.nodes) return removeFunctions(body.nodes);
+    const prior = navEntry({ composition: true, lastDelete: deleteStack.at(-1) });
+    return loadView(state.roots, { incremental: true, prior, omitted: [...state.omitted, 'e:' + body.edges[0]],
+      recordOp: 'view.snapshot' });
+  }
+  if (!await confirmDialog({ title: t('project.hide'), message: t('project.hideHint', { name: (body.nodes || body.edges).join(', ') }),
+    okText: t('project.hide'), danger: true }) || state.view !== v || state.at) return;
   const ids = new Set(body.nodes);
   const variables = v.nodes.filter((node) => node.kind === 'var' && ids.has(node.id));
   canvasAction = true;
@@ -874,7 +908,7 @@ async function deleteSelection() {
       pendingVarChoices.delete(id);
       state.hiddenVars.add(id);
     }
-    deleteStack.push({ ...body, varChoices, roots: v.roots.join('+'), at: Date.now() });
+    deleteStack.push({ ...body, varChoices, roots: v.roots.join('+'), canvas: state.canvas, projectId: v.projectId });
     if (deleteStack.length > 30) deleteStack.shift();
 
     dropObjectSelection(state);
@@ -921,7 +955,7 @@ function canRestoreDelete() {
   const rec = deleteStack[deleteStack.length - 1];
   if (!rec) return false;
   if (rec.roots !== state.roots.join('+')) return false;
-  return Date.now() - rec.at < 20000;
+  return rec.canvas === state.canvas && rec.projectId === state.view?.projectId;
 }
 
 function undoStep(redoing) {
@@ -932,7 +966,7 @@ function undoStep(redoing) {
   if (redoing) {
     if (redo()) renderLabelPanel();
   } else if (canRestoreDelete() && (!prior?.composition || prior.lastDelete !== deleteStack.at(-1))) {
-    // 优先恢复刚删掉的函数 / 连线（20 秒内有效，可逐次回退）
+    // 优先恢复刚删掉的函数 / 连线（限原画布，可逐次回退）
     restoreLastDelete().catch(reportCanvasError);
   } else if (history.idx > 0) {
     if (undo()) renderLabelPanel();
@@ -963,7 +997,7 @@ window.addEventListener('keydown', (e) => {
     if (state.selected || state.selectedEdge || state.selectedLabel || state.moveTarget?.kind === 'file' ||
         state.multiSelection?.kind === 'nodes') {
       e.preventDefault();
-      deleteSelection().catch(reportCanvasError);
+      if (!e.repeat) deleteSelection(e.shiftKey).catch(reportCanvasError);
     }
   }
 });

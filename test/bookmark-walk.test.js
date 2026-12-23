@@ -66,7 +66,7 @@ const operations = {
   }],
   remove_bookmark: [2, ({ marks }, { pick }) => { const [id, { name }] = pick([...marks]); return marks.size > 1 && { label: name, id, run: (u) => u.row(name, '.bm-delete').then(u.closePanel) }; }],
   clear: [2, ({ canvas }) => canvas.shown.length > 0 && { run: (u) => u.click('#clearCanvas') }],
-  discard: [2, ({ canvas }) => canvas.id && canvas.dirty && !canvas.remote && { run: (u) => u.click('#bookmarkDiscard') }],
+  discard: [2, ({ canvas }) => canvas.id && canvas.dirty && !canvas.remote && { run: async (u) => { await u.click('#bookmarkDiscard'); await u.click('.confirm-modal [data-ok]'); } }],
   detach: [1, ({ canvas }) => canvas.id && { run: (u) => u.panel()
     .then(() => u.click("([...document.querySelectorAll('#bookmarkSummary button')].find((b) => b.textContent === '脱离书签'))")).then(u.closePanel) }],
   review: [3, (now, { pick }, events) => { const event = pick(events); return event && { label: event.id, run: (u) => u.review(event.id).then(() => u.click('#reviewExit')) }; }],

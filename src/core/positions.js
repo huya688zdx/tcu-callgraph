@@ -16,3 +16,10 @@ export function positionFields(positions) {
   const clean = normalizePositions(positions);
   return clean.length ? { positions: clean } : {};
 }
+
+/** 只在这张画布排除的函数或连线，和工程级隐藏互相独立。 */
+export function omittedFields(items) {
+  if (!Array.isArray(items)) return {};
+  const omitted = [...new Set(items.filter(id => typeof id === 'string' && /^(n|e):./.test(id) && id.length < 10000))].sort();
+  return omitted.length ? { omitted } : {};
+}

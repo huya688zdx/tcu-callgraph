@@ -197,7 +197,7 @@ test('无头浏览器：变量勾选与入图一致，添加或定位调用关�
   await waitFor(`__cg.selected.node === 'var::g_pick'`);
   await deleteKey();
   await waitFor(count(3));
-  assert.equal((await request('/api/node?id=var%3A%3Ag_pick')).hidden, true);
+  assert.equal((await request('/api/node?id=var%3A%3Ag_pick')).hidden, false, '仅从当前图移出变量');
   await undo();
   await waitFor(count(4));
   assert.equal((await request('/api/node?id=var%3A%3Ag_pick')).hidden, false);
