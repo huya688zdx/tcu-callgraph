@@ -321,8 +321,12 @@ function definitionsByName(tokens, rel) {
   return found.values();
 }
 /** 几份定义在图上是同一个节点，函数体依次接在一起分析，每处调用带着自己的条件。 */
-const bodiesOf = (tokens, fn, twins) => ({ body: [fn, ...twins].flatMap(({ bodyStart, bodyEnd }) => tokens.slice(bodyStart + 1, bodyEnd)),
-  params: twins.length ? [...new Set([fn, ...twins].flatMap(({ params }) => params))] : fn.params });
+function bodiesOf(tokens, fn, twins) {
+  const bodyOf = ({ bodyStart, bodyEnd }) => tokens.slice(bodyStart + 1, bodyEnd);
+  if (!twins.length) return { body: bodyOf(fn), params: fn.params };
+  const all = [fn, ...twins];
+  return { body: all.flatMap(bodyOf), params: [...new Set(all.flatMap(({ params }) => params))] };
+}
 
 /** 两次展开时看到的宏定义是否相同，连同宏体里会继续展开的名字。 */
 function sameMacros(a, b) {

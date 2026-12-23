@@ -24,7 +24,7 @@ import { VariantMacros, definesMacros, directivesOf, settleMacros, usageOf, watc
  * sources 给出结果所依据的全部头文件：取不取用还要看其余几份，它们变了结果也可能变。
  */
 export function headerResolver(paths, space) {
-  const suffixes = new Map();
+  const suffixes = new Map(), known = new Map();
   for (const rel of paths) {
     for (let slash = rel.indexOf('/'); slash !== -1; slash = rel.indexOf('/', slash + 1)) {
       const suffix = rel.slice(slash + 1);
@@ -34,9 +34,14 @@ export function headerResolver(paths, space) {
   }
   /** 依次可能取用的几组：同目录、工程根目录、后缀相同；前一组有就不看后一组。 */
   const candidates = ({ file, target }) => {
-    const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
-    const exact = [path.posix.join(path.posix.dirname(file), normalized), normalized].filter(rel => paths.has(rel));
-    return [...new Set(exact)].map(rel => [rel]).concat([suffixes.get(normalized) || []]);
+    const directory = path.posix.dirname(file), key = `${directory}\0${target}`;
+    let groups = known.get(key);
+    if (!groups) {
+      const normalized = path.posix.normalize(target.replace(/\\/g, '/'));
+      const exact = [path.posix.join(directory, normalized), normalized].filter(rel => paths.has(rel));
+      known.set(key, groups = [...new Set(exact)].map(rel => [rel]).concat([suffixes.get(normalized) || []]));
+    }
+    return groups;
   };
   const parts = (entry, worlds = space.mask(entry.file)) => {
     if (entry.resolved !== undefined) return entry.resolved ? [{ rel: entry.resolved, worlds }] : [];
