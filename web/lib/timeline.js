@@ -423,9 +423,9 @@ async function exitReview() {
     state.at = 0;
     // 换成别的画布时原来的画布留在撤销记录里，和没在回看时一样
     const owner = newer ? pageOwner(page, latest.bookmark) : {};
-    const prior = 'binding' in owner ? { ...saved, binding: state.activeBookmark, canvas: state.canvas } : null;
+    const prior = 'binding' in owner ? { ...saved, binding: state.activeBookmark, canvas: state.canvas, step: { key: 'step.open' }, picked: saved } : null;
     const left = leavingCanvas(saved);
-    const view = await hooks.loadView(target.roots, { ...target, nav: false, prior, canvas: undefined, leaving: left, ...owner });
+    const view = await hooks.loadView(target.roots, { ...target, nav: false, prior, canvas: undefined, savedCam: target.cam, leaving: left, ...owner });
     if (seq !== reviewSeq) return;
     if (!view) throw new Error(t('app.viewFailed'));
     acceptRestoredRevision(page?.revision);
