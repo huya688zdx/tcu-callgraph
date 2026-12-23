@@ -6,7 +6,7 @@ import { tarjan } from './index.js';
 import { numberedCallLabel } from './labels.js';
 import { periodLabels } from './task-periods.js';
 import { textWidth, routeScore, directoryWhitespace, improveEdgeRoutes, mergeSharedRoutes } from './layout-metrics.js';
-import { edgeStyleKey, routeEdges, collectSegments, pathBlockedByNodes, pathCrossesBody, routeOverlapConflicts,
+import { edgeStyleKey, separateCallPorts, routeEdges, collectSegments, pathBlockedByNodes, pathCrossesBody, routeOverlapConflicts,
   incompatibleOverlap, straightConnection, shortPortDeficit, nearFacing, portAt } from './routing.js';
 const require = createRequire(import.meta.url);
 const ELK = require('elkjs/lib/elk.bundled.js');
@@ -111,7 +111,8 @@ function fixedPorts(nodes, edges, faces, separateStyles) {
     return list.get(key).id;
   };
   const pairs = edges.map((e, i) => {
-    const style = separateStyles ? edgeStyleKey(e) : '';
+    // 证据等级决定描边和避让，但不能把同一调用方的端口拆乱，改变源码的先后顺序。
+    const style = separateStyles ? edgeStyleKey({ ...e, levelEvidence: null, levelBack: false }) : '';
     const reverse = isReverseFlow(e);
     return [port(flowSource(e), faces[i][reverse ? 1 : 0], 'out', style, reverse ? e.toSide : e.fromSide),
       port(flowTarget(e), faces[i][reverse ? 0 : 1], 'in', style, reverse ? e.fromSide : e.toSide)];
@@ -1235,6 +1236,12 @@ function lockedLayout(nodes, edges, options) {
 }
 
 export async function layoutElk(nodes, edges, options = {}) {
+  const view = await buildLayout(nodes, edges, options);
+  separateCallPorts(view.nodes, view.edges);
+  return view;
+}
+
+async function buildLayout(nodes, edges, options) {
   const { group = true, groupMode = 'file', rootLabel = '', anchors } = options;
   let { previous = null } = options;
   const ids = new Set(nodes.map((n) => n.id));

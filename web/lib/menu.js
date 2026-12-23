@@ -4,7 +4,7 @@
 import { state, edgeKey, THEME } from './state.js';
 import { hideMenu, showMenu, showMenuSections } from './ctxmenu.js';
 import { draw } from './render.js';
-import { renderDetail, renderVars, revealInTree } from './panels.js';
+import { renderDetail, renderVars, loadVars, revealInTree } from './panels.js';
 import { renderLabelPanel } from './label-panel.js';
 import { analyseDataflow } from './df.js';
 import { findCallOrder } from './call-order.js';
@@ -95,7 +95,8 @@ function selectNode(id) {
   applySelection(state, id ? { node: id, group: n?.group } : null);
   draw();
   renderDetail(id);
-  renderVars(); // 变量面板跟着当前点选的框走
+  renderVars();
+  if (n?.file && !n.external && !window.__EXPORT) void loadVars();
   renderLabelPanel();
 }
 

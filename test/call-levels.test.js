@@ -73,3 +73,33 @@ test('四种布局与导出区分候选、数据线和确定调用，按调用�
     assert.deepEqual(captions.sort(), ['? コール順1', '? コール順1', 'コール順2']);
   }
 });
+
+test('文件分组不从入边箭头反向分叉，回调分开走', async () => {
+  const nodes = ['Task1ms','Task10ms','Fast','Torque','Limit','Check','Smooth','Filter'].map(id => ({
+    id, name: id, kind: 'fn', file: id==='Filter' ? 'Common.c' : ['Fast','Task1ms'].includes(id) ? 'Fast.c' : 'Slow.c',
+  }));
+  const pairs = [['Task1ms','Fast'],['Fast','Filter'],['Filter','Fast'],['Task10ms','Torque'],['Torque','Limit'],['Limit','Check'],['Check','Smooth'],['Smooth','Filter']];
+  const view = await layoutElk(nodes, pairs.map(([from,to])=>({from,to,kind:'direct'})));
+  const edge = (name) => view.edges.find(e=>e.from===name);
+  assert.notDeepEqual(edge('Check').points.at(-1),edge('Smooth').points[0]);
+  assert.notDeepEqual(edge('Fast').points.at(-1),edge('Filter').points[0]);
+  assert.equal(view.edges.filter(e=>e.levelBack).length,1);
+});
+
+test('平铺和层级通过选中函数加载所在文件变量，无需文件框', async t => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const u = await ws.window();
+  await u.open('换挡');
+  for (const mode of ['flat','levels']) {
+    await u.group(mode);
+    assert.equal(await u.evaluate('__cg.view.groups.length'),0);
+    const point = await u.evaluate(`(() => {
+      const { view,cam }=__cg, n=view.nodes.find(n=>n.name==='shift_mid'), r=cv.getBoundingClientRect();
+      return [r.left+cam.x+(n.x+n.w/2)*cam.k,r.top+cam.y+(n.y+n.h/2)*cam.k];
+    })()`);
+    await u.br.click(...point);
+    await u.br.waitFor("__cg.selected.node==='main.c::shift_mid' && document.querySelector('#vars .var-row')");
+    assert.match(await u.evaluate("document.getElementById('vars').textContent"), /g_speed/);
+  }
+});

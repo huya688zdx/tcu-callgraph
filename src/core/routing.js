@@ -28,7 +28,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const sideChoices = (preferred, pinned) => SIDES.has(pinned) ? [pinned] : [preferred, ...[...SIDES].filter(side => side !== preferred)];
 
 /** 相同样式的虚线按世界坐标同相描边，可以汇流；虚线、实线和不同颜色分别占用走廊。 */
-export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') ? e.kind : 'direct'}|${e.change || 'existing'}${e.color ? '|' + e.color.toLowerCase() : ''}`;
+export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') ? e.kind : 'direct'}|${e.change || 'existing'}${e.levelEvidence ? '|possible' : ''}${e.levelBack ? '|back' : ''}${e.color ? '|' + e.color.toLowerCase() : ''}`;
 
 export function canShareTrunk(a, b) {
   return edgeStyleKey(a) === edgeStyleKey(b);
@@ -1761,6 +1761,51 @@ export function routeEdges(nodes, edges, opts = {}) {
     laneLeftMin: ctx.laneLeftMin,
     laneRightMax: ctx.laneRightMax,
   };
+}
+
+// 进、出方向不同的调用不应从同一箭头上引出。只替换冲突的出线，保留用户钉住的折点和端口。
+// 同源扇出仍能共用母线。先处理回边，避免反向两条边抢同一个端口。
+export function separateCallPorts(nodes, edges) {
+  const calls = edges.filter(e => isCall(e) && e.from !== e.to && e.points?.length > 1);
+  const byId = new Map(nodes.map(n => [n.id, n])), incoming = new Map(), outgoing = new Map();
+  for (const e of calls) for (const [map, id] of [[incoming, e.to], [outgoing, e.from]]) {
+    if (!map.has(id)) map.set(id, []);
+    map.get(id).push(e);
+  }
+  const busy = (map, id, point, end) => map.get(id)?.some(e => samePort(e.points.at(end), point));
+  for (const e of calls.sort((a,b) => Number(!!b.levelBack) - Number(!!a.levelBack))) {
+    if (e.custom || e.fromSide || e.toSide) continue;
+    const blocked = busy(incoming, e.from, e.points[0], -1);
+    const reverse = outgoing.get(e.to)?.some(other => other.to === e.from);
+    if (!blocked && !reverse) continue;
+    const a = byId.get(e.from), b = byId.get(e.to);
+    if (!a || !b) continue;
+    const starts = ['right','bottom','left','top'].filter(s => !busy(incoming, e.from, portAt(a,s), -1));
+    const ends = [...SIDES].filter(s => !busy(outgoing, e.to, portAt(b,s), 0));
+    if (!starts.length || !ends.length) continue;
+    const others = edges.filter(other => other !== e && other.points?.length > 1);
+    const routed = others.map(edge => ({ edge, bounds: routeBounds(edge.points) }));
+    const usable = p => p && ends.some(s => samePort(portAt(b, s), p.at(-1))) && !overlapWithRouted({ ...e, points: p }, routed);
+    const skip = new Set([a.id,b.id]);
+    const simple = [];
+    for (const side of starts) for (const end of ends) {
+      const p = portAt(a, side), q = portAt(b, end);
+      const axis = Number(DIR[side][1] !== 0), sign = DIR[side][axis];
+      if (DIR[end][axis] !== -sign || (q[axis] - p[axis]) * sign < STUB) continue;
+      const mid = (p[axis]+q[axis])/2;
+      const points = collapse([p, axis ? [p[0],mid] : [mid,p[1]], axis ? [q[0],mid] : [mid,q[1]], q]);
+      if (!usable(points) || pathBlockedByNodes(points, nodes, skip) || crossesEndpoints(points,a,b)) continue;
+      if (blocked || points.length === 2) simple.push(points);
+    }
+    if (simple.length) {
+      e.points = simple.sort((p,q) => p.length - q.length)[0];
+      continue;
+    }
+    if (!blocked) continue;
+    const trial = routeAroundNodes(a, b, starts[0], ends[0], { nodes, routed, currentEdge: e, optimizeFaces:true }, starts[0], null);
+    const path = usable(trial) ? trial : nodes.length <= 100 && routeThroughGaps(a,b,starts,ends,nodes,e,routed);
+    if (path && !path.some(([x,y]) => x < 0 || y < 0) && usable(path)) e.points = path;
+  }
 }
 
 /** 收集一组边当前折线里的水平/垂直线段（供增量路由做避让约束） */

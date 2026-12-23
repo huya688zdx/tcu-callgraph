@@ -33,7 +33,7 @@ function assertMidpointPorts(view) {
 test('多个调用方调用同一批目标时共用干线，所有调用记录及端点仍完整', async () => {
   const nodes = ['a', 'b', 'x', 'y'].map((id) => ({ id, name: id, file: 'dispatch.c' }));
   const edges = ['a', 'b'].flatMap((from) => ['x', 'y'].map((to) => ({ from, to, kind: 'direct' })));
-  edges.push({ from: 'a', to: 'x', kind: 'fnptr' });
+  edges.push({ from: 'a', to: 'x', kind: 'fnptr', resolution: 'exact' });
   edges.forEach((e, i) => { e.line = i + 1; });
   for (const group of [true, false]) {
     const view = await layoutElk(nodes, edges, { group });
@@ -53,7 +53,7 @@ test('密集跨文件调用共用收发通道，并保留不同线型、方向�
   const edges = [];
   for (let i = 0; i < 16; i++) for (const d of [0, 1, 3]) {
     const to = 8 * (1 + Math.floor(i / 8)) + (i + d) % 8;
-    edges.push({ from: 'f' + i, to: 'f' + to, kind: d === 3 ? 'fnptr' : 'direct', line: 10 + d });
+    edges.push({ from: 'f' + i, to: 'f' + to, kind: d === 3 ? 'fnptr' : 'direct', ...(d === 3 && { resolution: 'exact' }), line: 10 + d });
   }
   edges.push({ from: 'f0', to: 'f8', kind: 'direct', change: 'added', line: 20 },
     { from: 'f8', to: 'state', kind: 'var', line: 21 }, { from: 'f9', to: 'state', kind: 'var', line: 22 },
@@ -68,7 +68,9 @@ test('密集跨文件调用共用收发通道，并保留不同线型、方向�
   assert.notEqual(port('f8', 10).sources[0], port('f8', 21).sources[0], '同面的变量虚线有独立端口');
   assert.notEqual(port('f8', 10).targets[0], port('f16', 23).sources[0], '同一面接收与发出仍有方向');
   const view = await layoutElk(nodes, edges);
-  assert.deepEqual(view.edges.map(({ points, ...e }) => e), edges);
+  assert.deepEqual(view.edges.map(({ points, ...e }) => e), edges.map(e => e.line === 23
+    ? { ...e, levelEvidence: 'possible', levelBack: true }
+    : e.from === e.to ? { ...e, levelBack: true } : e));
   const m = routeLengthAndCrossings(view.edges);
   assert.ok(m.length * 2 < m.rawLength, '大部分可见线段应当合并');
   assert.ok(m.crossings < edges.length, '多对多调用不能因分道而成倍增加可见交叉');
@@ -168,7 +170,8 @@ test('没有显式编号的源码调用顺序也约束画布中的跨文件目�
     const axis = view.layoutDirection === 'RIGHT' ? 'y' : 'x';
     const positions = new Map(view.nodes.map(n => [n.id, n[axis]]));
     assert.ok(positions.get('first') < positions.get('second') && positions.get('second') < positions.get('third'));
-    assert.deepEqual(view.edges.map(({ points, ...e }) => e), edges);
+    assert.deepEqual(view.edges.map(({ points, ...e }) => e), edges.map(e =>
+      e.kind === 'fnptr' ? { ...e, levelEvidence: 'possible' } : e));
     assertMidpointPorts(view);
   }
 });
@@ -342,7 +345,8 @@ test('多文件分层视图紧凑且接近 1:1，缩短相连函数距离并保�
   assert.ok(demoAspect >= 0.6 && demoAspect <= 1.6, `demo/main aspect=${demoAspect.toFixed(2)}`);
   assert.ok(demoView.width * demoView.height < 3.2e6, `demo/main area=${Math.round(demoView.width * demoView.height)}`);
   assert.ok(distSum / distCnt < 400, `demo/main avgDist=${Math.round(distSum / distCnt)}`);
-  assert.deepEqual(demoView.edges.map(({ points, ...e }) => e), demoGraph.edges);
+  assert.deepEqual(demoView.edges.map(({ points, ...e }) => e), demoGraph.edges.map(e =>
+    e.resolution === 'possible' ? { ...e, levelEvidence: 'possible' } : e));
   assertMidpointPorts(demoView);
 });
 

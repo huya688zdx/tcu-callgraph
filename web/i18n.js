@@ -1049,6 +1049,8 @@ const messages = [
   ["legend.candidateHint", "? 表示该调用点的候选目标。相同序号不代表多次执行。", "? は同じ呼び出し箇所の候補。番号の重複は実行回数を示しません。", "? marks a possible target. Repeated numbers at one call site do not imply multiple executions."],
   ["definition.add", "加入画布", "キャンバスに追加", "Add to canvas"],
   ["definition.locate", "定位节点", "ノードを表示", "Locate node"],
+  ["vars.canvasFiles", "查看本图文件的全局变量", "この図のファイルのグローバル変数", "View globals for files on this canvas"],
+  ["vars.projectEmpty", "当前工程没有全局变量或常量", "このプロジェクトにグローバル変数・定数はありません", "No global variables or constants in this project"],
   ["quick.undoRemove", "撤销移出", "削除を元に戻す", "Undo removal"],
   ["quick.legendCall", "只看调用线，再点恢复全部", "呼び出し線のみ表示。再クリックで解除", "Show calls only. Click again to clear."],
   ["quick.legendFlow", "只看数据流，再点恢复全部", "データフローのみ表示。再クリックで解除", "Show data flow only. Click again to clear."],

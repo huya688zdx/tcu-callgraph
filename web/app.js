@@ -11,7 +11,7 @@ import { shortNames } from './lib/scope-diff.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, pushHistory, undo, redo } from './lib/history.js';
-import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
+import { loadStats, loadTree, loadVars, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
 import { loadVariants, variantCaption } from './lib/variants.js';
 import { renderLabelPanel, deleteSelectedLabel } from './lib/label-panel.js';
 import { buildSVG } from './lib/svg.js';
@@ -288,6 +288,8 @@ hooks.announceKept = announceKept;
 
 // 面板与交互模块通过钩子回调入口，避免循环依赖
 hooks.loadView = loadView;
+hooks.renderVars = renderVars;
+hooks.loadVars = loadVars;
 hooks.openFunctionAlone = (id) => {
   if (state.at || canvasAction) return;
   return loadView(id, { recordOp: 'view.snapshot', binding: null, browsed: true });

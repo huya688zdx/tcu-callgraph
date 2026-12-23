@@ -157,24 +157,30 @@ export function renderVars() {
   const el = els.vars;
   if (!el) return;
   const v = state.view;
-  const ctx = state.ctxBox;
+  // 周期组和层级组不是文件名。选中函数以后始终按真实文件定位。
+  const selected = v?.nodes.find(n => n.id === state.selected);
+  const file = selected?.file;
+  const boxes = state.groupMode === 'file' && state.ctxBox && !state.ctxBox.of;
+  const ctx = file ? { kind: 'file', id: file } : boxes ? state.ctxBox :
+    v?.nodes.length ? { kind: 'canvas', id: '' } : null;
   if (!v || !ctx) {
     el.innerHTML = `<div class="empty">${t('vars.hint')}</div>`;
     return;
   }
   if (!varList) {
     el.innerHTML = `<div class="empty">${esc(varsError || t('vars.onDemand'))}</div>
-      <button type="button" data-load-vars ${varsLoading ? 'disabled' : ''}>${t(varsLoading ? 'vars.loading' : 'vars.load')}</button>`;
+      <button type="button" data-load-vars ${varsLoading ? 'disabled' : ''}>${t(varsLoading ? 'vars.loading' : ctx.kind === 'canvas' ? 'vars.canvasFiles' : 'vars.load')}</button>`;
     el.querySelector('[data-load-vars]').addEventListener('click', () => loadVars());
     return;
   }
 
   const prefix = ctx.id ? ctx.id + '/' : '';
+  const filesInView = new Set(v.nodes.map(n => n.file));
   const scope = varList.filter((x) =>
-    ctx.kind === 'file' ? x.file === ctx.id : x.file === ctx.id || x.file.startsWith(prefix)
+    ctx.kind === 'canvas' ? filesInView.has(x.file) : ctx.kind === 'file' ? x.file === ctx.id : x.file === ctx.id || x.file.startsWith(prefix)
   );
   if (!scope.length) {
-    el.innerHTML = `<div class="empty">${t('vars.none')}</div>`;
+    el.innerHTML = `<div class="empty">${t(varList.length ? 'vars.none' : 'vars.projectEmpty')}</div>`;
     return;
   }
 
