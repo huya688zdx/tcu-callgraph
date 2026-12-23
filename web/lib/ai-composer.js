@@ -19,6 +19,8 @@ import { captionOf, fromSaved, jobsFor, selectionKey, sentForm, shortSubject } f
 import { state } from './state.js';
 
 const MAX_ATTACHED = 16;
+/** 引用最多带这么多字。 */
+const QUOTE_MAX = 600;
 /** 反馈显示这么久就走；报错和要决定的留着。 */
 const STAY = 8000;
 const NARROW = 380, LOW = 480;
@@ -369,6 +371,12 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
 
   /* ---------- 文字 ---------- */
 
+  /** 把回答里的一段引用到问题前面，已经写好的字留着。 */
+  function quote(text) {
+    const cut = [...text.replace(/\n\s*\n/g, '\n')], lines = (cut.length > QUOTE_MAX ? cut.slice(0, QUOTE_MAX).join('') + '…' : cut.join('')).split('\n').map(line => `> ${line}`).join('\n');
+    const [, before = '', rest = ''] = /^((?:>[^\n]*\n)*)\s*([^]*)$/.exec(input.value) || [];
+    fill(`${before}${lines}\n\n${rest}`);
+  }
   /** 放进输入框，光标在末尾。readOnly：原样发送时只读，改过就不算。 */
   function fill(text, { readOnly = false } = {}) {
     input.value = text;
@@ -433,7 +441,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   document.addEventListener('callgraph:langchange', refresh);
 
   return {
-    input, attachments, notice, needEdit, fill, attach, clear, refresh, runJob, jobs,
+    input, attachments, notice, needEdit, fill, quote, attach, clear, refresh, runJob, jobs,
     foot: renderFoot, next: renderNext,
     get mode() { return mode; },
     setMode, closeMenus: () => menus.close(),

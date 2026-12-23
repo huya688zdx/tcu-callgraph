@@ -6,7 +6,7 @@ import { sourceEl, symbolEl, webLink } from './ai-refs.js';
 
 const SAMPLE = { fn: { id: 'vehicle/x223/app/shift_ctrl.c::Shift_CtrlMain', name: 'Shift_CtrlMain', kind: 'fn', tag: 'x223', file: 'shift_ctrl.c' }, var: { id: 'var::g_OilTemp', name: 'g_OilTemp', kind: 'var', tag: '', file: '' } };
 const COLOURS = ['act', 'live', 'edit', 'bad', 'spot'];
-const HOW = ['select', 'pair', 'find', 'pin', 'edit', 'tour', 'bookmark'];
+const HOW = ['select', 'pair', 'find', 'quote', 'pin', 'edit', 'tour', 'bookmark'];
 const KEYS = [['Ctrl+I', 'open'], ['Enter', 'send'], ['Shift+Enter', 'line'], ['↑', 'last'], ['Ctrl+.', 'stop'], ['Alt+A', 'attach'], ['Alt+↑ Alt+↓', 'turn'], ['Alt+K', 'threads'], ['Alt+N', 'new'], ['F2', 'rename'], ['Esc', 'esc']];
 
 export function paintGuide(pane) {

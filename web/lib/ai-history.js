@@ -10,9 +10,13 @@ const AROUND = 14, SNIPPET = 70;
 const TITLE = 60, POLITE = /^(?:(?:请(?:你)?(?:帮我)?|帮我|麻烦(?:帮我|你)?|能否)[\s，,:：]*)+/u, VAGUE = /这个|这条|这些|该函数|该变量|它|この|これ|\b(?:this|it|its)\b/iu;
 const clip = text => ([...text].length > TITLE ? [...text].slice(0, TITLE - 1).join('') + '…' : text);
 
-/** 命令写成人话。/flow 后面有内容时标题就是那段内容。 */
+/** 开头用 > 引用的那几行，和后面要问的。 */
+const QUOTED = /^((?:>[^\n]*\n)+)\s*(?=\S)/;
+/** 命令写成人话。/flow 后面有内容时标题就是那段内容。quote：开头引用的话，标题里不写。 */
 export function readableQuestion(message) {
-  const text = String(message.show || message.text || ''), [, command, rest = ''] = /^(\/[a-z]+)(?:\s+([^]*))?$/i.exec(text.trim()) || [];
+  const whole = String(message.show || message.text || ''), [lead = '', lines = ''] = QUOTED.exec(whole) || [];
+  if (lead) return { quote: lines.replace(/^> ?/gm, '').trim(), text: whole.slice(lead.length) };
+  const text = whole, [, command, rest = ''] = /^(\/[a-z]+)(?:\s+([^]*))?$/i.exec(text.trim()) || [];
   if (!command) return { text };
   const key = `ai.cmd.${command.slice(1).toLowerCase()}`, meaning = t(key);
   return { command, text: rest.trim() || (meaning === key ? text : meaning) };

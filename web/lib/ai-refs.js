@@ -110,18 +110,32 @@ export function relabelRefs(root) {
   for (const button of root.querySelectorAll('.sym, .src')) labelRef(button);
 }
 
-/** 复制出去的文字用完整编号和完整路径，缩短的写法只在页面上用；临时展开的源码不算回答的内容。 */
-export function copyFullNames(event, root) {
+/** 选中的内容，名字换成完整编号和完整路径；缩短的写法只在页面上用，临时展开的源码不算回答的内容。没有要换的时返回 null。 */
+function spelledOut(root) {
   const selection = getSelection();
-  if (!selection.rangeCount || selection.isCollapsed || !root.contains(selection.anchorNode)) return;
+  if (!selection.rangeCount || selection.isCollapsed || !root.contains(selection.anchorNode)) return null;
   const copy = h('div.copying', null, selection.getRangeAt(0).cloneContents());
-  if (!copy.querySelector('.sym, .src, .ex')) return;
+  if (!copy.querySelector('.sym, .src, .ex')) return null;
   for (const el of copy.querySelectorAll('.ex, .exr, .cp, .tx, .sr, .loc2, svg')) el.remove();
   for (const el of copy.querySelectorAll('.sym')) el.replaceWith(el.dataset.many ? el.dataset.name : el.dataset.aiSym);
   for (const el of copy.querySelectorAll('.src')) el.replaceWith(el.dataset.many ? el.dataset.files : el.title);
+  return copy;
+}
+export function copyFullNames(event, root) {
+  const copy = spelledOut(root);
+  if (!copy) return;
   root.append(copy);
   event.clipboardData.setData('text/plain', copy.innerText);
   event.clipboardData.setData('text/html', copy.innerHTML);
   copy.remove();
   event.preventDefault();
+}
+/** 选中的文字，和复制出去的一样。 */
+export function fullText(root) {
+  const copy = spelledOut(root);
+  if (!copy) return getSelection().toString().trim();
+  root.append(copy);
+  const text = copy.innerText.trim();
+  copy.remove();
+  return text;
 }

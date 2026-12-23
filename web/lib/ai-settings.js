@@ -15,6 +15,7 @@ import { createFind } from './ai-find.js';
 import { clearAiOverlay, isMarked, overlayKey, setAiOverlay } from './ai-overlay.js';
 import { createPopovers } from './ai-popover.js';
 import { changesOf, changeWords, createPost, splitAnswer } from './ai-post.js';
+import { createQuote } from './ai-quote.js';
 import { createRunState } from './ai-run-state.js';
 import { api } from './api.js';
 import { describeChip } from './ai-chips.js';
@@ -428,6 +429,7 @@ const talk = createThread({
   marked: () => { const at = state.aiOverlay?.origin; return at?.threadId === activeChatId && at.el?.isConnected && at.el !== messagesEl && messagesEl.contains(at.el) ? at.el : null; },
 });
 answers.onNames(() => { post.namesChanged(messagesEl); cards.refresh(); if (threads.isOpen) threads.render(); repaintBlank(); });
+createQuote({ root: messagesEl, wrap: messagesEl.parentElement, onQuote: text => composer.quote(text) });
 /** 从搜索结果进来以后，在正文里标出每一处命中。 */
 const find = createFind({
   root: messagesEl, wrap: messagesEl.parentElement, reach: talk.reach, onChange: () => talk.places.pause(find.active),

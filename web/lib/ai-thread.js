@@ -73,8 +73,8 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
     return el;
   }
   function questionEl(message) {
-    const n = turnOf(message), { command, text } = readableQuestion(message), extras = meta(message, text, command);
-    const el = h('div.ai-msg.user', { 'data-turn': n, role: 'article', 'aria-label': t('ai.place.nth', { n }) }, h('h2.q', null, text), extras.length ? h('div.meta', null, extras) : null,
+    const n = turnOf(message), { command, text, quote } = readableQuestion(message), extras = meta(message, text, command);
+    const el = h('div.ai-msg.user', { 'data-turn': n, role: 'article', 'aria-label': t('ai.place.nth', { n }) }, h('h2.q', null, text), quote ? h('blockquote.qt', { title: quote }, quote) : null, extras.length ? h('div.meta', null, extras) : null,
       h('div.qa', null, iconButton('edit', t('ai.ask.edit'), () => act.edit(message)), iconButton('copy', t('ai.ask.copy'), () => act.copy(message.show || message.text))));
     boxes.set(message, el);
     owners.set(el, message);
