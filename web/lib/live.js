@@ -18,7 +18,7 @@ import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
 import { refreshVariants } from './variants.js';
 import { draw, pulseAdded } from './render.js';
-import { constrainCam, focusBox, holdCommon } from './camera.js';
+import { focusBox } from './camera.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition, syncReviewBookmark } from './timeline.js';
@@ -486,9 +486,8 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       empty = !project?.focusFile && !project?.comparison;
     }
     started = true;
-    const shown = state.view?.nodes; // 打开工程期间显示的上次画布
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas,
+      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas, cam: saved?.cam,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };
@@ -503,9 +502,6 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     if (saved && state.view === view) {
       restoreSelection(state, saved);
-      if (saved.cam) Object.assign(cam, saved.cam);
-      if (saved.cam && shown) holdCommon(shown, view.nodes);
-      constrainCam();
       renderVars();
       void renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
       renderLabelPanel();

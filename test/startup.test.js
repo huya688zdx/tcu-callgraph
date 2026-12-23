@@ -175,7 +175,7 @@ test('页面先画上次的画布并标明状态，就绪后原位换成正式�
   });`);
   await new Promise(resolve => setTimeout(resolve, 300));
   const seen = (await page.evaluate('window.seen')).map(entry => JSON.parse(entry));
-  assert.deepEqual(seen.map(([opening]) => opening), [true, false], '先预览，后正式');
+  assert.deepEqual(seen.map(([opening]) => opening), [true, false], '先预览，后正式：' + JSON.stringify(seen));
   assert.deepEqual(seen[1].slice(1), seen[0].slice(1), '同一组节点，屏幕位置不变');
   const [text, inert] = await page.evaluate('window.bar');
   assert.match(text, /上次的画布/);
