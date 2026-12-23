@@ -4,6 +4,10 @@ import { state, esc, edgeKey } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { periodCaption, periodText } from './period-text.js';
+import { sourceLink } from './source-pane.js';
+import { ASK_ICONS } from './ask-icons.js';
+import { showNotice } from './add-notice.js';
+import { peekNode } from './locate.js';
 
 export const df = { root: null, result: null, selected: 0, query: '' };
 let querySeq = 0;
@@ -13,6 +17,8 @@ let sourceView = null;
 
 const relations = (res) => ['read', 'write'].flatMap((mode) =>
   res.vars.filter((v) => v.mode === mode).flatMap((v) => v.peers.map((peer) => ({ v, peer }))));
+/** 以变量为起点时，每一行就是一次读或写；以函数为起点时，一行经过一个变量连到另一个函数。 */
+const fromVariable = (res, v) => v.id === res.fn.id;
 const versionLabel = (version) => version ? t(`compare.version.${version}`) : '';
 const comparisonInfo = () => state.compareInfo?.active ? state.compareInfo : state.view?.comparison;
 const periodNode = (node) => Array.isArray(node.periods) ? { ...node, periods: { after: node.periods } } : node;
@@ -60,7 +66,7 @@ function relationInView({ v, peer }, res = df.result) {
   const ids = new Set((state.view?.nodes || []).map((n) => n.id));
   const links = new Set((state.view?.edges || []).filter((e) => e.kind === 'var' && (!v.version || e.versions?.includes(v.version))).map((e) => `${e.from}|${e.to}`));
   return !!res && [res.fn.id, v.id, peer.id].every((id) => ids.has(id)) &&
-    links.has(`${res.fn.id}|${v.id}`) && links.has(`${peer.id}|${v.id}`);
+    (fromVariable(res, v) || links.has(`${res.fn.id}|${v.id}`)) && links.has(`${peer.id}|${v.id}`);
 }
 
 function showPanel(html) {
@@ -164,7 +170,16 @@ function goBack() {
   if (opener?.isConnected) opener.focus();
 }
 
+/** 起点函数自己在哪里读、哪里写，单独列在最上面，不混进读取者和写入者的清单。 */
+function ownList(places, fn) {
+  if (!places.size) return '';
+  const line = ({ name, places: at }) => `<div><b>${esc(name)}</b>：${[...at].sort(([a]) => (a === 'write' ? -1 : 1))
+    .map(([mode, n]) => `${esc(t(`df.verb.${mode}`))} ${n ? sourceLink(fn.file, n) : ''}`).join(' · ')}</div>`;
+  return `<div class="df-own"><div>${esc(t('df.own', { name: fn.name }))}</div>${[...places.values()].map(line).join('')}</div>`;
+}
+
 function renderDataflowResult(error = '') {
+  const ownPlaces = new Map();
   const res = df.result;
   if (!res) return;
   const rows = relations(res);
@@ -186,8 +201,11 @@ function renderDataflowResult(error = '') {
       const { v, peer } = row;
       if (v.mode !== mode) return;
       count++;
-      const endpoints = mode === 'read' ? [peer.id, v.id] : [v.id, peer.id];
-      const access = edgesByVersion.get(v.version)?.get(JSON.stringify(endpoints));
+      const root = fromVariable(res, v), peerWrites = root ? mode === 'write' : mode === 'read';
+      const endpoints = peerWrites ? [peer.id, v.id] : [v.id, peer.id];
+      const site = (ends) => edgesByVersion.get(v.version)?.get(JSON.stringify(ends));
+      const access = site(endpoints);
+      const own = root ? null : site(peerWrites ? [v.id, res.fn.id] : [res.fn.id, v.id]);
       const evidence = !window.__EXPORT && comparison?.git && v.version && res.fn.id !== v.id;
       const line = access?.line;
       const present = relationInView(row, res);
@@ -200,31 +218,41 @@ function renderDataflowResult(error = '') {
       const hint = comparison ? t('common.relAdd') : t('df.toggleHint');
       const html = `<div class="edge-item df-relation${df.selected === index ? ' selected' : ''}" data-search="${esc(search)}" data-added="${present}"><label class="df-choice" title="${esc(peer.file)}${line && !evidence ? `:${line}` : ''} · ${hint}">
         <input type="radio" name="dfRelation" value="${index}" ${df.selected === index ? 'checked' : ''}>
-        <span>${mode === 'read' ? '←' : '→'}</span> <b class="df-peer-name">${esc(peer.name)}</b>${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
+        ${comparison ? `<span>${mode === 'read' ? '←' : '→'}</span> ` : ''}<b class="df-peer-name">${esc(peer.name)}</b>${comparison ? '' : ` <span>${esc(access?.indirect ? accessLabel(peerWrites ? 'write' : 'read', access) : t(peerWrites ? 'df.verb.write' : 'df.verb.read'))}</span>`}${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
         ${period ? `<span class="compare-badge period" title="${t('df.period')}">${esc(period)}</span>` : ''}
-        ${line && !evidence ? `<span class="df-access-line">:${line}</span>` : ''}
-        <span class="chip df-via" data-var="${esc(v.id)}" style="--df-var-hue:${hue}" title="${esc(t('df.via', { name: v.name }))} · ${esc(v.file)}:${v.line}${v.indirect ? ` · ${t('df.viaPtr')}` : ''}">${esc(v.name)}</span>${variableVersion && !evidence ? `<span class="chip">${esc(variableVersion)}</span>` : ''}
+        ${line && !evidence ? (comparison ? `<span class="df-access-line">:${line}</span>` : sourceLink(peer.file, line)) : ''}
+        <span class="chip df-via" ${comparison ? '' : 'hidden'} data-var="${esc(v.id)}" style="--df-var-hue:${hue}" title="${esc(t('df.via', { name: v.name }))} · ${esc(v.file)}:${v.line}${v.indirect ? ` · ${t('df.viaPtr')}` : ''}">${esc(v.name)}</span>${variableVersion && !evidence ? `<span class="chip">${esc(variableVersion)}</span>` : ''}
         ${present ? `<span class="df-present" title="${t('df.added')}">✓</span>` : ''}
       </label>${evidence ? evidenceLinks(edgesByVersion, res, row, index) : ''}</div>`;
-      if (!byVariable.has(v.id)) byVariable.set(v.id, { name: v.name, rows: [] });
+      if (!comparison && own) (ownPlaces.get(v.id) || ownPlaces.set(v.id, { name: v.name, places: new Map() }).get(v.id)).places.set(peerWrites ? 'read' : 'write', own.line);
+      if (!byVariable.has(v.id)) byVariable.set(v.id, { name: v.name, rows: [], others: comparison || root ? 0 : v.others || 0, mode });
       byVariable.get(v.id).rows.push(html);
     });
     const entries = [...byVariable].map(([id, variable]) => {
       const timing = timingSummary(res.fn, varsById.get(id), comparison);
-      return `<div data-df-variable><div class="detail-meta"><b>${esc(variable.name)}</b> ${timing}</div>${variable.rows.join('')}</div>`;
+      const others = variable.others && !window.__EXPORT ? `<button type="button" class="df-others" data-var-access="${esc(id)}">${esc(t(variable.mode === 'write' ? 'df.othersWrite' : 'df.othersRead', { n: variable.others }))}</button>` : '';
+      return `<div data-df-variable><div class="detail-meta"><b>${esc(variable.name)}</b> ${timing}</div>${variable.rows.join('')}${others}</div>`;
     }).join('');
     const truncated = res.vars.some((v) => v.mode === mode && v.truncated);
-    return entries ? `<div class="df-group"><h4>${t(title)} (${count})</h4>${entries}
+    const root = res.vars.some((v) => fromVariable(res, v));
+    const icon = comparison ? '' : ASK_ICONS[(mode === 'write') === root ? 'writers' : 'readers'] + ' ';
+    return entries ? `<div class="df-group"><h4>${icon}${t(title)} (${count})</h4>${entries}
       ${truncated ? `<div class="detail-meta">${t('df.truncated')}</div>` : ''}</div>`
       : '';
   };
+  const groups = comparison ? group('read', 'df.upstream') + group('write', 'df.downstream')
+    : res.vars.some((v) => fromVariable(res, v)) ? group('write', 'df.writersOf') + group('read', 'df.readersOf')
+    : group('write', 'df.downstream') + group('read', 'df.upstream');
+  const missing = comparison || window.__EXPORT ? 0 : missingItems(res).length;
   showPanel(`<div data-df-list><div class="detail-title" title="${esc(res.fn.file || '')}:${res.fn.line || ''}">${esc(res.fn.name)}</div>
     <div class="df-tools"><input id="dfFilter" type="search" aria-label="${t('df.filter')}" placeholder="${t('df.filter')}" value="${esc(df.query)}">
     <div class="df-actions"><button class="primary" data-df="toggle">${t('common.relAdd')}</button>
+      ${missing ? `<button type="button" data-df="all">${t('df.drawAll', { n: missing })}</button>` : ''}
       ${window.__EXPORT ? '' : `<button type="button" data-df="askAi" title="${t('ai.addFlowHint')}">${t('ai.addToChat')}</button>`}
       <span data-df-total>${t('df.summary', { n: rows.length })}</span></div></div>
     ${error ? `<div class="df-error" role="alert">${esc(error)}</div>` : ''}
-    ${group('read', 'df.upstream')}${group('write', 'df.downstream')}
+    ${ownList(ownPlaces, res.fn)}${groups}
+    ${rows.length ? '' : `<div class="empty">${t('df.empty')}</div>`}
     <div class="empty" data-df-empty hidden>${t('df.noMatch')}</div>
     ${res.truncated ? `<div class="detail-meta">${t('df.truncated')}</div>` : ''}</div><div data-df-source hidden></div>`);
   filterResults();
@@ -257,9 +285,11 @@ function filterResults() {
   const button = panel.querySelector('[data-df="toggle"]');
   const comparing = Boolean(comparisonInfo());
   button.disabled = updating || !chosen || (comparing && present);
+  // 醒目的只有「加入」；已在画布上时第一眼不该是一个蓝色的「移出」。
+  button.classList.toggle('primary', !present || comparing);
   button.textContent = present ? t(comparing ? 'compare.inCanvas' : 'df.remove') : t('common.relAdd');
   panel.querySelector('[data-df-total]').textContent = query ? `${visible.length}/${labels.length}` : t('df.summary', { n: labels.length });
-  panel.querySelector('[data-df-empty]').hidden = !!visible.length;
+  panel.querySelector('[data-df-empty]').hidden = !!visible.length || !labels.length;
 }
 
 /** 清除查询结果，不改动画布节点、连线或坐标。 */
@@ -294,12 +324,31 @@ export async function analyseDataflow(fnId, opener = null) {
     if (!res || res.error || res.ok === false) throw new Error(res?.error || t('df.unknownError'));
     if (!currentDataflowScope(res)) return clearDataflow();
     df.result = res;
+    document.dispatchEvent(new Event('cg:analysed'));
     renderDataflowResult();
     if (opener) document.getElementById('dfFilter')?.focus();
   } catch (err) {
     if (seq !== querySeq || projectId !== state.view?.projectId) return;
     showPanel(`<div class="df-error" role="alert">${t('df.failed')}：${esc(String(err))}</div>`);
   }
+}
+
+/** 这份结果里还没画到画布上的变量和函数。 */
+function missingItems(res) {
+  const shown = new Set((state.view?.nodes || []).map((n) => n.id));
+  return [...new Set(res.vars.flatMap((v) => [v.id, ...v.peers.map((peer) => peer.id)]))].filter((id) => !shown.has(id));
+}
+
+async function drawAll() {
+  const res = df.result;
+  if (updating || !res) return;
+  const vars = [...new Set(res.vars.map((v) => v.id))], peers = [...new Set(res.vars.flatMap((v) => v.peers.map((peer) => peer.id)))];
+  updating = true;
+  try {
+    await hooks.addFunction(peers, { varIds: vars, step: { key: 'step.data', params: { name: res.fn.name } } });
+    if (currentDataflowScope(res)) { df.root = res.fn.id; df.result = res; }
+  } catch (err) { showNotice(t('add.failed', { reason: String(err.message || err) })); }
+  finally { updating = false; if (df.result === res) renderDataflowResult(); }
 }
 
 async function toggleSelectedRelation() {
@@ -329,7 +378,8 @@ async function toggleSelectedRelation() {
       return;
     }
     // 只切换所选函数对该变量的引用，保留共用的函数、变量和其他引用。
-    const targets = removing ? [chosen.peer.id] : [res.fn.id, chosen.peer.id];
+    const root = fromVariable(res, chosen.v);
+    const targets = removing || root ? [chosen.peer.id] : [res.fn.id, chosen.peer.id];
     const records = await Promise.all(targets.map((id) => api.node(id)));
     // 等待期间换了画布的话，下面的入口是原来那份的，不能装到新画布上
     if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
@@ -343,7 +393,8 @@ async function toggleSelectedRelation() {
     if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
     // 撤销时关系跟着回来或收起；本来就没隐藏过的不去动它
     const undo = removing ? { show: { edges } } : { hide: { edges: result.restored?.edges || [] } };
-    await hooks.loadView(roots, { incremental: true, addVars, step, undo });
+    const view = await hooks.loadView(roots, { incremental: true, addVars, step, undo });
+    if (removing && view) showNotice(t('df.removed', { name: chosen.v.name, peer: chosen.peer.name }), [{ label: t('common.undo'), run: () => hooks.undo() }]);
     if (state.view?.projectId !== projectId || df.root) return;
     df.root = res.fn.id;
     df.result = res;
@@ -374,12 +425,19 @@ document.addEventListener('input', (e) => {
   filterResults();
 });
 
+document.addEventListener('click', (e) => {
+  const other = e.target.closest?.('#dataflow [data-var-access]');
+  if (other) void analyseDataflow(other.dataset.varAccess);
+});
+
 document.addEventListener('dblclick', (e) => {
   const row = e.target.closest?.('#dataflow .df-relation');
-  if (!row || row.hidden || updating || !e.target.closest('.df-choice')) return;
+  if (!row || row.hidden || updating || !e.target.closest('.df-choice') || e.target.closest('.src-link')) return;
   e.preventDefault();
   df.selected = Number(row.querySelector('input').value);
   filterResults();
+  // 双击只会加入。已在画布上的就闪一下给人看，移出要按按钮，不再悄悄少一条。
+  if (!comparisonInfo() && row.dataset.added === 'true') { peekNode(relations(df.result)[df.selected].peer.id); return; }
   void toggleSelectedRelation();
 });
 
@@ -434,6 +492,7 @@ document.addEventListener('click', (e) => {
   const button = e.target.closest?.('#secDataflow [data-df]');
   if (!button || button.disabled) return;
   if (button.dataset.df === 'toggle') void toggleSelectedRelation();
+  if (button.dataset.df === 'all') void drawAll();
   if (button.dataset.df === 'close') goBack();
   if (button.dataset.df === 'askAi') {
     const detail = buildDataflowAiDetail();

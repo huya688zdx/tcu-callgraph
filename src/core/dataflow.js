@@ -102,6 +102,8 @@ export async function dataflowFor(model, fnId, dir = 'out') {
       fields: [...(rec?.fields || [])],
       indirect: !!rec?.indirect,
       peers: [],
+      // 和它一样写入（或读取）这个变量的还有几个函数：只看它自己这一侧，会以为只有它在写
+      others: ((mode === 'write' ? idx.writers : idx.readers).get(varId)?.size || 1) - 1,
       truncated: peers.size - (peers.has(fnId) ? 1 : 0) > list.length,
     };
 

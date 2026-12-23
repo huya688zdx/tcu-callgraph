@@ -37,6 +37,7 @@ import { applySelection, dropObjectSelection, restoreSelection } from './lib/sel
 import { createUndoList, withPresentNotes } from './lib/undo-list.js';
 import { hideNotice, showNotice } from './lib/add-notice.js';
 import './lib/canvas-bar.js';
+import './lib/ask-bar.js';
 import { closeSource } from './lib/source-pane.js';
 import { ASK_ICONS } from './lib/ask-icons.js';
 

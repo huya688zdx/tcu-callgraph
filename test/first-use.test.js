@@ -108,6 +108,78 @@ test('窗口窄于 900 时画布独占一行，文件和详情在下面并排', 
   assert.ok(Math.abs(left.y - right.y) < 1 && right.x >= left.x + left.width - 1, '两栏并排');
 });
 
+/** 有人读 g_press，shift_mid 的数据才有去处；写它的还有 oil_mid。 */
+const FLOW = { 'flow.c': 'extern int g_press;\nint press_show(void) { return g_press; }\n' };
+const ask = (u, kind) => u.evaluate(`(() => { const el = document.querySelector('#askBar [data-ask="${kind}"]'); return el && { text: el.innerText.replace(/\\s+/g, ' ').trim(), title: el.title, pressed: el.getAttribute('aria-pressed') }; })()`);
+const notice = (u) => u.evaluate("document.getElementById('addNotice').hidden ? '' : document.getElementById('addNotice').firstChild.textContent");
+const answered = async (u, words) => {
+  await u.click(`([...document.querySelectorAll('#askBar button')].find((b) => b.innerText.replace(/\\s+/g, ' ').trim().startsWith(${JSON.stringify(words)})))`);
+  await u.br.waitFor("document.getElementById('askBar').getAttribute('aria-busy') !== 'true'");
+  await u.settle();
+};
+/** 画布上现在突出显示的对端和线。 */
+const lit = (u) => u.evaluate(`Promise.all([import('/lib/relation-focus.js'), import('/lib/scene-index.js'), import('/lib/state.js')]).then(([{ focusModel }, { sceneOf }, { state }]) => {
+  const focus = focusModel(sceneOf(state.view), state), short = (id) => id.split('::').pop();
+  return { nodes: [...focus.nodes].filter(([, item]) => item.state !== 'hover' && item.state !== 'recent').map(([id]) => short(id)).sort().join(), lines: focus.edges.size };
+})`);
+
+test('选中函数后旁边四句话：数字说明会加几个，点一下就画出来，再点一下恢复，撤销一步退掉', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false, extra: FLOW });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['main.c::shift_mid'], up: 0, down: 0 });
+  const u = await ws.window();
+  await u.go();
+  assert.equal(await u.evaluate("document.getElementById('askBar').hidden"), true, '没有选中就不出现');
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('main.c::shift_mid'))");
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"in\"] b')?.textContent");
+  assert.deepEqual([(await ask(u, 'in')).text, (await ask(u, 'out')).text, (await ask(u, 'data')).text], ['谁调用了它 ＋1', '它调用了谁 ＋1', '数据流向哪里'],
+    '变量还没分析过时不写数字，也不为了数字去分析');
+  assert.equal(await u.evaluate("document.querySelector('[data-vars-later]')?.textContent"), '—', '没分析不能写成 0 个变量');
+
+  await answered(u, '谁调用了它');
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
+  assert.deepEqual(await ask(u, 'in'), { text: '谁调用了它 1', title: '都在画布上了：只标出它们，再点一下恢复', pressed: 'true' });
+  assert.equal((await lit(u)).nodes, 'shift_mid,shift_top');
+  await answered(u, '它调用了谁');
+  assert.equal(await u.shown(), 'shift_leaf+shift_mid+shift_top');
+  assert.deepEqual(await lit(u), { nodes: 'shift_leaf,shift_mid', lines: 1 }, '只突出这一种关系，刚才那句自动放开');
+  assert.equal((await ask(u, 'in')).pressed, 'false');
+  await answered(u, '它调用了谁');
+  assert.deepEqual(await lit(u), { nodes: 'shift_leaf,shift_mid,shift_top', lines: 2 }, '再点一下恢复，什么也没少');
+
+  await answered(u, '数据流向哪里');
+  assert.equal(await notice(u), '已画出 2 个变量，加入 1 个函数');
+  assert.equal(await u.evaluate("window.__cg.view.nodes.filter((n) => n.kind === 'var').map((n) => n.name).sort().join()"), 'g_press,g_speed');
+  assert.deepEqual(await lit(u), { nodes: 'g_press,g_speed,press_show,shift_leaf,shift_mid', lines: 4 }, '一直标到变量另一头的函数');
+  const panel = await u.evaluate("document.getElementById('dataflow').innerText.replace(/\\s+/g, ' ')");
+  assert.match(panel, /shift_mid 自己 .*g_press：写入 :4.*g_speed：读取 :4/, '自己在哪里读写单独列在最上面');
+  assert.match(panel, /另有 1 个函数写入它/, '说明不只它一个在写');
+  assert.equal(await u.evaluate("document.getElementById('undoBtn').title"), '撤销：画出 shift_mid 的数据流（Ctrl+Z）');
+  await u.undo();
+  assert.equal(await u.shown(), 'shift_leaf+shift_mid+shift_top');
+  assert.equal((await ask(u, 'data')).text, '数据流向哪里 ＋3');
+  assert.match((await ask(u, 'data')).title, /^加入 2 个变量和 1 个函数/);
+  assert.deepEqual(await u.alerts(), []);
+});
+
+test('没找到也有回答；它自己没有共用变量时指给看它调用的函数', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false, extra: FLOW });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['main.c::shift_top'], up: 0, down: 0 });
+  const u = await ws.window();
+  await u.go();
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('main.c::shift_top'))");
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"in\"] b')?.textContent");
+  assert.equal((await ask(u, 'in')).text, '谁调用了它 没找到');
+  await answered(u, '谁调用了它');
+  assert.match(await notice(u), /^没有找到谁调用它。.*函数指针/, '不说成没有调用');
+  await answered(u, '数据流向哪里');
+  assert.equal(await notice(u), '它自己没有读写和别的函数共用的变量，它调用的 shift_mid 有');
+  await u.click(button('看 shift_mid 的数据流'));
+  await u.br.waitFor("window.__cg.selected.node === 'main.c::shift_mid' && document.querySelector('#askBar [data-ask=\"data\"]')?.getAttribute('aria-pressed') === 'true'");
+  assert.equal(await u.shown(), 'press_show+shift_leaf+shift_mid+shift_top');
+});
+
 test('点行号就在画布下方打开源码，要看的那一行标黄；Esc 收起，画面、点选和焦点都回到原处', async (t) => {
   const ws = await openWorkspace(t, { bookmarks: false });
   if (!ws) return;
@@ -129,9 +201,15 @@ test('点行号就在画布下方打开源码，要看的那一行标黄；Esc �
   await u.br.waitFor(`JSON.stringify(window.__cg.cam) === ${JSON.stringify(before)}`);
   assert.equal(await u.evaluate('window.__cg.selected.node'), 'main.c::shift_mid', 'Esc 先收源码，不清点选');
 
+  await answered(u, '看源码');
+  await u.br.waitFor("document.querySelector('#sourcePane .src-row')");
+  assert.equal((await pane()).name, 'shift_mid()');
+  await u.click(button('收起'));
+  assert.equal(await pane(), null);
+
   // 文件不在了也要说清楚，不能点了没反应
   fs.rmSync(path.join(ws.one, 'main.c'));
-  await u.click("(document.querySelector('#edges .src-link'))");
+  await answered(u, '看源码');
   await u.br.waitFor("document.querySelector('#sourcePane [role=alert]')");
   assert.match(await u.evaluate("document.querySelector('#sourcePane [role=alert]').textContent"), /^打不开这段源码：./);
 });

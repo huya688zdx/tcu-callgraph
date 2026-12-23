@@ -20,11 +20,21 @@ function place(el, x, y, anchor = null) {
   el.style.left = `${x}px`;
   el.style.top = `${y}px`;
   el.classList.add('show');
+  // 菜单打开后不再留着指针旁的大提示，它会盖住菜单项。
+  if (els.tooltip) els.tooltip.style.opacity = '0';
   el.scrollTop = 0;
-  const r = el.getBoundingClientRect();
-  if (r.right > window.innerWidth - 8) el.style.left = `${Math.max(8, window.innerWidth - r.width - 8)}px`;
-  if (r.bottom > window.innerHeight - 8) el.style.top = `${Math.max(8, window.innerHeight - r.height - 8)}px`;
+  fitMenu();
   if (anchor) el.querySelector('button')?.focus({ preventScroll: true });
+}
+
+/** 放不下时往上翻：由按钮打开的菜单停在按钮上方，不盖住指针，连点两下不会误选一项。 */
+export function fitMenu() {
+  const el = els.ctxMenu, r = el.getBoundingClientRect();
+  if (r.right > window.innerWidth - 8) el.style.left = `${Math.max(8, window.innerWidth - r.width - 8)}px`;
+  const at = menuAnchor?.getBoundingClientRect();
+  if ((at ? at.bottom + 4 + r.height : r.bottom) <= window.innerHeight - 8) return;
+  const above = at ? at.top - r.height - 4 : 0;
+  el.style.top = `${above >= 8 ? above : Math.max(8, window.innerHeight - r.height - 8)}px`;
 }
 
 /** 单层菜单（带色块，用于变更分类这类互斥选项） */
