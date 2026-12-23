@@ -33,7 +33,7 @@ const EDGE_ITEMS = [
 ];
 
 /** 函数节点的右键菜单：数据流分析 + 手动连线 + 变更分类 */
-export function showNodeMenu(x, y, n) {
+export function showNodeMenu(x, y, n, anchor = null) {
   const comparing = Boolean(state.view?.comparison);
   const editable = !comparing && !state.at;
   const sections = [
@@ -66,7 +66,7 @@ export function showNodeMenu(x, y, n) {
     { id: 'change', label: 'status.title', items: (comparing ? COMPARISON_ITEMS : CHANGE_ITEMS).map((it) => ({ ...it,
       active: it.value === (comparing && n.statusSource !== 'manual' ? 'auto' : n.change || 'existing') })) },
   ];
-  showMenuSections(x, y, n.name, sections, (v) => {
+  showMenuSections(x, y, n.displayName || n.name, sections, (v) => {
     if (v.startsWith('name:')) return setNodeName(n, v.slice(5));
     if (v === 'connect') return hooks.startManualLink?.(n);
     if (v === 'deleteManual') return removeManualNodePermanently(n);
@@ -76,7 +76,7 @@ export function showNodeMenu(x, y, n) {
     if (v === 'flowchart') return openFlowchart(n.id);
     if (v === 'callOrder') return findCallOrder(n.id);
     return setNodeChange(n, v);
-  });
+  }, anchor);
 }
 
 async function setNodeChange(n, change) {

@@ -41,6 +41,9 @@ function chromeCandidates() {
   ];
 }
 
+/** 等页面满足条件的默认时限。机器同时跑很多浏览器时首屏会慢，可以用环境变量放宽；条件本身不变。 */
+const DEFAULT_WAIT_MS = Number(process.env.CDP_WAIT_MS) || 10000;
+
 /**
  * 定位 Chrome 可执行文件。
  * 优先级：显式参数 > CHROME_PATH 环境变量 > 常见安装路径；都找不到就明确报错（不静默失败）。
@@ -253,7 +256,7 @@ export async function launchCdp({
     };
 
     /** 条件等待：表达式为真才返回（替代固定 sleep） */
-    const waitFor = async (expression, { timeoutMs: waitMs = 10000, interval = 100 } = {}) => {
+    const waitFor = async (expression, { timeoutMs: waitMs = DEFAULT_WAIT_MS, interval = 100 } = {}) => {
       const deadline = Date.now() + waitMs;
       for (;;) {
         let v = null;

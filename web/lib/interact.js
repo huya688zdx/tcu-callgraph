@@ -28,7 +28,7 @@ import {
   EDGE_ITEMS,
   COMPARISON_ITEMS,
 } from './menu.js';
-import { showMenu, showMenuSections, hideMenu } from './ctxmenu.js';
+import { showMenu, showMenuSections, hideMenu, fitMenu } from './ctxmenu.js';
 import { history, saveLayout, pushHistory, amendHistory, latestHistory, addManualEdge } from './history.js';
 import { pendingRefine, refineLater } from './refine-later.js';
 import { askAi, fileAiDetail, nodeAiDetail, publishAiSelection, renderDetail, renderVars, revealInTree } from './panels.js';
@@ -406,9 +406,41 @@ function addNodeAiAction(node) {
     askAi(nodeAiDetail(node));
   });
   menu.appendChild(button);
-  const rect = menu.getBoundingClientRect();
-  if (rect.right > window.innerWidth - 8) menu.style.left = `${Math.max(8, window.innerWidth - rect.width - 8)}px`;
-  if (rect.bottom > window.innerHeight - 8) menu.style.top = `${Math.max(8, window.innerHeight - rect.height - 8)}px`;
+  fitMenu();
+}
+
+/** 函数或变量的菜单：右键和旁边的「更多」打开的是同一份。 */
+export function openNodeMenu(x, y, n, anchor = null) {
+  const comparing = Boolean(state.view?.comparison);
+  const editable = !comparing && !state.at;
+  if (n.kind === 'var') {
+    const items = (comparing ? COMPARISON_ITEMS : CHANGE_ITEMS).map((it) => ({
+      ...it,
+      active: it.value === (comparing && n.statusSource !== 'manual' ? 'auto' : n.change || 'existing'),
+    }));
+    const sections = [
+      ...(editable ? [{
+        id: 'manualConnect',
+        items: [
+          { value: 'connect', label: 'manual.connectNode' },
+          ...(n.manual ? [{ value: 'deleteManual', label: 'manual.deleteVar' }] : []),
+        ],
+      }] : []),
+      ...(!n.manual && !window.__EXPORT ? [{ id: 'df', items: [{ value: 'df', label: 'df.openAccesses' }] }] : []),
+      { id: 'change', label: 'status.title', items },
+    ];
+    if (!window.__EXPORT) sections.push({ items: [askNodeItem] });
+    showMenuSections(x, y, n.name || n.id, sections, (v) => {
+      if (v === 'askAi') return askAi(nodeAiDetail(n));
+      if (v === 'connect') return hooks.startManualLink?.(n);
+      if (v === 'deleteManual') return removeManualNodePermanently(n);
+      if (v === 'df') return analyseDataflow(n.id);
+      return setNodeChange(n, v);
+    }, anchor);
+    return;
+  }
+  showNodeMenu(x, y, n, anchor);
+  addNodeAiAction(n);
 }
 
 function openEdgeMenu(e, edge, selection) {
@@ -445,32 +477,7 @@ els.cv.addEventListener('contextmenu', (e) => {
   if (n) {
     if (state.pairFlow) clearPairFlow({ paint: false });
     selectNode(n.id);
-    if (n.kind === 'var') {
-      const items = (comparing ? COMPARISON_ITEMS : CHANGE_ITEMS).map((it) => ({
-        ...it,
-        active: it.value === (comparing && n.statusSource !== 'manual' ? 'auto' : n.change || 'existing'),
-      }));
-      const sections = [
-        ...(editable ? [{
-          id: 'manualConnect',
-          items: [
-            { value: 'connect', label: 'manual.connectNode' },
-            ...(n.manual ? [{ value: 'deleteManual', label: 'manual.deleteVar' }] : []),
-          ],
-        }] : []),
-        { id: 'change', label: 'status.title', items },
-      ];
-      if (!window.__EXPORT) sections.push({ items: [askNodeItem] });
-      showMenuSections(e.clientX, e.clientY, n.name || n.id, sections, (v) => {
-        if (v === 'askAi') return askAi(nodeAiDetail(n));
-        if (v === 'connect') return hooks.startManualLink?.(n);
-        if (v === 'deleteManual') return removeManualNodePermanently(n);
-        return setNodeChange(n, v);
-      });
-      return;
-    }
-    showNodeMenu(e.clientX, e.clientY, n);
-    addNodeAiAction(n);
+    openNodeMenu(e.clientX, e.clientY, n);
     return;
   }
 
@@ -523,7 +530,7 @@ els.cv.addEventListener('contextmenu', (e) => {
       if (v === 'unlockBox') return selectBox(box, { unlock: true });
       if (v === 'fitBox') {
         pushHistory();
-        if (shrinkBoxToFit(state.view, box)) pushHistory();
+        if (shrinkBoxToFit(state.view, box)) pushHistory({ key: 'step.resize' });
         draw();
         return;
       }
@@ -1004,7 +1011,7 @@ els.cv.addEventListener('pointerup', (e) => {
   resetDragState();
 
   if (resize) {
-    if (resize.changed) pushHistory();
+    if (resize.changed) pushHistory({ key: 'step.resize' });
     else if (moved) cancelBoxResize(resize);
     draw();
     return;
@@ -1036,7 +1043,7 @@ els.cv.addEventListener('pointerup', (e) => {
   if (dragLabel) {
     // 位置已经在拖动过程中写进 label.dx/dy，松手才落库，避免每帧一次请求
     if (dragLabel.moved && edgeLabels(dragLabel.edge).some((l) => l.id === dragLabel.label.id)) {
-      saveLabels(dragLabel.edge).then(() => pushHistory());
+      saveLabels(dragLabel.edge).then(() => pushHistory({ key: 'step.labels' }));
     }
     draw();
     return;
@@ -1069,7 +1076,7 @@ els.cv.addEventListener('pointerup', (e) => {
         removeManual: [{ from: oldFrom, to: oldTo }],
         addManual: [{ from: edge.from, to: edge.to }],
       } : {});
-      pushHistory();
+      pushHistory({ key: 'step.line' });
       renderLabelPanel();
     }
     draw();
@@ -1083,7 +1090,7 @@ els.cv.addEventListener('pointerup', (e) => {
       points.some(([x, y], i) => x !== original[i][0] || y !== original[i][1]);
     edge.points = changed ? points : original;
     edge.custom = changed ? true : custom;
-    if (changed) pushHistory();
+    if (changed) pushHistory({ key: 'step.route' });
     draw();
     return;
   }

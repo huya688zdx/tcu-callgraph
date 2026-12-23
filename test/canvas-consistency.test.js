@@ -37,7 +37,7 @@ test('撤销、删除、换入口之后，原来那个函数的文件框不会�
   assert.deepEqual(await now(), { selected: main, scope: 'main.c', lit: false });
   await run(`T.state.view.nodes[0].x += 6; (await import('/lib/history.js')).pushHistory(); T.draw();`);
   await press('z', 'KeyZ', 90, 2);
-  assert.deepEqual(await now(), { selected: null, scope: 'main.c', lit: false }, '撤销');
+  assert.deepEqual(await now(), { selected: main, scope: 'main.c', lit: false }, '撤销拖动后函数仍选中，文件框不顶替它');
   const other = await run(`return T.state.view.nodes.find(n => n.id !== '${main}' && n.kind !== 'var').id`);
   await run(`await T.hooks.loadView(['${other}'], { up: 0, down: 0 }); T.selectNode('${other}'); await T.hooks.loadView(['${main}'], { up: 0, down: 1 }); T.stopCamAnim(); T.draw();`);
   assert.equal((await now()).lit, false, '换入口');

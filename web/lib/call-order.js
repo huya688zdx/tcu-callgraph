@@ -103,8 +103,8 @@ async function applySelected() {
       if (state.view === view && target) applyLabels(target, labels);
     }
     if (state.view === view) {
-      if (expand) await hooks.loadView([...new Set([...state.roots, session.fnId])], { incremental: true });
-      else { draw(); pushHistory(); }
+      if (expand) await hooks.loadView([...new Set([...state.roots, session.fnId])], { incremental: true, step: { key: 'step.add', params: { name: session.fnId.split('::').at(-1) } } });
+      else { draw(); pushHistory({ key: 'step.labels' }); }
     }
     if (pending === session) { pending = null; closeModal(); }
   } catch (error) {

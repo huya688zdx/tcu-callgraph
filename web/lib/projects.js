@@ -305,6 +305,7 @@ async function renderOrphans() {
 
 function open() {
   openModal('projectModal');
+  syncOpenLabel();
   render();
   pathInput?.focus();
 }
@@ -316,6 +317,18 @@ orphanCheck.addEventListener('click', async () => {
   try { await renderOrphans(); }
   finally { orphanCheck.disabled = false; }
 });
+/** 没填路径时，这个按钮打开的是系统的文件夹窗口，照实写出来。 */
+function syncOpenLabel() {
+  if (openBtn) openBtn.textContent = t(!pathInput?.value.trim() && window.callgraph?.pickFolder ? 'project.pick' : 'project.open');
+}
+pathInput?.addEventListener('input', syncOpenLabel);
+document.addEventListener('callgraph:langchange', syncOpenLabel);
+/** 空画布上的「打开我的工程」：桌面版直接选文件夹，网页里到工程窗口填路径。 */
+hooks.openOwnProject = async () => {
+  if (!window.callgraph?.pickFolder) return open();
+  const dir = await window.callgraph.pickFolder();
+  if (dir) return switchTo({ path: dir });
+};
 openBtn?.addEventListener('click', async () => {
   const p = pathInput?.value.trim();
   // 填了路径直接切；空着则调起系统文件夹选择框并复用 switchTo 展示加载进度

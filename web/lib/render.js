@@ -11,6 +11,7 @@
  * 谁处于什么状态见 relation-focus.js，
  * 各状态长什么样见 visual-states.js，怎么画见 paint.js，位图何时失效见 scene-index.js。
  */
+import { hooks } from './hooks.js';
 import { t } from '../i18n.js';
 import { els, state, cam, THEME, hexToRgba, FONT, edgeKey } from './state.js';
 import { edgePoints } from './geometry.js';
@@ -529,7 +530,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
     paintOver(ctx, scene, area, k, skip);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'destination-in';
-    ctx.fillStyle = `rgba(0, 0, 0, ${DIM.over})`;
+    ctx.fillStyle = `rgba(0, 0, 0, ${focus.linesOnly ? 1 : DIM.over})`;
     ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.globalCompositeOperation = 'destination-over';
     world();
@@ -541,7 +542,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
     layer('under', focus.dim ? DIM.under : 1);
     for (const c of lit.dirs) drawBoxBody(ctx, c, true, k);
     for (const g of lit.files) drawBoxBody(ctx, g, false, k);
-    layer('over', focus.dim ? DIM.over : 1);
+    layer('over', focus.dim && !focus.linesOnly ? DIM.over : 1);
     if (labelsOn) layer('labels', 1);
     tiles.ahead(painting.names, ...moved);
     world();
@@ -564,7 +565,8 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawHints(ctx, scene, focus, { w: W, h: H });
-  drawStatus(ctx, `${v.nodes.length} / ${v.edges.length}  ·  ${Math.round(k * 100)}%`, H);
+  if (hooks.painted.length) for (const update of hooks.painted) update();
+  else drawStatus(ctx, `${v.nodes.length} / ${v.edges.length}  ·  ${Math.round(k * 100)}%`, H);
   drawEffects(now);
   scheduleDraw();
 }
@@ -591,7 +593,7 @@ function drawFocusEdges(ctx, scene, focus, area, k) {
     if (pts.length < 2 || !pathVisible(pts, area)) continue;
     const style = EDGE_STATES[item.state];
     const accent = item.color || (item.state === 'relation' ? roleColor(item.role)
-      : item.state === 'ai' || item.state === 'recent' || item.state === 'hover' ? null : THEME.node.selected);
+      : ['ai', 'recent', 'hover', 'kept'].includes(item.state) ? null : THEME.node.selected);
     let ink = edgeInk(e, accent);
     if (item.quiet) ink = mixHex(THEME.bg, ink, item.state === 'trace' ? 0.55 : 0.4);
     const width = Math.max(BASE_LINE, (style.width ? style.width + (item.strong ? 1 : 0) : 1.8) * p);

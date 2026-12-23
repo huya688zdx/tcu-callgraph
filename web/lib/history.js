@@ -1,13 +1,19 @@
 /**
- * 撤回 / 重做 + 手工关系存档
+ * 画面内改动（拖动、调整大小、标签、手工连线）的撤回 / 重做 + 手工关系存档。
+ * 换画布、加入、移出等在 undo-list.js；它们的记录带着当时这里的列表，退回去以后还能接着退。
  */
 import { state, nodeById, edgeKey } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { draw, pulseAdded } from './render.js';
 import { rerouteScope } from './geometry.js';
-import { dropObjectSelection } from './selection-state.js';
-const history = { stack: [], idx: -1, limit: 60, frozen: false };
+import { applySelection, dropObjectSelection } from './selection-state.js';
+const MOVE = { key: 'step.move' };
+/** names 与 stack 对齐：走到这一份画面的那一步叫什么。第一份是画布刚装好的样子，没有名字。 */
+const history = { stack: [], names: [], idx: -1, limit: 60, frozen: false,
+  /** 撤销（或重做）画面内的下一步叫什么；没有就是空。 */
+  next(redoing) { return redoing ? this.names[this.idx + 1] ?? null : this.idx > 0 ? this.names[this.idx] : null; },
+};
 let labelWrites = Promise.resolve();
 
 /** 手工关系按入口集合和分组方式存档。 */
@@ -71,15 +77,27 @@ function snapshotView() {
   });
 }
 
-function pushHistory() {
+function pushHistory(step = MOVE) {
   if (history.frozen || !state.view || state.view.comparison) return;
   const snap = snapshotView();
   if (!snap) return;
   if (history.idx >= 0 && history.stack[history.idx] === snap) return;
-  history.stack = history.stack.slice(0, history.idx + 1);
-  history.stack.push(snap);
-  if (history.stack.length > history.limit) history.stack.shift();
+  const at = history.idx + 1;
+  history.stack = [...history.stack.slice(0, at), snap];
+  history.names = [...history.names.slice(0, at), at ? step : null];
+  if (history.stack.length > history.limit) { history.stack.shift(); history.names.shift(); }
   history.idx = history.stack.length - 1;
+  if (at) document.dispatchEvent(new Event('cg:canvas-step'));
+}
+
+/** 换到别的画布时带走这里的列表；已经退掉的不带，从这里又走了新的一步。 */
+const saveHistory = () => ({ stack: history.stack.slice(0, history.idx + 1), names: history.names.slice(0, history.idx + 1) });
+/** 装上画布后重新开始；saved 是退回到的那张画布当时的列表。 */
+function restoreHistory(saved) {
+  Object.assign(history, saved?.stack.length ? { ...saved, idx: saved.stack.length - 1 } : { stack: [], names: [], idx: -1 });
+  // 最后一份换成现在的样子：备注等内容可能已经改过，不能让下一次拖动把它当成又一步
+  if (history.idx >= 0) history.stack[history.idx] = snapshotView();
+  else pushHistory();
 }
 
 /** 后台精修换上更好的折线后，更新这次操作的记录，不另算一步。current 为操作完成时的 history 位置和内容。 */
@@ -111,10 +129,13 @@ function applySnapshot(str) {
   if (Number.isFinite(s.width)) v.width = s.width;
   if (Number.isFinite(s.height)) v.height = s.height;
   state.flash = null;
-  dropObjectSelection(state);
+  // 退掉一次拖动，选中的函数还是选中的；只有它不在了，或选的是连线、标签，才放下
+  const kept = v.nodes.find((n) => n.id === state.selected);
+  if (kept) applySelection(state, { node: kept.id, group: kept.group });
+  else dropObjectSelection(state);
   state.hover = state.hoverEdges = null;
   draw();
-  hooks.renderDetail?.(null);
+  hooks.renderDetail?.(state.selected);
   persistLabelDiff(before);
   for (const n of v.nodes) if (n.headerSymbol && beforeNames.has(n.id) && beforeNames.get(n.id) !== (n.nameModeOverride || null)) {
     const patch = { nodeId: n.id, projectId: v.projectId, data: { nameMode: n.nameModeOverride || null } };
@@ -208,7 +229,7 @@ async function addManualEdge(from, to) {
   state.view.edges.push(e);
   rerouteScope([e]); // 由共享路由器布线
   pulseAdded([], [e]);
-  pushHistory();
+  pushHistory({ key: 'step.line' });
   await api.layout({
     root: layoutRootKey(),
     addManual: [{ from, to }],
@@ -219,6 +240,8 @@ export {
   history,
   snapshotView,
   pushHistory,
+  saveHistory,
+  restoreHistory,
   amendHistory,
   latestHistory,
   applySnapshot,
