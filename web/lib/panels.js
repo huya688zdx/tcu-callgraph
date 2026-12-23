@@ -19,6 +19,7 @@ import { statusControl, bindStatusControl, statusLabel } from './change-status.j
 import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
 import { nodePlace } from './variant-text.js';
+import { sourceButton } from './definition.js';
 import { countCallSites, locationHtml, nameHtml, outsideActive, variantCaption, variantTag } from './variants.js';
 
 export function nodeAiDetail(node) {
@@ -673,7 +674,7 @@ function buildTreeNode(node, depth, expanded = new Map()) {
       lab.textContent = f.name;
       lab.title = f.manual ? `${node.path} · ${t('node.manualFn')}` : `${node.path}:${f.line}`;
       fr.appendChild(lab);
-      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id));
+      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id, f) + sourceButton({ ...f, file: node.path }, true));
       fr.classList.toggle('shown', shown.has(f.id));
       const treeFn = { ...f, file: node.path };
       fr.addEventListener('click', () => {
@@ -747,9 +748,8 @@ function renderFunctionResults(list, batch = false) {
   els.results.innerHTML = list.length ? list.map((f, i) => {
     const same = i > 0 && f.variant !== undefined && list[i - 1].variant !== undefined && list[i - 1].name === f.name;
     const name = esc(f.displayName || f.name);
-    // 同一份文件在下一个车型里只差目录名，车型标签和行号就够了。
-    const samePlace = same && nodePlace(list[i - 1]) === nodePlace(f);
-    const place = `${samePlace ? `${variantTag(f)}:${esc(f.line ?? '')}` : locationHtml(f)}${Number.isInteger(f.inCount) ? `${samePlace ? '' : ' ·'} ↑${f.inCount} ↓${f.outCount}` : ''}`;
+    const place = variantTag(f) + (sourceButton(f) || esc((f.file || '') + ':' + (f.line ?? ''))) +
+      (Number.isInteger(f.inCount) ? ` · ↑${f.inCount} ↓${f.outCount}` : '');
     return `<li data-id="${esc(f.id)}" class="${[same && 'same-name', outsideActive(f.file) && 'outside'].filter(Boolean).join(' ')}" title="${esc(`${f.file || ''}:${f.line || ''}\n${t('search.itemHint')}`)}">
     <div class="search-summary">
       ${batch ? `<input type="checkbox" data-batch-function aria-label="${esc(t('tree.selectFunction', { name: [f.displayName || f.name, variantCaption(f)].filter(Boolean).join(' · ') }))}"
@@ -1092,7 +1092,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
 
   els.detail.innerHTML = `
     <div class="detail-title">${nameHtml(target.displayName || n.name, target.variant === undefined ? n : target)}</div>
-    <div class="detail-meta">${esc(n.file)}${n.manual ? ' · ' + t('node.manualFn') : `:${n.line}`}${n.isStatic ? ' · ' + t('node.static') : ''}${n.external ? ' · ' + t('node.externalTag') : ''}</div>
+    <div class="detail-meta">${sourceButton(n) || esc(n.file) + (n.manual ? ' · ' + t('node.manualFn') : ':' + n.line)}${n.isStatic ? ' · ' + t('node.static') : ''}${n.external ? ' · ' + t('node.externalTag') : ''}</div>
     ${comparison?.git && !n.external && !n.manual && !n.headerSymbol && !window.__EXPORT ? `<button class="flowchart-detail" type="button" data-node-dataflow>${t('df.openAccesses')}</button>` : ''}
     ${canOpenFlowchart(n) ? `<button class="flowchart-detail" type="button" data-node-flowchart>${t('flowchart.menu')}</button>` : ''}
     ${askAiButton}

@@ -1198,6 +1198,8 @@ const messages = [
   ["toolbar.layoutPeriod", "周期泳道", "周期レーン", "Period lanes"],
   ["toolbar.layoutFlat", "平铺", "グループなし", "Flat layout"],
   ["variant.title", "车型", "機種", "Vehicle"],
+  ["definition.open", "查看源码", "ソースを表示", "View source"],
+  ["definition.limit", "仅显示前 {n} 行", "先頭 {n} 行を表示", "Showing the first {n} lines"],
   ["variant.directory", "候选 · 目录推测", "候補・フォルダーから推定", "Candidate · folder inference"],
   ["variant.build", "构建配置选中", "ビルド設定で選択", "Selected by build"],
   ["variant.ambiguous", "候选 · 同名定义", "候補・同名の定義", "Candidate · duplicate definition"],

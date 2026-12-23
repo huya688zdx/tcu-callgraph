@@ -577,6 +577,16 @@
     .tn.fn:not(:hover):not(:focus-within) .add-function[aria-expanded="false"] { opacity: 0; }
   }
   .tn.fn .add-function:hover, .tn.fn .add-function[aria-expanded="true"] { background: #E6F1FB; border-color: #B5D4F4; color: #185FA5; }
+  button.definition-link { min-width:0; max-width:100%; background:transparent; color:#185FA5; font:12px/1.5 Consolas,monospace;
+    white-space:normal; overflow-wrap:anywhere; text-align:start; border:0; padding:1px 2px; }
+  button.definition-link:hover, button.definition-link:focus-visible { text-decoration:underline; background:#E6F1FB; }
+  .tn.fn button.definition-link { flex:none; font-weight:600; }
+  #definitionPreview:not([hidden]) { position:absolute; inset:auto 8px 8px; z-index:9; max-height:44%; padding:10px;
+    background:#FFF; border:1px solid #B7C7D3; border-radius:8px; box-shadow:0 3px 20px #283B4F24;
+    display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); gap:8px; }
+  #definitionPreview strong { overflow-wrap:anywhere; align-self:center; }
+  #definitionPreview .df-code { grid-column:1/-1; overflow:auto; max-height:30vh; margin:0; }
+  #definitionPreview [aria-current] { background:#FFF1BE; }
   #variantReason { display: block; text-align: start; border: 0; background: transparent; padding: 3px 0 6px; color: #185FA5; font-size: 11px; }
   #variantReason[hidden] { display: none; }
   .results-list { list-style: none; margin: 0 0 6px; padding: 0; }
@@ -2193,6 +2203,7 @@
 
   <main>
     <canvas id="cv" tabindex="-1"></canvas>
+    <section id="definitionPreview" aria-live="polite" hidden></section>
     <section id="canvasEmptyGuide" aria-labelledby="canvasEmptyTitle" hidden>
       <h2 id="canvasEmptyTitle" data-i18n="canvas.emptyTitle">当前画布为空</h2>
       <p id="canvasEmptyHint" data-i18n="canvas.emptyHint">从左侧文件树或搜索框选择函数加入画布，或通过「工程比较」自动生成变更影响图。</p>

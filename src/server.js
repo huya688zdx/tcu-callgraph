@@ -2864,7 +2864,7 @@ async function buildView(
 
   // 画布范围里有、当前代码里没有的函数和变量（改了名、换了分支）：告诉页面，免得当成用户移走的
   const known = (id) => model._index.byId.has(id) || model._df?.byId.has(id) || !!viewOverlay.manualNodes?.[id];
-  const missing = COMPARISON ? [] : [...new Set([...roots, ...(varSel.expansions || []).map((s) => remapLegacyExt(s.root, model)),
+  const missing = COMPARISON ? [] : [...new Set([...roots, ...(varSel.expansions || []).flatMap((s) => remapLegacyExt(s.root, model)),
     ...wantVars])].filter((id) => id && !known(id));
 
   if (!clean.length) {
