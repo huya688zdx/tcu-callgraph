@@ -314,14 +314,13 @@ async function toggleSelectedRelation() {
   updating = true;
   const projectId = state.view?.projectId, canvas = state.canvas;
   renderDataflowResult();
-  let roots = [...state.roots];
+  const step = { key: removing ? 'step.relOff' : 'step.relAdd', params: { name: chosen.v.name, peer: chosen.peer.name } };
+  const roots = removing ? [...state.roots] : [...new Set([...state.roots, res.fn.id, chosen.peer.id])];
+  const addVars = removing ? [] : [chosen.v.id];
   let error = '';
   try {
     if (comparing) {
-      state.vars.add(chosen.v.id);
-      state.hiddenVars.delete(chosen.v.id);
-      roots = [...new Set([...roots, res.fn.id, chosen.peer.id])];
-      await hooks.loadView(roots, { incremental: true });
+      await hooks.loadView(roots, { incremental: true, addVars, step });
       if (!currentDataflowScope(res)) return;
       df.root = res.fn.id;
       df.result = res;
@@ -342,12 +341,9 @@ async function toggleSelectedRelation() {
     const result = await api.del({ edges, restore: !removing, projectId });
     if (!result?.ok) throw new Error(result?.error || t('df.updateFailed'));
     if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
-    if (!removing) {
-      state.vars.add(chosen.v.id);
-      state.hiddenVars.delete(chosen.v.id);
-      roots = [...new Set([...roots, res.fn.id, chosen.peer.id])];
-    }
-    await hooks.loadView(roots, { incremental: true });
+    // 撤销时关系跟着回来或收起；本来就没隐藏过的不去动它
+    const undo = removing ? { show: { edges } } : { hide: { edges: result.restored?.edges || [] } };
+    await hooks.loadView(roots, { incremental: true, addVars, step, undo });
     if (state.view?.projectId !== projectId || df.root) return;
     df.root = res.fn.id;
     df.result = res;

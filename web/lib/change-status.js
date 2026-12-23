@@ -55,7 +55,7 @@ export async function setStatus(target, value, isEdge = false) {
     mergeSharedRoutes(view, [current]);
   }
   draw();
-  pushHistory();
+  pushHistory({ key: 'step.status' });
   if (!isEdge && state.selected === current.id) hooks.renderDetail(current.id);
   return result;
 }

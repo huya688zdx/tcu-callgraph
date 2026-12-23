@@ -523,7 +523,7 @@ els.cv.addEventListener('contextmenu', (e) => {
       if (v === 'unlockBox') return selectBox(box, { unlock: true });
       if (v === 'fitBox') {
         pushHistory();
-        if (shrinkBoxToFit(state.view, box)) pushHistory();
+        if (shrinkBoxToFit(state.view, box)) pushHistory({ key: 'step.resize' });
         draw();
         return;
       }
@@ -1004,7 +1004,7 @@ els.cv.addEventListener('pointerup', (e) => {
   resetDragState();
 
   if (resize) {
-    if (resize.changed) pushHistory();
+    if (resize.changed) pushHistory({ key: 'step.resize' });
     else if (moved) cancelBoxResize(resize);
     draw();
     return;
@@ -1036,7 +1036,7 @@ els.cv.addEventListener('pointerup', (e) => {
   if (dragLabel) {
     // 位置已经在拖动过程中写进 label.dx/dy，松手才落库，避免每帧一次请求
     if (dragLabel.moved && edgeLabels(dragLabel.edge).some((l) => l.id === dragLabel.label.id)) {
-      saveLabels(dragLabel.edge).then(() => pushHistory());
+      saveLabels(dragLabel.edge).then(() => pushHistory({ key: 'step.labels' }));
     }
     draw();
     return;
@@ -1069,7 +1069,7 @@ els.cv.addEventListener('pointerup', (e) => {
         removeManual: [{ from: oldFrom, to: oldTo }],
         addManual: [{ from: edge.from, to: edge.to }],
       } : {});
-      pushHistory();
+      pushHistory({ key: 'step.line' });
       renderLabelPanel();
     }
     draw();
@@ -1083,7 +1083,7 @@ els.cv.addEventListener('pointerup', (e) => {
       points.some(([x, y], i) => x !== original[i][0] || y !== original[i][1]);
     edge.points = changed ? points : original;
     edge.custom = changed ? true : custom;
-    if (changed) pushHistory();
+    if (changed) pushHistory({ key: 'step.route' });
     draw();
     return;
   }

@@ -93,7 +93,7 @@ async function flushReload() {
       const prevEdges = new Set((state.view?.edges || []).map(edgeKey));
       // loadView 成功后才安装新范围，并用旧范围生成画布的返回记录。
       const view = await hooks.loadView(page.roots, {
-        nav: true, incremental: true, expansions: page.expansions || [],
+        nav: true, step: { key: 'step.assistant' }, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
         vars: page.vars || [], hiddenVars: page.hiddenVars || [], ...pageOwner(page, compose.bookmark), created: compose.created,
       });

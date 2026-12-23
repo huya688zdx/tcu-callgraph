@@ -104,7 +104,7 @@ async function commit(edge, projectId = state.view?.projectId) {
   draw();
   try {
     await persistLabels(edge, projectId);
-    if (state.view?.projectId === projectId) pushHistory();
+    if (state.view?.projectId === projectId) pushHistory({ key: 'step.labels' });
     return true;
   } catch (error) {
     alert(t('label.notSaved', { error: error.message }));
@@ -124,7 +124,7 @@ async function removeLabel(edge, id) {
   renderLabelPanel();
   try {
     await persistLabels(edge);
-    pushHistory();
+    pushHistory({ key: 'step.labels' });
     if (wasConn) {
       const changes = await afterConnDelete();
       if (changes.length) {
@@ -177,7 +177,7 @@ async function addLabel(edge, preset, num) {
   }
   try {
     await persistLabels(edge);
-    pushHistory();
+    pushHistory({ key: 'step.labels' });
   } catch (error) {
     alert(t('label.notSaved', { error: error.message }));
   }
@@ -208,7 +208,7 @@ async function applyCallerVisibleCallOrders(edge) {
   if (state.view !== view) return;
   draw();
   renderLabelPanel();
-  pushHistory();
+  pushHistory({ key: 'step.labels' });
 }
 
 // ---- 自动检测 ----
@@ -260,7 +260,7 @@ async function applyDetect() {
     if (detectResult === result) detectResult = null;
     draw();
     renderLabelPanel();
-    if (applied) pushHistory();
+    if (applied) pushHistory({ key: 'step.labels' });
   } catch (error) {
     if (state.view === view) {
       draw();

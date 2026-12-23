@@ -19,6 +19,6 @@ export async function setNodeName(n, mode) {
   n.nameMode = override || view.macroNameMode || 'alias';
   n.displayName = n.nameMode === 'target' ? n.targetNames.join(' / ') : n.name;
   draw();
-  pushHistory();
+  pushHistory({ key: 'step.nameMode' });
   if (state.selected === n.id) hooks.renderDetail(n.id);
 }

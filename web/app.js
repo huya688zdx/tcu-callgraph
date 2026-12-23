@@ -3,13 +3,13 @@
  * 具体职责已拆到 lib/ 下的模块
  */
 import { applyI18n, t } from './i18n.js';
-import { els, state, cam, deleteStack, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
+import { els, state, cam, edgeKey, currentViewScope, hasContent, scopeFingerprint, isBookmarkDirty } from './lib/state.js';
 import { api } from './lib/api.js';
 import { hooks } from './lib/hooks.js';
 import { shortNames } from './lib/scope-diff.js';
 import { fit, revealAdded, stopCamAnim, constrainCam } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
-import { history, pushHistory, undo, redo } from './lib/history.js';
+import { history, saveHistory, restoreHistory, undo, redo } from './lib/history.js';
 import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
 import { renderLabelPanel, deleteSelectedLabel } from './lib/label-panel.js';
 import { buildSVG } from './lib/svg.js';
@@ -33,7 +33,8 @@ import { syncComparison } from './lib/compare.js';
 import { clearPairFlow } from './lib/pair-flow.js';
 import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
 import { openModal, closeModal } from './lib/modal.js';
-import { applySelection, dropObjectSelection } from './lib/selection-state.js';
+import { applySelection, dropObjectSelection, restoreSelection } from './lib/selection-state.js';
+import { createUndoList, withPresentNotes } from './lib/undo-list.js';
 
 wireFlowchart();
 
@@ -61,9 +62,8 @@ function restoreVariables(ids, projectId) {
   return Promise.all(new Set(keys.map((key) => varRestores.get(key))));
 }
 
-/** 视图跳转历史（双击下钻 / 树里勾选 / 搜索结果），Ctrl+Z 逐级回退 */
-const navStack = [];
-const NAV_MAX = 30;
+/** 撤销和重做的时间线。改动画布的每一步都记在这里，拖动等画面内的改动随所在的画布走。 */
+const undoList = createUndoList(() => syncCanvasControls());
 
 function currentViewSnapshot() {
   return {
@@ -74,14 +74,14 @@ function currentViewSnapshot() {
   };
 }
 
-/** 跳转前的画布连同它的书签绑定，撤销时两者一起回来。 */
-function navEntry(extra) {
-  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, ...extra };
-}
-
-function rememberView(prior) {
-  navStack.push(prior);
-  if (navStack.length > NAV_MAX) navStack.shift();
+/**
+ * 动手之前的画布：范围、画面、视角、点选、画面内的改动和书签绑定，撤销时一起回来。
+ * step 是接下来这一步的名字；show、hide 是撤销它时要在服务端恢复或重新隐藏的函数和连线。
+ */
+function navEntry(step, { show, hide } = {}) {
+  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, step, show, hide,
+    view: state.view?.comparison ? undefined : state.view, drags: saveHistory(),
+    picked: { selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox } };
 }
 
 function recordViewEvent(op = 'view.snapshot') {
@@ -103,6 +103,8 @@ function recordViewEvent(op = 'view.snapshot') {
  * 换成另一份画布时，原画布没保存的改动存成草稿；opts.discard 表示用户不要它们了，
  * opts.leaving 给出要离开的画布（回看期间它不在屏幕上）。opts.draft 是要摆回画布的草稿，
  * opts.canvas 是早先就有的画布（撤销带回的，或服务端存着的），都不给就是另起一份。
+ * opts.step 是这一步的名字，写在撤销按钮上；opts.undo 是撤销它时服务端要跟着恢复或隐藏的（show、hide）。opts.back 是撤销、重做要回到的那条记录：画面、视角、点选和
+ * 画面内的改动按它原样放回。
  */
 async function loadView(rootId, opts = {}) {
   const { nav = true, incremental = false, fitOnLoad = !incremental } = opts;
@@ -111,7 +113,7 @@ async function loadView(rootId, opts = {}) {
   if (state.pairFlow) clearPairFlow();
   stopCamAnim();
   // 请求成功后才记录跳转；聚焦查找失败时保留原画布和范围。
-  const prior = opts.prior ?? (nav && state.view && !state.at ? navEntry() : null);
+  const prior = opts.prior ?? (nav && state.view && !state.at ? navEntry(opts.step ?? { key: 'step.open' }, opts.undo) : null);
   const seq = ++viewSeq;
   viewRequest?.abort();
   const request = new AbortController();
@@ -141,8 +143,11 @@ async function loadView(rootId, opts = {}) {
       await restoreVariables([...restoreIds], state.view.projectId);
       if (seq !== viewSeq) return;
     }
-    data = await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
-      at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
+    // 撤销直接放回当时的画面，不重新排版。重新分析过代码的就不能用旧图了。
+    const kept = !state.at && opts.back?.view && opts.back.view.sessionRevision === state.view?.sessionRevision ? opts.back.view : null;
+    data = kept ? withPresentNotes(kept, state.view, edgeKey)
+      : await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
+        at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
     if (seq !== viewSeq) return;
     pendingVarChoices.clear();
@@ -161,7 +166,7 @@ async function loadView(rootId, opts = {}) {
     console.warn(data?.error || t('app.viewFailed'));
     return;
   }
-  if (prior) rememberView(prior);
+  if (prior) undoList.push(prior);
   // 比较和回看只是临时借用画布，原来的绑定留着等画布回来。
   const rebind = opts.binding !== undefined && !data.comparison && !state.at;
   const left = rebind && !opts.restore ? opts.leaving ?? leavingCanvas() : null;
@@ -220,7 +225,13 @@ async function loadView(rootId, opts = {}) {
   const oldEdges = new Set((keepCam ? priorView.edges : []).map(edgeKey));
   const addedNodes = keepCam || opts.selectAdded ? data.nodes.filter((n) => !oldNodes.has(n.id)) : [];
   const addedEdges = keepCam ? data.edges.filter((e) => !oldEdges.has(edgeKey(e))) : [];
-  if (!keepCam && !opts.keepViewport) {
+  if (opts.back) {
+    // 视角在第一次重画之前就放回去，中间不闪别的画面
+    Object.assign(cam, opts.back.cam);
+    constrainCam();
+    restoreSelection(state, opts.back.picked);
+    renderVars();
+  } else if (!keepCam && !opts.keepViewport) {
     fit({ paint: false });
     if (opts.draft?.cam) { Object.assign(cam, opts.draft.cam); constrainCam(); }
   } else if (keepCam && !opts.keepViewport) {
@@ -244,9 +255,7 @@ async function loadView(rootId, opts = {}) {
   pulseAdded(addedNodes, addedEdges);
   renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
   renderLabelPanel();
-  history.stack = [];
-  history.idx = -1;
-  pushHistory();
+  restoreHistory(opts.back?.view === data ? opts.back.drags : null);
   hooks.syncBookmarkBadge?.();
   if (rebind && !opts.restore) window.dispatchEvent(new CustomEvent('cg:bookmark-changed', { detail: { bookmark: opts.binding, prev: boundBefore } }));
   if (rebind && gone.size) toast(missingText(), { duration: 9000, canvasOnly: true });
@@ -271,9 +280,11 @@ hooks.announceKept = announceKept;
 hooks.loadView = loadView;
 hooks.openFunctionAlone = (id) => {
   if (state.at || canvasAction) return;
-  return loadView(id, { recordOp: 'view.snapshot', binding: null, browsed: true });
+  return loadView(id, { recordOp: 'view.snapshot', binding: null, browsed: true, step: { key: 'step.alone', params: { name: shortName(id) } } });
 };
-hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, varIds = [] } = {}) => {
+/** 标识里最后的名字，给步骤起名用。 */
+const shortName = (id) => state.view?.nodes.find((node) => node.id === id)?.name || String(id).split('::').at(-1);
+hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, varIds = [], step } = {}) => {
   if (state.at || canvasAction) return;
   const shown = new Set(state.view?.nodes.map((n) => n.id));
   const ids = [...new Set(Array.isArray(root) ? root : [root])].filter((id) => includeShown || !shown.has(id));
@@ -281,8 +292,9 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
   const projectId = state.view?.projectId, canvas = state.canvas;
   // 等待期间画布换成了别的一份：加到那上面会混进另一个书签
   const moved = () => state.view?.projectId !== projectId || state.canvas !== canvas || state.at || canvasAction;
+  let hidden = [];
   if (restoreHidden && !state.at && !state.view?.comparison) {
-    const hidden = (await Promise.all(ids.filter((id) => !shown.has(id))
+    hidden = (await Promise.all(ids.filter((id) => !shown.has(id))
       .map(async (id) => (await api.node(id)).hidden ? id : null))).filter(Boolean);
     if (moved()) return;
     if (hidden.length) {
@@ -291,11 +303,13 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
     }
   }
   if (moved()) return;
+  const n = ids.length + varIds.length;
+  const name = step ?? (n > 1 ? { key: 'step.addMany', params: { n } } : { key: 'step.add', params: { name: shortName(ids[0] ?? varIds[0]) } });
   const expanded = new Set(state.expansions.map((scope) => scope.root));
   const expansions = [...state.expansions, ...ids.filter((id) => !expanded.has(id))
     .map((id) => ({ root: id, up: 0, down: 0 }))];
   return loadView(state.roots, { incremental: true, selectAdded: true, expansions,
-    addVars: varIds, recordOp: 'view.snapshot' });
+    addVars: varIds, recordOp: 'view.snapshot', step: name, undo: { hide: { nodes: hidden } } });
 };
 /** 用户确认不要那些找不到的函数了：从画布范围里去掉，和移出别的函数一样是一次可撤销的改动。 */
 hooks.removeMissing = () => {
@@ -303,6 +317,7 @@ hooks.removeMissing = () => {
   const gone = new Set(state.missing), rest = (ids) => ids.filter((id) => !gone.has(id));
   const roots = rest(state.roots), expansions = state.expansions.filter(({ root }) => !gone.has(root)), vars = rest([...state.vars]);
   return loadView(roots, { incremental: true, expansions, vars, hiddenVars: [...state.hiddenVars], recordOp: 'view.snapshot',
+    step: { key: 'step.remove', params: { n: gone.size } },
     empty: !roots.length && !expansions.length });
 };
 hooks.removeFunction = (id) => removeFunctions([id]);
@@ -312,8 +327,7 @@ hooks.canReview = () => !canvasAction;
 hooks.canvasBusy = () => canvasAction || !!viewRequest;
 hooks.restoreTimelineView = async (snapshot, revision, binding, leaving) => {
   acceptRestoredRevision(revision);
-  navStack.length = 0;
-  deleteStack.length = 0;
+  undoList.load();
   const view = await loadView(snapshot.roots, { ...snapshot, nav: false, empty: !!snapshot.empty, binding, leaving });
   if (!view) throw new Error(t('app.viewFailed'));
   void loadStats().catch(error => console.warn(error));
@@ -329,11 +343,11 @@ hooks.applyComparison = async (roots) => {
   if (!comparisonPage) comparisonPage = {
     view: structuredClone(state.view), roots: [...state.roots], expansions: structuredClone(state.expansions),
     vars: [...state.vars], hiddenVars: [...state.hiddenVars], up: state.up, down: state.down,
-    cam: { ...cam }, nav: [...navStack], deleted: [...deleteStack],
+    cam: { ...cam }, undo: undoList.save(),
   };
   state.at = 0;
   hideBar();
-  navStack.length = 0;
+  undoList.load();
   // 范围随比较画布一起换上：提前清空的话，等待期间显示和上报的是缺了内容的原画布。
   await loadView(roots, { nav: false, incremental: true, exact: true, expansions: [],
     vars: roots.filter((id) => id.startsWith('var::')), hiddenVars: [] });
@@ -357,8 +371,7 @@ hooks.restoreComparison = async () => {
   state.hiddenVars = new Set(saved.hiddenVars);
   state.up = saved.up; state.down = saved.down;
   Object.assign(cam, saved.cam);
-  navStack.splice(0, navStack.length, ...saved.nav);
-  deleteStack.splice(0, deleteStack.length, ...saved.deleted);
+  undoList.load(saved.undo);
   resetVars();
   await loadView(saved.roots, { nav: false, incremental: true, expansions: saved.expansions,
     empty: !!saved.view?.empty && !saved.roots.length && !saved.expansions.length });
@@ -587,8 +600,7 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
   state.vars.clear();
   state.hiddenVars.clear();
   resetVars();
-  navStack.length = 0;
-  deleteStack.length = 0;
+  undoList.load();
   // 并行恢复统计、文件树与画布，解析器探测异步执行不阻塞首帧；并通知 AI 助手按新工程隔离切换对话。
   if (!preserveAiChat) document.dispatchEvent(new CustomEvent('cg:project-changed'));
   void loadParsers();
@@ -605,12 +617,22 @@ hooks.reloadAll = async ({ preserveAiChat = false } = {}) => {
 hooks.toggleVar = (id, on) => {
   if (state.at || canvasAction) { renderVars(); return; }
   pendingVarChoices.set(id, on);
-  return reloadKeepCam();
+  // 连着勾的几个若赶在同一次取图里，就是同一步
+  const n = pendingVarChoices.size;
+  return loadView(state.roots.length ? state.roots : state.root, { incremental: true,
+    step: n > 1 ? { key: 'step.vars', params: { n } } : { key: on ? 'step.var' : 'step.varOff', params: { name: shortName(id) } } });
 };
 
 async function postDelete(body) {
   const result = await api.del(body);
   if (!result?.ok) throw new Error(result?.error || t('common.removeFailed'));
+}
+/** 走到一条记录时，服务端该恢复的恢复、该隐藏的重新隐藏。 */
+async function applyHidden({ show, hide }, projectId) {
+  const some = (list) => list?.nodes?.length || list?.edges?.length;
+  if (some(show)) await postDelete({ nodes: show.nodes || [], edges: show.edges || [], restore: true, projectId });
+  if (some(hide)) await postDelete({ nodes: hide.nodes || [], edges: hide.edges || [], projectId });
+  return Boolean(some(show) || some(hide));
 }
 
 const clearButton = document.getElementById('clearCanvas');
@@ -664,14 +686,14 @@ function reportCanvasError(error) {
 
 async function clearCanvas() {
   if (canvasAction || !canEditCanvas()) return;
-  const prior = navEntry({ composition: true, lastDelete: deleteStack.at(-1) });
+  const prior = navEntry({ key: 'step.clear' });
   canvasAction = true;
   syncCanvasControls();
   try {
     const seq = viewSeq + 1;
     await loadView([], { nav: false, prior, empty: true, expansions: [], vars: [], hiddenVars: [],
       recordOp: 'view.clear', binding: null });
-    if (seq === viewSeq && navStack.at(-1) !== prior) throw new Error(t('app.viewFailed'));
+    if (seq === viewSeq && !undoList.has(prior)) throw new Error(t('app.viewFailed'));
   } finally {
     canvasAction = false;
     syncCanvasControls();
@@ -686,7 +708,7 @@ async function removeFunctions(ids) {
   const varIds = new Set(shown.filter((id) => id.startsWith('var::')));
   const fnIds = shown.filter((id) => !varIds.has(id));
   const removed = new Set(shown);
-  const prior = navEntry({ composition: true, lastDelete: deleteStack.at(-1) });
+  const prior = navEntry(removeStep(shown));
   const roots = prior.roots.filter((id) => !removed.has(id));
   const expansions = prior.expansions.filter((scope) => !removed.has(scope.root));
   const vars = prior.vars.filter((id) => !varIds.has(id));
@@ -712,10 +734,10 @@ async function removeFunctions(ids) {
       }
     }
     if (seq !== viewSeq || state.at || projectId !== state.view?.projectId) return;
-    const entry = { ...prior, deleted };
+    const entry = { ...prior, show: { nodes: deleted } };
     await loadView(roots, { nav: false, incremental: true, empty, expansions, vars, hiddenVars,
       prior: entry, recordOp: 'view.snapshot' });
-    if (!navStack.includes(entry)) {
+    if (!undoList.has(entry)) {
       if (seq + 1 === viewSeq) throw new Error(t('app.viewFailed'));
       return;
     }
@@ -730,30 +752,34 @@ async function removeFunctions(ids) {
   }
 }
 
-/** 回退到上一个视图（入口、视角和书签绑定一起还原） */
-async function navigateBack() {
-  const prev = navStack.at(-1);
-  if (!prev || canvasAction) return false;
+/** 撤销或重做整张画布的一步：入口、画面、视角、点选和书签绑定一起换回去。 */
+async function travel(redoing) {
+  const target = undoList.next(redoing);
+  if (!target || canvasAction) return false;
+  const projectId = state.view?.projectId;
+  // 走反方向时，刚恢复的要重新隐藏，刚隐藏的要恢复
+  const here = navEntry(target.step, { show: target.hide, hide: target.show });
   canvasAction = true;
   syncCanvasControls();
+  let changed = false, view;
   try {
-    if (prev.deleted?.length) await postDelete({ nodes: prev.deleted, restore: true });
+    changed = await applyHidden(target, projectId);
     // 还是同一份画布时，撤销的是改动，不是归属：另存、脱离书签或保存之后的绑定都留着。
-    const binding = prev.canvas === state.canvas ? undefined : catchUp(prev.binding);
+    const binding = target.canvas === state.canvas ? undefined : catchUp(target.binding);
     // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动、从草稿里打开的画布仍要留下。
-    const discard = !state.activeBookmark && state.canvas.created === scopeFingerprint(currentViewScope());
-    const view = await loadView(prev.roots, { ...prev, binding, discard, nav: false, recordOp: 'view.snapshot' });
+    const discard = !redoing && !state.activeBookmark && state.canvas.created === scopeFingerprint(currentViewScope());
+    const { roots, expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas } = target;
+    view = await loadView(roots, { expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas, binding, discard,
+      back: target, nav: false, recordOp: 'view.snapshot' });
     if (!view) { queuedUndo.length = 0; return false; }
-    navStack.pop();
-    Object.assign(cam, prev.cam);
-    constrainCam();
-    draw();
-    if (prev.deleted?.length) loadStats().catch(() => {});
+    undoList.moved(redoing, here);
+    if (changed) loadStats().catch(() => {});
     if (binding) void recheckBinding().catch((error) => console.warn(error));
     return true;
   } finally {
     canvasAction = false;
     syncCanvasControls();
+    if (changed && !view && projectId === state.view?.projectId) await applyHidden({ show: target.hide, hide: target.show }, projectId);
   }
 }
 
@@ -785,104 +811,77 @@ async function deleteSelection() {
   }
 
   const ids = new Set(body.nodes);
-  const variables = v.nodes.filter((node) => node.kind === 'var' && ids.has(node.id));
+  const variables = v.nodes.filter((node) => node.kind === 'var' && ids.has(node.id)).map((node) => node.id);
+  const prior = navEntry(body.edges ? { key: 'step.removeLine' } : removeStep(body.nodes), { show: body });
   canvasAction = true;
   syncCanvasControls();
+  let hidden = false;
   try {
-    await Promise.allSettled(variables.map(({ id }) => varRestores.get(varRestoreKey(v.projectId, id))));
+    await Promise.allSettled(variables.map((id) => varRestores.get(varRestoreKey(v.projectId, id))));
     // 保留原入口作为范围锚点，以便撤销时恢复原图。
     await postDelete({ ...body, projectId: v.projectId });
+    hidden = true;
     if (state.view?.projectId !== v.projectId || state.at || state.view?.comparison) return;
-    const varChoices = variables.map(({ id }) => ({ id, included: state.vars.delete(id), hidden: state.hiddenVars.has(id) }));
-    for (const { id } of varChoices) {
-      pendingVarChoices.delete(id);
-      state.hiddenVars.add(id);
-    }
-    deleteStack.push({ ...body, varChoices, roots: v.roots.join('+'), at: Date.now() });
-    if (deleteStack.length > 30) deleteStack.shift();
-
-    dropObjectSelection(state);
-    state.hover = state.hoverEdges = null;
-    await reloadKeepCam();
+    for (const id of variables) pendingVarChoices.delete(id);
+    await loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, prior,
+      ...(variables.length && { vars: [...state.vars].filter((id) => !ids.has(id)), hiddenVars: [...new Set([...state.hiddenVars, ...variables])] }) });
+    if (!undoList.has(prior)) return;
+    hidden = false;
     if (body.nodes) recordViewEvent();
     loadStats();
   } finally {
     canvasAction = false;
     syncCanvasControls();
+    // 画布没换成：服务端也不能少掉
+    if (hidden && !state.at && v.projectId === state.view?.projectId) await postDelete({ ...body, projectId: v.projectId, restore: true });
   }
 }
 
-async function restoreLastDelete() {
-  const rec = deleteStack.at(-1);
-  if (!rec) return false;
-  const projectId = state.view.projectId;
-  canvasAction = true;
-  syncCanvasControls();
-  try {
-    await postDelete({ nodes: rec.nodes || [], edges: rec.edges || [], restore: true, projectId });
-    if (state.view?.projectId !== projectId || state.at || state.view?.comparison) return false;
-    for (const { id, included, hidden } of rec.varChoices || []) {
-      if (included) state.vars.add(id);
-      if (!hidden) state.hiddenVars.delete(id);
-    }
-    if (!await reloadKeepCam()) return false;
-    deleteStack.pop();
-    if (rec.nodes) recordViewEvent();
-    loadStats();
-    return true;
-  } finally {
-    canvasAction = false;
-    syncCanvasControls();
-  }
+const removeStep = (ids) => ids.length === 1 ? { key: 'step.removeOne', params: { name: shortName(ids[0]) } } : { key: 'step.remove', params: { n: ids.length } };
+/** 撤销或重做的下一步叫什么；没有就是空。先是画面内的改动，再是整张画布。 */
+function nextStep(redoing) {
+  return (state.view?.comparison ? null : history.next(redoing)) ?? undoList.next(redoing)?.step ?? null;
 }
+const stepText = (step) => step ? t(step.key, step.params) : '';
 
-/**
- * 栈顶删除记录是否还能在当前视图里恢复。
- * 删除记录是跨视图共享的（切视图不清栈），所以必须校验入口集合一致，
- * 否则在 A 视图删了东西、下钻到 B 视图按 Ctrl+Z，会把 A 的删除恢复进 B。
- */
-function canRestoreDelete() {
-  const rec = deleteStack[deleteStack.length - 1];
-  if (!rec) return false;
-  if (rec.roots !== state.roots.join('+')) return false;
-  return Date.now() - rec.at < 20000;
-}
-
-function undoStep(redoing) {
+function undoStep(redoing = false) {
   if (state.at) return;
   if (canvasAction) { queuedUndo.push(redoing); return; }
-  if (state.view?.comparison) { navigateBack().catch(reportCanvasError); return; }
-  const prior = navStack.at(-1);
-  if (redoing) {
-    if (redo()) renderLabelPanel();
-  } else if (canRestoreDelete() && (!prior?.composition || prior.lastDelete !== deleteStack.at(-1))) {
-    // 优先恢复刚删掉的函数 / 连线（20 秒内有效，可逐次回退）
-    restoreLastDelete().catch(reportCanvasError);
-  } else if (history.idx > 0) {
-    if (undo()) renderLabelPanel();
-  } else if (navStack.length) {
-    // 当前视图内已无可撤销的操作，退回上一次跳转（双击下钻 / 勾选函数）
-    navigateBack().catch(reportCanvasError);
-  } else {
-    if (undo()) renderLabelPanel();
+  const step = nextStep(redoing);
+  if (!step) { toast(t(redoing ? 'redo.none' : 'undo.none')); return; }
+  const done = () => toast(t(redoing ? 'redo.done' : 'undo.done', { step: stepText(step) }));
+  if (!state.view?.comparison && history.next(redoing)) {
+    if (redoing ? redo() : undo()) { renderLabelPanel(); syncCanvasControls(); done(); }
+    return;
   }
+  travel(redoing).then((moved) => { if (moved) done(); }).catch(reportCanvasError);
+}
+hooks.undo = undoStep;
+hooks.undoLabel = (redoing) => stepText(nextStep(redoing));
+document.addEventListener('cg:canvas-step', () => undoList.branch());
+
+/** 正在打字的框把 Ctrl+Z 留给浏览器；刚勾完变量时焦点还在复选框上，撤销照样要管用。 */
+function typing() {
+  const { tagName, type } = document.activeElement || {};
+  return tagName === 'TEXTAREA' || tagName === 'INPUT' && !['checkbox', 'radio'].includes(type);
 }
 
 window.addEventListener('keydown', (e) => {
   if (document.querySelector('.modal.show')) return;
-  const tag = document.activeElement && document.activeElement.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (typing()) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     saveActiveBookmark({ saveAs: e.shiftKey }).catch(reportCanvasError);
     return;
   }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+  const redoKey = e.key.toLowerCase() === 'y' && !e.shiftKey;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'z' || redoKey)) {
     e.preventDefault();
     // 按住不放是连续重复，松手就该停，不能攒着；一下一下按的每次都算
-    if (!(e.repeat && canvasAction)) undoStep(e.shiftKey);
+    if (!(e.repeat && canvasAction)) undoStep(redoKey || e.shiftKey);
     return;
   }
+  if (document.activeElement?.tagName === 'INPUT') return;
   if (e.key === 'Delete' || e.key === 'Backspace') {
     if (state.selected || state.selectedEdge || state.selectedLabel || state.moveTarget?.kind === 'file' ||
         state.multiSelection?.kind === 'nodes') {
@@ -903,7 +902,7 @@ async function changeGrouping(groupMode) {
   state.selectedEdge = null;
   state.selectedLabel = null;
   try {
-    await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode });
+    await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode, step: { key: 'step.group' } });
   } finally {
     els.groupMode.checked = state.group;
     els.layoutGroupSelect.value = state.groupMode;
@@ -1188,7 +1187,7 @@ els.resetLayout.addEventListener('click', async () => {
       });
       if (!result?.ok) throw new Error(result?.error || t('app.viewFailed'));
     }
-    if (state.view === view && !state.at) await loadView(roots.length ? roots : root, { expansions });
+    if (state.view === view && !state.at) await loadView(roots.length ? roots : root, { expansions, step: { key: 'step.layout' } });
   } catch (error) { reportCanvasError(error); }
 });
 clearButton.addEventListener('click', () => clearCanvas().catch(reportCanvasError));

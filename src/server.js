@@ -8547,7 +8547,7 @@ export const server = http.createServer(async (req, res) => {
             else overlay.deleted.edges[k] = 1;
           }
           broadcastChange(restore ? 'delete.restore' : 'delete', p.actor === 'ai' ? 'ai' : 'user');
-          json(res, { ok: true, nodes: counts.nodes, edges: counts.edges });
+          json(res, { ok: true, nodes: counts.nodes, edges: counts.edges, ...(restore && { restored: { nodes: nodeIds, edges: edgeKeys } }) });
         })
         .catch((err) => {
           if (!res.headersSent) json(res, { ok: false, error: String(err.message || err) }, 500);

@@ -97,9 +97,6 @@ const state = {
 
 const cam = { x: 0, y: 0, k: 1 };
 
-/** 最近的删除记录栈，Ctrl+Z 可以逐次恢复 */
-const deleteStack = [];
-
 /**
  * 主题色：样式设置面板（appearance.js）直接改这里的值，改完 draw() 即生效。
  * 画布 render.js、图例、SVG 导出、离线导出全部读这一份，保证所见即所得。
@@ -286,7 +283,6 @@ export {
   els,
   state,
   cam,
-  deleteStack,
   FONT,
   shortFile,
   esc,
