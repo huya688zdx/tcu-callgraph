@@ -34,6 +34,12 @@ test('切走再打开书签时带回没保存的分组、函数和变量，重�
   await u.go();
   assert.equal(await u.canvas(), '换挡 r1 * | ' + mine);
 
+  // 面板和工具栏共用确认逻辑，取消不能改变草稿。
+  await u.panel();
+  await u.click("([...document.querySelectorAll('#bookmarkSummary button')].find(b=>b.textContent==='放弃改动'))");
+  await u.click('.confirm-modal [data-cancel]');
+  await u.closePanel();
+  assert.equal(await u.canvas(), '换挡 r1 * | ' + mine);
   // 放弃改动回到保存的样子，撤销可以找回。
   await u.click('#bookmarkDiscard');
   await u.click('.confirm-modal [data-cancel]');

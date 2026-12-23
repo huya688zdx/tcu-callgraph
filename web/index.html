@@ -610,7 +610,7 @@
   #clearLegend { pointer-events:auto; color:#0C477C; font-size:11px; padding:1px 6px; border-color:#a9c5e2; }
   #clearLegend[hidden] { display:none; }
   main:has(#addNotice:not([hidden]) .primary) #locateAdded { display:none; }
-  #locateAdded { position:absolute; left:12px; bottom:65px; z-index:4; max-width:calc(100% - 24px);
+  #locateAdded { max-width:100%;
     padding:5px 9px; background:#F2F8FF; color:#134B86; border:1px solid #9EBFDF; border-radius:6px; }
   #dragUnlockHint { position:fixed; z-index:80; pointer-events:none; padding:6px 10px; font-size:12px;
     max-width:calc(100vw - 20px); background:#173952; color:white; border-radius:6px; box-shadow:0 2px 6px #18344925; }
@@ -728,7 +728,7 @@
     white-space:normal; overflow-wrap:anywhere; text-align:start; border:0; padding:1px 2px; }
   button.definition-link:hover, button.definition-link:focus-visible { text-decoration:underline; background:#E6F1FB; }
   .tn.fn button.definition-link { flex:none; font-weight:600; }
-  #definitionPreview:not([hidden]) { position:absolute; inset:auto 8px 8px; z-index:9; max-height:44%; padding:10px;
+  #definitionPreview:not([hidden]) { width:100%; max-height:44%; min-height:0; overflow:auto; padding:10px;
     background:#FFF; border:1px solid #B7C7D3; border-radius:8px; box-shadow:0 3px 20px #283B4F24;
     display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); gap:8px; }
   #definitionPreview .source-actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; max-width:190px; }
@@ -1499,8 +1499,6 @@
       </div>
       <p id="emptyGuideExample" hidden><span data-i18n="canvas.example">现在打开的是自带的示例工程。</span><button id="emptyGuideOwn" type="button" data-i18n="canvas.openOwn">打开我的工程</button></p>
     </section>
-    <section id="definitionPreview" aria-live="polite" hidden></section>
-    <button id="locateAdded" type="button" hidden></button>
     <div id="multiSelectBar" hidden>
       <span id="multiSelectCount" role="status"></span>
       <button id="multiSelectRemove" class="primary" type="button" data-i18n="canvas.removeSelected">移出画布 (Del)</button>
@@ -1524,6 +1522,7 @@
       </div>
     </div>
     <div id="canvasFoot">
+      <button id="locateAdded" type="button" hidden></button>
       <div id="addNotice" role="status" hidden></div>
       <div id="askBar" role="toolbar" hidden></div>
       <div id="canvasBar" role="toolbar" aria-label="画布" data-i18n-aria-label="view.bar" hidden>
@@ -1536,6 +1535,7 @@
         <button id="fitView" type="button" title="把整张图放进画面（F）" data-i18n-title="view.fitHint">看全部</button>
         <span id="canvasCount"></span>
       </div>
+      <section id="definitionPreview" aria-live="polite" hidden></section>
     </div>
     <section id="sourcePane" role="region" aria-label="源码" data-i18n-aria-label="ask.source" hidden></section>
     <div id="tooltip"></div>

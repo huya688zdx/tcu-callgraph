@@ -1324,7 +1324,20 @@ function lockedLayout(nodes, edges, options) {
 
 export async function layoutElk(nodes, edges, options = {}) {
   const view = await buildLayout(nodes, edges, options);
-  separateCallPorts(view.nodes, view.edges);
+  // 分离进出端口不能破坏原有分组、线束或增量布局。替代线必须通过同一套验收。
+  let barriers;
+  const changed = new Map();
+  separateCallPorts(view.nodes, view.edges, (edge, points, a, b) => {
+    barriers ??= new BoxIndex([...view.groups, ...view.containers].filter(box => !box.root));
+    if (barriers.crossed(points, a.group, b.group, true)) return false;
+    if (view.layoutDirection === 'RIGHT' && b.x >= a.x + a.w &&
+        (points[0][0] !== a.x + a.w || points.at(-1)[0] !== b.x)) return false;
+    changed.set(edge, edge.points);
+    return true;
+  });
+  if (changed.size && !validLayout(view)) {
+    for (const [edge, points] of changed) edge.points = points;
+  }
   return view;
 }
 

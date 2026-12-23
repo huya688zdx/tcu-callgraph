@@ -242,7 +242,7 @@ async function render() {
         update.className = 'primary';
         update.disabled = !hasContent();
         const discard = actionButton(t('bookmark.discard'), (el) => void write(el, 'bookmark.openFailed', async () => {
-          await hooks.applyBookmark(bm, { discard: true });
+          if (!await hooks.confirmDiscard(bm)) return;
           return t('bookmark.discarded', { name: bm.name });
         }));
         discard.title = t('bookmark.discardHint', { name: bm.name });
@@ -364,7 +364,7 @@ function conflictExits(bm, info) {
       void updateCurrent(el, bm.remote);
     }),
     actionButton(t('bookmark.takeTheirs'), (el) => void write(el, 'bookmark.openFailed', async () => {
-      await hooks.applyBookmark(bm, { discard: true });
+      if (!await hooks.confirmDiscard(bm)) return;
       return t('bookmark.tookTheirs', { name: bm.name });
     })),
     actionButton(t('bookmark.saveMineAs'), () => { nameInput.focus(); feedback(t('bookmark.needName')); }),

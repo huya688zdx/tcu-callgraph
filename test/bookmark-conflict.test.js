@@ -81,6 +81,10 @@ test('书签在别处改过范围时给出三个出口，每个都做到它说�
 
   revision = await collide('oil_mid');
   await choose('放弃我的，载入最新');
+  await u.click('.confirm-modal [data-cancel]');
+  assert.match(await u.canvas(), /shift_top \/ diag_clear \/ file$/);
+  await choose('放弃我的，载入最新');
+  await u.click('.confirm-modal [data-ok]');
   assert.equal(await u.canvas(), `换挡 r${revision} | oil_mid /  / file`);
   await u.closePanel();
   await u.undo();

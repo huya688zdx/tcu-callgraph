@@ -306,6 +306,7 @@ for (const [first, second] of [['363', '281'], ['281', '363']]) {
       const source = await u.br.waitFor("document.querySelector('#definitionPreview [aria-current] code')?.textContent");
       assert.equal(source, `void Ctrl(void) { Leaf${d}(); }`);
       assert.equal(await u.evaluate("document.querySelector('#definitionPreview strong').textContent"), `Ctrl · FS/${d}/ctrl.c:2`);
+      assert.ok(await u.evaluate("canvasBar.getBoundingClientRect().bottom <= definitionPreview.getBoundingClientRect().top"), '画布工具栏不能盖住源码');
       await key('Escape', 'Escape', 27);
       await u.br.waitFor("document.getElementById('definitionPreview').hidden");
     };

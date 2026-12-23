@@ -1219,7 +1219,7 @@ export function routeEdges(nodes, edges, opts = {}) {
 
 // 两条相反方向的调用在框边共用一个端口时，出线看起来像在另一条箭头上分叉。
 // 仅在能找到无冲突替代路径时改出线。沿用当前路由器的障碍索引、线型与端口约束。
-export function separateCallPorts(nodes, edges) {
+export function separateCallPorts(nodes, edges, accept) {
   const incoming = new Map(), outgoing = new Map();
   const calls = edges.filter(e => isCall(e) && e.from !== e.to && e.points?.length > 1);
   for (const e of calls) {
@@ -1232,6 +1232,8 @@ export function separateCallPorts(nodes, edges) {
   let obstacles, remaining = 40;
   for (const e of calls) {
     if (e.custom || e.fromSide || e.toSide || !used(incoming, e.from, e.points[0], -1)) continue;
+    // 共用出线的多目标调用保持整束走向，不能仅改动其中的一条。
+    if (outgoing.get(e.from).length > 1) continue;
     if (!remaining--) break;
     obstacles ??= new ObstacleIndex(nodes);
     const a = obstacles.get(e.from), b = obstacles.get(e.to);
@@ -1245,7 +1247,7 @@ export function separateCallPorts(nodes, edges) {
     const path = routeThroughGaps(it, start, goal, ctx, true)?.points;
     if (!path || path.some(([x,y]) => x < 0 || y < 0) || crossesEndpoints(path, a, b) ||
         obstacles.pathBlocked(path, ka, kb) || foreignOverlap(ctx, it, path)) continue;
-    e.points = path;
+    if (accept(e, path, a, b)) e.points = path;
   }
 }
 

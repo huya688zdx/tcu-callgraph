@@ -615,8 +615,10 @@ async function confirmDiscard(bookmark) {
   const canvas = state.canvas;
   if (!bookmark || !await confirmDialog({ title: t('bookmark.discard'),
     message: t('bookmark.discardConfirm', { name: bookmark.name }), okText: t('bookmark.discard'), danger: true })) return;
-  if (state.canvas === canvas && state.activeBookmark?.id === bookmark.id) await hooks.applyBookmark(bookmark, { discard: true });
+  if (state.canvas !== canvas || state.activeBookmark?.id !== bookmark.id || state.at || canvasAction) return false;
+  return Boolean(await hooks.applyBookmark(bookmark, { discard: true }));
 }
+hooks.confirmDiscard = confirmDiscard;
 bookmarkDiscard?.addEventListener('click', () => confirmDiscard(state.activeBookmark).catch(reportCanvasError));
 document.addEventListener('callgraph:langchange', syncBookmarkBadge);
 window.addEventListener('resize', syncBookmarkBadge); // 更新按钮放不放得下名字要重新量
@@ -664,6 +666,7 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
     toast(t('bookmark.draftOpened', { name: bookmark.name }), { duration: 6000, canvasOnly: true,
       actionLabel: t('bookmark.discard'), onAction: () => confirmDiscard(bookmark).catch(reportCanvasError) });
   }
+  return view;
 };
 
 /** 打开指定的一份草稿。bookmark 是它所属的书签，未命名或书签已被删除时没有。 */
