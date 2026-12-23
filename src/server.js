@@ -1,3 +1,4 @@
+import { usesGroups, LAYOUT_MODES } from '../web/lib/layout-mode.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,6 +56,7 @@ import { aiTranslator } from './core/ai-messages.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
+import { positionFields, normalizePositions, omittedFields, geometryFields } from './core/positions.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
 import { sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
@@ -390,6 +392,25 @@ function saveAiChangeset(entry) {
     const oldest = aiChangesets.keys().next().value;
     aiChangesets.delete(oldest);
   }
+}
+
+// 组图时服务端先提交范围，浏览器拿到布局后才知道新增节点的坐标。
+// 只把同一版、同一范围的首次自动补位并回本轮，之后的拖动仍然产生撤销冲突。
+function finishAiPlacement(previous, saved, revision) {
+  if (!revision || revision !== previous?.revision || !saved.positions?.length ||
+      !sameCanvasPage(previous, { ...saved, positions: previous.positions })) return false;
+  const placed = new Map(saved.positions.map(([id, x, y]) => [id, [x, y]]));
+  if (previous.positions?.some(([id, x, y]) => placed.has(id) && !isDeepStrictEqual(placed.get(id), [x, y]))) return false;
+  for (const change of aiChangesets.values()) {
+    const c = change.canvas;
+    if (!c || c.stale || change.projectId !== PROJECT.id || c.placedRevision === revision ||
+        c.before.page?.revision === revision || c.after.editRevision !== canvasEditRevision ||
+        !sameCanvasPage(c.after.page, previous)) continue;
+    c.after.page = { ...c.after.page, positions: saved.positions };
+    c.placedRevision = revision;
+    return true;
+  }
+  return false;
 }
 
 /** 本轮写入之后画布或书签又有变化时不能撤销，否则会连带丢掉后来的修改。 */
@@ -1181,9 +1202,11 @@ function viewSnapshot(view) {
   return {
     roots: stringArray(view.roots),
     expansions: normalizeExpansions(view.expansions),
+    ...positionFields(view.positions),
+    ...omittedFields(view.omitted),
     up: Math.max(0, Number(view.up) || 0),
     down: Math.max(0, Number(view.down) || 0),
-    group: groupMode !== 'flat', groupMode,
+    group: usesGroups(groupMode), groupMode,
     vars: stringArray(view.vars),
     hiddenVars: stringArray(view.hiddenVars),
     empty: !!view.empty,
@@ -2025,6 +2048,8 @@ function composeMcpView(p, { chatClientId } = {}) {
     groupMode: resolveGroupMode(before?.groupMode, before?.group),
     vars: [...new Set([...(prior?.vars || []), ...vars])],
     hiddenVars: (prior?.hiddenVars || []).filter((id) => !vars.includes(id)),
+    ...positionFields(prior?.positions),
+    ...omittedFields(prior?.omitted?.filter(key => ![...roots, ...functions].some(id => key === 'n:' + id))),
     selected: selected ?? prior?.selected ?? null,
     // 追加仍是原来那份画布；替换是另起一份，不再属于原来的书签，否则下次保存会盖掉它
     activeBookmark: mode === 'add' ? before?.activeBookmark ?? null : null,
@@ -2220,10 +2245,12 @@ const bookmarkEventPayload = (b) => ({
   up: b.up,
   down: b.down,
   group: !!b.group,
-  ...(b.groupMode === 'period' && { groupMode: b.groupMode }),
+  ...(['period', 'levels'].includes(b.groupMode) && { groupMode: b.groupMode }),
   vars: b.vars || [],
   ...(Array.isArray(b.hiddenVars) && b.hiddenVars.length && { hiddenVars: b.hiddenVars }),
   expansions: b.expansions || [],
+  ...positionFields(b.positions),
+  ...omittedFields(b.omitted),
 });
 
 function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, action, canvas } = {}) {
@@ -2267,7 +2294,7 @@ const DRAFTS_MAX = 20;
 function worthKeeping(projectId, bookmarkId, scope) {
   if (!bookmarkId) {
     const { roots, expansions, vars, hiddenVars } = scope;
-    const single = roots.length === 1 && !expansions.length && !vars.length && !hiddenVars.length;
+    const single = roots.length === 1 && !expansions.length && !vars.length && !hiddenVars.length && !scope.omitted?.length;
     return !single && !store.listBookmarks(projectId).some((b) => sameViewScope(b, scope));
   }
   const saved = store.getBookmark(projectId, bookmarkId);
@@ -2517,7 +2544,7 @@ const canvasNode = (node) => ({ ...canvasRect(node), name: node.name, kind: node
 
 function sanitizeCanvasLayout(raw) {
   if (!isPlainObject(raw) || typeof raw.root !== 'string' || raw.root.length > 32_000 ||
-      !['flat', 'group', 'file', 'period'].includes(raw.mode) || !Array.isArray(raw.nodes)) return null;
+      !['group', ...LAYOUT_MODES].includes(raw.mode) || !Array.isArray(raw.nodes)) return null;
   const rects = (items, nodes = false) => {
     if (!Array.isArray(items)) return null;
     const byId = new Map();
@@ -2897,6 +2924,15 @@ async function buildView(
     if (revision !== sessionRevision) throw new Error('工程已切换，请刷新后重试');
   };
   const layoutElk = (...args) => analysisJob('layout', () => args, { signal: varSel.signal });
+  if (varSel.omitted?.length && !COMPARISON) {
+    // 只给本次取图叠加局部遮罩，不向工程写入，也不影响调用查询。
+    const nodes = { ...viewOverlay.deleted.nodes }, edges = { ...viewOverlay.deleted.edges };
+    for (const key of varSel.omitted) {
+      const target = key.startsWith('n:') ? nodes : edges;
+      Object.defineProperty(target, key.slice(2), { value: 1, enumerable: true, configurable: true });
+    }
+    viewOverlay = { ...viewOverlay, deleted: { nodes, edges } };
+  }
   const requestedRoots = Array.isArray(rootIds) ? rootIds : rootIds ? [rootIds] : [];
   const mustAnalyzeForView = Boolean(varSel.want?.length || dfNode || requestedRoots.some((id) => id?.startsWith('var::')));
   const needCounter = Boolean((requestedRoots.length || varSel.expansions?.length) && needsCounterAnalysis(model));
@@ -3159,15 +3195,16 @@ async function buildView(
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
   const positions = COMPARISON ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
-  const layoutOptions = { group, groupMode, rootLabel: ROOT_LABEL };
+  const anchors = COMPARISON ? [] : varSel.anchors;
+  const layoutOptions = { group, groupMode, rootLabel: ROOT_LABEL, anchors };
   const ordinary = !COMPARISON && viewOverlay === overlay;
   const graph = ordinary ? canvasGraph(clean, viewEdges, layoutOptions) : null;
   const last = varSel.restore && ordinary && !previous ? canvasMemory.layout(projectId) : null;
-  if (last && last.graph !== graph && last.laid.groupMode === groupMode) previous = last.laid;
-  const laid = last?.graph === graph ? last.laid : await layoutElk(clean, viewEdges, { ...layoutOptions, previous });
+  if (!anchors?.length && last && last.graph !== graph && last.laid.groupMode === groupMode) previous = last.laid;
+  const laid = !anchors?.length && last?.graph === graph ? last.laid : await layoutElk(clean, viewEdges, { ...layoutOptions, previous });
   assertCurrent();
   const arrangement = ordinary ? { graph, laid: structuredClone({ ...laid, groupMode }) } : null;
-  applyArrangedPositions(laid, positions, groupMode, previous);
+  if (!anchors?.length || varSel.aiLayout) applyArrangedPositions(laid, positions, groupMode, previous);
 
   // 合并标注 + 变更状态
   for (const n of laid.nodes) {
@@ -3669,7 +3706,7 @@ export const server = http.createServer(async (req, res) => {
       const snapshotRoots = canvasLayoutRoots(snapshotView?.roots || []);
       const snapshotRoot = snapshotRoots.join('+');
       if (canvasSnapshot && canvasSnapshot.root !== snapshotRoot && canvasSnapshot.root !== snapshotRoots[0]) canvasSnapshot = null;
-      const snapshotKey = canvasSnapshot && layoutKey(snapshotRoot, canvasSnapshot.mode === 'flat' ? 'flat' : 'group');
+      const snapshotKey = canvasSnapshot && layoutKey(snapshotRoot, usesGroups(canvasSnapshot.mode) || canvasSnapshot.mode === 'group' ? 'group' : 'flat');
       let snapshotSlot = snapshotKey && overlay.layout[snapshotKey];
       const turn = p.turnId && aiTurns.begin(p.turnId, scope, accessMode, p.retryOf);
       if (p.turnId && !turn) return json(res, { ok: false, error: tr('turn.invalid') }, 409);
@@ -4134,7 +4171,7 @@ export const server = http.createServer(async (req, res) => {
         if (action === 'inspect' && shown?.groups && shown.containers) {
           // 浏览器已随请求送来当前坐标，只需核对范围和关系。重新排版在大图上要十几秒。
           const scope = await buildView(roots, up, down, group, null, {
-            want: vars, skip: hiddenVars, expansions, groupMode, preview: true, signal: abort.signal,
+            want: vars, skip: hiddenVars, omitted: activeView.omitted, expansions, groupMode, preview: true, signal: abort.signal,
           });
           assertActive();
           if (scope.nodes.length && scope.nodes.every(n => shown.nodes.has(n.id)) && isDeepStrictEqual(activeView, viewSnapshot(latestPage() || {}))) {
@@ -4149,7 +4186,7 @@ export const server = http.createServer(async (req, res) => {
           }
         }
         const view = await buildView(roots, up, down, group, null, {
-          want: vars, skip: hiddenVars, expansions, groupMode, signal: abort.signal,
+          want: vars, skip: hiddenVars, omitted: activeView.omitted, expansions, groupMode, signal: abort.signal,
         });
         assertActive();
         const current = latestPage();
@@ -6324,7 +6361,7 @@ export const server = http.createServer(async (req, res) => {
           const expansions = historical?.empty ? [] : scope.expansions;
           const fallback = COMPARISON && !roots.length && !(scope.empty && !expansions.length && !scope.vars.length);
           const view = await buildView(fallback ? COMPARISON.roots : roots, fallback ? 0 : scope.up, fallback ? 0 : scope.down,
-            scope.group, null, { want: scope.vars, skip: scope.hiddenVars, expansions, groupMode: scope.groupMode,
+            scope.group, null, { want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, expansions, groupMode: scope.groupMode,
               preview: true, signal: abort.signal }, viewOverlay);
           assertActive();
           if (!view.nodes.length) {
@@ -7085,6 +7122,7 @@ export const server = http.createServer(async (req, res) => {
               : null;
             pageState = {
               ...viewSnapshot(p),
+              ...geometryFields(p.manualGeometry),
               projectId: PROJECT.id,
               ...(COMPARISON ? { comparisonId: COMPARISON.id } : {}),
               activeBookmark,
@@ -7112,7 +7150,7 @@ export const server = http.createServer(async (req, res) => {
                   return !!parkDisplaced(previous, saved) || stale;
                 });
                 if (changed) broadcastChange('bookmark.draft', 'user', { projectId: PROJECT.id });
-                if (!sameCanvasPage(previous, saved)) canvasEditRevision++;
+                if (!sameCanvasPage(previous, saved) && !finishAiPlacement(previous, saved, p.placedRevision)) canvasEditRevision++;
               } else if (COMPARISON.composedPage) COMPARISON.composedPage = saved;
             }
             json(res, { ok: true });
@@ -7204,7 +7242,7 @@ export const server = http.createServer(async (req, res) => {
           const down = Math.max(0, Number(p.down ?? 3) || 3);
           const groupMode = resolveGroupMode(p.groupMode, p.group);
           // 导出与屏幕统一使用 ELK 排版。
-          const view = await buildView([rootId], up, down, groupMode !== 'flat', null, { groupMode, signal: responseSignal(res) }, overlay);
+          const view = await buildView([rootId], up, down, usesGroups(groupMode), null, { groupMode, signal: responseSignal(res) }, overlay);
           if (!currentSession(req)) return sessionConflict(res);
           if (!view.nodes || !view.nodes.length) return bad(res, '视图为空：入口函数不存在或全被删除');
           const svg = exportSvg(view, { title: PROJECT.name + ' / ' + rootId });
@@ -8391,7 +8429,7 @@ export const server = http.createServer(async (req, res) => {
       let previous = null;
       let expansions = [];
       let bodyRoots = null;
-      let bodyVars = null, bodyHiddenVars = null;
+      let bodyVars = null, bodyHiddenVars = null, anchors = [], omitted, aiLayout = false;
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let body;
@@ -8408,6 +8446,9 @@ export const server = http.createServer(async (req, res) => {
           (!Array.isArray(body[key]) || body[key].some((id) => typeof id !== 'string'))) return bad(res, `${key} 必须是标识数组`);
         bodyVars = body.vars;
         bodyHiddenVars = body.hiddenVars;
+        anchors = normalizePositions(body.positions);
+        omitted = omittedFields(body.omitted).omitted;
+        aiLayout = body.aiLayout === true;
         if (body.previous == null && !expansions.length && !bodyRoots?.length && !bodyVars?.length &&
             !bodyHiddenVars?.length && !u.searchParams.has('root') && !u.searchParams.has('roots') &&
             !emptyRequested && !(at > 0 && useSnapshot)) {
@@ -8446,14 +8487,14 @@ export const server = http.createServer(async (req, res) => {
       const up = Number(u.searchParams.get('up') ?? 1);
       const down = Number(u.searchParams.get('down') ?? 1);
       const groupMode = resolveGroupMode(u.searchParams.get('groupMode'), u.searchParams.get('group') !== '0');
-      const group = groupMode !== 'flat';
+      const group = usesGroups(groupMode);
       const prevMode = previous && (previous.groupMode || ((previous.groups.length || previous.layoutSlots?.groups?.length) ? 'file' : 'flat'));
       if (previous && prevMode !== groupMode) previous = null;
       const df = u.searchParams.get('df') || null;
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
       // 页面主画布的请求：show 会成为下次打开时的预览，restore 是打开工程后的第一张，沿用上次的排版。
       const canvas = u.searchParams.get('canvas');
-      const varSel = { restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      const varSel = { anchors, aiLayout, omitted, restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', picker: u.searchParams.get('picker') === '1', signal: responseSignal(res),
         ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
@@ -8471,7 +8512,7 @@ export const server = http.createServer(async (req, res) => {
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
-          expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
+          anchors: reviewSnapshot.positions, omitted: reviewSnapshot.omitted, expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
         if (!histRoots?.length && !histVars.expansions.length && !histVars.want.length) {
           return json(res, withReviewSnapshot(emptyCanvasView(reviewSnapshot.groupMode)));
         }
@@ -8818,8 +8859,8 @@ export const server = http.createServer(async (req, res) => {
           const rootId = remapLayoutRoot(String(patch.root || ''), MODEL);
           const key = layoutKey(rootId, mode);
           const resetPositions = patch.resetPositions;
-          if (resetPositions !== undefined && (!['file', 'period', 'flat'].includes(resetPositions) ||
-              (resetPositions === 'flat') !== (mode === 'flat') || patch.clear)) return bad(res, '无效的坐标重置模式');
+          if (resetPositions !== undefined && (!LAYOUT_MODES.includes(resetPositions) ||
+              !usesGroups(resetPositions) !== (mode === 'flat') || patch.clear)) return bad(res, '无效的坐标重置模式');
           const op = patch.clear || resetPositions ? 'layout.clear' : 'layout.save';
           const hasManualOp = patch.manual !== undefined || patch.addManual !== undefined || patch.removeManual !== undefined;
           if (resetPositions && !hasManualOp && !patch.nodes && !patch.edges &&

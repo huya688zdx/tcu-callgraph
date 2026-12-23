@@ -211,7 +211,8 @@ test('依据写明读过几处、有几个没读；改过源码的标出来；�
   if (!page) return;
   const { browser, ev, size, settled } = page;
   await browser.waitFor("/没读源码/.test(document.querySelector('.end .tx')?.textContent)");
-  assert.equal(await ev("document.querySelector('.end .tx').textContent"), '依据：1 处源码，另有 2 个没读源码');
+  assert.equal(await ev("document.querySelector('.end .tx').textContent"), '依据：1 处源码，另有 2 个没读源码 · shift.c:4–8');
+  assert.equal(await ev("document.querySelector('.end .tx').title"), file + ':4–8');
   assert.equal(await ev("document.querySelector('.meta').textContent"), '关于x223Shift_Calc()notes.csv1–2 行1 张截图，没有随对话保存');
   await ev("document.querySelector('.ai-msg-att-file').click()");
   assert.deepEqual(await ev("[...document.querySelectorAll('.ai-msg.user .cl > span')].map(el => el.textContent)"), ['a,b', '1,2']);

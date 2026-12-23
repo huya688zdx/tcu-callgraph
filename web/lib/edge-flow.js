@@ -1,6 +1,18 @@
 // 布局与标注沿用函数 → 变量的存储键，读写箭头按数据实际传递的方向绘制。
 export const isDataEdge = e => e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') === true;
 
+// 证据来自解析器，与文件、周期、平铺或调用层级等排布方式无关。
+export function edgeEvidence(e) {
+  if (isDataEdge(e)) return '';
+  if (e.levelEvidence) return e.levelEvidence;
+  if (e.absent || e.resolution === 'unresolved' || e.variantBasis === 'missing' || e.to?.startsWith('ext::fnptr::')) return 'unknown';
+  return e.ambiguous || e.resolution === 'possible' || e.inferred || e.variantBasis === 'directory' || e.variantBasis === 'ambiguous' ||
+    (e.kind === 'fnptr' && e.resolution !== 'exact') || (e.variants?.length && e.variantBasis !== 'build') ? 'possible' : '';
+}
+export const evidenceColors = { candidate: '#B75C06', back: '#803FAB' };
+export const evidenceDash = [11, 4, 2, 4];
+export const edgeStyle = e => e.change === 'added' ? 'added' : isDataEdge(e) ? 'var' :
+  e.levelBack ? 'back' : edgeEvidence(e) ? 'candidate' : 'direct';
 export const EDGE_DASH = [7, 4];
 const dashPeriod = EDGE_DASH[0] + EDGE_DASH[1];
 
@@ -88,6 +100,7 @@ export function buildRoundedSvgPath(pts, radius = 0) {
 export function svgEdgeStroke(e, d, color, width, marker, data) {
   const path = (geometry, dash, arrows) =>
     `<path d="${geometry}" fill="none" stroke="${color}" stroke-width="${width}"${dash}${arrows} ${data}/>`;
+  if (edgeEvidence(e)) return path(d, ` stroke-dasharray="${evidenceDash.join(' ')}" data-evidence="${edgeEvidence(e)}"`, svgMarkers(e, marker));
   if (!isDataEdge(e)) return path(d, '', svgMarkers(e, marker));
   const segments = dashSegments(e.points || []);
   return segments.map(({ start, end, offset, reversed }, i) => path(

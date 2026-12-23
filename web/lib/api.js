@@ -1,3 +1,4 @@
+import { usesGroups } from './layout-mode.js';
 /**
  * 后端接口封装：所有 HTTP 调用集中在这里，便于统一处理错误与取消
  */
@@ -60,6 +61,8 @@ const post = (url, body, { parse = parseJson, timeout, signal } = {}) =>
         { 'X-Callgraph-Project': String(body.projectId ?? state.view.projectId) }),
       ...(body.sessionRevision == null ? {} : { 'X-Callgraph-Session': String(body.sessionRevision) }) },
     body: JSON.stringify(body),
+    // 窗口隐藏时刚冲刷的标签小请求在刷新后也允许完成。
+    ...(url === '/api/overlay' && body.data?.labels && globalThis.document?.hidden && { keepalive: true }),
     signal,
   }, parse, timeout);
 
@@ -81,8 +84,8 @@ const guardWrite = (name) => {
 export const api = {
   /** 取子图：root 为空时由服务端挑选入口函数；at>0 时渲染历史某一刻的状态 */
   view({ root, roots, up = 1, down = 1, group = true, groupMode = group ? 'file' : 'flat', vars, hiddenVars, expansions = [], at = 0, previous = null,
-    preview = false, picker = false, variant, empty = false, useSnapshot = false, canvas = '', signal }) {
-    const q = new URLSearchParams({ down, up, group: groupMode === 'flat' ? '0' : '1', groupMode });
+    positions, omitted, aiLayout, preview = false, picker = false, variant, empty = false, useSnapshot = false, canvas = '', signal }) {
+    const q = new URLSearchParams({ down, up, group: !usesGroups(groupMode) ? '0' : '1', groupMode });
     if (preview) q.set('preview', '1');
     if (picker) q.set('picker', '1');
     if (variant) q.set('variant', variant);
@@ -98,14 +101,14 @@ export const api = {
     if (at > 0) q.set('at', String(at));
     const hasComma = [...(list.length > 1 ? list : []), ...(vars || []), ...(hiddenVars || [])]
       .some((id) => id.includes(','));
-    if (!previous && !expansions.length && !hasComma && q.toString().length <= 6000) {
+    if (!previous && !omitted?.length && !positions?.length && !expansions.length && !hasComma && q.toString().length <= 6000) {
       return get('/api/view?' + q, { parse: parseView, timeout: ANALYSIS_TIMEOUT, signal });
     }
     for (const key of ['root', 'roots', 'vars', 'novars']) q.delete(key);
     // 只带本次画面的几何信息，不把标注缓存等绘制数据发回服务端。
     return post('/api/view?' + q, { projectId: previous?.projectId ?? state.view?.projectId,
       ...(empty ? { empty: true } : {}), ...(useSnapshot ? { useSnapshot: true } : {}),
-      roots: list, vars: vars || [], hiddenVars: hiddenVars || [], expansions, previous: previous ? {
+      roots: list, vars: vars || [], hiddenVars: hiddenVars || [], expansions, positions, omitted, aiLayout, previous: previous ? {
       projectId: previous.projectId, comparisonId: previous.comparison?.id, width: previous.width, height: previous.height, layoutDirection: previous.layoutDirection, groupMode: previous.groupMode,
       nodes: previous.nodes.map(({ id, file, group, x, y, w, h }) => ({ id, file, group, x, y, w, h })),
       edges: previous.edges.map(({ from, to, kind, line, change, points, custom, fromSide, toSide }) =>

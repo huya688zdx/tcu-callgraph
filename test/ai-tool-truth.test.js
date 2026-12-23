@@ -417,3 +417,32 @@ test('函数轮廓：按条件各写一遍的取会编译的那一份，注释�
   assert.equal(moved.get('Add').line, 6);
   assert.notEqual(outlineFunctions(source.replace('static int', 'int'), 'a.c').get('Add').value, outline.get('Add').value);
 });
+
+test('组图后的自动补位只认一次，同版手动挪动仍然挡住撤销', async t => {
+  const { run, post, get } = await toolBench(t, { 'main.c': ['Foo', 'Bar', 'Tail'].map(name => define(name)).join('') });
+  const undo = async changesetId => (await post('/api/ai/undo-changeset', { changesetId })).status;
+  const add = async name => (await run([['add_to_canvas', { functions: [name], includeTasks: false, mode: 'add' }]],
+    { prompt: '请把函数加入画布' })).changeset;
+  const saved = async () => (await get('/api/page?saved=1')).page;
+  const place = async positions => {
+    const page = await saved();
+    const result = await post('/api/page', { ...page, placedRevision: page.revision, positions });
+    assert.equal(result.status, 200);
+  };
+  const root = ['main.c::Foo', 111, 90], more = [root, ['main.c::Bar', 421, 86]];
+  await post('/api/page', { roots: [root[0]], positions: [root], up: 0, down: 0 });
+  const first = await add('Bar');
+  await place(more);
+  const second = await add('Tail');
+  await place([...more, ['main.c::Tail', 721, 90]]);
+  assert.equal(await undo(second), 200);
+  assert.deepEqual((await saved()).positions, [...more].reverse());
+  assert.equal(await undo(first), 200);
+  assert.deepEqual((await saved()).positions, [root]);
+  const third = await add('Bar');
+  await place(more);
+  // 即便陈旧请求还带着首次补位的版本，之后的新坐标仍属于用户。
+  await place([root, ['main.c::Bar', 520, 75]]);
+  assert.equal(await undo(third), 409);
+  assert.deepEqual((await saved()).positions[0], ['main.c::Bar', 520, 75]);
+});

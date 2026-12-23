@@ -6,6 +6,7 @@ import { t } from '../i18n.js';
 import { state, esc } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
+import { nodeTag } from './node-tag.js';
 import { nodePlace, variantColor } from './variant-text.js';
 
 const picker = document.getElementById('variantPicker');
@@ -50,7 +51,7 @@ export function variantTag(node) {
 }
 
 /** 标签与定位路径的纯文本，用于标题和菜单。 */
-export const variantCaption = node => (node?.variant === undefined ? '' : node.variant || t('variant.common'));
+export const variantCaption = node => (node?.variant === undefined ? '' : nodeTag(node) || t('variant.common'));
 /** 名字后面跟车型标签；不需要区分时就是名字本身。 */
 export const nameHtml = (name, node) => [esc(name), variantTag(node)].filter(Boolean).join(' ');
 export const locationHtml = node => `${variantTag(node)}${esc(nodePlace(node))}:${esc(node.line ?? '')}`;

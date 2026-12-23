@@ -205,7 +205,7 @@ test('位图缓存：任意修改之后的画面与从零画出的画面相同',
       const fresh = T.pixels();
       // 圆角描边在有无裁剪区时抗锯齿会差几级（实测最多 6），超过 8 级才是真的画错。
       let different = 0, most = 0, worst = 0; for (let p = 0; p < fresh.length; p++) { const d = Math.abs(fresh[p] - cached[p]); if (d > 8) different++; if (d > most) { most = d; worst = p >> 2; } }
-      // 平移补画的接缝上，文字可能少一行抗锯齿像素，停下后会整张重画（见 render.js 的 settle）。
+      // 平移补画也在停下整图重画之前核对，不能靠 settle 掩盖接缝。
       if (different > 40) bad.push([i, name, different, most, worst % T.els.cv.width, Math.floor(worst / T.els.cv.width)]);
       T.most = Math.max(T.most || 0, most);
       state.view = old; if (at >= 0) state.selectedEdge = old.edges[at]; if (multi) state.multiSelection = { ...multi, view: old };

@@ -21,8 +21,9 @@ import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { openManualNodeDialog, removeManualNodePermanently } from './manual-node.js';
 import { sourceLink } from './source-pane.js';
 import { nodePlace } from './variant-text.js';
-import { locationHtml, nameHtml, namesakePlace, outsideActive, variantCaption, variantsOfFile, variantTag } from './variants.js';
+import { countCallSites, locationHtml, nameHtml, namesakePlace, outsideActive, variantCaption, variantsOfFile, variantTag } from './variants.js';
 import { chooseDefinition, outsideHtml } from './definitions.js';
+import { sourceButton } from './definition.js';
 
 export function nodeAiDetail(node) {
   return {
@@ -165,24 +166,30 @@ export function renderVars() {
   const el = els.vars;
   if (!el) return;
   const v = state.view;
-  const ctx = state.ctxBox;
+  // 周期组和层级组不是文件名。选中函数以后始终按真实文件定位。
+  const selected = v?.nodes.find(n => n.id === state.selected);
+  const file = selected?.file;
+  const boxes = state.groupMode === 'file' && state.ctxBox && !state.ctxBox.of;
+  const ctx = file ? { kind: 'file', id: file } : boxes ? state.ctxBox :
+    v?.nodes.length ? { kind: 'canvas', id: '' } : null;
   if (!v || !ctx) {
     el.innerHTML = `<div class="empty">${t('vars.hint')}</div>`;
     return;
   }
   if (!varList) {
     el.innerHTML = `<div class="empty">${esc(varsError || t('vars.onDemand'))}</div>
-      <button type="button" data-load-vars ${varsLoading ? 'disabled' : ''}>${t(varsLoading ? 'vars.loading' : 'vars.load')}</button>`;
+      <button type="button" data-load-vars ${varsLoading ? 'disabled' : ''}>${t(varsLoading ? 'vars.loading' : ctx.kind === 'canvas' ? 'vars.canvasFiles' : 'vars.load')}</button>`;
     el.querySelector('[data-load-vars]').addEventListener('click', () => loadVars());
     return;
   }
 
   const path = pathOf(ctx), prefix = path ? path + '/' : '';
+  const filesInView = new Set(v.nodes.map(n => n.file));
   const scope = varList.filter((x) =>
-    ctx.kind === 'file' ? x.file === path : x.file === path || x.file.startsWith(prefix)
+    ctx.kind === 'canvas' ? filesInView.has(x.file) : ctx.kind === 'file' ? x.file === path : x.file === path || x.file.startsWith(prefix)
   );
   if (!scope.length) {
-    el.innerHTML = `<div class="empty">${t('vars.none')}</div>`;
+    el.innerHTML = `<div class="empty">${t(varList.length ? 'vars.none' : 'vars.projectEmpty')}</div>`;
     return;
   }
 
@@ -502,6 +509,7 @@ function handleFunctionViewAction(value, id, fromRelation = false) {
   if (value === 'single') return addSingleFunction(id);
   if (value === 'alone') return openFunctionAlone(id);
   if (value === 'relations') return previewAddition({ id });
+  if (value === 'up' || value === 'down') return previewAddition({ id }, { up: +(value === 'up'), down: +(value === 'down') });
   if (value === 'remove') return removeShownFunction(id);
 }
 
@@ -700,7 +708,8 @@ function buildTreeNode(node, depth, expanded = new Map()) {
 
   const nm = document.createElement('span');
   nm.className = 'nm';
-  nm.textContent = node.name;
+  if (node.type === 'dir' && variantsOfFile(node.path).includes(node.name)) nm.innerHTML = variantTag({ variant: node.name });
+  else nm.textContent = node.name;
   nm.title = node.path || node.name;
   row.appendChild(nm);
   if (node.type === 'file') {
@@ -730,7 +739,7 @@ function buildTreeNode(node, depth, expanded = new Map()) {
       lab.textContent = f.name;
       lab.title = f.manual ? `${node.path} · ${t('node.manualFn')}` : `${node.path}:${f.line}`;
       fr.appendChild(lab);
-      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id, { line: f.line }));
+      fr.insertAdjacentHTML('beforeend', addFunctionButton(f.id, { ...f, file: node.path }) + sourceButton({ ...f, file: node.path }, true));
       fr.classList.toggle('shown', shown.has(f.id));
       const treeFn = { ...f, file: node.path };
       fr.addEventListener('click', () => {
@@ -798,22 +807,21 @@ shownFilter?.addEventListener('click', () => {
   runSearch();
 });
 
-/** 同名函数的各车型实现合成一组：名字只写一次，下面每个车型一行。 */
+/** 同名函数逐行保留名称和完整路径，缩进提示属于同组。 */
 function renderFunctionResults(list, { batch = false, total = list.length } = {}) {
   resultList = list;
   resultQuery = els.search.value.trim();
   els.results.innerHTML = (list.length ? list.map((f, i) => {
     const same = i > 0 && f.variant !== undefined && list[i - 1].variant !== undefined && list[i - 1].name === f.name;
     const name = esc(f.displayName || f.name);
-    // 同一份文件在下一个车型里只差目录名，车型标签和行号就够了。
-    const samePlace = same && nodePlace(list[i - 1]) === nodePlace(f);
-    const place = `${samePlace ? `${variantTag(f)}:${esc(f.line ?? '')}` : locationHtml(f)}${Number.isInteger(f.inCount) ? ` <span class="io" title="${esc(t('search.io', { in: f.inCount, out: f.outCount }))}">↑${f.inCount} ↓${f.outCount}</span>` : ''}`;
+    const place = esc((f.file || '') + ':' + (f.line ?? ''));
+    const counts = Number.isInteger(f.inCount) ? `<small class="search-counts">↑${f.inCount} ↓${f.outCount}</small>` : '';
     return `<li data-id="${esc(f.id)}" class="${[same && 'same-name', outsideActive(f.file) && 'outside'].filter(Boolean).join(' ')}" title="${esc(`${f.file || ''}:${f.line || ''}\n${t('search.itemHint')}`)}">
     <div class="search-summary">
       ${batch ? `<input type="checkbox" data-batch-function aria-label="${esc(t('tree.selectFunction', { name: [f.displayName || f.name, variantCaption(f)].filter(Boolean).join(' · ') }))}"
         ${checkedFunctions.has(f.id) ? 'checked' : ''}>` : ''}
-      <div class="fn"${same ? ` aria-label="${name}"` : ''}>${same ? place : name}</div>${addFunctionButton(f.id, f)}</div>
-    ${same ? '' : `<div class="meta">${place}</div>`}
+      <div class="fn">${name}</div>${variantTag(f)}${sourceButton(f, true)}${addFunctionButton(f.id, f)}</div>
+    <div class="meta">${place}${counts}</div>
     </li>`;
   }).join('') : `<li class="empty">${shownOnly ? t('tree.noShownMatch') : t('empty.noMatch')}</li>`) + searchNotes(list, total);
 }
@@ -1197,6 +1205,35 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
 
   const inE = (d.inEdges || []).filter(e => !isDataEdge(e));
   const outE = (d.outEdges || []).filter(e => !isDataEdge(e));
+  if (!state.at && !comparison && !window.__EXPORT && !n.external) {
+    const actions = document.createElement('div');
+    actions.className = 'quick-actions';
+    for (const [direction, edges, key] of [['up', inE, 'from'], ['down', outE, 'to']]) {
+      const targets = new Set(edges.map(e => e[key]));
+      const missing = [...targets].filter(peer => !inViewIds.has(peer)).length;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.quick = direction;
+      button.textContent = t('quick.' + direction) + ' ' + (missing ? '+' + missing : targets.size);
+      button.title = t(missing ? 'quick.count' : 'quick.allShown', { n: missing });
+      button.disabled = !targets.size;
+      button.addEventListener('click', () => {
+        if (missing) return handleFunctionViewAction(direction, id);
+        const dir = direction === 'up' ? 'in' : 'out';
+        els.edges.querySelector('.call-group-heading.' + dir)?.scrollIntoView({ block: 'nearest' });
+        for (const row of els.edges.querySelectorAll('[data-rel-dir="' + dir + '"]')) {
+          row.animate([{ backgroundColor: '#CFE5FB' }, { backgroundColor: 'transparent' }], 1600);
+        }
+      });
+      actions.appendChild(button);
+    }
+    const flow = document.createElement('button');
+    flow.type = 'button';
+    flow.textContent = t('quick.flow');
+    flow.addEventListener('click', () => analyseDataflow(id, flow));
+    actions.appendChild(flow);
+    els.detail.querySelector('.detail-meta')?.after(actions);
+  }
   const callsByPeer = new Map();
   for (const edge of state.view.edges) {
     if (isDataEdge(edge) || (edge.from !== id && edge.to !== id)) continue;
@@ -1216,6 +1253,8 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const status = e.change && e.change !== 'existing' ? ` · ${statusLabel(e.change)}` : '';
     const arrow = `<span class="rel-dir ${dir}">${dir === 'in' ? '←' : '→'}</span> `;
     const route = visibleCallEdge(e, callsByPeer.get(other) || []);
+    if (route?.levelBack) chip += `<span class="chip fnptr">${esc(t('levels.back'))}</span>`;
+    if (route?.levelEvidence) chip += `<span class="chip">${esc(t(route.levelEvidence === 'unknown' ? 'levels.unknown' : 'offline.possible'))}</span>`;
     const file = e.file || (dir === 'out' ? n.file : nodeById(other)?.file);
     const outside = outsideActive(e.peer?.file || other.split('::')[0]) ? ' outside' : '';
     if (e.absentIn) chip += `<span class="chip" title="${esc(t('definition.absentHint'))}">${esc(absentText(e.absentIn))}</span>`;
@@ -1228,13 +1267,17 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     return `<div class="edge-item call-relation${inView ? ' in-view' : ''}${outside}"${inView ? ` data-peer-id="${esc(other)}" data-rel-dir="${dir}" data-edge-key="${esc(edgeKey(route || e))}" title="${t('common.locateCanvas')}"` : ''}><span>${arrow}<b>${esc(dir === 'in' ? other.split('::').pop() : nm)}</b> ${tag}${place ? `<span class="peer-place">${esc(place)}</span> ` : ''}${sourceLink(file, e.line)}${status} ${chip}${cond}</span>${addFunctionButton(other, e.peer)}</div>`;
   };
 
+  const sites = countCallSites(outE);
+  const outTitle = sites < outE.length
+    ? t('edge.outTargets', { n: sites, targets: new Set(outE.map(e => e.to)).size })
+    : t('edge.calls', { n: sites });
   els.edges.innerHTML =
     (inE.length
       ? `<div class="call-group-heading in">${t('edge.calledBy', { n: countPeers(inE, 'from') })}</div>` +
         inE.map((e) => item(e, 'in')).join('')
       : '') +
       (outE.length
-        ? `<div class="call-group-heading out">${t('edge.calls', { n: countPeers(outE, 'to') })}</div>` +
+        ? `<div class="call-group-heading out">${outTitle}</div>` +
           outE.map((e) => item(e, 'out')).join('')
         : '') || `<div class="empty">${t('empty.noEdges')}</div>`;
 }

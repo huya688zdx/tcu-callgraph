@@ -123,7 +123,11 @@ test('界面：没有车型目录时不出现选择框，也没有标签', async
 /** 离线文件里的页面和数据。文件里存的是压缩后的内容，要先解开才查得出带了什么。 */
 const exported = complete => `(async()=>{
   const html=await (await import('/lib/html.js')).buildStandaloneHtml({complete:${complete}});
-  const bytes=Uint8Array.from(atob(html.match(/id="pack">([^<]+)</)[1]),c=>c.charCodeAt(0));
+  const s=html.match(/id="pack">([^<]+)</)[1],bytes=new Uint8Array((s.length-1)*4/5-Number(s[0]));
+  for(let i=1,j=0;i<s.length;i+=5){
+    let n=0;for(const c of s.slice(i,i+5)) n=n*85+(c==='x'?25:c.charCodeAt(0)-35);
+    for(let k=3;k>=0;k--)bytes[j++]=n>>>(8*k);
+  }
   const {body,data}=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
   return JSON.stringify([html.replace(/id="pack">[^<]+/,''),body,data]);
 })()`;
@@ -253,7 +257,7 @@ test('界面：公共的一份归「其余车型」，每个车型只看到自�
   const all = await choose('');
   assert.deepEqual([all.ctrl, all.extra], [[other, own, common], true], '整个工程三份都在');
   assert.deepEqual(all.calls.filter(([name]) => name === 'Ctrl').map(([, tag]) => tag).sort(), ['X2-8-1', 'X3-6', '公共 / 其余车型']);
-  assert.deepEqual(all.calls.filter(([name]) => name === 'Extra').map(([, ...rest]) => rest), [['X3-6', ''], ['', 'X2-8-1、X5-1、公共 / 其余车型没有定义|1 份同名定义']]);
+  assert.deepEqual(all.calls.filter(([name]) => name === 'Extra').map(([, ...rest]) => rest), [['X3-6', '候选，未确认'], ['', 'X2-8-1、X5-1、公共 / 其余车型没有定义|1 份同名定义']]);
   assert.deepEqual(await choose('X3-6').then(({ ctrl, extra }) => [ctrl, extra]), [[own], true]);
   assert.deepEqual(await choose('X2-8-1').then(({ ctrl, extra }) => [ctrl, extra]), [[other], false]);
   const without = await choose('X5-1');
@@ -278,3 +282,90 @@ test('界面：公共的一份归「其余车型」，每个车型只看到自�
   const source = await ev(`return (await (await fetch('/api/definitions?id=' + encodeURIComponent('${common}::Ctrl'))).json())`);
   assert.deepEqual([source.file, source.line], [common, 2]);
 });
+
+for (const [first, second] of [['363', '281'], ['281', '363']]) {
+  test(`同名路径 ${first} 后 ${second}：真实回车、文件树、源码、移出重加、书签与调用方向`, async t => {
+    const { openWorkspace } = await import('./fixtures/workspace.js');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const ws = await openWorkspace(t, { bookmarks: false });
+    if (!ws) return;
+    const fn = d => `FS/${d}/ctrl.c::Ctrl`;
+    for (const d of [first, second]) {
+      fs.mkdirSync(path.join(ws.two, 'FS', d), { recursive: true });
+      fs.writeFileSync(path.join(ws.two, 'FS', d, 'ctrl.c'), `void Leaf${d}(void) {}\nvoid Ctrl(void) { Leaf${d}(); }\nvoid Task${d}(void) { Ctrl(); }`);
+    }
+    const u = await ws.window();
+    await u.openProject(ws.two);
+    await u.hook("hooks.loadView('main.c::oil_top', { up: 0, down: 0 })");
+    const ids = () => u.evaluate('window.__cg.view.nodes.map(n=>n.id).sort()');
+    const key = (key, code, vk) => u.br.pressKey({ key, code, vk });
+    const result = d => `#results [data-id="${fn(d)}"]`;
+    const checkSource = async d => {
+      await u.click(result(d) + ' [data-open-definition]');
+      const source = await u.br.waitFor("document.querySelector('#definitionPreview [aria-current] code')?.textContent");
+      assert.equal(source, `void Ctrl(void) { Leaf${d}(); }`);
+      assert.equal(await u.evaluate("document.querySelector('#definitionPreview strong').textContent"), `Ctrl · FS/${d}/ctrl.c:2`);
+      await key('Escape', 'Escape', 27);
+      await u.br.waitFor("document.getElementById('definitionPreview').hidden");
+    };
+    await u.type('#search', 'Ctrl');
+    await u.br.waitFor("document.querySelectorAll('#results [data-open-definition$=\"::Ctrl\"]').length===2");
+    await key('Enter', 'Enter', 13);
+    await u.settle();
+    assert.deepEqual(await ids(), ['main.c::oil_top']);
+    assert.equal(await u.evaluate("document.querySelectorAll('#definitionList [data-pick-definition]').length"), 2);
+    await u.click(`#definitionList [data-definition="${fn(first)}"] [data-pick-definition]`);
+    await u.click('#ctxMenu button[data-i="0"]');
+    assert.deepEqual(await ids(), [fn(first),'main.c::oil_top']);
+    await checkSource(first);
+    await u.type('#search', '');
+    await u.click(`#tree [data-path="FS/${second}/ctrl.c"]`);
+    await u.click(`#tree [data-fnid="${fn(second)}"] [data-add-function]`);
+    await u.click('#ctxMenu button[data-i="0"]');
+    const both = [fn(first),fn(second),'main.c::oil_top'].sort();
+    assert.deepEqual(await ids(), both);
+    await u.type('#search', 'Ctrl');
+    await checkSource(second);
+    await u.click(result(first) + ' [data-add-function]');
+    await u.click('#ctxMenu button[data-i="2"]');
+    await u.br.waitFor(`!__cg.view.nodes.some(n=>n.id==='${fn(first)}')`, {timeoutMs:1500});
+    assert.deepEqual(await ids(), [fn(second),'main.c::oil_top']);
+    await u.click(result(first) + ' [data-add-function]');
+    await u.click('#ctxMenu button[data-i="1"]');
+    const row = `#addFunctionsList [data-function-id="${fn(first)}"]`;
+    await u.br.waitFor(`document.querySelector('${row}')?.checked`);
+    // 这次只要目标，取消预选的上下游，核对剩余的完整定义。
+    await u.evaluate(`document.querySelectorAll('#addFunctionsList [data-function-id]:checked').forEach(el => { if (el.dataset.functionId!=='${fn(first)}') el.click(); })`);
+    await u.click('#addFunctionsApply');
+    await u.br.waitFor("!document.querySelector('#addFunctionsModal.show')");
+    assert.deepEqual(await ids(), both);
+    await u.saveAs('Scope');
+    await u.go();
+    await u.open('Scope');
+    assert.deepEqual(await ids(), both);
+    await u.click(`#tree [data-path="FS/${second}/ctrl.c"]`);
+    await u.click(`#tree [data-fnid="${fn(second)}"] [data-add-function]`);
+    await u.click('#ctxMenu button[data-i="1"]');
+    await u.click('#addFunctionsControls [data-scope-direction="both"]');
+    const peers = await u.evaluate("Array.from(document.querySelectorAll('#addFunctionsList [data-function-id]'),e=>e.dataset.functionId)");
+    assert.ok(peers.some(id=>id.endsWith('::Leaf' + second)),JSON.stringify(peers));
+    assert.ok(peers.some(id=>id.endsWith('::Task' + second)));
+    assert.ok(peers.every(id=>id.startsWith('FS/' + second + '/')));
+    await u.click('#addFunctionsCancel');
+    await u.hook(`hooks.loadView('FS/${first}/ctrl.c::Task${first}', { up: 0, down: 1 })`);
+    await u.type('#search', 'Ctrl');
+    await u.click(result(first) + ' [data-add-function]');
+    await u.click('#ctxMenu button[data-i="2"]');
+    assert.equal((await ws.get('/api/node?id='+encodeURIComponent(fn(first)))).hidden, false);
+    assert.ok(!(await ids()).includes(fn(first)));
+    await u.click(result(first) + ' [data-add-function]');
+    await u.click('#ctxMenu button[data-i="1"]');
+    await u.br.waitFor(`document.querySelector('${row}')?.checked`);
+    assert.ok((await u.evaluate("document.getElementById('addFunctionsMessage').textContent")).includes('此前已移出'));
+    await u.click('#addFunctionsApply');
+    assert.equal((await ws.get('/api/node?id='+encodeURIComponent(fn(first)))).hidden, false);
+    assert.ok((await ids()).includes(fn(first)));
+    assert.deepEqual(await u.alerts(), []);
+  });
+}

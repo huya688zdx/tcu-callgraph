@@ -99,18 +99,27 @@ export function createCanvasLink({ single, about, known, showCanvas, backToText,
     if (adding || !canAdd()) return;
     const before = new Set((state.view?.nodes || []).map(node => node.id)), missing = ids.filter(id => !before.has(id));
     const isVar = id => id.startsWith('var::');
-    const selected = state.selected;
+    const selected = state.selected, canvas = state.canvas, view = state.view;
+    const current = () => canvas === state.canvas && view?.projectId === state.view?.projectId && canAdd();
     adding = true;
     paint();
     try {
       await known(missing);
-      const real = missing.filter(id => !about(id).missing);
+      // 等名册返回时，用户可能已切换工程或书签。缺失的完整 ID 不能用同名项代替。
+      if (!current() || state.view !== view) return;
+      const real = missing.filter(id => {
+        const item = about(id);
+        return !item.missing && item.id === id;
+      });
       if (real.length) await hooks.addFunction(real.filter(id => !isVar(id)), { varIds: real.filter(isVar) });
     } catch (error) {
-      report(() => t('ai.mark.addFailed', { error: error.message || String(error) }), true);
+      if (current()) report(() => t('ai.mark.addFailed', { error: error.message || String(error) }), true);
+      return;
     } finally {
       adding = false;
+      paint();
     }
+    if (!current()) return;
     // 加进来的已经标着，不再顺手选中它：选中会把别的都压暗。
     if (!selected && ids.includes(state.selected)) selectNode(null);
     const now = missing.filter(id => !before.has(id) && nodeOf(id));
@@ -234,10 +243,11 @@ export function createCanvasLink({ single, about, known, showCanvas, backToText,
     toggle: mark,
     /** 都不在画布上：先加入，再标出来。 */
     async addAndMark(overlay) {
+      if (!canAdd() || adding) return;
       showCanvas();
       setAiOverlay(overlay);
       await add(overlay.nodeIds);
-      look();
+      if (state.aiOverlay?.key === overlay.key) look();
     },
     startTour(presentation, origin) {
       showCanvas();

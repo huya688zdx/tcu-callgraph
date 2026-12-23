@@ -35,6 +35,8 @@ export async function locateNode(id) {
   if (state.pairFlow) clearPairFlow({ paint: false });
   applySelection(state, { node: id, group: n.group });
   hooks.renderDetail(id);
+  hooks.renderVars?.();
+  hooks.loadVars?.();
   renderLabelPanel();
   draw();
   focusBox(n);

@@ -1,7 +1,8 @@
+import { usesGroups } from './layout-mode.js';
 /** 两份画布范围差在哪，按界面语言写成一句话：保存会写进什么、放弃会丢掉什么，都用它说明。 */
 import { t } from '../i18n.js';
 
-const MODE_LABEL = { file: 'btn.group', period: 'toolbar.layoutPeriod', flat: 'toolbar.layoutFlat' };
+const MODE_LABEL = { file: 'btn.group', period: 'toolbar.layoutPeriod', flat: 'toolbar.layoutFlat', levels: 'toolbar.layoutLevels' };
 const NAMES_MAX = 3;
 
 const functionsOf = (scope) => new Set([...(scope.roots || []), ...(scope.expansions || []).map((e) => e.root)]);
@@ -26,10 +27,11 @@ export function describeChange(before, after) {
     listed('scope.varsAdded', missingFrom(nowVars, wasVars)),
     listed('scope.varsRemoved', missingFrom(wasVars, nowVars)),
     before.up !== after.up || before.down !== after.down ? t('scope.depth', { up: after.up, down: after.down }) : '',
+    JSON.stringify(before.positions || []) !== JSON.stringify(after.positions || []) ? t('layout.positionsChanged') : '',
     modeOf(before) !== modeOf(after) ? t('scope.mode', { mode: modeLabel(after) }) : '',
   ].filter(Boolean);
   // 入口和局部展开互换、只改局部层数或变量显隐，看不出增减，归成一句。
-  if (!parts.length && !(same(before.roots, after.roots) && same(before.hiddenVars, after.hiddenVars) && depths(before) === depths(after))) {
+  if (!parts.length && !(same(before.roots, after.roots) && same(before.hiddenVars, after.hiddenVars) && same(before.omitted, after.omitted) && depths(before) === depths(after))) {
     parts.push(t('scope.detail'));
   }
   return parts.join(t('scope.join'));
@@ -50,6 +52,7 @@ export function mergeScope(base, mine, theirs) {
   };
   const groupMode = modeOf(base) === modeOf(mine) ? modeOf(theirs) : modeOf(mine);
   const scope = { roots: merge('roots'), expansions: merge('expansions', (e) => e.root), up: pick('up'), down: pick('down'),
-    groupMode, group: groupMode !== 'flat', vars: merge('vars'), hiddenVars: merge('hiddenVars') };
-  return { ...scope, empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
+    groupMode, group: usesGroups(groupMode), vars: merge('vars'), hiddenVars: merge('hiddenVars') };
+  if (mine.omitted?.length || base.omitted?.length || theirs.omitted?.length) scope.omitted = merge('omitted');
+  return { ...scope, ...(mine.positions?.length && { positions: mine.positions }), empty: !scope.roots.length && !scope.expansions.length && !scope.vars.length };
 }

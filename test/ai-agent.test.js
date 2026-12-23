@@ -4107,6 +4107,17 @@ test('兜底整理画布按钮按编辑操作发送，保留输入栏的只读�
   await br.evaluate("aiPromptInput.value = '你好'; aiSendChat.click()");
   await br.waitFor('aiStopChat.hidden && !aiFollowups.hidden');
   const labels = await br.evaluate(followupTexts);
+  const first = await br.evaluate("aiFollowups.querySelector('.tx').textContent");
+  assert.doesNotMatch(await br.evaluate("aiPromptInput.placeholder + aiFollowups.querySelector('.tx').title"), /find_symbols|apply_labels|arrange_canvas/);
+  await br.evaluate('aiPromptInput.focus()');
+  await br.pressKey({ key: 'Tab', code: 'Tab', vk: 9 });
+  assert.equal(await br.evaluate('aiPromptInput.value'), first);
+  await br.evaluate("aiSendChat.click()");
+  await br.waitFor("document.querySelector('#aiNotice .b.edit')");
+  assert.equal(await br.evaluate('followupRequests.length'), 1);
+  await br.evaluate("document.querySelector('#aiNotice .b:not(.edit)').click()");
+  assert.equal(await br.evaluate('followupRequests.length'), 1);
+  await br.evaluate("aiPromptInput.value=''; aiPromptInput.dispatchEvent(new Event('input'))");
   await br.evaluate(clickFollowup(labels.findIndex(label => label.includes('整理画布'))));
   await br.waitFor("window.followupRequests.length === 2 && aiStopChat.hidden");
   const request = await br.evaluate('window.followupRequests.at(-1)');

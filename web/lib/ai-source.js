@@ -69,6 +69,8 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openWindo
 
   function close(item = open.at(-1), focus = true) {
     if (!item) return false;
+    // 在移除 DOM 前判断读者是否滚过。短内容在节点移除时就会被浏览器压到底部。
+    const stayed = Math.abs(thread.scrollTop - item.after) < 2;
     open = open.filter(other => other !== item);
     item.el.remove();
     item.at.classList.remove('open');
@@ -76,7 +78,7 @@ export function createSourcePeek({ thread, read, wasRead = () => null, openWindo
     if (focus && item.at.isConnected) {
       item.at.focus({ preventScroll: true });
       // 展开时替读者滚过，收起就滚回去；读者自己又滚了就不动。内容变短时浏览器会先压到底，不算读者滚的。
-      if (Math.abs(thread.scrollTop - Math.min(item.after, thread.scrollHeight - thread.clientHeight)) < 2) thread.scrollTop = item.before;
+      if (stayed) thread.scrollTop = item.before;
     }
     onResize();
     return true;

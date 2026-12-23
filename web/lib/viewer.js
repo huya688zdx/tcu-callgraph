@@ -51,7 +51,7 @@ const row = (n, { edge = null, role = '', before = '', after = '' } = {}) =>
 const access = (e) => ({ forward: t('offline.write'), reverse: t('offline.read'), both: t('offline.readWrite'), unknown: e.via || '' })[edgeDirection(e)];
 /** 调用方式和把握：宏、指针、手动、推断都和直接调用区分开。 */
 const callKind = (e) => (e.kind === 'macro' ? chip(t('edge.chipMacro')) : e.kind === 'fnptr' ? chip(t('edge.chipFnptr')) : e.manual || e.kind === 'manual' ? chip(t('edge.chipManual')) : '') +
-  (e.inferred ? chip(t('offline.inferred')) : e.resolution === 'possible' ? chip(t('offline.possible')) : '');
+  (e.inferred ? chip(t('offline.inferred')) : e.levelEvidence ? chip(t('legend.candidate')) : e.resolution === 'possible' ? chip(t('offline.possible')) : '');
 const orderLabel = (e) => visibleEdgeLabels(e, view).find((l) => l.preset === 'call')?.text || '';
 /** 按看得见的编号排；没有编号的接在后面，按行号排。 */
 const orderNumber = (e, label) => Number(/\d+/.exec(label)?.[0]) || parseInt(e.callNumbers?.[0], 10) || 1e9 + (e.line || 0);

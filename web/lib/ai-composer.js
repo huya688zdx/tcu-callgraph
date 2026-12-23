@@ -51,6 +51,9 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   const dismissed = new Set(); // 「不用提示这个」
   let candidate = null; // 画布上选中的
   let intent = '', mode = 'read', readDraft = null;
+  let completion = null;
+  const editLabel = job => job.edit ? job.label + ' · ' + t('ai.menu.edits') : job.label;
+  const editMark = job => job.edit ? h('span.write', { 'aria-hidden': 'true' }, icon('edit', true)) : null;
   let message = null, timer = 0, queued = null; // 当前的提示；queued：等眼前这件事决定以后再说的
   const width = () => panel.clientWidth, low = () => panel.clientHeight < LOW;
   const attachments = createAttachments({ report: (text, bad) => notice(text, { bad, topic: 'files' }), onChange: () => { if (message?.topic === 'files' && !message.bad && !attachments.size) notice(null); renderChips(); renderFoot(); } });
@@ -96,7 +99,19 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   /** 会改画布的入口走同一道确认，只对这一次有效；已经允许改画布时直接做。 */
   function needEdit(what, go) {
     if (mode === 'edit' && !host.restored()) { go(); return; }
-    notice(() => t('ai.once.ask', { what }), { kind: 'edit', acts: [{ label: () => t('ai.once.allow'), run: go, kind: 'edit' }, { label: () => t('ai.once.no'), run: () => input.focus({ preventScroll: true }) }] });
+    if (host.restored()?.accessMode === 'read') {
+      notice(() => t('ai.recovery.readDraft'));
+      return;
+    }
+    // 确认只对点击时的画布、会话、上一条消息和草稿有效。
+    const canvas = state.canvas, project = state.view?.projectId, thread = host.thread();
+    const latest = thread.messages.at(-1), draft = input.value;
+    const allow = () => {
+      if (canvas !== state.canvas || project !== state.view?.projectId || thread !== host.thread() ||
+          latest !== thread.messages.at(-1) || draft !== input.value || host.restored()?.accessMode === 'read') return;
+      go();
+    };
+    notice(() => t('ai.once.ask', { what }), { kind: 'edit', acts: [{ label: () => t('ai.once.allow'), run: allow, kind: 'edit' }, { label: () => t('ai.once.no'), run: () => input.focus({ preventScroll: true }) }] });
     noticeEl.querySelector('.b')?.focus({ preventScroll: true });
   }
 
@@ -121,7 +136,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     name.id = 'aiSelectionText';
     put(offerEl, mine ? null : h('button.sj', { type: 'button', id: 'aiPinSelection', title: `${captionOf(candidate)}\n${t(pinned.length >= MAX_ATTACHED ? 'ai.pin.limit' : 'ai.offer.hint', { n: MAX_ATTACHED })}`, 'aria-label': `${add} ${[label.tag, label.name].filter(Boolean).join(' ')}`, disabled: pinned.length >= MAX_ATTACHED, onclick: () => { attach(candidate); input.focus({ preventScroll: true }); } },
       h('span.add', null, add), label.tag ? h('span.tag', null, label.tag) : null, name), mine ? null : h('span.grow'),
-    shown.map(job => h('button.tx', { type: 'button', title: job.desc || job.prompt, 'data-job': '', onclick: () => runJob(job, candidate) }, job.label)),
+    shown.map(job => h('button.tx', { type: 'button', title: editLabel(job), 'aria-label': editLabel(job), 'data-job': '', onclick: () => runJob(job, candidate) }, editMark(job), job.label)),
     h('button.tx', { type: 'button', id: 'aiSelectionQuestions', 'aria-haspopup': 'menu', onclick: (event) => {
       const item = candidate;
       popovers.open(event.currentTarget, h('div.menu', null, list.map(job => menuItem(job.icon, job.label, () => { popovers.close(); runJob(job, item); }, { edit: job.edit && t('ai.menu.edits'), desc: job.desc, 'data-job': '' }))), { menu: true, above: true, label: t('ai.offer.label') });
@@ -148,12 +163,23 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     const list = host.running() || !noticeEl.hidden || !offerEl.hidden || (low() && input.value) ? [] : host.followups().slice(0, DEF.next);
     nextEl.hidden = !list.length;
     if (!list.length) { put(nextEl); return; }
-    const links = list.map(option => h('button.tx', { type: 'button', title: option.prompt || option.draft || option.label, 'data-ai-dynamic': option.dynamic ? 'true' : null, onclick: () => follow(option) }, h('span.el', null, option.label)));
+    const links = list.map((option, i) => {
+      const tab = !i && !input.value && !host.restored();
+      return h('button.tx', { type: 'button', title: editLabel(option), 'aria-label': editLabel(option),
+        'aria-keyshortcuts': tab ? 'Tab' : null, 'data-ai-dynamic': option.dynamic ? 'true' : null,
+        onclick: () => follow(option) }, editMark(option), h('span.el', null, option.label),
+        tab ? h('kbd', { 'aria-hidden': 'true' }) : null);
+    });
     const count = h('span'), rest = h('button.tx.quiet', { type: 'button', 'aria-haspopup': 'menu', onclick: event => popovers.open(event.currentTarget, h('div.menu', null, list.slice(shown).map(option => menuItem('', option.label, () => { popovers.close(); follow(option); }, { edit: option.edit && t('ai.menu.edits') }))), { menu: true, above: true, label: t('ai.next.label') }) }, count, icon('up', true));
     const label = width() < 400 ? null : h('span.mut', null, t('ai.next.label'));
     put(nextEl, label, links, rest);
     count.textContent = t('ai.next.more', { n: list.length });
-    const room = nextEl.clientWidth, gap = 14, wide = links.map(el => el.firstChild.scrollWidth + gap), more = rest.offsetWidth + gap;
+    // flex 已把几个问题一起压窄，测量时把标题被省略的那一段也算回去。
+    const room = nextEl.clientWidth, gap = 14, more = rest.offsetWidth + gap;
+    const wide = links.map(el => {
+      const caption = el.querySelector('.el');
+      return el.scrollWidth + Math.max(0, caption.scrollWidth - caption.clientWidth) + gap;
+    });
     let shown = 0, used = label ? label.offsetWidth + gap : 0;
     while (shown < links.length && used + wide[shown] + (shown + 1 < links.length ? more : 0) <= room) used += wide[shown++];
     shown ||= 1;
@@ -364,6 +390,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   }
   function setMode(next) {
     if (mode === next) return;
+    if (message?.kind === 'edit') notice(null);
     mode = next;
     renderFoot();
     host.say(t(mode === 'edit' ? 'ai.mode.edit' : 'ai.mode.read'));
@@ -379,6 +406,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   }
   /** 放进输入框，光标在末尾。readOnly：原样发送时只读，改过就不算。 */
   function fill(text, { readOnly = false } = {}) {
+    completion = null;
     input.value = text;
     readDraft = readOnly ? text : null;
     menus.close();
@@ -388,12 +416,37 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   }
   function changed() { renderFoot(); renderNotice(); if (low()) renderOffer(); }
 
+  // 仅接受当前可见的第一条建议。按 Tab 只填字，发送仍走与按钮完全相同的确认。
+  function complete(event) {
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || input.value || nextEl.hidden ||
+        !nextEl.querySelector('[aria-keyshortcuts="Tab"]') || host.running() || host.restored()) return;
+    const option = host.followups()[0];
+    if (!option) return;
+    event.preventDefault();
+    if (option.draft) return follow(option);
+    fill(option.dynamic ? option.prompt : option.label, { readOnly: option.readOnly });
+    completion = { option, value: input.value, thread: host.thread(), last: host.thread().messages.at(-1), canvas: state.canvas };
+  }
+  function submit() {
+    if (completion && completion.value === input.value) {
+      if (completion.thread !== host.thread() || completion.last !== host.thread().messages.at(-1) ||
+          completion.canvas !== state.canvas || host.restored()) {
+        completion = null;
+        return;
+      }
+      return follow(completion.option);
+    }
+    void host.send();
+  }
+
   const menus = createMenus({
     input, menu: menuEl, commands, search: host.search, about: answers.about, attached: has2,
     attach: item => attach(['fn', 'var'].includes(item.kind) ? { kind: 'node', id: item.id, name: item.name, nodeKind: item.kind, file: item.file, line: item.line } : { kind: 'file', path: item.file, label: item.name, containerKind: item.kind }),
     onCommand: host.command, onChange: changed,
   });
   input.addEventListener('input', () => {
+    completion = null;
+    if (message?.kind === 'edit') notice(null);
     readDraft = null;
     host.edited();
     menus.update();
@@ -403,7 +456,8 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   input.addEventListener('keydown', (event) => {
     if (menus.key(event)) return;
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void host.send(); } else if (event.key === 'ArrowUp' && !input.value && host.lastQuestion()) { event.preventDefault(); fill(host.lastQuestion()); }
+    if (event.key === 'Tab') return complete(event);
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submit(); } else if (event.key === 'ArrowUp' && !input.value && host.lastQuestion()) { event.preventDefault(); fill(host.lastQuestion()); }
   });
   document.addEventListener('pointerdown', (event) => { if (menus.open && !dock.contains(event.target)) menus.close(); });
 
@@ -432,7 +486,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
   modelBtn.addEventListener('click', () => { if (host.configured()) openModel(); else host.settings(); });
   useBtn.addEventListener('click', () => openUsage(useBtn));
   stopBtn.addEventListener('click', () => { host.stop(); input.focus({ preventScroll: true }); });
-  sendBtn.addEventListener('click', () => { if (input.value.trim()) void host.send(); else input.focus({ preventScroll: true }); });
+  sendBtn.addEventListener('click', () => { if (input.value.trim()) submit(); else input.focus({ preventScroll: true }); });
 
   function refresh() { renderFoot(); renderChips(); renderOffer(); renderNotice(); }
   let wide = 0;
@@ -479,6 +533,6 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     bringSaved(items) { for (const item of items.map(fromSaved).filter(Boolean)) attach(item, { quiet: true }); },
     get pinned() { return pinned; },
     /** 换了工程：什么都不留。 */
-    forget() { dismissed.clear(); candidate = null; message = queued = null; readDraft = null; clear(); renderNotice(); },
+    forget() { completion = null; dismissed.clear(); candidate = null; message = queued = null; readDraft = null; clear(); renderNotice(); },
   };
 }

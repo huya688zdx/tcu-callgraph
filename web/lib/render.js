@@ -19,7 +19,8 @@ import { drawEdgeLabels, labelBoxes, labelLayout, setShownLabels } from './edge-
 import { flowPulseColor, mergeFlowStreams } from './flow-geometry.js';
 import { edgeDirection } from './edge-flow.js';
 import { mixHex, roleColor, focusModel, sharedRoles } from './relation-focus.js';
-import { sceneOf } from './scene-index.js';
+import { visibleScene } from './scene-index.js';
+const sceneOf = (view, fresh) => visibleScene(view, fresh, state.lines);
 import { frameOf, framesOf } from '/core/frames.js';
 import { FADED } from '/core/step-paint.js';
 import { Layer, MARGIN } from './layer-cache.js';
@@ -85,7 +86,9 @@ function pathVisible(points, area) {
 
 // ---------------- 底图图层 ----------------
 
-const layers = { under: new Layer(offscreenCanvas()), over: new Layer(offscreenCanvas()), labels: new Layer(offscreenCanvas()) };
+// 三个图层依次补画，共用横、竖两块窄画布，避免转向时反复分配。
+const bands = [offscreenCanvas(), offscreenCanvas()];
+const layers = { under: new Layer(offscreenCanvas(), bands), over: new Layer(offscreenCanvas(), bands), labels: new Layer(offscreenCanvas(), bands) };
 let labelsStamp = 0, lastLabels = null;
 const edgeBatches = new WeakMap();
 
@@ -170,7 +173,7 @@ function settle() {
     if (!state.view || document.hidden || panOrigin || !painting) return;
     const [name, ...rest] = names;
     if (!name) { draw({ cameraOnly: true }); return; }
-    // 补画的边条在接缝处可能让文字少一行抗锯齿像素（浏览器按字体框裁掉了它），所以补过的整张重来。
+    // 一次补足四周余量，避免下一次平移刚开始就要画边条。
     if (!layers[name].whole) layers[name].valid = null;
     painting.update(name, MARGIN);
     settleTimer = setTimeout(() => rebuild(rest));
@@ -396,6 +399,7 @@ document.addEventListener('visibilitychange', () => {
     animationFrame = 0;
     releaseEffectCanvas();
     for (const layer of Object.values(layers)) layer.release();
+    for (const band of bands) band.width = band.height = 0;
   } else if (state.view) draw(); // 隐藏期间只更新状态不绘制，内容可能已经换过
 });
 
@@ -488,7 +492,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const { k } = cam, dim = v.steps ? FADED : DIM;
   const focus = focusModel(scene, state);
   const titles = titlePlan(scene, k);
-  const labels = labelBoxes(scene, labelLayout(v, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
+  const labels = labelBoxes(scene, labelLayout(scene.view, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
   setShownLabels(v, labels);
 
   // 有焦点时底图整体退淡，相关的框在两层之间补回原样，函数框始终压在框的底色上。
@@ -553,7 +557,16 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   }
 
   effectCamera = { x: origin.x / dpr, y: origin.y / dpr, k, dpr };
-  drawFocusEdges(ctx, scene, focus, area, k);
+  // 总览时高亮主干有几个屏幕像素宽，裁掉所有节点内部，不能盖住非选中节点的文字。
+  if (k < 0.35 && focus.edges.size) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+    for (const n of scene.nodesIn(area)) ctx.rect(n.x, n.y, n.w, n.h);
+    ctx.clip('evenodd');
+    drawFocusEdges(ctx, scene, focus, area, k);
+    ctx.restore();
+  } else drawFocusEdges(ctx, scene, focus, area, k);
   const emphasis = focusNodes(scene, focus, area), near = focus.labelEdges ? labels.filter(({ rect }) => boxVisible(rect, area)) : [];
   const { tags, plate } = captions(scene, focus, lit.files, near, titles, viewport(W, H, -8), k);
   for (const { n, item } of emphasis) drawHalo(ctx, n, item, k, corner(n)); // 晕先画，不罩住标题和旁边的函数框
@@ -590,7 +603,7 @@ function shiftPath(pts, by) {
 function drawFocusEdges(ctx, scene, focus, area, k) {
   if (!focus.edges.size) return;
   const p = pixel(k), groups = new Map(), streams = [];
-  const animate = !prefersReducedMotion();
+  const animate = k >= 0.35 && !prefersReducedMotion();
   const back = (id) => (focus.nodes.has(id) ? frameSize(scene.node(id), focus.nodes.get(id), k).reach : 0);
   const lanes = focus.relations ? sharedRoles(focus.relations.edgeRoles) : [];
   for (const [e, item] of focus.edges) {
@@ -645,7 +658,7 @@ function drawFocusNodes(ctx, scene, list, k) {
       const gap = reach + 3 * p;
       effects.push({ kind: 'box', box: { x: n.x - gap, y: n.y - gap, w: n.w + gap * 2, h: n.h + gap * 2 }, radius: radius + gap, color: THEME.node.selected });
     }
-    if (item.recent && !reduced && now < state.recent.rippleUntil) {
+    if (item.recent && k >= 0.35 && !reduced && now < state.recent.rippleUntil) {
       effects.push({ kind: 'ripple', box: n, started: state.recent.started, dur: state.recent.rippleDur || RECENT_RIPPLE_MS });
     }
   }

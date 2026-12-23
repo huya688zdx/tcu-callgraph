@@ -504,7 +504,7 @@ async function updateCurrent(button, overwritten) {
   });
 }
 
-const scopeOf = ({ roots, expansions, up, down, groupMode, vars, hiddenVars }) => ({ roots, expansions, up, down, groupMode, vars, hiddenVars });
+const scopeOf = ({ roots, expansions, up, down, groupMode, vars, hiddenVars, positions = [], omitted = [] }) => ({ roots, expansions, up, down, groupMode, vars, hiddenVars, positions, omitted });
 
 /** 撤销对书签的覆盖：放回原来的内容。revision 是覆盖写出的那一版，之后又有人改过就不动它。 */
 const undoWrite = (before, revision) => async () => {

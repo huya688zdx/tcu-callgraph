@@ -9,6 +9,7 @@
  *   lookRev  颜色、名称、状态等外观字段变了
  *   labelRev 连线标签的内容或手动偏移变了
  */
+import { isDataEdge } from './edge-flow.js';
 const CELL = 240;
 
 /** 均匀网格。格子里只存下标，精确判断由调用方完成。 */
@@ -119,13 +120,16 @@ function lookValues(v, view) {
       put(v, i + 10, n.typeText) | put(v, i + 11, n.note) | put(v, i + 12, n.variant) | put(v, i + 13, n.isTaskEntry) | put(v, i + 14, n.taskEntry) |
       put(v, i + 15, n.impact) | put(v, i + 16, n.impactRole) | put(v, i + 17, n.macroImpact) | put(v, i + 18, n.periodImpact) |
       put(v, i + 19, n.periodBefore) | put(v, i + 20, n.periodAfter) | put(v, i + 21, n.periods) | put(v, i + 22, n.versions) |
-      put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod) | put(v, i + 26, n.place) | put(v, i + 27, n.step);
-    i += 28;
+      put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod) | put(v, i + 26, n.place) |
+      put(v, i + 27, n.callLevel) | put(v, i + 28, n.levelCallers) | put(v, i + 29, n.step);
+    i += 30;
   }
   for (const e of view.edges) {
     changed |= put(v, i, e.from) | put(v, i + 1, e.to) | put(v, i + 2, e.kind) | put(v, i + 3, e.via) |
-      put(v, i + 4, e.change) | put(v, i + 5, e.line) | put(v, i + 6, e.callNumbers) | put(v, i + 7, e.orderGroup) | put(v, i + 8, e.step);
-    i += 9;
+      put(v, i + 4, e.change) | put(v, i + 5, e.line) | put(v, i + 6, e.callNumbers) | put(v, i + 7, e.orderGroup) |
+      put(v, i + 8, e.levelEvidence) | put(v, i + 9, e.levelBack) | put(v, i + 10, e.siteId) |
+      put(v, i + 11, e.variants) | put(v, i + 12, e.variantBasis) | put(v, i + 13, e.resolution) | put(v, i + 14, e.inferred) | put(v, i + 15, e.step);
+    i += 16;
   }
   for (const list of [view.containers, view.groups]) for (const b of list || []) {
     changed |= put(v, i, b.id) | put(v, i + 1, b.label) | put(v, i + 2, b.kind) | put(v, i + 3, b.root) | put(v, i + 4, b.depth) | put(v, i + 5, b.piece);
@@ -302,6 +306,20 @@ export function segmentDistance(x, y, a, b) {
 }
 
 const scenes = new WeakMap();
+const filtered = new WeakMap();
+
+// 只创建绘制层的浅视图，沿用节点和边对象，使拖动、选中、命中、标签始终一致。
+export function visibleScene(view, fresh = true, filter = view?.legendFilter) {
+  if (!filter) return sceneOf(view, fresh);
+  let partial = filtered.get(view);
+  if (!partial || partial.legendFilter !== filter) {
+    partial = {};
+    filtered.set(view, partial);
+    fresh = true;
+  }
+  if (fresh) Object.assign(partial, view, { legendFilter: filter, edges: view.edges.filter(e => isDataEdge(e) === (filter === 'data' || filter === 'var')) });
+  return sceneOf(partial, fresh);
+}
 
 /** 当前视图的索引。fresh=false 用于同一次事件里已经对齐过的后续查询。 */
 export function sceneOf(view, fresh = true) {

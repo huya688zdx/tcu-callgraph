@@ -21,20 +21,24 @@ function contentBounds(fresh = true) {
 function getSafeViewport(pad = 0) {
   const cw = els.cv?.clientWidth || 0;
   const ch = els.cv?.clientHeight || 0;
+  // 顶部图例可以点击，不能让适配整图时的首行节点藏到按钮下。按实际高度兼容窄窗换行。
+  const legend = els.cv?.ownerDocument?.getElementById('legend')?.getBoundingClientRect();
+  const inset = legend?.height ? Math.max(0, legend.bottom - els.cv.getBoundingClientRect().top) : 0;
+  const top = pad + Math.min(inset, Math.max(0, ch - 120 - pad * 2));
   return {
     left: pad,
-    top: pad,
+    top,
     right: Math.max(pad + 120, cw - pad),
-    bottom: Math.max(pad + 120, ch - pad),
+    bottom: Math.max(top + 120, ch - pad),
     width: Math.max(120, cw - pad * 2),
-    height: Math.max(120, ch - pad * 2),
+    height: Math.max(120, ch - pad - top),
   };
 }
 
 /** 底部那排按钮占的高度，「看全部」把整张图放在它上面；导出的页面没有这排按钮。 */
 const footRoom = () => { const foot = document.getElementById('canvasBar'); return foot && !window.__EXPORT ? 44 : 0; };
-const fittedZoom = (b) => {
-  const vp = getSafeViewport(14);
+const fittedZoom = (b, vp = getSafeViewport(14)) => {
+
   return Math.min(2, vp.width / b.w, Math.max(120, vp.height - footRoom()) / b.h);
 };
 /** 通常 50%–200%；大图允许缩至整图适配比例，再往下就停止。 */
@@ -87,7 +91,7 @@ function fit({ paint = true } = {}) {
   const cy = vp.top + Math.max(120, vp.height - footRoom()) / 2;
   const b = contentBounds();
   // 小图不放大到 200%：画布上只有一个函数时，接着加入的上下游会全落在画面外
-  cam.k = Math.min(1, fittedZoom(b));
+  cam.k = Math.min(1, fittedZoom(b, vp));
   cam.x = cx - (b.x + b.w / 2) * cam.k;
   cam.y = cy - (b.y + b.h / 2) * cam.k;
   if (!paint) return;

@@ -49,24 +49,24 @@ class Fingerprint {
 }
 
 /** 影响尺寸、分组和先后的节点字段。 */
-const mixNode = (hash, { id, file, kind, name, label, targetNames, sub, w, h, taskEntry, taskPeriods, isIsr }) =>
-  hash.list([id, file, kind, name, label, targetNames, sub, w, h, taskEntry, taskPeriods, isIsr]);
+const mixNode = (hash, { id, file, kind, name, label, targetNames, sub, w, h, taskEntry, isTaskEntry, taskPeriods, isIsr }) =>
+  hash.list([id, file, kind, name, label, targetNames, sub, w, h, taskEntry, isTaskEntry, taskPeriods, isIsr]);
 
 /** 影响线型、先后和路径的连线字段；两端用函数的序号代替标识，长长的路径只算一遍。 */
 function mixEdges(hash, edges, at, routed) {
   hash.mix(edges.length);
-  for (const { from, to, kind, line, via, change, color, label, labels, callNumbers, orderGroup, custom, fromSide, toSide, points } of edges) {
+  for (const { from, to, kind, line, via, change, color, label, labels, callNumbers, orderGroup, step, siteId, variants, ambiguous, absent, variantBasis, inferred, resolution, levelEvidence, levelBack, custom, fromSide, toSide, points } of edges) {
     const a = at.get(from), b = at.get(to);
     if (a === undefined || b === undefined) hash.list([from, to]); else { hash.mix(a + 16); hash.mix(b + 16); }
-    hash.list([kind, line, via, change, color, label, labels, callNumbers, orderGroup, custom, fromSide, toSide]);
+    hash.list([kind, line, via, change, color, label, labels, callNumbers, orderGroup, step, siteId, variants, ambiguous, absent, variantBasis, inferred, resolution, levelEvidence, levelBack, custom, fromSide, toSide]);
     if (routed || custom) hash.value(points);
   }
 }
 
 /** 布局输入的指纹。没有列出的字段只会原样带到结果里，不影响坐标和路径。 */
-export function layoutKey(nodes, edges, { group = true, groupMode = 'file', rootLabel = '', previous = null } = {}) {
+export function layoutKey(nodes, edges, { group = true, groupMode = 'file', rootLabel = '', anchors, previous = null } = {}) {
   const hash = new Fingerprint(), at = new Map();
-  hash.value([group, groupMode, rootLabel, nodes.length]);
+  hash.value([group, groupMode, rootLabel, nodes.length, anchors?.length ? anchors : null]);
   nodes.forEach((n, i) => { mixNode(hash, n); at.set(n.id, i); });
   mixEdges(hash, edges, at, false);
   if (!previous) return hash.digest();

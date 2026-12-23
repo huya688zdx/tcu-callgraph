@@ -23,7 +23,7 @@ test('工具栏按状态说明画布归属和保存去向，三种语言一致',
     '把画布存进「换挡」：+1 个函数（diag_clear），分组→周期泳道（Ctrl+S）');
   await u.panel();
   assert.match(await panelText(u), /换挡 · 未保存 改动：\+1 个函数（diag_clear），分组→周期泳道/);
-  assert.match(await u.evaluate("document.getElementById('bookmarkModal').innerText"), /拖动的位置不保存/);
+  assert.match(await u.evaluate("document.getElementById('bookmarkModal').innerText"), /节点位置和本图移出项.*手调折点和框大小不随书签保存/);
   for (const [lang, toolbar, change] of [
     ['ja', '🔖 换挡 · 未保存 | 「换挡」を更新 | 変更を破棄', /変更：関数 \+1（diag_clear）、グループ→周期レーン/],
     ['en', '🔖 换挡 · unsaved | Update “换挡” | Discard changes', /Changes: functions \+1 \(diag_clear\), grouping → Period lanes/],

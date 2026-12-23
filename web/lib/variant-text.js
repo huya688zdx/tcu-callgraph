@@ -1,6 +1,7 @@
 /** 车型标签和定位文字的公共写法，界面、画布与服务端 SVG 导出共用，不依赖 DOM。 */
 
 // [底色, 文字]：相邻颜色拉开色相，文字与底色对比度都在 4.5 以上。
+import { nodeTag } from './node-tag.js';
 const PALETTE = [
   ['#E0EEFC', '#0B4F8A'], ['#FFE8D4', '#8A3F06'], ['#E1F4E4', '#1E6B2E'], ['#F1E4FA', '#6B2C91'],
   ['#FFF1BF', '#6E4E00'], ['#FCE1EA', '#9B1C4A'], ['#D9F3F1', '#0B5F5A'], ['#E9E6DD', '#4F4B40'],
@@ -27,7 +28,8 @@ export function nodePlace(node) {
 
 /** 画布副标题：车型在前，文件名在后；显示周期时车型仍保留。 */
 export function nodeSubtitle(node, period = '') {
-  const tag = node.variant ? node.variant + ' · ' : '';
+  const variant = nodeTag(node);
+  const tag = variant ? variant + ' · ' : '';
   if (period) return tag + period;
   return `${tag}${tag ? String(node.file || '').split(/[\\/]/).at(-1) : nodePlace(node)}:${node.line}`;
 }

@@ -4,7 +4,7 @@
  */
 import { t, getLang } from '../i18n.js';
 import { els, THEME, FONT, hexToRgba } from './state.js';
-import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
+import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments, edgeEvidence, evidenceColors, evidenceDash } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { midAnchor } from '/core/labels.js';
 import { frameTitle, isFurther } from '/core/frames.js';
@@ -141,7 +141,9 @@ export function titlePlan(scene, k) {
       if (size * at >= 4.8) out.set(g, { text: fitText(frameTitle(g, t('frame.further')), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
     }
     const { room, parents, children } = nesting(view), placed = [];
-    const free = (box) => !placed.some((p) => meets(box, p));
+    // 右对齐和底边同样要给胶囊留出间距，否则字体略窄时相邻目录会挤成一行。
+    const gap = 3 / at;
+    const free = (box) => !placed.some((p) => meets({ ...box, x: box.x - gap, w: box.w + 2 * gap }, p));
     for (const c of [...(view.containers || [])].sort((a, b) => a.depth - b.depth)) {
       if (overview && c.root) continue; // 工程名在工具栏里已有，把位置让给目录名
       const wanted = overview ? 10 / at : Math.min(22, Math.max(12, 11 / at), Math.max(12, ((room.get(c) ?? 32) - 6) / 1.4));
@@ -152,7 +154,7 @@ export function titlePlan(scene, k) {
       if (!overview) { out.set(c, box); continue; }
       if (c.w * at < 24) continue;
       const top = (x) => ({ ...box, x }), foot = (x) => ({ ...box, x, y: c.y + c.h - h / 2 }), right = c.x + c.w - w - 6;
-      const spots = [box, ...placed.filter((p) => meets(box, p)).map((p) => top(p.x + p.w + 3 / at)).filter((b) => b.x <= right), top(right),
+      const spots = [box, ...placed.filter((p) => meets(box, p)).map((p) => top(p.x + p.w + gap)).filter((b) => b.x <= right), top(right),
         ...[foot(c.x + 6), foot(right)].filter((b) => !scene.nodesIn({ left: b.x, top: b.y, right: b.x + w, bottom: b.y + h }).length)];
       const spot = spots.find(free);
       const cut = text !== String(c.label) && text.length < 4; // 只剩一两个字母的不如并进外层
@@ -268,8 +270,9 @@ export function drawBoxTitle(ctx, box, container, title, active = false) {
 
 // ---------------- 连线 ----------------
 
-/** 线的本色：新增红、其余黑。强调时角色色只替换黑色，「新增」始终是红的。 */
-export const edgeInk = (e, focus = null) => (e.change === 'added' ? THEME.edge.added : focus || (isDataEdge(e) ? THEME.edge.var : THEME.edge.call));
+// 选中高亮仍保留虚线区别；候选、回边的含义不能因聚焦而消失。
+export const edgeInk = (e, focus = null) => e.change === 'added' ? THEME.edge.added :
+  e.levelBack ? evidenceColors.back : edgeEvidence(e) ? evidenceColors.candidate : focus || (isDataEdge(e) ? THEME.edge.var : THEME.edge.call);
 
 export function tracePath(path, pts) {
   let started = false, px = 0, py = 0;
@@ -286,6 +289,7 @@ export function tracePath(path, pts) {
 export class EdgeBatch {
   constructor() {
     this.solid = null;
+    this.candidates = null;
     this.dashes = []; // 虚线段：起点、终点（坐标递增）
     this.ends = []; // 箭头：尖端 x, y 与方向 dx, dy
     this.deleted = [];
@@ -295,7 +299,8 @@ export class EdgeBatch {
   /** back：两端函数框外框的厚度，箭头相应后退，不被外框盖住尖端。 */
   add(e, back = { from: 0, to: 0 }, pts = e.points) {
     if (!pts || pts.length < 2) return;
-    if (isDataEdge(e)) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
+    if (edgeEvidence(e)) tracePath(this.candidates ||= new Path2D(), pts);
+    else if (isDataEdge(e)) for (const { start, end } of dashSegments(pts)) this.dashes.push(start[0], start[1], end[0], end[1]);
     else tracePath(this.solid ||= new Path2D(), pts);
     const direction = edgeDirection(e);
     if (direction === 'forward' || direction === 'both') this.end(pts.at(-2), pts.at(-1), back.to);
@@ -310,6 +315,11 @@ export class EdgeBatch {
 
   stroke(ctx, area, k) {
     if (this.solid) ctx.stroke(this.solid);
+    if (this.candidates) {
+      ctx.setLineDash(evidenceDash.map(v => v / Math.min(1, Math.max(0.15, k))));
+      ctx.stroke(this.candidates);
+      ctx.setLineDash([]);
+    }
     const { dashes } = this;
     if (!dashes.length) return;
     // 缩得很小时成倍放大虚线图案，仍看得出是虚线，也不会切出几万个不足一像素的小段。
@@ -467,7 +477,9 @@ export function nodeSubtitle(n) {
   if (n.external) return t('node.external');
   if (n.manual) return n.kind === 'var' ? n.typeText || t('node.manualVar') : t('node.manualFn');
   if (n.kind === 'var') return n.typeText || t('node.variable');
-  return placeText(n);
+  const file = placeText(n);
+  if (n.callLevel == null) return file;
+  return ['L' + n.callLevel, file, n.levelCallers > 1 && t('levels.shared', { n: n.levelCallers })].filter(Boolean).join(' · ');
 }
 
 export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = false, framed = false } = {}) {
@@ -563,7 +575,7 @@ export function frameSize(box, item, k) {
   const ring = (item.quiet ? 1.2 : item.hover && style.rank > 1 ? style.ring + 0.8 : style.ring) * p;
   // 缩到几像素时仍给选中框留一个看得见的最小尺寸。
   const grow = style.plate ? Math.max(0, 14 * p - box.w, 9 * p - box.h) / 2 : 0;
-  const gap = grow + (style.gap || 0) * p;
+  const gap = grow + ((style.gap || 0) + (item.recent && k < 0.35 ? 1 : 0)) * p;
   const extra = alsoAi(item) ? 1.8 * p : 0;
   return { gap, ring, extra, halo: (extra ? NODE_STATES.ai.halo : style.halo || (item.hover ? 5 : 0)) * p, reach: gap + ring + extra };
 }

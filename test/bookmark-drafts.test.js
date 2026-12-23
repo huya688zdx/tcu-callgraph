@@ -36,6 +36,10 @@ test('切走再打开书签时带回没保存的分组、函数和变量，重�
 
   // 放弃改动回到保存的样子，撤销可以找回。
   await u.click('#bookmarkDiscard');
+  await u.click('.confirm-modal [data-cancel]');
+  assert.equal(await u.canvas(), '换挡 r1 * | ' + mine);
+  await u.click('#bookmarkDiscard');
+  await u.click('.confirm-modal [data-ok]');
   assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
   await u.undo();
   assert.equal(await u.canvas(), '换挡 r1 * | ' + mine);
@@ -87,6 +91,9 @@ test('把书签的画布移空后离开，不留下空草稿', async (t) => {
   const u = await ws.window();
   await u.open('换挡');
   await u.remove('shift_top');
+  assert.equal(await u.shown(), 'shift_leaf+shift_mid');
+  await u.remove('shift_mid');
+  await u.remove('shift_leaf');
   assert.equal(await u.canvas(), '换挡 r1 * |  /  / file');
   await u.open('油压');
   await u.open('换挡');
@@ -271,6 +278,7 @@ test('「放弃改动」的提示只管它说的那份画布，换了画布就�
   assert.equal(await u.evaluate(`!!${button}`), false);
   await u.open('换挡');
   await u.click(`(${button})`);
+  await u.click('.confirm-modal [data-ok]');
   assert.equal(await u.canvas(), '换挡 r1 | shift_top /  / file');
   assert.equal(await u.evaluate(`!!${button}`), false, '用过之后也收起来');
 

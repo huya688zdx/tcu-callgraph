@@ -52,6 +52,7 @@ function keepSelectedVisible() {
 
 export async function openSource({ id = null, file = null, line = null }) {
   if (!pane) return;
+  document.dispatchEvent(new Event('cg:open-source'));
   const seq = ++sequence;
   if (!sourceOpen()) opener = document.activeElement;
   pane.hidden = false;

@@ -1,3 +1,4 @@
+import { normalizeMode } from './layout-mode.js';
 import { shortFile } from './variant-text.js';
 
 /**
@@ -45,6 +46,7 @@ const state = {
   vars: new Set(),
   /** 手动取消勾选（即使视图里有函数引用它也不显示） */
   hiddenVars: new Set(),
+  omitted: [],
   /** 互斥的车型目录与当前选择（/api/variants），没有变体时 dimensions 为空 */
   variants: null,
   /** 时间轴回看：0 表示看当前状态，>0 表示看这个事件之后的历史状态 */
@@ -228,6 +230,11 @@ const nodeById = (id) => (state.view ? state.view.nodes.find((n) => n.id === id)
 
 const edgeKey = (e) => `${e.from}->${e.to}:${e.line}`;
 const currentViewScope = () => ({
+  ...(state.view?.keepPositions && !state.view.comparison ? {
+    positions: state.view.savedPositions ?? [
+      ...state.view.nodes.map(n => [n.id, n.x, n.y]), ...(state.view.missingPositions || []),
+    ].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+  } : {}),
   roots: [...state.roots],
   up: state.up,
   down: state.down,
@@ -235,6 +242,7 @@ const currentViewScope = () => ({
   groupMode: state.groupMode,
   vars: [...state.vars],
   hiddenVars: [...state.hiddenVars],
+  omitted: [...state.omitted],
   expansions: state.expansions || [],
 });
 
@@ -245,7 +253,7 @@ const sortUnique = (arr) => [...new Set((Array.isArray(arr) ? arr : []).filter((
 
 const scopeFingerprint = (scope = {}) => {
   const s = scope && typeof scope === 'object' ? scope : {};
-  const gm = ['file', 'period', 'flat'].includes(s.groupMode) ? s.groupMode : s.group === false ? 'flat' : 'file';
+  const gm = normalizeMode(s.groupMode, s.group);
   const exps = [...(Array.isArray(s.expansions) ? s.expansions : [])]
     .filter((e) => e && typeof e.root === 'string' && e.root)
     .map((e) => ({ root: e.root, up: Number(e.up) || 0, down: Number(e.down) || 0 }))
@@ -257,7 +265,9 @@ const scopeFingerprint = (scope = {}) => {
     groupMode: gm,
     vars: sortUnique(s.vars),
     hiddenVars: sortUnique(s.hiddenVars),
+    ...(s.omitted?.length && { omitted: sortUnique(s.omitted) }),
     expansions: exps,
+    ...(s.positions?.length && { positions: s.positions }),
   });
 };
 

@@ -129,19 +129,21 @@ test('撤销后又做了新的一步，就不能再重做原来的', async (t) =
   assert.equal(await next(u), '换成另一张图', '再往前是打开书签那一步');
 });
 
-test('撤销时服务端跟着恢复：移出过的重新隐藏，删掉的连线回来，后来写的备注留着', async (t) => {
+test('撤销时服务端跟着恢复：移出只在本图生效，删掉的连线回来，后来写的备注留着', async (t) => {
   const ws = await openWorkspace(t);
   if (!ws) return;
   const u = await ws.window();
   await u.open('换挡');
   const hidden = async (name) => (await ws.get('/api/node?id=' + encodeURIComponent(fn(name)))).hidden;
-  // 展开范围里的函数移出后记为隐藏，再加入、再撤销，仍是隐藏的
+  // 撤销恢复局部排除，其他画布的函数保持可见。
   await u.remove('shift_leaf');
-  assert.equal(await hidden('shift_leaf'), true);
+  assert.equal(await hidden('shift_leaf'), false);
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
   await u.add('shift_leaf');
   assert.equal(await hidden('shift_leaf'), false);
   await u.undo();
-  assert.equal(await hidden('shift_leaf'), true);
+  assert.equal(await hidden('shift_leaf'), false);
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
   await u.undo();
   assert.equal(await hidden('shift_leaf'), false);
   assert.equal(await u.shown(), 'shift_leaf+shift_mid+shift_top');

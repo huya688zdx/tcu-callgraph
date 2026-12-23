@@ -32,6 +32,10 @@ async function source(url) {
 
 const legend = () => {
   const copy = document.getElementById('legend').cloneNode(true);
+  copy.querySelector('#clearLegend')?.remove();
+  for (const el of copy.querySelectorAll('[role=button]')) {
+    for (const attr of ['role', 'tabindex', 'aria-pressed', 'title']) el.removeAttribute(attr);
+  }
   for (const el of copy.querySelectorAll('*')) for (const { name } of [...el.attributes]) if (name.startsWith('data-i18n')) el.removeAttribute(name);
   // 导出的页面没有服务端也没有这些开关，图例只作说明
   for (const button of copy.querySelectorAll('button')) {
@@ -180,9 +184,18 @@ document.body.lastElementChild.onerror = () => { document.getElementById('fallba
 
 async function squeeze(text) {
   const bytes = new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 24576) out += btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))); // 3 的倍数，分段编码可直接相接
-  return out;
+  // 每 4 字节编码成 5 个 ASCII 字符。避开 <，压缩数据绝不可能截断 script 标签。
+  const pad = (4 - bytes.length % 4) % 4;
+  const codes = new Uint8Array(5 * (bytes.length + pad) / 4);
+  for (let i = 0, k = 0; i < bytes.length; i += 4, k += 5) {
+    let n = ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
+    for (let j = 4; j >= 0; j--) {
+      const digit = 35 + n % 85;
+      codes[k + j] = digit === 60 ? 120 : digit;
+      n = Math.floor(n / 85);
+    }
+  }
+  return pad + new TextDecoder().decode(codes);
 }
 
 /**
@@ -200,7 +213,16 @@ async function shell(title, content) {
 <script>
 addEventListener('error', (e) => document.getElementById('fallback')?.append(' (' + e.message + ')'));
 (async () => {
-  const bytes = Uint8Array.from(atob(document.getElementById('pack').textContent), (c) => c.charCodeAt(0));
+  const s = document.getElementById('pack').textContent;
+  const bytes = new Uint8Array((s.length - 1) / 5 * 4 - Number(s[0]));
+  for (let i = 1, k = 0; i < s.length; k += 4) {
+    let n = 0;
+    for (let j = 0; j < 5; j++) {
+      const c = s.charCodeAt(i++);
+      n = n * 85 + (c === 120 ? 60 : c) - 35;
+    }
+    for (let j = 3; j >= 0; j--) { bytes[k + j] = n; n >>>= 8; }
+  }
   const { css, body, name, data, code } = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
   document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
   document.body.insertAdjacentHTML('beforeend', body);

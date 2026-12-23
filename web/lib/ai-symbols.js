@@ -8,7 +8,9 @@
 
 const PATH = '(?:[^\\s`:*?"<>|]+/)*[^\\s/`:*?"<>|]+\\.(?:c|h|cc|hh|cpp|hpp|cxx|hxx|inc|s|asm)';
 const LINE = new RegExp(`^(${PATH})(?::L?|#L)(\\d+)(?:\\s*[-–~]\\s*L?(\\d+))?$`, 'i');
-const SYMBOL = new RegExp(`^(?:header::)?(${PATH})::(~?[\\w$]+(?:::~?[\\w$]+)*)(?:\\(\\s*\\))?$`, 'i');
+// 明确带有 :: 的文件编号可以包含空格，普通正文路径仍沿用较严格的判断。
+const EXPLICIT = PATH.replaceAll('\\s', '\\r\\n');
+const SYMBOL = new RegExp(`^(?:header::)?(${EXPLICIT})::(~?[\\w$]+(?:::~?[\\w$]+)*)(?:\\(\\s*\\))?$`, 'i');
 const FILE = new RegExp(`^${PATH}$`, 'i');
 const NAME = /^(~?[A-Za-z_]\w*(?:::~?\w+)*)(?:\(\s*\))?$/;
 

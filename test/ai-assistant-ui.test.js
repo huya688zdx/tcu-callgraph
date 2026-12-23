@@ -272,7 +272,9 @@ test('会改画布的入口先问一次，只对那一次有效；@ 从整个工
   assert.deepEqual(await browser.evaluate("[...aiSlashMenu.querySelectorAll('.mi:has(.e1)')].map(row => row.dataset.cmd)"), ['/present', '/labels', '/bookmark']);
   await type('');
   await browser.pressKey({ key: 'ArrowUp', code: 'ArrowUp', vk: 38 });
-  assert.match(await browser.evaluate('aiPromptInput.value'), /调用者/);
+  // ↑ 恢复的是用户实际看到的问题，内部工具指令只在发送时交给模型。
+  assert.equal(await browser.evaluate('aiPromptInput.value'), '把上下游加到画布：' + node.name);
+  assert.match(await browser.evaluate('sent.prompt'), /调用者/);
 });
 
 test('用量平时在模型菜单里，七成以上才显示在输入区；附加文件后上升，快满时给出下一步', async t => {

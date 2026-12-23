@@ -1,5 +1,7 @@
+import { usesGroups } from '../../web/lib/layout-mode.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { positionFields, omittedFields } from './positions.js';
 import { resolveGroupMode } from './store.js';
 import { normalizeExpansions } from './expansion.js';
 
@@ -16,10 +18,12 @@ export function normalizeViewScope(scope = {}) {
     return Number.isFinite(n) ? Math.max(0, Math.min(20, Math.trunc(n))) : fallback;
   };
   return {
+    ...positionFields(s.positions),
+    ...omittedFields(s.omitted),
     roots: sortStrings(s.roots),
     up: clampDepth(s.up, 1),
     down: clampDepth(s.down, 1),
-    group: groupMode !== 'flat',
+    group: usesGroups(groupMode),
     groupMode,
     vars: sortStrings(s.vars),
     hiddenVars: sortStrings(s.hiddenVars),
@@ -67,6 +71,8 @@ export function diffViewScopes(before = {}, after = {}) {
   const hiddenChanged = JSON.stringify(prev.hiddenVars) !== JSON.stringify(next.hiddenVars);
 
   const parts = [];
+  if (!isDeepStrictEqual(prev.omitted, next.omitted)) parts.push('调整画布移出项');
+  if (!isDeepStrictEqual(prev.positions, next.positions)) parts.push('调整节点位置');
   if (addedNodes.length) {
     const names = addedNodes.slice(0, 3).map(shortName).join('、');
     parts.push(`+${addedNodes.length} 个函数${names ? `（${names}${addedNodes.length > 3 ? '…' : ''}）` : ''}`);
@@ -78,7 +84,7 @@ export function diffViewScopes(before = {}, after = {}) {
   if (removedVars.length) parts.push(`-${removedVars.length} 个变量`);
   if (depthChanged) parts.push(`深度 ↑${next.up}↓${next.down}`);
   if (expansionDepthChanged) parts.push('调整局部展开层数');
-  if (layoutChanged) parts.push(`布局→${next.groupMode === 'period' ? '按轮次' : next.groupMode === 'flat' ? '扁平' : '按文件'}`);
+  if (layoutChanged) parts.push(`布局→${next.groupMode === 'period' ? '按轮次' : next.groupMode === 'levels' ? '按调用层级' : !usesGroups(next.groupMode) ? '扁平' : '按文件'}`);
   if (!parts.length && hiddenChanged) parts.push('更新变量显隐');
 
   return {

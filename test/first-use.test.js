@@ -148,7 +148,7 @@ test('选中函数后旁边四句话：数字说明会加几个，点一下就�
   assert.deepEqual(await lit(u), { nodes: 'shift_leaf,shift_mid,shift_top', lines: 2 }, '再点一下恢复，什么也没少');
 
   await answered(u, '数据流向哪里');
-  assert.equal(await notice(u), '已画出 2 个变量，加入 1 个函数');
+  assert.match(await notice(u), /^已画出 2 个变量，加入 1 个函数(?:，1 个在画面外)?$/);
   assert.equal(await u.evaluate("window.__cg.view.nodes.filter((n) => n.kind === 'var').map((n) => n.name).sort().join()"), 'g_press,g_speed');
   assert.deepEqual(await lit(u), { nodes: 'g_press,g_speed,press_show,shift_leaf,shift_mid', lines: 4 }, '一直标到变量另一头的函数');
   const panel = await u.evaluate("document.getElementById('dataflow').innerText.replace(/\\s+/g, ' ')");
@@ -218,14 +218,14 @@ test('图例的位置、大小和文字不变，点一下只看这一种线，�
   // 同一页里把按钮换回原来的写法，量两次：位置和大小都不能变
   const sizes = await u.evaluate(`(() => {
     const legend = document.getElementById('legend'), main = document.querySelector('main').getBoundingClientRect();
-    const measure = () => { const r = legend.getBoundingClientRect(); return [r.x - main.x, r.y - main.y, r.width, r.height, ...[...legend.children].map((el) => el.querySelector('em').getBoundingClientRect().x)].map(Math.round).join(); };
-    const text = legend.innerText.replace(/\\s+/g, ' ').trim(), now = measure(), buttons = [...legend.querySelectorAll('button')];
+    const measure = () => { const r = legend.getBoundingClientRect(); return [r.x - main.x, r.y - main.y, r.width, r.height, ...[...legend.children].filter(el => el.id !== 'clearLegend').map((el) => el.querySelector('em').getBoundingClientRect().x)].map(Math.round).join(); };
+    const text = legend.innerText.replace(/\\s+/g, ' ').trim(), now = measure(), buttons = [...legend.querySelectorAll('button[data-lines]')];
     const spans = buttons.map((b) => { const s = document.createElement('span'); s.append(...[...b.childNodes].map((n) => n.cloneNode(true))); b.replaceWith(s); return s; });
     const before = measure();
     spans.forEach((s, i) => s.replaceWith(buttons[i]));
     return { text, now, before };
   })()`);
-  assert.equal(sizes.text, '函数调用 数据流向 新增 删除');
+  assert.equal(sizes.text, '函数调用 数据流向 候选 / 未解析 回边 新增 删除');
   assert.equal(sizes.now, sizes.before);
   const pressed = () => u.evaluate("[...document.querySelectorAll('#legend [data-lines]')].map((b) => b.getAttribute('aria-pressed')).join()");
   const only = () => u.evaluate(`Promise.all([import('/lib/relation-focus.js'), import('/lib/scene-index.js'), import('/lib/state.js')]).then(([{ focusModel }, { sceneOf }, { state }]) => {
@@ -239,7 +239,7 @@ test('图例的位置、大小和文字不变，点一下只看这一种线，�
   await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('main.c::shift_mid'))");
   await u.settle();
   await u.click(button('数据流向'));
-  await u.br.waitFor("document.querySelector('#askBar [data-ask=\"data\"]')?.getAttribute('aria-pressed') === 'true'");
+  assert.equal(await u.evaluate("import('/lib/state.js').then(({state})=>state.ask)"), null);
   assert.equal(await pressed(), 'false,true');
 });
 

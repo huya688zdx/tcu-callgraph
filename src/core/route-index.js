@@ -15,7 +15,7 @@ const CELL = 96; // 查交点用的方格边长
 export const effort = { searches: 0, cells: 0, lines: 0 };
 
 /** 相同样式的虚线按世界坐标同相描边，可以汇流；虚线、实线和不同颜色分别占用走廊。 */
-export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') ? e.kind : 'direct'}|${e.change || 'existing'}${e.color ? '|' + e.color.toLowerCase() : ''}`;
+export const edgeStyleKey = (e) => `${e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-') ? e.kind : 'direct'}|${e.change || 'existing'}${e.color ? '|' + e.color.toLowerCase() : ''}${e.levelBack ? '|back' : ''}${e.levelEvidence ? '|' + e.levelEvidence : ''}`;
 /**
  * 哪些线可以走在同一条干线上：线型相同，而且是同一个函数发出的。
  * 不同调用方的线并在一起再分开，读者会从这条进、从那条出，看出一次并不存在的调用。

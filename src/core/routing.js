@@ -1217,6 +1217,38 @@ export function routeEdges(nodes, edges, opts = {}) {
   if (checkpoint) routes.restore(checkpoint);
 }
 
+// 两条相反方向的调用在框边共用一个端口时，出线看起来像在另一条箭头上分叉。
+// 仅在能找到无冲突替代路径时改出线。沿用当前路由器的障碍索引、线型与端口约束。
+export function separateCallPorts(nodes, edges) {
+  const incoming = new Map(), outgoing = new Map();
+  const calls = edges.filter(e => isCall(e) && e.from !== e.to && e.points?.length > 1);
+  for (const e of calls) {
+    for (const [map, id] of [[incoming, e.to], [outgoing, e.from]]) {
+      if (!map.has(id)) map.set(id, []);
+      map.get(id).push(e);
+    }
+  }
+  const used = (map, id, p, end) => map.get(id)?.some(edge => samePort(edge.points.at(end), p));
+  let obstacles, remaining = 40;
+  for (const e of calls) {
+    if (e.custom || e.fromSide || e.toSide || !used(incoming, e.from, e.points[0], -1)) continue;
+    if (!remaining--) break;
+    obstacles ??= new ObstacleIndex(nodes);
+    const a = obstacles.get(e.from), b = obstacles.get(e.to);
+    if (!a || !b) continue;
+    const ka = obstacles.number(e.from), kb = obstacles.number(e.to);
+    const ctx = createContext(nodes, { obstacles });
+    for (const other of edges) if (other !== e && other.points?.length) ctx.routes.add(other, other.points, RouteIndex.OVERLAP);
+    const it = { e, a, b, ka, kb, style: ctx.routes.styleOf(e) };
+    const start = leadsOut(e, a, ka, 0, SIDES, LEADS, obstacles, PLAIN).filter(p => !used(incoming, e.from, p.port, -1));
+    const goal = leadsOut(e, b, kb, 1, SIDES, LEADS, obstacles, PLAIN).filter(p => !used(outgoing, e.to, p.port, 0));
+    const path = routeThroughGaps(it, start, goal, ctx, true)?.points;
+    if (!path || path.some(([x,y]) => x < 0 || y < 0) || crossesEndpoints(path, a, b) ||
+        obstacles.pathBlocked(path, ka, kb) || foreignOverlap(ctx, it, path)) continue;
+    e.points = path;
+  }
+}
+
 /** 收集一组边当前折线里的水平/垂直线段（供增量路由做避让约束） */
 export function collectSegments(edges) {
   const h = [];

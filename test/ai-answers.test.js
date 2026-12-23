@@ -20,7 +20,7 @@ const ANSWER = `\`${shiftId('x223')}\` 由 \`Task_10ms\` 触发，三款都有 \
 
 顺序是 \`${taskId('x223')}\` → \`${shiftId('x223', 'Shift_Main')}\` → \`${shiftId('x223')}\`。`;
 
-async function answersPage(t, { width = 1400, height = 800 } = {}) {
+async function answersPage(t, { width = 1400, height = 800, tail = '' } = {}) {
   try { resolveChromePath(); } catch (error) { t.skip(error.message); return null; }
   const bench = await toolBench(t, threeVehicles(), { prepare: (root) => {
     git(root, 'init', '-q'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base');
@@ -30,7 +30,7 @@ async function answersPage(t, { width = 1400, height = 800 } = {}) {
   await bench.post('/api/page', { roots: [taskId('x223')], up: 0, down: 3 });
   const about = id => ({ role: 'user', text: '这是什么', sentContext: [{ icon: 'fn', name: id.split('::').pop(), id }] });
   await bench.post('/api/ai/chats', { activeId: 'one', threads: [
-    { id: 'one', title: '一款', updatedAt: 3, messages: [about(shiftId('x223')), { role: 'assistant', text: ANSWER, completed: true }] },
+    { id: 'one', title: '一款', updatedAt: 3, messages: [about(shiftId('x223')), { role: 'assistant', text: ANSWER + tail, completed: true }] },
     { id: 'all', title: '三款', updatedAt: 2, messages: [{ role: 'user', text: '都有哪些' }, { role: 'assistant', text: ANSWER, completed: true }] },
   ] });
   const browser = await launchCdp({ url: bench.srv.baseUrl, width, height });
@@ -78,12 +78,14 @@ test('同名的函数和文件标出是哪一个；这一问没有限定车型�
 });
 
 test('源码就地展开：引用的行、未提交的旧行、所在函数；Esc 逐个收起，焦点和位置还原，不关助手', async t => {
-  const page = await answersPage(t, { height: 560 });
+  // Windows 与 Linux 字体行高不同，明确提供足够长的正文，并核实初始位置不是被浏览器钳到 0。
+  const page = await answersPage(t, { height: 560, tail: '\n\n补充说明。'.repeat(6) });
   if (!page) return;
   const { browser, key, thread } = page;
   const src = n => `document.querySelectorAll('.ai-msg-text .src')[${n}]`;
   const rows = () => browser.evaluate("[...document.querySelectorAll('.ex .cl')].map(r => [r.className, r.children[0].textContent, r.children[1].textContent.trim()])");
-  await browser.evaluate(`aiMessages.scrollTop = 20; ${src(0)}.focus({ preventScroll: true }); ${src(0)}.click()`);
+  assert.equal(await browser.evaluate('aiMessages.scrollTop = 20; aiMessages.scrollTop'), 20);
+  await browser.evaluate(`${src(0)}.focus({ preventScroll: true }); ${src(0)}.click()`);
   await browser.waitFor("document.querySelectorAll('.ex .cl').length > 5");
   const shown = await rows();
   assert.deepEqual(shown.filter(([kind]) => kind !== 'cl'), [['cl del', '6', 'g_Ratio = g_Slip + gear + 1;'], ['cl ins on', '6', 'g_Ratio = g_Slip + gear + 7;']]);

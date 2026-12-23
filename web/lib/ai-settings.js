@@ -84,6 +84,11 @@ const BOOKMARK_COMMAND = '/bookmark';
 
 const LABELS_FOLLOWUP = { label: 'ai.follow.labels', prompt: 'ai.quickPrompt.labels', edit: true };
 const FOLLOWUPS = new Map([
+  ['inspect_function', [
+    { label: 'ai.follow.callers', prompt: 'ai.action.callers' },
+    { label: 'ai.follow.indirect', prompt: 'ai.action.indirect' },
+    LABELS_FOLLOWUP,
+  ]],
   ['add_to_canvas', [
     LABELS_FOLLOWUP,
     { label: 'ai.follow.tidy', prompt: 'ai.action.tidy', edit: true },
@@ -357,7 +362,8 @@ const answers = createAnswers({
   thread: messagesEl, panel: drawer, popovers, messages: () => activeThread().messages, report: setChatStatus, onGrow: grew, steady: run => talk.hold(run),
   openCard: (el, found) => cards.open(el, found), openWindow: (place, at) => sources.open(place, at), openList: (spec, at) => openList(spec, at),
   markPath: (overlay, el) => link.toggle({ ...overlay, origin: originOf(el) }),
-  onPeek: () => talk.places.changed(),
+  // 展开/收起会主动调整阅读位置，更新锚点，避免下一次量高度时回到底部。
+  onPeek: () => talk.places.take(() => {}),
   onCanvasChange: () => { figures.syncCanvas(); cards.refresh(); if (lower.el) markCanvas(lower.el); repaintBlank(); },
   onWidth: () => logs.fit(),
 });
@@ -1723,8 +1729,11 @@ const composer = createComposer({
     usageBody: () => { const { metrics, messages } = activeThread(), measured = metrics || messages.findLast(message => message.metrics)?.metrics; return usageBody(currentUsage(), { total: messages.length, measured: measured?.estimated ? null : measured, busy: runsHere() || Boolean(compacting), act: { compact: () => { popovers.close(); void compactChat(); }, carry: carryOver, settings: () => { popovers.close(); openSettings('model'); config.focus('window'); } } }); },
     restored: () => (restoredTurn?.threadId === activeChatId && restoredTurn?.projectId === chatProjectId ? restoredTurn : null),
     edited() { const { value } = composer.input; if (restoredTurn && (!value || (restoredTurn.retryOf && value.trim() !== restoredTurn.draft))) restoredTurn = null; },
-    lastQuestion: () => activeThread().messages.findLast(message => message.role === 'user')?.text || '',
-    followups, send: (text, { context, ...options } = {}) => sendPrompt(text, context ?? composer.context(), options), stop: stopAnswer, command: runCommand,
+    lastQuestion() {
+      const previous = activeThread().messages.findLast(message => message.role === 'user');
+      return previous?.show || previous?.text || '';
+    },
+    thread: activeThread, followups, send: (text, { context, ...options } = {}) => sendPrompt(text, context ?? composer.context(), options), stop: stopAnswer, command: runCommand,
     search: (text, limit) => api.aiSearch(text, limit), locate: locateItem, highlight: highlightItem,
     openImage: image => openImageLightbox(image.dataUrl, `${image.label} (${image.width}×${image.height})`),
     still: paint => talk.places.still(paint), attached: repaintBlank, say,

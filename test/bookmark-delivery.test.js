@@ -47,11 +47,15 @@ test('数据库被别的程序占着时切换书签，放开后草稿补上', as
   const u = await edited(ws);
   await u.panel();
   const db = new DatabaseSync(path.join(ws.dir, 'callgraph.db'));
-  t.after(() => db.close());
-  db.exec('BEGIN IMMEDIATE');
-  await u.open('油压');
-  await waitToast(u, '数据库正被其他程序占用');
-  db.exec('ROLLBACK');
+  // 工作区的 after 先注册，届时就要删除目录。Windows 上必须先关掉这里的第二个连接。
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    await u.open('油压');
+    await waitToast(u, '数据库正被其他程序占用');
+    db.exec('ROLLBACK');
+  } finally {
+    db.close();
+  }
   await waitToast(u, '已存成草稿');
   await u.settle();
   assert.deepEqual([await ws.page(), await ws.drafts()], ['油压 | oil_top /  / file', { 换挡: mine }]);

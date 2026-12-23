@@ -158,12 +158,12 @@ test('同端点同线型的重复调用按各自指定的连接面布线', () =>
     [[[140, 62], [400, 242]], [[80, 84], [460, 220]]]);
 });
 
-test('ELK 已有的同源调用通道合并，函数指针调用使用相同的可见线型', () => {
+test('ELK 已有的同源调用通道合并，目标明确的函数指针调用使用相同的可见线型', () => {
   const nodes = [{ id: 's', x: 100, y: 0, w: 100, h: 40 },
     { id: 'a', x: 300, y: 300, w: 100, h: 40 }, { id: 'b', x: 500, y: 300, w: 100, h: 40 }];
   const edges = [
     { from: 's', to: 'a', kind: 'direct', points: [[150, 40], [150, 100], [350, 100], [350, 300]] },
-    { from: 's', to: 'b', kind: 'fnptr', points: [[150, 40], [150, 120], [550, 120], [550, 300]] },
+    { from: 's', to: 'b', kind: 'fnptr', resolution: 'exact', points: [[150, 40], [150, 120], [550, 120], [550, 300]] },
   ];
   const positions = structuredClone(nodes);
   improveEdgeRoutes({ nodes, edges, layoutDirection: 'DOWN' }, edges);
@@ -174,6 +174,12 @@ test('ELK 已有的同源调用通道合并，函数指针调用使用相同的�
   assert.ok(paths.every((p) => p.includes('mk-direct') && !p.includes('stroke-dasharray')), '导出也统一为函数调用实线');
   const cliPaths = buildSVGFromLayout({ nodes, edges, width: 700, height: 700 }).match(/<path[^>]*data-from="s"[^>]*>/g);
   assert.ok(cliPaths.every((p) => p.includes('mk-direct') && !p.includes('stroke-dasharray')), '命令行导出与画布相同');
+  edges[1].resolution = 'possible';
+  for (const render of [exportSvg, buildSVGFromLayout]) {
+    const svg = render({ nodes, edges, width: 700, height: 700 });
+    assert.match(svg, /<path[^>]*data-evidence="possible"[^>]*data-to="b"/);
+    assert.doesNotMatch(svg, /<path[^>]*data-evidence="possible"[^>]*data-to="a"/);
+  }
 });
 
 test('虚实线、不同颜色挤在同一出口时各走各的走廊，手工折线不动', () => {

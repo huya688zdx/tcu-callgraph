@@ -384,7 +384,7 @@
   .variant-picker[hidden] { display: none; }
   .variant-picker .fsel-btn > span { max-width: 22em; overflow: hidden; text-overflow: ellipsis; }
   #results li.same-name { margin-left: 8px; padding: 3px 8px; border-left: 2px solid #E3E1D8; border-radius: 0 7px 7px 0; }
-  #results li.same-name .fn { color: #888780; font-size: 11.5px; font-weight: 400; overflow-wrap: anywhere; }
+  #results li.same-name .fn { color: #625F57; font-size: 11.5px; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
   #results li.outside .fn, #results li.outside .meta, .edge-item.outside > span { opacity: .66; }
 
   #results { list-style: none; margin: 0; padding: 0; }
@@ -605,6 +605,31 @@
   #legend button:hover { background: #EFEDE6; color: #23231F; }
   #legend button[aria-pressed="true"] { background: #E6F1FB; color: #0C447C; font-weight: 600; }
   #legend button:focus-visible { outline: 2px solid #185FA5; }
+  #legend #lg-candidate { width:24px; border:0; height:2px; background:repeating-linear-gradient(to right,#B75C06 0 11px,transparent 11px 15px,#B75C06 15px 17px,transparent 17px 21px); }
+  #legend #lg-back { border-color:#803FAB; }
+  #clearLegend { pointer-events:auto; color:#0C477C; font-size:11px; padding:1px 6px; border-color:#a9c5e2; }
+  #clearLegend[hidden] { display:none; }
+  main:has(#addNotice:not([hidden]) .primary) #locateAdded { display:none; }
+  #locateAdded { position:absolute; left:12px; bottom:65px; z-index:4; max-width:calc(100% - 24px);
+    padding:5px 9px; background:#F2F8FF; color:#134B86; border:1px solid #9EBFDF; border-radius:6px; }
+  #dragUnlockHint { position:fixed; z-index:80; pointer-events:none; padding:6px 10px; font-size:12px;
+    max-width:calc(100vw - 20px); background:#173952; color:white; border-radius:6px; box-shadow:0 2px 6px #18344925; }
+  #labelPanel .lbl-detect { width:100%; background:#EFF7FF; border:1px solid #BCD7F1; color:#164E86;
+    padding:6px; white-space:normal; overflow-wrap:anywhere; }
+  .quick-actions { display:flex; flex-wrap:wrap; gap:4px; margin:7px 0; }
+  .quick-actions button { font-size:11.5px; padding:4px 6px; border:1px solid #D1E1F1; color:#185FA5; background:#F3F9FF; }
+  .quick-actions button:disabled { color:#657582; background:white; }
+  .search-counts { font-size:11px; color:#4B6981; white-space:nowrap; margin-left:4px; }
+  #results li .meta .definition-link { display:block; height:auto; font-size:11.5px; line-height:1.5; }
+  #results li.same-name { margin-left:6px; padding:6px 8px; border-left:2px solid #C7D9EF; background:#F8FAFC; border-radius:6px; }
+  #results li.same-name:hover { background:#ECF5FD; }
+  #labelPanel .lbl-adds { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr)); gap:5px; }
+  #labelPanel .lbl-adds .lbl-add { text-align:start; padding:6px; line-height:1.4; height:auto; white-space:normal; overflow-wrap:anywhere; }
+  #labelPanel .lbl-add small { display:block; font-size:10.5px; margin-top:3px; font-weight:400; color:#566574; }
+  #labelPanel .lbl-mode summary { color:#395C79; font-size:11.5px; cursor:pointer; padding-bottom:4px; }
+  #labelPanel .lbl-head { font-weight:600; border-left:3px solid #185FA5; color:#143E60; padding:7px 9px; background:#F0F7FC; }
+  .tn.fn .nm { font-family:Consolas,monospace; }
+  .tn.fn.shown .nm:before { content:'● '; color:#34854F; font-size:9px; }
 
   /* 文件区自己滚：aside 固定占满一列，避免 aside 与 tree-sec 两条滚动条叠在一起 */
   .tree-sec { flex: 1 1 0; min-height: 0; overflow: auto; }
@@ -699,6 +724,19 @@
     .tn.fn:not(:hover):not(:focus-within) .add-function[aria-expanded="false"] { opacity: 0; }
   }
   .tn.fn .add-function:hover, .tn.fn .add-function[aria-expanded="true"] { background: #E6F1FB; border-color: #B5D4F4; color: #185FA5; }
+  button.definition-link { min-width:0; max-width:100%; background:transparent; color:#185FA5; font:12px/1.5 Consolas,monospace;
+    white-space:normal; overflow-wrap:anywhere; text-align:start; border:0; padding:1px 2px; }
+  button.definition-link:hover, button.definition-link:focus-visible { text-decoration:underline; background:#E6F1FB; }
+  .tn.fn button.definition-link { flex:none; font-weight:600; }
+  #definitionPreview:not([hidden]) { position:absolute; inset:auto 8px 8px; z-index:9; max-height:44%; padding:10px;
+    background:#FFF; border:1px solid #B7C7D3; border-radius:8px; box-shadow:0 3px 20px #283B4F24;
+    display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); gap:8px; }
+  #definitionPreview .source-actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; max-width:190px; }
+  #definitionPreview strong { overflow-wrap:anywhere; align-self:center; }
+  #definitionPreview .df-code { grid-column:1/-1; overflow:auto; max-height:30vh; margin:0; }
+  #definitionPreview [aria-current] { background:#FFF1BE; }
+  #variantReason { display: block; text-align: start; border: 0; background: transparent; padding: 3px 0 6px; color: #185FA5; font-size: 11px; }
+  #variantReason[hidden] { display: none; }
   .results-list { list-style: none; margin: 0 0 6px; padding: 0; }
   .results-list:empty { display: none; }
   .results-list li { padding: 5px 6px; border-radius: 6px; cursor: pointer; background: #F7F6F2; margin-bottom: 3px; }
@@ -1121,11 +1159,13 @@
     display: inline-flex; align-items: center; font-size: 11.5px; color: #5F5E5A; padding: 0 8px;
   }
   #bookmarkDiscard[hidden] { display: none; }
-  /* 窗口不够宽时只留图标，少占一行 */
-  @media (max-width: 1599px) {
-    #bookmarkDiscard span { display: none; }
-  }
-  @media (min-width: 1600px) { #bookmarkDiscard svg { display: none; } }
+  #bookmarkDiscard svg { display:none; }
+  #bookmarkDiscard:hover:enabled { color:#ad301a; background:#fff1ee; }
+  #visibilityActions { line-height:1.45; color:#536276; font-size:12px; flex:none; border-top:1px solid #e3e8ef; }
+  #visibilityActions summary { cursor:pointer; }
+  #visibilityActions button { width:100%; padding:5px; margin:2px 0; white-space:normal; }
+  #visibilityActions p { margin:.45em 0; }
+  #hideInProject { color:#993514; }
   .bm-summary {
     margin: 10px 12px 0; padding: 8px 10px; border: 1px solid #DFEAF4;
     border-radius: 8px; background: #F4F8FC; color: #124B71; font-size: 12px;
@@ -1351,13 +1391,14 @@
           <option value="file" data-i18n="btn.group">文件分组</option>
           <option value="period" data-i18n="toolbar.layoutPeriod">周期泳道</option>
           <option value="flat" data-i18n="toolbar.layoutFlat">平铺</option>
+          <option value="levels" data-i18n="toolbar.layoutLevels">调用层级</option>
         </select>
         <select id="parserSelect" class="toolbar-select" aria-label="解析引擎" data-i18n-aria-label="toolbar.parser" data-i18n-title="toolbar.parser" hidden></select>
         <span id="variantPicker" class="variant-picker" hidden></span>
         <button id="buildConfigBtn" type="button" title="选择机种构建配置（.cproject / .mak / QAC）、设置便携版 Clang 路径或导出 compile_commands.json" data-i18n-title="build.hint" hidden data-i18n="build.button">⚙ 构建配置</button>
       </div>
       <div class="tool-group">
-        <button id="resetLayout" class="primary" title="使用 ELK 重新计算节点与连线路径" data-i18n-title="toolbar.relayoutHint" data-i18n="btn.reset">重新排版</button>
+        <button id="resetLayout" title="重新排列整张图，清除手拖位置。可按 Ctrl+Z 撤销" data-i18n-title="toolbar.relayoutHint" data-i18n="btn.reset">重新排版</button>
         <button id="clearCanvas" type="button" disabled data-i18n="timeline.kindClearCanvas">清空画布</button>
       </div>
       <div class="top-actions" aria-label="工程工具" data-i18n-aria-label="toolbar.projectTools">
@@ -1390,16 +1431,18 @@
             <p><span data-i18n="help.details">查看函数 / 变量详情</span><kbd data-i18n="help.clickNode">单击节点</kbd></p>
             <p><span data-i18n="help.clearSelection">取消选中</span><kbd data-i18n="help.clearSelectionKeys">单击画布空白处 / Esc</kbd></p>
             <p><span data-i18n="help.trace">追踪两个节点间已有的连线路径</span><kbd data-i18n="help.traceKeys">Ctrl+依次点击两个节点 · Esc 清除</kbd></p>
-            <p><span data-i18n="help.addSearch">搜索结果加入画布</span><kbd data-i18n="help.addSearchKeys">单击 · 双击单独打开</kbd></p>
-            <p><span data-i18n="help.moveNode">移动函数 / 变量</span><kbd data-i18n="help.moveNodeKeys">双击选中后拖动</kbd></p>
-            <p><span data-i18n="help.moveGroup">整体移动文件 / 目录</span><kbd data-i18n="help.moveGroupKeys">双击标题选中后拖动</kbd></p>
+            <p><span data-i18n="help.addSearch">搜索结果加入画布</span><kbd data-i18n="help.addSearchKeys">单击或回车选取，已在图中则定位</kbd></p>
+            <p><span data-i18n="help.moveNode">移动函数 / 变量</span><kbd data-i18n="help.moveNodeKeys">双击解锁，再拖动</kbd></p>
+            <p><span data-i18n="help.moveGroup">整体移动文件 / 目录</span><kbd data-i18n="help.moveGroupKeys">双击标题解锁，再拖动</kbd></p>
             <p><span data-i18n="help.moveMode">移动状态</span><kbd data-i18n="help.moveModeKeys">外圈流动虚线 · 空白处 / Esc 退出</kbd></p>
             <p><span data-i18n="help.groupDrag">层级拖动</span><kbd data-i18n="help.groupDragKeys">Shift 暂停吸附 · Esc 撤回</kbd></p>
-            <p><span data-i18n="help.adjustEdge">调整连线</span><kbd data-i18n="help.adjustEdgeKeys">双击选中后拖动线段</kbd></p>
+            <p><span data-i18n="help.adjustEdge">调整连线</span><kbd data-i18n="help.adjustEdgeKeys">双击解锁，再拖动线段</kbd></p>
             <p><span data-i18n="help.reconnect">重新连接端点</span><kbd data-i18n="help.reconnectKeys">双击连线后拖动圆点</kbd></p>
             <p><span data-i18n="help.moveLabel">移动标签</span><kbd data-i18n="help.moveLabelKeys">直接拖动标签</kbd></p>
             <p><span data-i18n="help.manualEdge">手动连接节点</span><kbd data-i18n="help.manualEdgeKeys">Shift+拖动节点到目标</kbd></p>
             <p><span data-i18n="help.multiSelect">选择多个节点</span><kbd data-i18n="help.multiSelectKeys">Shift+单击节点 / Shift+框选空白处</kbd></p>
+            <p><span data-i18n="help.localDelete">从本图移出</span><kbd>Delete</kbd></p>
+            <p><span data-i18n="help.projectHide">全工程隐藏（确认后生效）</span><kbd>Shift+Delete</kbd></p>
             <p><span data-i18n="help.undo">撤销 / 回退视图</span><kbd>Ctrl+Z</kbd></p>
             <p><span data-i18n="help.selectAll">全选同类组件 / 退出全选</span><kbd>Ctrl+A / Esc</kbd></p>
             <p><span data-i18n="help.redo">重做修改</span><kbd>Ctrl+Shift+Z</kbd></p>
@@ -1425,6 +1468,13 @@
       <ul id="results" class="results-list"></ul>
       <div id="tree"><div class="empty" data-i18n="tree.loading">加载中…</div></div>
     </div>
+    <details id="visibilityActions" class="sec">
+      <summary data-i18n="project.visibility">移出与隐藏</summary>
+      <p data-i18n="project.localHint"></p>
+      <button type="button" id="showOmitted" data-i18n="project.showOmitted"></button>
+      <button type="button" id="hideInProject" data-i18n="project.hide"></button>
+      <button type="button" id="unhideProject" data-i18n="project.restore"></button>
+    </details>
   </aside>
 
   <main>
@@ -1449,6 +1499,8 @@
       </div>
       <p id="emptyGuideExample" hidden><span data-i18n="canvas.example">现在打开的是自带的示例工程。</span><button id="emptyGuideOwn" type="button" data-i18n="canvas.openOwn">打开我的工程</button></p>
     </section>
+    <section id="definitionPreview" aria-live="polite" hidden></section>
+    <button id="locateAdded" type="button" hidden></button>
     <div id="multiSelectBar" hidden>
       <span id="multiSelectCount" role="status"></span>
       <button id="multiSelectRemove" class="primary" type="button" data-i18n="canvas.removeSelected">移出画布 (Del)</button>
@@ -1459,6 +1511,8 @@
       <div id="legend">
         <button type="button" data-lines="call" aria-pressed="false" title="只看函数调用，再点一下恢复" data-i18n-title="legend.callHint"><i id="lg-call" style="border-color:#2C2C2A"></i><em data-i18n="legend.call">函数调用</em></button>
         <button type="button" data-lines="data" aria-pressed="false" title="只看数据流向，再点一下恢复。写入函数 → 变量 → 读取函数，双箭头表示读写" data-i18n-title="legend.dataHint"><i id="lg-var" style="border-color:#2C2C2A;border-top-style:dashed"></i><em data-i18n="legend.var">数据流向</em></button>
+        <span data-i18n-title="legend.candidateHint"><i id="lg-candidate"></i><em data-i18n="legend.candidate">候选 / 未解析</em></span>
+        <span><i id="lg-back"></i><em data-i18n="legend.back">回边</em></span>
         <span><i id="lg-added" style="border-color:#D9303E"></i><em data-i18n="legend.added">新增</em></span>
         <span><i id="lg-del"><svg viewBox="0 0 20 8" width="16" height="8" aria-hidden="true"><line x1="0" y1="4" x2="20" y2="4" stroke="currentColor" stroke-width="2"/><path d="M8 1l4 6M12 1l-4 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></i><em data-i18n="legend.deleted">删除</em></span>
       </div>
@@ -1473,7 +1527,7 @@
       <div id="addNotice" role="status" hidden></div>
       <div id="askBar" role="toolbar" hidden></div>
       <div id="canvasBar" role="toolbar" aria-label="画布" data-i18n-aria-label="view.bar" hidden>
-        <button id="undoBtn" type="button" disabled><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3L2.5 6l3 3M2.8 6H10a3.5 3.5 0 0 1 0 7H6"/></svg><span data-i18n="common.undo">撤销</span></button>
+        <button id="undoBtn" aria-keyshortcuts="Control+z Meta+z" type="button" disabled><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3L2.5 6l3 3M2.8 6H10a3.5 3.5 0 0 1 0 7H6"/></svg><span data-i18n="common.undo">撤销</span></button>
         <button id="redoBtn" type="button" hidden><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3l3 3-3 3M13.2 6H6a3.5 3.5 0 0 0 0 7h4"/></svg><span data-i18n="redo.button">重做</span></button>
         <span class="sep"></span>
         <button id="zoomOut" type="button" aria-label="缩小" title="缩小（Ctrl+滚轮）" data-i18n-aria-label="view.zoomOut" data-i18n-title="view.zoomOutHint">−</button>
@@ -1861,7 +1915,7 @@
       <button class="modal-close" data-close="bookmarkModal" aria-label="关闭" data-i18n-aria-label="common.close">&times;</button>
     </div>
     <div id="bookmarkSummary" class="bm-summary"></div>
-    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存：入口、加入的函数、深度、分组、变量。标注、标签和隐藏的函数属于整个工程，拖动的位置不保存。</p>
+    <p class="save-hint" data-i18n="bookmark.scopeHint">书签保存入口、函数、深度、分组、变量、节点位置和本图移出项。备注、标签和全工程隐藏项共享。手调折点和框大小不随书签保存。</p>
     <div class="modal-body" id="bookmarkList"></div>
     <div id="bookmarkFeedback" class="bm-feedback" role="status"></div>
     <div class="modal-foot">

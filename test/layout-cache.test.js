@@ -102,3 +102,17 @@ test('布局线程重复同一请求时直接返回上次结果', async () => {
   assert.deepEqual(second, first);
   assert.ok(ms < 60, `命中用了 ${ms.toFixed(1)} ms`);
 });
+
+test('排版缓存区分手动锚点、自动重排和不同车型的证据', async () => {
+  const cache = new LayoutCache(), { nodes, edges } = demo();
+  const run = opts => cachedLayout(nodes, edges, opts, { cache });
+  const auto = await run({});
+  const anchors = auto.nodes.map(({id,x,y}) => [id, x + 88, y + 51]);
+  assert.notEqual(layoutKey(nodes, edges), layoutKey(nodes, edges, { anchors }));
+  const saved = await run({ anchors });
+  assert.deepEqual(saved.nodes.map(({id,x,y}) => [id,x,y]), anchors);
+  assert.deepEqual(await run({}), auto);
+  assert.deepEqual(await run({ anchors }), saved);
+  const uncertain = edges.map((e,i)=>i ? e : { ...e, ambiguous: true });
+  assert.notEqual(layoutKey(nodes, edges), layoutKey(nodes, uncertain));
+});

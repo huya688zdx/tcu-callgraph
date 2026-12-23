@@ -212,7 +212,14 @@ export function createPost({ about, view, undo, figure, link: canvas, act, histo
     el.paint = () => {
       const n = message.evidence?.length || 0, m = unread(box, message).length;
       words.hidden = !n && !m;
+      const first = message.evidence?.[0];
       words.textContent = n ? t('ai.end.based', { n }) + (m ? t('ai.end.alsoUnread', { n: m }) : '') : t('ai.end.onlyUnread', { n: m });
+      if (first) {
+        const range = ':' + first.startLine + (first.endLine !== first.startLine ? '–' + first.endLine : '');
+        words.title = message.evidence.map(item => item.file + ':' + item.startLine + '–' + item.endLine).join('\n');
+        const file = first.file.split('/').at(-1);
+        words.append(h('span.path', null, ' · ' + file + range));
+      } else words.removeAttribute('title');
     };
     return el;
   }

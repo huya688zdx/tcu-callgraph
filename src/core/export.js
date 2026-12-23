@@ -1,4 +1,4 @@
-import { edgeCaption, isDataEdge, svgEdgeStroke } from '../../web/lib/edge-flow.js';
+import { edgeCaption, isDataEdge, svgEdgeStroke, edgeStyle, evidenceColors } from '../../web/lib/edge-flow.js';
 /**
  * 导出：Excel 多 sheet / 单文件 HTML / SVG
  */
@@ -29,7 +29,7 @@ export function buildSVGFromLayout(laid) {
   const W = maxX - minX + pad * 2;
   const H = maxY - minY + pad * 2;
   const out = [];
-  const C = { direct: '#2C2C2A', var: '#2C2C2A', added: '#D9303E' };
+  const C = { ...evidenceColors, direct: '#2C2C2A', var: '#2C2C2A', added: '#D9303E' };
 
   out.push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="${minX - pad} ${minY - pad} ${W} ${H}" font-family="Segoe UI, Microsoft YaHei, sans-serif">`
@@ -46,7 +46,7 @@ export function buildSVGFromLayout(laid) {
 
   for (const e of laid.edges) {
     const d = roundedPathD(e.points, 0);
-    const style = e.change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
+    const style = edgeStyle(e);
     const c = C[style];
     out.push(svgEdgeStroke(e, d, c, 1.3, `mk-${style}`, `data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));

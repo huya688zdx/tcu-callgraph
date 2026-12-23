@@ -53,26 +53,30 @@ let saveTimer = null;
 let pendingEdge = null;
 let pendingProjectId = null;
 
+let savingEdit = null;
 function flushPendingSave() {
-  if (!saveTimer) return;
+  if (!saveTimer) return savingEdit;
   clearTimeout(saveTimer);
   saveTimer = null;
-  const edge = pendingEdge;
-  const projectId = pendingProjectId;
-  pendingEdge = null;
-  if (edge) commit(edge, projectId);
+  const edge = pendingEdge, projectId = pendingProjectId;
+  pendingEdge = pendingProjectId = null;
+  const saving = savingEdit = commit(edge, projectId);
+  saving.finally(() => { if (savingEdit === saving) savingEdit = null; });
+  return saving;
 }
 
-function scheduleCommit(edge, delay = 160) {
-  flushPendingSave();
+function scheduleCommit(edge, delay = 250) {
+  if (pendingEdge === edge) clearTimeout(saveTimer);
+  else flushPendingSave();
   pendingEdge = edge;
-  const projectId = pendingProjectId = state.view?.projectId;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    pendingEdge = null;
-    commit(edge, projectId);
-  }, delay);
+  pendingProjectId = state.view?.projectId;
+  saveTimer = setTimeout(flushPendingSave, delay);
 }
+
+// 替换面板或切图会直接移除输入框，浏览器未必会派发 change。
+hooks.flushLabelEdits = flushPendingSave;
+window.addEventListener?.('pagehide', flushPendingSave);
+document.addEventListener?.('visibilitychange', () => { if (document.hidden) flushPendingSave(); });
 
 function nodeName(id) {
   const n = state.view?.nodes.find((x) => x.id === id);
@@ -104,7 +108,7 @@ async function commit(edge, projectId = state.view?.projectId) {
   draw();
   try {
     await persistLabels(edge, projectId);
-    if (state.view?.projectId === projectId) pushHistory({ key: 'step.labels' });
+    if (state.view?.projectId === projectId && state.view.edges.includes(edge)) pushHistory({ key: 'step.labels' });
     return true;
   } catch (error) {
     alert(t('label.notSaved', { error: error.message }));
@@ -394,7 +398,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   }
   if (notifySelection) document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: aiDetail }));
   if (connPick !== edge || connMode !== 'fixed' || selLabel) connPick = null;
-  if (detectResult && (detectResult.edge !== edge || detectResult.labelId !== selLabel?.id)) detectResult = null;
+  if (detectResult && (detectResult.edge !== edge || detectResult.labelId !== (selLabel?.id ?? null))) detectResult = null;
   const focusName = trunkHits && state.trunkFocusNode ? nodeName(state.trunkFocusNode) : null;
   const caption = focusName && activeBranches.size > 1 ? `${focusName} · ${t('trunk.highlighted', { n: activeBranches.size })}`
     : allTrunk ? t('trunk.highlightedAll', { n: trunkHits.length })
@@ -448,18 +452,17 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
           ? `<div class="field"><label for="lblNum">${t('label.mode')}</label><input id="lblNum" type="number" min="1" max="999" value="${selLabel.num}"></div>`
           : `<div class="field"><label for="lblText">${isTask ? t('label.periodText') : t('label.text')}</label><input id="lblText" type="text" maxlength="40" value="${esc(selLabel.text || '')}"></div>${quickCallNums}${quickTaskPeriods}`
       }
-      ${isConn ? `<div class="lbl-mode">
-        <div class="lbl-mode-title">${t('label.numberRule')}</div>
+      ${isConn ? `<details class="lbl-mode">
+        <summary>${t('label.numberRule')}</summary>
         <div class="lbl-segs" role="group" aria-label="${t('label.connRule')}">
           <button type="button" class="lbl-seg${connMode === 'fixed' ? ' on' : ''}" data-mode="fixed" aria-pressed="${connMode === 'fixed'}">${t('label.mode.fixed')}</button>
           <button type="button" class="lbl-seg${connMode === 'renumber' ? ' on' : ''}" data-mode="renumber" aria-pressed="${connMode === 'renumber'}">${t('label.mode.renumber')}</button>
         </div>
-      </div>` : ''}
+      </details>` : ''}
       ${isCall || isFree ? '' : `<div class="field">
         <label for="lblNote">${t('label.optionalNote')}</label>
         <input id="lblNote" type="text" maxlength="80" value="${esc(selLabel.note || '')}">
       </div>`}
-      ${isTask ? taskDetection() : ''}
       <details class="lbl-style-more">
         <summary>${t('label.styleMore')}</summary>
         <div class="field">
@@ -483,17 +486,19 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   const addArea = `<section class="lbl-add-area">
     <h4>${t('label.addTitle')}</h4>
     <div class="lbl-adds">
-      <button type="button" class="lbl-add" data-add="call" data-preset="call">${t('label.addCall')}</button>
-      <button type="button" class="lbl-add" data-add="task" data-preset="task">${t('label.addTask')}</button>
-      <button type="button" class="lbl-add${connPick ? ' on' : ''}" data-add="conn" data-preset="conn" aria-expanded="${Boolean(connPick)}">${t('label.addConn')}</button>
-      <button type="button" class="lbl-add" data-add="free" data-preset="free">${t('label.addFree')}</button>
+      <button type="button" class="lbl-add" data-add="call" data-preset="call">${t('label.addCall')}<small>${t('label.exampleCall')}</small></button>
+      <button type="button" class="lbl-add" data-add="task" data-preset="task">${t('label.addTask')}<small>${t('label.exampleTask')}</small></button>
+      <button type="button" class="lbl-add${connPick ? ' on' : ''}" data-add="conn" data-preset="conn" aria-expanded="${Boolean(connPick)}">${t('label.addConn')}<small>${t('label.exampleConn')}</small></button>
+      <button type="button" class="lbl-add" data-add="free" data-preset="free">${t('label.addFree')}<small>${t('label.exampleFree')}</small></button>
     </div>
     ${connPick ? `<div class="lbl-picknum" role="group" aria-label="${t('label.chooseConn')}">
       ${connChoices(state.view, edge).map((n) => `<button type="button" class="lbl-num" data-num="${n}">${n}</button>`).join('')}
     </div>` : ''}
   </section>`;
 
-  box.innerHTML = head + existing + editor + addArea;
+  const detect = !state.at && !window.__EXPORT && (!labels.some(l => l.preset === 'task') || selLabel?.preset === 'task')
+    ? taskDetection() : '';
+  box.innerHTML = head + detect + existing + addArea + editor;
   bindStatusControl(box, edge, true, renderLabelPanel);
   bindTrunkNavigator(box, trunkHits, trunkScrollTop, scrollToTrunkBranch);
 
@@ -524,10 +529,12 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
       return edgeLabels(edge).find((l) => l.id === selLabel.id);
     };
 
-    const saveEdit = async () => {
+    const saveEdit = async (event) => {
       const id = selLabel.id;
       const row = box.querySelector('.lbl-row.on');
-      if (!await commit(edge) || !row?.isConnected || state.selectedEdge !== edge || selectedId(edge) !== id) return;
+      const textField = ['lblText', 'lblNote'].includes(event?.target?.id);
+      const savedNow = textField && pendingEdge === edge ? flushPendingSave() : commit(edge);
+      if (!await savedNow || !row?.isConnected || state.selectedEdge !== edge || selectedId(edge) !== id) return;
       const saved = edgeLabels(edge).find((label) => label.id === id);
       if (saved) row.outerHTML = labelRow(saved, true);
       else renderLabelPanel();
@@ -564,6 +571,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
         const target = ensureEditableTarget();
         if (target) {
           target.text = textEl.value;
+          scheduleCommit(edge);
           draw();
         }
       });
@@ -576,6 +584,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
         const target = ensureEditableTarget();
         if (target) {
           target.note = noteEl.value;
+          scheduleCommit(edge);
           draw();
         }
       });
@@ -664,7 +673,7 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   box.querySelector('#lblDetect')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
-    try { await runDetect(edge, selLabel.id); }
+    try { await runDetect(edge, selLabel?.id ?? null); }
     finally { button.disabled = false; }
   });
   box.querySelector('#dtApply')?.addEventListener('click', () => applyDetect());

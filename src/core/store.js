@@ -1,3 +1,4 @@
+import { usesGroups, normalizeMode as resolveGroupMode } from '../../web/lib/layout-mode.js';
 /**
  * 本地持久化层：单个 SQLite 库，按工程隔离。
  *
@@ -27,11 +28,11 @@ import { normalizeExpansions } from './expansion.js';
 import { resolveDbPath } from './data-dir.js';
 export { resolveDbPath };
 
-const SCHEMA_VERSION = 7;
+import { normalizePositions, positionFields, omittedFields } from './positions.js';
 
-export function resolveGroupMode(mode, grouped) {
-  return ['file', 'period', 'flat'].includes(mode) ? mode : grouped === false ? 'flat' : 'file';
-}
+const SCHEMA_VERSION = 9;
+
+export { resolveGroupMode };
 
 /**
  * v2 新增的表：书签。
@@ -52,6 +53,8 @@ CREATE TABLE IF NOT EXISTS bookmark (
   vars        TEXT NOT NULL DEFAULT '[]',
   hidden_vars TEXT NOT NULL DEFAULT '[]',
   expansions  TEXT NOT NULL DEFAULT '[]',
+  positions   TEXT NOT NULL DEFAULT '[]',
+  omitted     TEXT NOT NULL DEFAULT '[]',
   revision    INTEGER NOT NULL DEFAULT 1,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
@@ -244,6 +247,8 @@ const toBookmark = (r) => ({
   vars: parse(r.vars, []),
   hiddenVars: parse(r.hidden_vars, []),
   expansions: parse(r.expansions, []),
+  ...positionFields(parse(r.positions, [])),
+  ...omittedFields(parse(r.omitted, [])),
   revision: Number(r.revision) || 1,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -510,6 +515,12 @@ function migrate(db) {
       if (!cols.has('revision')) db.exec('ALTER TABLE bookmark ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
     }
     if (cur < 7) db.exec(DRAFT_DDL);
+    if (cur < 8 && !db.prepare('PRAGMA table_info(bookmark)').all().some(c => c.name === 'positions')) {
+      db.exec("ALTER TABLE bookmark ADD COLUMN positions TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (cur < 9 && !db.prepare('PRAGMA table_info(bookmark)').all().some(c => c.name === 'omitted')) {
+      db.exec("ALTER TABLE bookmark ADD COLUMN omitted TEXT NOT NULL DEFAULT '[]'");
+    }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (err) {
@@ -701,22 +712,22 @@ export function openStore({ dbPath, userData } = {}) {
     bmById: db.prepare('SELECT * FROM bookmark WHERE project_id = ? AND id = ?'),
     bmByName: db.prepare('SELECT * FROM bookmark WHERE project_id = ? AND name = ?'),
     bmUpsert: db.prepare(
-      `INSERT INTO bookmark (project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars, expansions, revision, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `INSERT INTO bookmark (project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars, expansions, positions, omitted, revision, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
        ON CONFLICT(project_id, name) DO UPDATE SET
          roots = excluded.roots, up = excluded.up, down = excluded.down,
          grouped = excluded.grouped, group_mode = excluded.group_mode, vars = excluded.vars,
-         hidden_vars = excluded.hidden_vars, expansions = excluded.expansions,
+         hidden_vars = excluded.hidden_vars, expansions = excluded.expansions, positions = excluded.positions, omitted = excluded.omitted,
          revision = bookmark.revision + 1, updated_at = excluded.updated_at`
     ),
     bmRestore: db.prepare(
       `INSERT INTO bookmark (id, project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars,
-        expansions, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+        expansions, positions, omitted, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
     ),
     bmUpdateById: db.prepare(
       `UPDATE bookmark
        SET name = ?, roots = ?, up = ?, down = ?, grouped = ?, group_mode = ?,
-           vars = ?, hidden_vars = ?, expansions = ?, revision = revision + 1, updated_at = ?
+           vars = ?, hidden_vars = ?, expansions = ?, positions = ?, omitted = ?, revision = revision + 1, updated_at = ?
        WHERE project_id = ? AND id = ? RETURNING *`
     ),
     bmRename: db.prepare('UPDATE bookmark SET name = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? RETURNING *'),
@@ -1024,7 +1035,7 @@ export function openStore({ dbPath, userData } = {}) {
       const snapshot = parse(view, null);
       if (!snapshot) return null;
       const groupMode = resolveGroupMode(snapshot.groupMode, snapshot.group);
-      return { ...snapshot, groupMode, group: groupMode !== 'flat' };
+      return { ...snapshot, groupMode, group: usesGroups(groupMode) };
     },
 
     /** viewAt 那份画布记录时属于哪个书签；当时未命名、没有记录或书签已删除时为 null。 */
@@ -1094,7 +1105,7 @@ export function openStore({ dbPath, userData } = {}) {
      * 保存书签。同名视为覆盖（UNIQUE(project_id,name) + upsert），
      * 用户不用先删再存；返回是否覆盖，前端据此提示。
      */
-    saveBookmark(projectId, { name, roots = [], up = 1, down = 1, group = true, groupMode, vars = [], hiddenVars = [], expansions = [] }) {
+    saveBookmark(projectId, { name, roots = [], up = 1, down = 1, group = true, groupMode, vars = [], hiddenVars = [], expansions = [], positions = [], omitted = [] }) {
       const clean = String(name || '').trim();
       if (!clean) throw new Error('书签名称不能为空');
       if (!Array.isArray(roots)) throw new Error('roots 必须是数组');
@@ -1107,11 +1118,13 @@ export function openStore({ dbPath, userData } = {}) {
         str(roots),
         Number(up) || 0,
         Number(down) || 0,
-        groupMode === 'flat' ? 0 : 1,
+        !usesGroups(groupMode) ? 0 : 1,
         groupMode,
         str(Array.isArray(vars) ? vars : []),
         str(Array.isArray(hiddenVars) ? hiddenVars : []),
         str(normalizeExpansions(expansions)),
+        str(normalizePositions(positions)),
+        str(omittedFields(omitted).omitted || []),
         ts,
         ts
       );
@@ -1150,11 +1163,13 @@ export function openStore({ dbPath, userData } = {}) {
           str(nextRoots),
           nextUp,
           nextDown,
-          nextGroupMode === 'flat' ? 0 : 1,
+          !usesGroups(nextGroupMode) ? 0 : 1,
           nextGroupMode,
           str(nextVars),
           str(nextHiddenVars),
           str(nextExpansions),
+          str(normalizePositions(patch.positions === undefined ? current.positions : patch.positions)),
+          str(omittedFields(patch.omitted ?? current.omitted).omitted || []),
           nowMs(),
           projectId,
           numId
@@ -1168,7 +1183,7 @@ export function openStore({ dbPath, userData } = {}) {
 
     restoreDeletedBookmark(projectId, before, lastRevision) {
       const row = q.bmRestore.get(before.id, projectId, before.name, str(before.roots), before.up, before.down,
-        before.group ? 1 : 0, before.groupMode, str(before.vars), str(before.hiddenVars), str(before.expansions),
+        before.group ? 1 : 0, before.groupMode, str(before.vars), str(before.hiddenVars), str(before.expansions), str(normalizePositions(before.positions)), str(before.omitted || []),
         lastRevision + 1, before.createdAt, nowMs());
       return toBookmark(row);
     },

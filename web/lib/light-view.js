@@ -12,8 +12,8 @@ import { nodeTag } from './node-tag.js';
 
 /** 照原样保留的节点字段。 */
 export const NODE_FIELDS = ['kind', 'displayName', 'params', 'typeText', 'isStatic', 'isConst', 'external', 'manual', 'headerSymbol', 'raw', 'macroParams', 'note', 'color', 'change', 'statusSource',
-  'isTaskEntry', 'taskEntry', 'isIsr', 'multiRate', 'impact', 'impactRole', 'macroImpact', 'periodImpact', 'periodBefore', 'periodAfter', 'periods', 'versions', 'context', 'place', 'step'];
-export const EDGE_FIELDS = ['kind', 'via', 'cond', 'change', 'statusSource', 'resolution', 'inferred', 'reason', 'manual', 'orderGroup', 'step', 'named'];
+  'isTaskEntry', 'taskEntry', 'isIsr', 'multiRate', 'impact', 'impactRole', 'macroImpact', 'periodImpact', 'periodBefore', 'periodAfter', 'periods', 'versions', 'context', 'place', 'step', 'callLevel', 'levelCallers'];
+export const EDGE_FIELDS = ['kind', 'via', 'cond', 'change', 'statusSource', 'resolution', 'inferred', 'reason', 'manual', 'orderGroup', 'step', 'named', 'levelEvidence', 'levelBack', 'variantBasis', 'siteId', 'variants', 'ambiguous', 'absent', 'setAside'];
 const LABEL_FIELDS = ['id', 'preset', 'text', 'num', 'border', 'color', 'dx', 'dy', 'note'];
 const DEFAULTS = { change: 'existing' };
 

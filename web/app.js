@@ -1,3 +1,5 @@
+import { captureGeometry, restoreGeometry } from './lib/manual-geometry.js';
+import { usesGroups } from './lib/layout-mode.js';
 /**
  * 入口：视图加载、删除、工具栏与快捷键、启动
  * 具体职责已拆到 lib/ 下的模块
@@ -11,7 +13,7 @@ import { shortNames } from './lib/scope-diff.js';
 import { fit, holdCommon, stopCamAnim, constrainCam, onScreen, showBoxes } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
 import { history, saveHistory, restoreHistory, undo, redo } from './lib/history.js';
-import { loadStats, loadTree, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
+import { loadStats, loadTree, loadVars, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
 import { loadVariants, variantCaption } from './lib/variants.js';
 import { chooseDefinition } from './lib/definitions.js';
 import { renderLabelPanel, deleteSelectedLabel } from './lib/label-panel.js';
@@ -24,6 +26,7 @@ import './lib/appearance.js';
 // 交互模块在加载时注册画布事件，没有导出给入口使用，纯副作用导入
 import './lib/interact.js';
 import { clearDataflow } from './lib/df.js';
+import './lib/expand.js';
 // 工程切换与时间轴面板同样自带事件注册
 import './lib/projects.js';
 import { hideBar, reloadTimeline } from './lib/timeline.js';
@@ -31,11 +34,11 @@ import { bookmarkBinding, bookmarkBindingAt, canvasStatus, missingText, catchUp,
 import { claimDraft, dropDraft, installCanvas, leaveCanvas, leavingCanvas, loadBookmarks, orphanCanvas } from './lib/drafts.js';
 import './lib/ai-settings.js';
 // AI 改动实时同步：SSE 监听 + 页面视图状态上报（cg_page 的数据源）
-import { acceptRestoredRevision, restorePage, savePage, toast } from './lib/live.js';
+import { acceptRestoredRevision, restorePage, savePage, toast, rememberAdded } from './lib/live.js';
 import { syncComparison } from './lib/compare.js';
 import { clearPairFlow } from './lib/pair-flow.js';
 import { syncFlowchart, wireFlowchart } from './lib/flowchart.js';
-import { openModal, closeModal } from './lib/modal.js';
+import { openModal, closeModal, confirmDialog } from './lib/modal.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './lib/selection-state.js';
 import { createUndoList, withPresentNotes } from './lib/undo-list.js';
 import { hideNotice, showNotice } from './lib/add-notice.js';
@@ -76,9 +79,10 @@ const undoList = createUndoList(() => syncCanvasControls());
 
 function currentViewSnapshot() {
   return {
+    positions: currentViewScope().positions,
     roots: [...state.roots], expansions: structuredClone(state.expansions),
     up: state.up, down: state.down, group: state.group, groupMode: state.groupMode,
-    vars: [...state.vars], hiddenVars: [...state.hiddenVars],
+    vars: [...state.vars], hiddenVars: [...state.hiddenVars], omitted: [...state.omitted],
     empty: !state.roots.length && !state.expansions.length,
   };
 }
@@ -88,7 +92,7 @@ function currentViewSnapshot() {
  * step 是接下来这一步的名字；show、hide 是撤销它时要在服务端恢复或重新隐藏的函数和连线。
  */
 function navEntry(step, { show, hide } = {}) {
-  return { ...currentViewSnapshot(), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, step, show, hide,
+  return { ...currentViewSnapshot(), manualGeometry: captureGeometry(state.view), cam: { ...cam }, binding: state.activeBookmark, canvas: state.canvas, step, show, hide,
     view: state.view?.comparison ? undefined : state.view, drags: saveHistory(),
     ask: state.ask, picked: { selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox } };
 }
@@ -135,12 +139,11 @@ async function loadView(rootId, opts = {}) {
   const expansions = opts.expansions ?? (incremental || !nav ? state.expansions : []);
   const up = opts.exact ? 0 : opts.up ?? state.up;
   const down = opts.exact ? 0 : opts.down ?? state.down;
-  const grouped = opts.group ?? state.group;
-  const groupedMode = opts.group == null && state.groupMode === 'period' ? 'period' : 'file';
-  const groupMode = opts.groupMode ?? (grouped ? groupedMode : 'flat');
-  const group = groupMode !== 'flat';
+  const groupMode = opts.groupMode ?? (opts.group == null ? state.groupMode : opts.group ? 'file' : 'flat');
+  const group = usesGroups(groupMode);
   const vars = new Set(opts.vars ?? state.vars);
   const hiddenVars = new Set(opts.hiddenVars ?? state.hiddenVars);
+  const omitted = opts.omitted ?? (opts.binding !== undefined ? [] : state.omitted);
   const choices = opts.vars === undefined && opts.hiddenVars === undefined ? [...pendingVarChoices] : [];
   const addVars = opts.addVars || [];
   const restoreIds = new Set();
@@ -155,10 +158,17 @@ async function loadView(rootId, opts = {}) {
       await restoreVariables([...restoreIds], state.view.projectId);
       if (seq !== viewSeq) return;
     }
+    const edits = hooks.flushLabelEdits?.();
+    if (edits) {
+      await edits;
+      if (seq !== viewSeq) return;
+    }
     // 撤销直接放回当时的画面，不重新排版。重新分析过代码的就不能用旧图了。
     const kept = !state.at && opts.back?.view && opts.back.view.sessionRevision === state.view?.sessionRevision ? opts.back.view : null;
     data = kept ? withPresentNotes(kept, state.view, edgeKey)
       : await api.view({ roots, expansions, up, down, groupMode, vars: [...vars], hiddenVars: [...hiddenVars],
+      aiLayout: opts.aiLayout, omitted, positions: opts.positions ?? opts.manualGeometry?.nodes.map(([id,x,y]) => [id,x,y]) ?? (previous && !opts.aiReset && previous.groupMode === groupMode && !previous.comparison
+        ? previous.nodes.map(n => [n.id, n.x, n.y]) : undefined),
         canvas: opts.restore ? 'restore' : 'show', at: state.at, previous, empty, useSnapshot: opts.useSnapshot ?? state.at > 0, signal: request.signal });
   } catch (error) {
     if (seq !== viewSeq) return;
@@ -194,12 +204,26 @@ async function loadView(rootId, opts = {}) {
   const gone = new Set(state.missing);
   state.vars = new Set([...(snapshot?.vars ?? vars)].filter((id) => visibleVars.has(id) || gone.has(id)));
   state.hiddenVars = new Set(snapshot?.hiddenVars ?? hiddenVars);
+  state.omitted = snapshot ? snapshot.omitted || [] : omitted;
   // 请求期间旧画布仍可交互；安装新视图时清除可能重新创建的旧双点查询。
   if (state.pairFlow) clearPairFlow({ paint: false });
   const priorView = state.view;
+  const anchors = incremental && !opts.aiReset && priorView?.groupMode === groupMode && priorView?.projectId === data.projectId;
+  // 只有动过位置或增量加入时才记坐标，旧书签仅打开不会变成未保存。
+  const oldIds = new Set(priorView?.nodes.map(n => n.id));
+  data.keepPositions = !!(data.layoutSlots?.aiArranged || snapshot?.positions?.length || opts.positions?.length || (anchors &&
+    (priorView.keepPositions || (oldIds.size && data.nodes.some(n => !oldIds.has(n.id))))));
+  // 仅打开书签时保留原始坐标集，工程改版导致的节点增减不算用户修改。
+  const saved = snapshot?.positions ?? opts.positions;
+  if (saved?.length) data.savedPositions = saved;
+  if (gone.size) {
+    const prior = saved || (anchors && (priorView.savedPositions || priorView.missingPositions)) || [];
+    data.missingPositions = prior.filter(([id]) => gone.has(id));
+  }
   const selected = incremental && priorView?.projectId === data.projectId &&
     priorView?.comparison?.id === data.comparison?.id ? state.selected : null;
   stopCamAnim();
+  if (!state.at && opts.back?.view !== data) restoreGeometry(data, opts.manualGeometry ?? opts.back?.manualGeometry ?? (anchors && captureGeometry(priorView)));
   state.view = data;
   syncFlowchart();
   state.expansions = [...data.expansions || [], ...expansions.filter(({ root }) => gone.has(root))];
@@ -266,6 +290,7 @@ async function loadView(rootId, opts = {}) {
     renderVars();
   }
   hooks.refreshHover?.();
+  rememberAdded(data, (opts.selectAdded || anchors) && !rebind ? addedNodes : []);
   pulseAdded(addedNodes, addedEdges);
   renderDetail(state.selected).catch((error) => console.warn(t('common.detailError'), error));
   renderLabelPanel();
@@ -325,6 +350,8 @@ document.addEventListener('callgraph:langchange', syncAmbiguousName);
 
 // 面板与交互模块通过钩子回调入口，避免循环依赖
 hooks.loadView = loadView;
+hooks.renderVars = renderVars;
+hooks.loadVars = loadVars;
 hooks.openFunctionAlone = (id) => {
   if (state.at || canvasAction) return;
   return loadView(id, { recordOp: 'view.snapshot', binding: null, browsed: true, step: { key: 'step.alone', params: { name: shortName(id) } } });
@@ -356,7 +383,7 @@ hooks.addFunction = async (root, { includeShown = false, restoreHidden = true, v
   const expansions = [...state.expansions, ...ids.filter((id) => !expanded.has(id))
     .map((id) => ({ root: id, up: 0, down: 0 }))];
   const view = await loadView(state.roots, { incremental: true, selectAdded: true, expansions,
-    addVars: varIds, recordOp: 'view.snapshot', step: name, undo: { hide: { nodes: hidden } } });
+    omitted: state.omitted.filter(key => !ids.some(id => key === 'n:' + id)), addVars: varIds, recordOp: 'view.snapshot', step: name, undo: { hide: { nodes: hidden } } });
   if (view && view === state.view) announceAdded(shown, said);
   return view;
 };
@@ -414,7 +441,7 @@ hooks.applyComparison = async (roots) => {
   pendingVarChoices.clear();
   if (!comparisonPage) comparisonPage = {
     view: structuredClone(state.view), roots: [...state.roots], expansions: structuredClone(state.expansions),
-    vars: [...state.vars], hiddenVars: [...state.hiddenVars], up: state.up, down: state.down,
+    vars: [...state.vars], hiddenVars: [...state.hiddenVars], omitted: [...state.omitted], up: state.up, down: state.down,
     cam: { ...cam }, undo: undoList.save(),
   };
   state.at = 0;
@@ -441,6 +468,7 @@ hooks.restoreComparison = async () => {
   state.expansions = saved.expansions;
   state.vars = new Set(saved.vars);
   state.hiddenVars = new Set(saved.hiddenVars);
+  state.omitted = saved.omitted || [];
   state.up = saved.up; state.down = saved.down;
   Object.assign(cam, saved.cam);
   undoList.load(saved.undo);
@@ -507,7 +535,7 @@ async function requestBookmarkSave(request, details) {
   const isCurrent = (expected = bookmark) => seq === viewSeq && state.view === view && state.at === at &&
     state.activeBookmark === expected && scopeFingerprint(currentViewScope()) === fingerprint;
   try {
-    const result = await request({ ...details, ...scope, projectId: view?.projectId, canvas: state.canvas.id });
+    const result = await request({ ...details, positions: [], ...scope, projectId: view?.projectId, canvas: state.canvas.id });
     return { result, fingerprint, isCurrent };
   } catch (error) {
     if (isCurrent()) throw error;
@@ -530,7 +558,7 @@ function updateActiveBookmark() {
     if (queue.failed || !isCurrent()) return;
     let result;
     try {
-      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, ...scope, projectId, canvas: canvas.id });
+      result = await api.updateBookmark({ id: bookmark.id, expectedRevision: state.activeBookmark.revision, positions: [], ...scope, projectId, canvas: canvas.id });
     } catch (error) {
       queue.failed = true;
       if (isCurrent()) throw error;
@@ -583,9 +611,13 @@ async function saveActiveBookmark({ saveAs = false } = {}) {
 bookmarkQuickSave?.addEventListener('click', () => {
   saveActiveBookmark().catch(reportCanvasError);
 });
-bookmarkDiscard?.addEventListener('click', () => {
-  hooks.applyBookmark(state.activeBookmark, { discard: true }).catch(reportCanvasError);
-});
+async function confirmDiscard(bookmark) {
+  const canvas = state.canvas;
+  if (!bookmark || !await confirmDialog({ title: t('bookmark.discard'),
+    message: t('bookmark.discardConfirm', { name: bookmark.name }), okText: t('bookmark.discard'), danger: true })) return;
+  if (state.canvas === canvas && state.activeBookmark?.id === bookmark.id) await hooks.applyBookmark(bookmark, { discard: true });
+}
+bookmarkDiscard?.addEventListener('click', () => confirmDiscard(state.activeBookmark).catch(reportCanvasError));
 document.addEventListener('callgraph:langchange', syncBookmarkBadge);
 window.addEventListener('resize', syncBookmarkBadge); // 更新按钮放不放得下名字要重新量
 
@@ -600,11 +632,12 @@ function openCanvas(scope, opts) {
   const expansions = scope.expansions || [];
   return loadView(roots.length ? roots : null, {
     ...opts,
+    positions: scope.positions, omitted: scope.omitted || [],
     empty: !roots.length && !expansions.length,
     expansions,
     up,
     down,
-    group: groupMode !== 'flat',
+    group: usesGroups(groupMode),
     groupMode,
     vars,
     hiddenVars,
@@ -629,7 +662,7 @@ hooks.applyBookmark = async ({ id }, { discard = false } = {}) => {
     binding: bookmarkBindingAt(bookmark, draft) });
   if (view && draft && state.activeBookmark?.id === id && isBookmarkDirty()) {
     toast(t('bookmark.draftOpened', { name: bookmark.name }), { duration: 6000, canvasOnly: true,
-      actionLabel: t('bookmark.discard'), onAction: () => hooks.applyBookmark(bookmark, { discard: true }).catch(reportCanvasError) });
+      actionLabel: t('bookmark.discard'), onAction: () => confirmDiscard(bookmark).catch(reportCanvasError) });
   }
 };
 
@@ -709,6 +742,24 @@ async function applyHidden({ show, hide }, projectId) {
 }
 
 const clearButton = document.getElementById('clearCanvas');
+const visibility = document.getElementById('visibilityActions');
+visibility.addEventListener('click', event => {
+  const action = event.target.closest('button')?.id;
+  if (!action || state.at || state.view?.comparison || canvasAction) return;
+  visibility.open = false;
+  const view = state.view;
+  if (action === 'hideInProject') deleteSelection(true).catch(reportCanvasError);
+  if (action === 'showOmitted') loadView(state.roots, { incremental: true, omitted: [], recordOp: 'view.snapshot' }).catch(reportCanvasError);
+  if (action === 'unhideProject') confirmDialog({ title: t('project.restore'), message: t('project.restoreHint'),
+    okText: t('project.restore') }).then(async yes => {
+    if (!yes || view !== state.view || state.at || canvasAction) return;
+    await postDelete({ clear: true, projectId: view.projectId });
+    if (view !== state.view) return;
+    undoList.load();
+    await reloadKeepCam();
+    await loadStats();
+  }).catch(reportCanvasError);
+});
 const emptyGuide = document.getElementById('canvasEmptyGuide');
 const emptyGuideTitle = document.getElementById('canvasEmptyTitle');
 const emptyGuideHint = document.getElementById('canvasEmptyHint');
@@ -739,6 +790,8 @@ function canEditCanvas() {
 
 function syncCanvasControls() {
   clearButton.disabled = canvasAction || !canEditCanvas();
+  visibility.hidden = !!window.__EXPORT || !!state.at || !!state.view?.comparison;
+  document.getElementById('showOmitted').disabled = !state.omitted.length;
   els.groupMode.disabled = !!state.at;
   els.layoutGroupSelect.disabled = !!state.at;
   els.parserSelect.disabled = parserBusy || !!state.at || !!state.view?.comparison || els.parserSelect.options.length < 2;
@@ -802,42 +855,40 @@ async function removeFunctions(ids) {
   const expansions = prior.expansions.filter((scope) => !removed.has(scope.root));
   const vars = prior.vars.filter((id) => !varIds.has(id));
   const hiddenVars = [...new Set([...prior.hiddenVars, ...varIds])];
+  // 移出唯一入口时保留已经展开的其他函数。清空整图另有明确的按钮。
+  if (!roots.length && !expansions.length && fnIds.length) {
+    for (const node of state.view.nodes) {
+      if (node.kind !== 'var' && !removed.has(node.id) && !node.external) expansions.push({ root: node.id, up: 0, down: 0 });
+    }
+  }
   const empty = !roots.length && !expansions.length;
   const projectId = state.view.projectId;
   const seq = viewSeq;
-  let deleted = [];
+  const omitted = new Set(empty ? [] : prior.omitted);
   canvasAction = true;
   syncCanvasControls();
   try {
     if (!empty && fnIds.length) {
-      // 先验证缩小后的范围，仅隐藏仍会被展开带回来的函数。
+      // 仅在这张画布排除缩小范围后仍会被自动展开带回的函数。
       const preview = await api.view({ roots, expansions, vars, hiddenVars, up: prior.up, down: prior.down,
         groupMode: prior.groupMode, preview: true });
       if (seq !== viewSeq || state.at || projectId !== state.view?.projectId) return;
       if (!Array.isArray(preview?.nodes)) throw new Error(preview?.error || t('app.viewFailed'));
       const remaining = new Set(preview.nodes.map((node) => node.id));
       const childIds = fnIds.filter((id) => remaining.has(id));
-      if (childIds.length) {
-        await postDelete({ nodes: childIds, projectId });
-        deleted = childIds;
-      }
+      for (const id of childIds) omitted.add('n:' + id);
     }
     if (seq !== viewSeq || state.at || projectId !== state.view?.projectId) return;
-    const entry = { ...prior, show: { nodes: deleted } };
+    const entry = prior;
     await loadView(roots, { nav: false, incremental: true, empty, expansions, vars, hiddenVars,
-      prior: entry, recordOp: 'view.snapshot' });
+      omitted: [...omitted], prior: entry, recordOp: 'view.snapshot' });
     if (!undoList.has(entry)) {
       if (seq + 1 === viewSeq) throw new Error(t('app.viewFailed'));
       return;
     }
-    if (deleted.length) loadStats().catch(() => {});
-    deleted = [];
   } finally {
     canvasAction = false;
     syncCanvasControls();
-    if (deleted.length && !state.at && !state.view?.comparison && projectId === state.view?.projectId) {
-      await postDelete({ nodes: deleted, projectId, restore: true });
-    }
   }
 }
 
@@ -858,7 +909,7 @@ async function travel(redoing) {
     // 未命名画布是这一步才建的，退回去就是不要它了；书签上的改动、从草稿里打开的画布仍要留下。
     const discard = !redoing && !state.activeBookmark && state.canvas.created === scopeFingerprint(currentViewScope());
     const { roots, expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas } = target;
-    view = await loadView(roots, { expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas, binding, discard,
+    view = await loadView(roots, { expansions, up, down, group, groupMode, vars, hiddenVars, empty, canvas, binding, discard, omitted: target.omitted || [], positions: target.positions, manualGeometry: target.manualGeometry,
       back: target, nav: false, recordOp: 'view.snapshot' });
     if (!view) { queued.length = 0; return false; }
     undoList.moved(redoing, here);
@@ -873,31 +924,33 @@ async function travel(redoing) {
 }
 
 /** 重新拉取视图但保留当前视角，避免删除后画面突然跳走 */
-async function reloadKeepCam({ keepViewport = false } = {}) {
-  return loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, keepViewport });
+async function reloadKeepCam({ keepViewport = false, aiLayout = false, aiReset = false } = {}) {
+  return loadView(state.roots.length ? state.roots : state.root, { nav: false, incremental: true, keepViewport, aiLayout, aiReset });
 }
 
 /** 此刻选中的是什么，用来判断等候期间有没有换过。 */
 const pickedNow = () => JSON.stringify([state.selected, state.selectedEdge && edgeKey(state.selectedEdge), state.selectedLabel,
   state.moveTarget?.item.id, [...state.multiSelection?.nodes ?? []]]);
 
-async function deleteSelection() {
+async function deleteSelection(projectWide = false) {
   const v = state.view;
   if (!v || v.comparison || state.at) return;
   if (canvasAction) {
     // 上一步还在存盘：等它做完再删；那时选中的已经不是这个，就不删
     const picked = pickedNow();
-    queued.push(() => { if (pickedNow() === picked) deleteSelection().catch(reportCanvasError); });
+    queued.push(() => { if (pickedNow() === picked) deleteSelection(projectWide).catch(reportCanvasError); });
     return;
   }
-  if (state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
+  if (!projectWide && state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
     return removeFunctions(state.multiSelection.nodes);
   }
   // 选中标签时 Delete 只删标签，不删整条连线
-  if (!state.selected && state.selectedEdge && state.selectedLabel && (await deleteSelectedLabel())) return;
+  if (!projectWide && !state.selected && state.selectedEdge && state.selectedLabel && (await deleteSelectedLabel())) return;
   let body = null;
 
-  if (state.selected) {
+  if (state.multiSelection?.kind === 'nodes' && state.multiSelection.nodes.size) {
+    body = { nodes: [...state.multiSelection.nodes] };
+  } else if (state.selected) {
     body = { nodes: [state.selected] };
   } else if (state.selectedEdge) {
     body = { edges: [edgeKey(state.selectedEdge)] };
@@ -906,9 +959,18 @@ async function deleteSelection() {
     body = { nodes: v.nodes.filter(n => n.group === state.moveTarget.item.id).map(n => n.id) };
     if (!body.nodes.length) return;
   } else {
+    if (projectWide) toast(t('project.pick'));
     return;
   }
 
+  if (!projectWide) {
+    if (body.nodes) return removeFunctions(body.nodes);
+    const prior = navEntry({ key: 'step.removeLine' });
+    return loadView(state.roots, { incremental: true, prior, omitted: [...state.omitted, 'e:' + body.edges[0]],
+      recordOp: 'view.snapshot' });
+  }
+  if (!await confirmDialog({ title: t('project.hide'), message: t('project.hideHint', { name: (body.nodes || body.edges).join(', ') }),
+    okText: t('project.hide'), danger: true }) || state.view !== v || state.at) return;
   const ids = new Set(body.nodes);
   const variables = v.nodes.filter((node) => node.kind === 'var' && ids.has(node.id)).map((node) => node.id);
   const prior = navEntry(body.edges ? { key: 'step.removeLine' } : removeStep(body.nodes), { show: body });
@@ -986,7 +1048,7 @@ window.addEventListener('keydown', (e) => {
     if (state.selected || state.selectedEdge || state.selectedLabel || state.moveTarget?.kind === 'file' ||
         state.multiSelection?.kind === 'nodes') {
       e.preventDefault();
-      if (!(e.repeat && canvasAction)) deleteSelection().catch(reportCanvasError);
+      if (!e.repeat) deleteSelection(e.shiftKey).catch(reportCanvasError);
     }
   }
 });
@@ -1002,7 +1064,8 @@ async function changeGrouping(groupMode) {
   state.selectedEdge = null;
   state.selectedLabel = null;
   try {
-    await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode, step: { key: 'step.group' } });
+    const view = await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode, step: { key: 'step.group' } });
+    if (view && groupMode === 'levels') toast(t('levels.guide'), { canvasOnly: true });
   } finally {
     els.groupMode.checked = state.group;
     els.layoutGroupSelect.value = state.groupMode;
@@ -1283,11 +1346,11 @@ els.resetLayout.addEventListener('click', async () => {
     if (view && !view.comparison) {
       const result = await api.layout({
         root: roots.join('+') || root || '',
-        mode: groupMode === 'flat' ? 'flat' : 'group', resetPositions: groupMode,
+        mode: !usesGroups(groupMode) ? 'flat' : 'group', resetPositions: groupMode,
       });
       if (!result?.ok) throw new Error(result?.error || t('app.viewFailed'));
     }
-    if (state.view === view && !state.at) await loadView(roots.length ? roots : root, { expansions, step: { key: 'step.layout' } });
+    if (state.view === view && !state.at) await loadView(roots.length ? roots : root, { expansions, aiReset: true, step: { key: 'step.layout' } });
   } catch (error) { reportCanvasError(error); }
 });
 clearButton.addEventListener('click', () => clearCanvas().catch(reportCanvasError));
@@ -1401,7 +1464,7 @@ resize();
 function showLastCanvas({ canvas, page }) {
   if (!canvas?.nodes?.length || new URLSearchParams(location.search).get('root')) return false;
   state.view = canvas;
-  state.group = canvas.groupMode !== 'flat';
+  state.group = usesGroups(canvas.groupMode);
   state.groupMode = canvas.groupMode;
   if (page?.cam) Object.assign(cam, page.cam);
   else fit({ paint: false });

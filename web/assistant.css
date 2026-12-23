@@ -404,6 +404,12 @@
   .sj:hover:not(:disabled) .add { text-decoration: underline; text-underline-offset: 3px; }
   .offer .ib { width: 24px; height: 24px; margin-left: -8px; color: var(--ink3); }
   :is(.offer, .ai-followups) .tx { flex: none; height: 24px; }
+  :is(.offer, .ai-followups) .write { display:inline-flex; color:var(--ink2); flex:none; }
+  .ai-followups kbd::after { content:"Tab"; }
+  .ai-followups kbd { font: 10px/14px system-ui; padding: 0 3px; border: 1px solid currentColor;
+    border-radius:4px; color:var(--ink3); flex:none; }
+  .end [data-end="sources"] { max-width:100%; min-width:0; }
+  .end [data-end="sources"] .path { min-width:0; max-width:16em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ai-followups > .tx:not(.quiet) { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 
   .ibox { position: relative; border: 1px solid var(--line2); border-radius: var(--R); background: var(--paper); cursor: text; }

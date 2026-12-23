@@ -1,4 +1,4 @@
-import { isDataEdge, svgEdgeStroke } from '../../web/lib/edge-flow.js';
+import { isDataEdge, svgEdgeStroke, edgeStyle, evidenceColors } from '../../web/lib/edge-flow.js';
 /**
  * 服务端 SVG 导出：与 web/lib/svg.js 的画布样式保持一致。
  *
@@ -58,7 +58,7 @@ export function layoutExportEdgeLabels(view) {
 
 const COLORS = {
   added: '#D9303E',
-  direct: '#2C2C2A',
+  ...evidenceColors, direct: '#2C2C2A',
   var: '#2C2C2A',
   macro: '#D85A30',
   fnptr: '#7F77DD',
@@ -199,7 +199,7 @@ export function exportSvg(view, { title = '' } = {}) {
   for (const e of v.edges || []) {
     if (!Array.isArray(e.points) || e.points.length < 2) continue;
     const d = roundedPathD(e.points, 0);
-    const style = e.change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
+    const style = edgeStyle(e);
     const c = COLORS[style];
     out.push(svgEdgeStroke(e, esc(d), c, 1.3, `mk-${style}`, `data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));

@@ -1,4 +1,4 @@
-import { buildRoundedSvgPath, isDataEdge, svgEdgeStroke } from './edge-flow.js';
+import { buildRoundedSvgPath, isDataEdge, svgEdgeStroke, edgeStyle, evidenceColors } from './edge-flow.js';
 /**
  * 导出：SVG 构建与下载
  * 注意：这里的样式与 render.js 是两套实现，改动样式时两边都要动
@@ -71,7 +71,7 @@ function buildSVG() {
   for (const [name, c] of [
     ['dark', THEME.edge.call],
     ['var', THEME.edge.var],
-    ['red', THEME.edge.added],
+    ['red', THEME.edge.added], ...Object.entries(evidenceColors),
   ]) {
     out.push(
       `<marker id="mk-${name}" viewBox="-6 -3.3 6 6.6" refX="0" refY="0" markerWidth="6" markerHeight="6.6" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L-6 3.3L-6 -3.3Z" fill="${c}"/></marker>`
@@ -116,9 +116,9 @@ function buildSVG() {
   for (let i = 0; i < v.edges.length; i++) {
     const e = v.edges[i];
     const d = buildRoundedSvgPath(e.points || [], 0);
-    // 与画布一致：函数指针调用使用普通调用样式。
-    const c = e.change === 'added' ? THEME.edge.added : isDataEdge(e) ? THEME.edge.var : THEME.edge.call;
-    const mk = e.change === 'added' ? 'mk-red' : isDataEdge(e) ? 'mk-var' : 'mk-dark';
+    const style = edgeStyle(e);
+    const c = evidenceColors[style] || (style === 'added' ? THEME.edge.added : isDataEdge(e) ? THEME.edge.var : THEME.edge.call);
+    const mk = 'mk-' + ({ added: 'red', direct: 'dark' }[style] || style);
     out.push(svgEdgeStroke(e, esc(d), c, 1.4, mk, `data-ei="${i}" data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
   }

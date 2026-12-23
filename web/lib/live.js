@@ -1,3 +1,5 @@
+import { captureGeometry } from './manual-geometry.js';
+import { usesGroups } from './layout-mode.js';
 import { t } from '../i18n.js';
 /**
  * AI 改动实时同步
@@ -18,7 +20,8 @@ import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
 import { refreshVariants } from './variants.js';
 import { draw, pulseAdded } from './render.js';
-import { focusBox } from './camera.js';
+import { constrainCam, focusBox } from './camera.js';
+
 import { applySelection, dropObjectSelection, restoreSelection } from './selection-state.js';
 import { renderLabelPanel } from './label-panel.js';
 import { markReviewUpdated, reloadTimeline, reviewTransition, syncReviewBookmark } from './timeline.js';
@@ -29,6 +32,31 @@ import { closeModal } from './modal.js';
 import { syncProjectLabel } from './projects.js';
 import { notifyGitChanged } from './git-compare.js';
 import { setAiOverlay } from './ai-overlay.js';
+
+// 提示消失后仍能找到最近一次新增的节点。只记录当前画布，点击前不改变镜头。
+const locateAdded = document.getElementById('locateAdded');
+let additions = null;
+function syncAdditions() {
+  if (!locateAdded) return;
+  locateAdded.hidden = !additions || additions.view !== state.view || !!state.at || !!window.__EXPORT;
+  if (!locateAdded.hidden) locateAdded.textContent = t('layout.locateCount', { n: additions.ids.size });
+}
+export function rememberAdded(view, nodes) {
+  additions = nodes?.length ? { view, ids: new Set(nodes.map(n => n.id)) } : null;
+  syncAdditions();
+}
+function locateRecent() {
+  if (!additions || additions.view !== state.view || state.at) return syncAdditions();
+  const nodes = state.view.nodes.filter(n => additions.ids.has(n.id));
+  if (!nodes.length) return rememberAdded(null, []);
+  const x = Math.min(...nodes.map(n => n.x)), y = Math.min(...nodes.map(n => n.y));
+  const w = Math.max(...nodes.map(n => n.x + n.w)) - x, h = Math.max(...nodes.map(n => n.y + n.h)) - y;
+  focusBox({ x, y, w, h }, 90, { keepZoom: false });
+  pulseAdded(nodes, [], { highlightMs: 4000, rippleMs: 1400 });
+}
+locateAdded?.addEventListener('click', locateRecent);
+document.addEventListener('callgraph:langchange', syncAdditions);
+document.addEventListener('cg:history', syncAdditions);
 
 // ---------------- SSE 监听 ----------------
 
@@ -80,6 +108,7 @@ async function flushReload() {
   const n = dirtyCount;
   dirtyCount = 0;
   const compose = pendingCompose;
+  let placedRevision;
   pendingCompose = null;
   try {
     if (compose && compose.page.projectId === state.view?.projectId &&
@@ -96,13 +125,14 @@ async function flushReload() {
       const view = await hooks.loadView(page.roots, {
         nav: true, step: { key: 'step.assistant' }, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
-        vars: page.vars || [], hiddenVars: page.hiddenVars || [], ...pageOwner(page, compose.bookmark), created: compose.created,
+        vars: page.vars || [], hiddenVars: page.hiddenVars || [], omitted: page.omitted || [], ...pageOwner(page, compose.bookmark), created: compose.created,
       });
       if (page.revision <= pageRevision) return; // 等待加载期间，撤销可能已安装更新的页面。
       if (!view) throw new Error(t('live.composeFailed'));
       pageRevision = page.revision;
+      placedRevision = page.revision;
       lastPage = compose.page; // 服务端现在是 AI 改完的样子；不记下来，马上撤销时会把 AI 加的当成用户加的留着
-      const picked = view.nodes.find((node) => node.id === page.selected);
+      const picked = view.nodes.find((node) => node.id === (state.selected || page.selected));
       if (picked) applySelection(state, { node: picked.id, group: picked.group });
       else dropObjectSelection(state);
       const nextIds = new Set(view.nodes.map((node) => node.id));
@@ -111,6 +141,7 @@ async function flushReload() {
       const removedNodes = prevNodes.filter((node) => !nextIds.has(node.id));
       renderVars();
       renderLabelPanel();
+      rememberAdded(view, addedNodes);
       if (addedNodes.length || addedEdges.length) {
         pulseAdded(addedNodes, addedEdges, { highlightMs: 6500, rippleMs: 1600 });
       } else {
@@ -132,22 +163,13 @@ async function flushReload() {
       toast(summaryText, {
         duration: diffParts.length ? 5500 : 2800,
         ...(addedNodes.length ? {
-          actionLabel: '定位新增',
-          onAction: () => {
-            const currentAdded = (state.view?.nodes || []).filter((n) => addedNodes.some((a) => a.id === n.id));
-            if (!currentAdded.length) return;
-            const x0 = Math.min(...currentAdded.map((n) => n.x));
-            const y0 = Math.min(...currentAdded.map((n) => n.y));
-            const x1 = Math.max(...currentAdded.map((n) => n.x + n.w));
-            const y1 = Math.max(...currentAdded.map((n) => n.y + n.h));
-            focusBox({ x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) }, 90, { keepZoom: false });
-            pulseAdded(currentAdded, [], { highlightMs: 4000, rippleMs: 1400 });
-          },
+          actionLabel: t('layout.locateAdded'),
+          onAction: () => { if (state.view === view) locateRecent(); },
         } : {}),
       });
     } else {
-      await hooks.reloadKeepCam();
-      toast(n > 1 ? t('live.edits', { n }) : lastAiOp === 'layout.save' ? 'AI 已整理并更新画布布局' : lastAiOp === 'layout.clear' ? 'AI 已恢复自动布局' : t('live.updated'));
+      await hooks.reloadKeepCam({ aiLayout: lastAiOp === 'layout.save', aiReset: lastAiOp === 'layout.clear' });
+      toast(n > 1 ? t('live.edits', { n }) : lastAiOp === 'layout.save' ? t('layout.aiArranged') : lastAiOp === 'layout.clear' ? t('layout.aiReset') : t('live.updated'));
     }
     failures = 0;
     void loadStats().catch(() => {});
@@ -165,6 +187,10 @@ async function flushReload() {
     }
   } finally {
     applyingCompose = false;
+    if (placedRevision && !failures && placedRevision === pageRevision) {
+      // 只在刚装上本次组图时标记自动补位；定时存档、拖动和普通操作一律不带此标记。
+      savePage(true, placedRevision).catch(() => {});
+    }
     if (dirtyCount && !flushTimer) flushTimer = setTimeout(flushReload, 400);
   }
 }
@@ -358,8 +384,8 @@ export async function refreshAfterAiUndo({ canvasChanged, scopeChanged, eventId 
     acceptRestoredRevision(undone);
     settling++;
     try {
-      view = await hooks.loadView(page.roots, { ...page, nav: false, incremental: true, keepViewport: true,
-        ...pageOwner(page, latest.bookmark), discard: true });
+      view = await hooks.loadView(page.roots, { ...page, omitted: page.omitted || [], nav: false, incremental: true, keepViewport: true,
+        ...pageOwner(page, latest.bookmark), discard: true, aiReset: !page.positions?.length });
     } finally {
       settling--;
       // 没换上就还算旧版本：之后的存档不会盖掉撤销，重新连上时会再取一次
@@ -392,7 +418,7 @@ async function sendDrafts() {
 }
 
 /** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。没送出的草稿排在前面，存下之前旧画布不能被盖掉。 */
-export function savePage(force = false) {
+export function savePage(force = false, placedRevision) {
   if (hasUnsentDrafts() && !pendingSave) queueSave();
   if (restoring || settling || reviewTransition() || applyingCompose || (pendingCompose && !state.at) || !state.view?.projectId ||
       (!state.at && state.view.reviewSnapshot !== undefined) ||
@@ -404,6 +430,9 @@ export function savePage(force = false) {
     revision: pageRevision,
     roots: state.roots,
     expansions: state.expansions,
+    positions: currentViewScope().positions,
+    manualGeometry: captureGeometry(state.view),
+    placedRevision,
     empty: !state.roots.length && !state.expansions.length,
     up: state.up,
     down: state.down,
@@ -411,6 +440,7 @@ export function savePage(force = false) {
     groupMode: state.groupMode,
     vars: [...state.vars],
     hiddenVars: [...state.hiddenVars],
+    omitted: [...state.omitted],
     activeBookmark: state.activeBookmark && { ...state.activeBookmark, remote: undefined },
     selected: state.selected,
     selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null,
@@ -473,7 +503,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     const saved = root ? null : stored;
     if (saved) {
       const groupMode = saved.groupMode ?? (saved.group === false ? 'flat' : 'file');
-      Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: groupMode !== 'flat' });
+      Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: usesGroups(groupMode) });
       state.vars = new Set(saved.vars || []);
       state.hiddenVars = new Set(saved.hiddenVars || []);
       els.groupMode.checked = state.group;
@@ -487,7 +517,7 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
     }
     started = true;
     view = await hooks.loadView(empty ? [] : root || saved?.roots || null,
-      { nav: false, empty, expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas, savedCam: saved?.cam,
+      { nav: false, empty, positions: saved?.positions, manualGeometry: saved?.manualGeometry, omitted: saved?.omitted || [], expansions: empty ? [] : saved?.expansions || [], restore: true, canvas: saved?.canvas, savedCam: saved?.cam,
         browsed: saved?.unsaved === false && !saved.activeBookmark,
         binding: saved ? checkBinding(saved.activeBookmark, bookmark, scopeFingerprint(saved)) : null });
     if (superseded()) return { status: 'superseded' };

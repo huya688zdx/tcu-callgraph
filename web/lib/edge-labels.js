@@ -305,7 +305,8 @@ export function hitLabel(p, view = state.view) {
 /** 缩小后放不下整段文字：调用顺序只留序号。 */
 function compactText(label) {
   if (label.preset !== 'call') return labelText(label);
-  return /(\d+)\s*$/.exec(labelText(label))?.[1] || labelText(label);
+  const number = /(\d+)\s*$/.exec(labelText(label))?.[1];
+  return number ? (label.uncertain ? '?' : '') + number : labelText(label);
 }
 
 const overviewBoxes = new WeakMap();
