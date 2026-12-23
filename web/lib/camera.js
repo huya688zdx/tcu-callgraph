@@ -154,6 +154,9 @@ function animateCam(to, dur = 420) {
   camAnim.raf = requestAnimationFrame(stepCam);
 }
 
+/** 画面正在移去的位置；没有在移动就是空。 */
+const camGoal = () => (camAnim.on ? camAnim.to : null);
+
 function beginWheel(mode) {
   if (!camAnim.on || camAnim.mode !== mode) {
     stopCamAnim();
@@ -223,4 +226,4 @@ function holdCommon(before, after) {
   }
 }
 
-export { getSafeViewport, contentBounds, fit, zoomLimits, constrainCam, stopCamAnim, stepCam, animateCam, panCam, zoomCam, zoomBy, boxInViewport, onScreen, showBoxes, focusBox, holdCommon };
+export { getSafeViewport, contentBounds, fit, zoomLimits, constrainCam, stopCamAnim, stepCam, animateCam, camGoal, panCam, zoomCam, zoomBy, boxInViewport, onScreen, showBoxes, focusBox, holdCommon };

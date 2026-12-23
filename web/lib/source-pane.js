@@ -6,7 +6,7 @@ import { getLang, t } from '../i18n.js';
 import { state, cam, esc, nodeById } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
-import { animateCam } from './camera.js';
+import { animateCam, camGoal } from './camera.js';
 
 const pane = document.getElementById('sourcePane');
 const main = document.querySelector('main');
@@ -28,9 +28,9 @@ export function closeSource() {
   pane.hidden = true;
   pane.replaceChildren();
   // 打开时为了不挡住函数才移过画面，收起就放回去；期间自己动过画面则不管。
-  if (camBefore && Math.abs(cam.x - camBefore.to.x) < 1 && Math.abs(cam.y - camBefore.to.y) < 1 && cam.k === camBefore.to.k) {
-    animateCam(camBefore.from, 220);
-  }
+  // 还没移到位就收起也一样放回去，所以比的是要去的位置。
+  const at = camGoal() ?? cam, to = camBefore?.to;
+  if (to && Math.abs(at.x - to.x) < 1 && Math.abs(at.y - to.y) < 1 && at.k === to.k) animateCam(camBefore.from, 220);
   camBefore = null;
   if (opener?.isConnected) opener.focus({ preventScroll: true });
   opener = null;
@@ -41,11 +41,12 @@ export function closeSource() {
 function keepSelectedVisible() {
   const node = nodeById(state.selected);
   if (!node || getComputedStyle(pane).position === 'fixed') return;
-  const top = node.y * cam.k + cam.y, bottom = (node.y + node.h) * cam.k + cam.y;
+  const now = { ...(camGoal() ?? cam) };
+  const top = node.y * now.k + now.y, bottom = (node.y + node.h) * now.k + now.y;
   const free = main.clientHeight - pane.offsetHeight - 92;
   if (bottom <= free || top < 0) return;
-  const to = { x: cam.x, y: cam.y - (bottom - free), k: cam.k };
-  camBefore = camBefore ? { from: camBefore.from, to } : { from: { ...cam }, to };
+  const to = { x: now.x, y: now.y - (bottom - free), k: now.k };
+  camBefore = { from: camBefore?.from ?? now, to };
   animateCam(to, 220);
 }
 
