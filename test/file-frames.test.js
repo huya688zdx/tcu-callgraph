@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutElk } from '../src/core/layout-elk.js';
 import { exportSvg } from '../src/core/export-svg.js';
-import { frameId, frameOf, framesOf, frameTitle, isFurther, pathOf } from '../src/core/file-pieces.js';
+import { frameId, frameOf, framesOf, frameTitle, isFurther, pathOf } from '../src/core/frames.js';
 import { applySelection } from '../web/lib/selection-state.js';
 
 const further = frameId('src/a.c', 2);

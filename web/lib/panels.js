@@ -1,7 +1,7 @@
 /**
  * 侧栏面板：统计 / 文件树 / 搜索结果 / 节点详情
  */
-import { frameOf, pathOf } from '/core/file-pieces.js';
+import { frameOf, pathOf } from '/core/frames.js';
 import { t } from '../i18n.js';
 import { els, state, esc, shortFile, edgeKey, nodeById } from './state.js';
 import { callCountChange, edgeCaption, isDataEdge } from './edge-flow.js';

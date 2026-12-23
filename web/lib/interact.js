@@ -3,7 +3,7 @@ import { edgeCaption, isDataEdge } from './edge-flow.js';
  * 画布交互：命中测试、拖拽移动、连线、折线手柄、滚轮平移与缩放
  * 事件在模块加载时一次性绑定
  */
-import { framesOf, isFurther, pathOf } from '/core/file-pieces.js';
+import { framesOf, isFurther, pathOf } from '/core/frames.js';
 import { t } from '../i18n.js';
 import { nodePeriodBadge } from './period-text.js';
 import { els, state, cam, esc, edgeKey, THEME } from './state.js';

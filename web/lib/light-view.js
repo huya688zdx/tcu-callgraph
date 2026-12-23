@@ -12,8 +12,8 @@ import { nodeTag } from './node-tag.js';
 
 /** 照原样保留的节点字段。 */
 export const NODE_FIELDS = ['kind', 'displayName', 'params', 'typeText', 'isStatic', 'isConst', 'external', 'manual', 'headerSymbol', 'raw', 'macroParams', 'note', 'color', 'change', 'statusSource',
-  'isTaskEntry', 'taskEntry', 'isIsr', 'multiRate', 'impact', 'impactRole', 'macroImpact', 'periodImpact', 'periodBefore', 'periodAfter', 'periods', 'versions', 'context', 'place'];
-export const EDGE_FIELDS = ['kind', 'via', 'cond', 'change', 'statusSource', 'resolution', 'inferred', 'reason', 'manual', 'orderGroup'];
+  'isTaskEntry', 'taskEntry', 'isIsr', 'multiRate', 'impact', 'impactRole', 'macroImpact', 'periodImpact', 'periodBefore', 'periodAfter', 'periods', 'versions', 'context', 'place', 'step'];
+export const EDGE_FIELDS = ['kind', 'via', 'cond', 'change', 'statusSource', 'resolution', 'inferred', 'reason', 'manual', 'orderGroup', 'step', 'named'];
 const LABEL_FIELDS = ['id', 'preset', 'text', 'num', 'border', 'color', 'dx', 'dy', 'note'];
 const DEFAULTS = { change: 'existing' };
 
@@ -86,9 +86,9 @@ export function packView(view, more = new Map(), undrawn = new Map()) {
   });
   const trim = (row) => { if (!Object.keys(row.at(-1)).length) row.pop(); return row; };
   return {
-    size: [round(view.width || 0), round(view.height || 0)], root: at.get(view.root) ?? -1, comparison: Boolean(view.comparison) || undefined, groupMode: view.groupMode,
+    size: [round(view.width || 0), round(view.height || 0)], root: at.get(view.root) ?? -1, comparison: Boolean(view.comparison) || undefined, groupMode: view.groupMode, steps: view.steps,
     files: files.items, tasks: tasks.items, points: points.items, nodes: nodes.map(trim), edges: edges.map(trim),
-    groups: view.groups?.map((g) => trim([g.id, g.label, ...box(g), pick(g, ['kind', 'depth', 'root', 'path'])])),
+    groups: view.groups?.map((g) => trim([g.id, g.label, ...box(g), pick(g, ['kind', 'depth', 'root', 'path', 'piece'])])),
     containers: view.containers?.map((c) => trim([c.id, c.label, ...box(c), pick(c, ['kind', 'depth', 'root'])])),
   };
 }
@@ -110,7 +110,7 @@ export function unpackView(pack) {
   });
   const boxes = (list) => list?.map(([id, label, x, y, w, h, extra]) => ({ id, label, x, y, w, h, ...extra }));
   return { nodes, edges, groups: boxes(pack.groups), containers: boxes(pack.containers), width: pack.size[0], height: pack.size[1],
-    root: nodes[pack.root]?.id ?? null, comparison: pack.comparison ? {} : null, groupMode: pack.groupMode };
+    root: nodes[pack.root]?.id ?? null, comparison: pack.comparison ? {} : null, groupMode: pack.groupMode, ...(pack.steps && { steps: pack.steps }) };
 }
 
 /** 图外还有多少：details 为 Map(函数 id → { inEdges, outEdges })，variables 为工程的变量清单。 */

@@ -19,7 +19,8 @@ import { flowPulseColor, mergeFlowStreams } from './flow-geometry.js';
 import { edgeDirection } from './edge-flow.js';
 import { mixHex, roleColor, focusModel, sharedRoles } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
-import { frameOf, framesOf } from '/core/file-pieces.js';
+import { frameOf, framesOf } from '/core/frames.js';
+import { FADED } from '/core/step-paint.js';
 import { Layer, MARGIN } from './layer-cache.js';
 import { pickedBox } from './selection-state.js';
 import { exitPoint, offscreenHints, placeHints } from './offscreen-hints.js';
@@ -31,7 +32,7 @@ import {
 import {
   offscreenCanvas, roundRect, textWidth, fitText, nodeName, namePlan, titlePlan, appearanceStamp,
   drawBoxBody, drawBoxTitle, fileTags, drawFileTag, batchEdges, edgeInk, strokeBatch, strokeLines, strokeHeads, drawPlainEdges, EdgeBatch,
-  drawNodeBody, drawHalo, drawFrame, frameSize, drawMarks, plateContent, drawPlate,
+  drawNodeBody, drawStepsUnder, drawStepMarks, drawStepRim, drawHalo, drawFrame, frameSize, drawMarks, plateContent, drawPlate,
 } from './paint.js';
 
 const EFFECT_FRAME_MS = 32; // 约 30fps，流动平滑且核显占用极低
@@ -107,6 +108,7 @@ function stillBatches(scene, area, skip) {
 /** skip：正在拖动的函数和它的连线。它们每帧都在变，只画在最上层，底图才能一直用同一张。 */
 function paintUnder(ctx, scene, area, k, skip) {
   const { view } = scene;
+  if (view.steps) { drawStepsUnder(ctx, view, k, { boxVisible, pathVisible, area, skip }); return; }
   for (const c of view.containers || []) if (boxVisible(c, area)) drawBoxBody(ctx, c, true, k);
   for (const g of view.groups || []) if (boxVisible(g, area)) drawBoxBody(ctx, g, false, k);
   if (skip) { drawPlainEdges(ctx, stillBatches(scene, area, skip), k, area); return; }
@@ -121,6 +123,7 @@ function paintOver(ctx, scene, area, k, skip) {
   for (const g of view.groups || []) if (boxVisible(g, area)) drawBoxTitle(ctx, g, false, titles.get(g));
   for (const c of view.containers || []) if (titles.has(c) && boxVisible(c, area)) drawBoxTitle(ctx, c, true, titles.get(c));
   for (const n of scene.nodesIn(area)) if (!skip?.has(n)) drawNodeBody(ctx, n, k, { names, comparing });
+  if (view.steps) drawStepMarks(ctx, view, k);
 }
 
 const paintLabels = (ctx, boxes, area, k) => drawEdgeLabels(ctx, boxes.filter(({ rect }) => boxVisible(rect, area)), k);
@@ -481,7 +484,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   ctx.clearRect(0, 0, cv.width, cv.height);
   if (!v?.nodes.length) { drawNotice(v ? t('canvas.noFunctions') : '…'); return; }
 
-  const { k } = cam;
+  const { k } = cam, dim = v.steps ? FADED : DIM;
   const focus = focusModel(scene, state);
   const titles = titlePlan(scene, k);
   const labels = labelBoxes(scene, labelLayout(v, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
@@ -530,19 +533,19 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
     paintOver(ctx, scene, area, k, skip);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'destination-in';
-    ctx.fillStyle = `rgba(0, 0, 0, ${DIM.over})`;
+    ctx.fillStyle = `rgba(0, 0, 0, ${dim.over})`;
     ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.globalCompositeOperation = 'destination-over';
     world();
-    for (const g of lit.files.toReversed()) drawBoxBody(ctx, g, false, k, true);
+    if (!v.steps) for (const g of lit.files.toReversed()) drawBoxBody(ctx, g, false, k, true);
     for (const c of lit.dirs.toReversed()) drawBoxBody(ctx, c, true, k, true);
-    layer('under', DIM.under);
+    layer('under', dim.under);
     ctx.globalCompositeOperation = 'source-over';
   } else {
-    layer('under', focus.dim ? DIM.under : 1);
+    layer('under', focus.dim ? dim.under : 1);
     for (const c of lit.dirs) drawBoxBody(ctx, c, true, k);
-    for (const g of lit.files) drawBoxBody(ctx, g, false, k);
-    layer('over', focus.dim ? DIM.over : 1);
+    if (!v.steps) for (const g of lit.files) drawBoxBody(ctx, g, false, k);
+    layer('over', focus.dim ? dim.over : 1);
     if (labelsOn) layer('labels', 1);
     tiles.ahead(painting.names, ...moved);
     world();
@@ -553,6 +556,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const emphasis = focusNodes(scene, focus, area), near = focus.labelEdges ? labels.filter(({ rect }) => boxVisible(rect, area)) : [];
   const { tags, plate } = captions(scene, focus, lit.files, near, titles, viewport(W, H, -8), k);
   for (const { n, item } of emphasis) drawHalo(ctx, n, item, k, corner(n)); // 晕先画，不罩住标题和旁边的函数框
+  if (v.steps) for (const g of lit.files) drawStepRim(ctx, g, k);
   for (const g of lit.files) drawBoxTitle(ctx, g, false, tags.has(g) ? null : titles.get(g));
   for (const c of lit.dirs) if (titles.has(c)) drawBoxTitle(ctx, c, true, titles.get(c));
   drawPreviews(ctx, k);
@@ -700,6 +704,7 @@ function platePlan(scene, focus, labels, titles, ownTag, visible, k) {
 function captions(scene, focus, files, labels, titles, visible, k) {
   const frames = files.length ? [...focus.nodes].map(([id, item]) => { const n = scene.node(id); return inflate(n, frameSize(n, item, k).reach); }) : [];
   const small = files.filter((g) => {
+    if (g.piece) return k < 0.4; // 标题随框一起画，缩得很小时才另挂标签
     const title = titles.get(g);
     if (!title || title.size * k < 6.5) return true;
     const text = { x: title.x + 12, y: title.y + title.h / 2 - title.size * 0.4, w: textWidth(title.text, title.size), h: title.size * 0.8 };
@@ -726,6 +731,7 @@ function drawSelectedBox(ctx, scene, { kind, id }, titles, k) {
   const p = pixel(k);
   // 选中的是文件，它的几个框一起描深
   for (const box of framesOf(boxes, picked)) {
+    if (box.piece) { drawStepRim(ctx, box, k, true); continue; }
     roundRect(ctx, box.x, box.y, box.w, box.h, kind === 'dir' ? 14 : 12);
     ctx.strokeStyle = THEME.node.selected;
     ctx.lineWidth = 2.4 * p;

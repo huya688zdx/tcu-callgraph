@@ -11,7 +11,9 @@ import { isDataEdge, svgEdgeStroke } from '../../web/lib/edge-flow.js';
  * 所以 MCP / HTTP 导出的图与界面上看到的是同一份布局。
  */
 import { roundedPathD } from './routing.js';
-import { frameTitle, isFurther } from './file-pieces.js';
+import { frameTitle, isFurther } from './frames.js';
+import { stepSvg } from './step-svg.js';
+import { t } from '../../web/i18n.js';
 import {
   deletedEdgeMarkSvg,
   displayEdgeLabels,
@@ -162,6 +164,13 @@ export function exportSvg(view, { title = '' } = {}) {
     out.push(
       `<text x="${(ox + 4).toFixed(1)}" y="${(oy + 18).toFixed(1)}" font-size="14" font-weight="600" fill="#0C447C">${esc(title)}</text>`
     );
+  }
+
+  if (v.steps) {
+    out.push(stepSvg(v, { say: t, measure: (text, size) => estimateTextWidth(text, size), inkOf: (e) => (e.change === 'added' ? COLORS.added : null),
+      lookOf: (n) => ({ fill: exportNodeFill(n), border: '#3A3A36', dash: [5, 3] }) }));
+    for (const { label, rect } of labelRects) out.push(labelSvg(label, rect));
+    return [...out, '</svg>'].join('\n');
   }
 
   // 层次与画布一致：框底色 → 连线 → 标题 → 函数框 → 标签，线从标题下面穿过。

@@ -5,7 +5,7 @@
  * 只依赖 state / camera / render / hooks，不依赖 panels 或 menu，
  * 避免「文件树 → 定位 → 文件树」的循环引用。
  */
-import { frameOf } from '/core/file-pieces.js';
+import { frameOf } from '/core/frames.js';
 import { state } from './state.js';
 import { boxInViewport, focusBox } from './camera.js';
 import { draw } from './render.js';

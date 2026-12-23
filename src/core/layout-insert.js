@@ -5,7 +5,7 @@
  * 往下推，再一级一级撑开外框，被推开的内容相对先后不变。整块新增的文件或目录先由 placement.js
  * 排好内部，再当成一块放入。只算矩形，不布线。
  */
-import { pathOf } from './file-pieces.js';
+import { pathOf } from './frames.js';
 import { Placement, SPACE, TUNE, callRank, fileClearance, isDataEdge, isReverseFlow, screenArea, solve } from './placement.js';
 
 // 推动一个已有函数的代价（像素）：空位稍远也比挪动别人好，但不至于绕过大半张图。

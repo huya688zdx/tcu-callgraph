@@ -119,20 +119,20 @@ function lookValues(v, view) {
       put(v, i + 10, n.typeText) | put(v, i + 11, n.note) | put(v, i + 12, n.variant) | put(v, i + 13, n.isTaskEntry) | put(v, i + 14, n.taskEntry) |
       put(v, i + 15, n.impact) | put(v, i + 16, n.impactRole) | put(v, i + 17, n.macroImpact) | put(v, i + 18, n.periodImpact) |
       put(v, i + 19, n.periodBefore) | put(v, i + 20, n.periodAfter) | put(v, i + 21, n.periods) | put(v, i + 22, n.versions) |
-      put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod) | put(v, i + 26, n.place);
-    i += 27;
+      put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod) | put(v, i + 26, n.place) | put(v, i + 27, n.step);
+    i += 28;
   }
   for (const e of view.edges) {
     changed |= put(v, i, e.from) | put(v, i + 1, e.to) | put(v, i + 2, e.kind) | put(v, i + 3, e.via) |
-      put(v, i + 4, e.change) | put(v, i + 5, e.line) | put(v, i + 6, e.callNumbers) | put(v, i + 7, e.orderGroup);
-    i += 8;
+      put(v, i + 4, e.change) | put(v, i + 5, e.line) | put(v, i + 6, e.callNumbers) | put(v, i + 7, e.orderGroup) | put(v, i + 8, e.step);
+    i += 9;
   }
   for (const list of [view.containers, view.groups]) for (const b of list || []) {
-    changed |= put(v, i, b.id) | put(v, i + 1, b.label) | put(v, i + 2, b.kind) | put(v, i + 3, b.root) | put(v, i + 4, b.depth);
-    i += 5;
+    changed |= put(v, i, b.id) | put(v, i + 1, b.label) | put(v, i + 2, b.kind) | put(v, i + 3, b.root) | put(v, i + 4, b.depth) | put(v, i + 5, b.piece);
+    i += 6;
   }
-  changed |= put(v, i, Boolean(view.comparison));
-  return [i + 1, changed];
+  changed |= put(v, i, Boolean(view.comparison)) | put(v, i + 1, view.steps);
+  return [i + 2, changed];
 }
 
 function labelValues(v, view) {

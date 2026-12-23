@@ -8,7 +8,7 @@ import { edgeStyleKey, routeOverlapConflicts, portAt } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
 import { callRank, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas } from './placement.js';
 import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
-import { pathOf } from './file-pieces.js';
+import { pathOf } from './frames.js';
 const require = createRequire(import.meta.url);
 // elkjs 体积大，载入要几百毫秒；只有用到它的小图才载入。
 let engine;

@@ -7,7 +7,8 @@ import { els, THEME, FONT, hexToRgba, shortFile } from './state.js';
 import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { midAnchor } from '/core/labels.js';
-import { frameTitle, isFurther } from '/core/file-pieces.js';
+import { frameTitle, isFurther } from '/core/frames.js';
+import { boxPaint, columnPaint, dotPaint, framePaint, frameRim, linePaint, linesInOrder, markPaint, toCanvas } from '/core/step-paint.js';
 import { mixHex } from './relation-focus.js';
 import { createNamer } from './short-name.js';
 import { nodeTag, nodeTagBox, TAG_COLORS } from './node-tag.js';
@@ -129,6 +130,11 @@ export function titlePlan(scene, k) {
     const out = new Map(), { view } = scene;
     const overview = 20 * at < 6.5;
     for (const g of view.groups || []) {
+      if (g.piece) { // 步骤版面的标题连同框一起画，这里只登记位置，标签和铭牌好让开它
+        const left = g.piece.rects.reduce((a, b) => (b.x < a.x ? b : a));
+        out.set(g, { text: g.label, size: 12, x: left.x, y: left.y, w: left.w, h: 24 });
+        continue;
+      }
       // 缩小后字占满标题栏；再小就读不出来了，由选中时的文件标签补上（见 fileTags）。
       const size = Math.min(overview ? 24 : 20, Math.max(12, 11 / at));
       if (size * at >= 4.8) out.set(g, { text: fitText(frameTitle(g, t('frame.further')), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
@@ -213,6 +219,7 @@ export function drawFileTag(ctx, tag) {
 
 /** behind：正在往已有画面的后面垫，先描边后填色，叠出来的上下关系才和正常画时一样。 */
 export function drawBoxBody(ctx, box, container, k, behind = false) {
+  if (box.piece) { if (!behind) toCanvas(ctx, framePaint(box.piece, { k, measure: textWidth }), FONT); return; }
   const style = container && periodContainerStyle(box.kind);
   roundRect(ctx, box.x, box.y, box.w, box.h, container ? 14 : 12);
   ctx.fillStyle = style?.body || hexToRgba(THEME.container.fill, container ? 0.16 + Math.min(0.1, (box.depth || 0) * 0.04) : 0.45);
@@ -228,6 +235,7 @@ export function drawBoxBody(ctx, box, container, k, behind = false) {
 
 /** 文件框的标题栏或目录（container）的标题胶囊。active：该框被点选，标题反白。 */
 export function drawBoxTitle(ctx, box, container, title, active = false) {
+  if (box.piece) return; // 步骤版面的标题连同框一起画，见 drawStepRim
   const style = container && periodContainerStyle(box.kind);
   const accent = THEME.node.selected;
   if (!container) {
@@ -433,6 +441,26 @@ export function nodeFill(n) {
   return THEME.node.tintFill ? mixHex('#FFFFFF', fill, 0.42) : fill;
 }
 
+const STEP_NAMES = 0.42; // 缩到这里以下，函数名改用两行写法
+/** 步骤版面里函数框的底色和边，沿用画布的规则 */
+export const stepLook = (n, changed = false) => ({ fill: nodeFill(n), border: changed ? '#8A490E' : n.external ? THEME.node.externalBorder : THEME.node.border, dash: !changed && THEME.node.fnDash ? [5, 3] : [] });
+
+/** 步骤版面里函数框以下的一切：各列、文件框、线、圆点。only 为拖动时跳过的对象 */
+export function drawStepsUnder(ctx, view, k, { boxVisible, pathVisible, area, skip }) {
+  const { steps } = view, tools = { k, measure: textWidth, say: t };
+  for (const c of steps.columns) if (c.x <= area.right && c.x + c.w >= area.left) toCanvas(ctx, columnPaint(c, steps, tools), FONT);
+  for (const g of view.groups || []) if (boxVisible(g, area)) drawBoxBody(ctx, g, false, k);
+  for (const { e, look } of linesInOrder(view.edges)) {
+    if (skip?.has(e) || !pathVisible(e.points, area)) continue;
+    toCanvas(ctx, linePaint(e.points, look, { k, ink: stepInk(e) || look.ink }), FONT);
+  }
+  for (const d of steps.dots) toCanvas(ctx, dotPaint(d, { k }), FONT);
+}
+export const drawStepRim = (ctx, box, k, strong) => toCanvas(ctx, frameRim(box.piece, { k, measure: textWidth, strong }), FONT);
+/** 新增的线始终是红的，其余用线型自己的颜色 */
+export const stepInk = (e) => (e.change === 'added' ? THEME.edge.added : null);
+export const drawStepMarks = (ctx, view, k) => { for (const m of view.steps.marks) toCanvas(ctx, markPaint(m, { k, measure: textWidth, say: t }), FONT); };
+
 /** 副标题：比较时优先周期变化，其余为来源位置。 */
 export function nodeSubtitle(n) {
   if (n.external) return t('node.external');
@@ -448,6 +476,10 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
   const changed = comparing && n.change && n.change !== 'existing';
   const impacted = comparing && !changed && (n.macroImpact || n.impactRole === 'macro_lsb_impact' || n.periodImpact || period.includes('→') ||
     n.impact || n.impactRole === 'dataflow_impact' || n.impactRole === 'caller_impact');
+  if (n.step) {
+    toCanvas(ctx, boxPaint(n, n.step, { k, measure: textWidth, say: t, framed, name: k < STEP_NAMES ? names?.get(n) : null, look: stepLook(n, changed) }), FONT);
+    return;
+  }
   roundRect(ctx, x, y, w, h, radius);
   ctx.fillStyle = nodeFill(n);
   ctx.fill();

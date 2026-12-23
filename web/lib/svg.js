@@ -9,8 +9,9 @@ import { labelLayout } from './edge-labels.js';
 import { sceneOf } from './scene-index.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
-import { frameTitle, isFurther } from '/core/file-pieces.js';
-import { fitText, namePlan, nodeName, textWidth } from './paint.js';
+import { frameTitle, isFurther } from '/core/frames.js';
+import { fitText, namePlan, nodeName, stepInk, stepLook, textWidth } from './paint.js';
+import { stepSvg } from '/core/step-svg.js';
 import { nodeTag, nodeTagSvg } from './node-tag.js';
 
 /** 只接受 #RRGGBB：n.color 可经 /api/overlay 落库，导出的 SVG 会被浏览器直接打开 */
@@ -76,6 +77,12 @@ function buildSVG() {
     );
   }
   out.push('</defs>');
+
+  if (v.steps) {
+    out.push(stepSvg(v, { say: t, measure: textWidth, inkOf: stepInk, lookOf: stepLook }));
+    for (const { label, rect } of labels) out.push(labelSvg(label, rect, THEME.bg));
+    return [...out, '</svg>'].join('\n');
+  }
 
   // 层次与画布一致：框底色 → 连线 → 标题 → 函数框 → 标签，线从标题下面穿过。
   const titles = [];
