@@ -4,6 +4,7 @@
  * 2. 直连 API：配置 Base URL / Model / Key / 兼容模式，支持拉取模型与连通性测试；
  * 3. 外部 MCP：保留原有三档权限控制、一键复制 CC 命令与精简指令。
  */
+import { frameOf, pathOf } from '/core/file-pieces.js';
 import { applyI18n, getLang, t } from '../i18n.js';
 import { boundSavedEvidence, sourceEvidence } from './ai-source-evidence.js';
 import { boundSavedCodeAttachments, MAX_CODE_ATTACHMENTS, sanitizeCodeAttachments } from './ai-code-attachments.js';
@@ -1218,7 +1219,7 @@ function highlightItem(item, on) {
   const view = state.view;
   if (!view) return;
   if (item.kind === 'file') {
-    const box = (item.containerKind === 'dir' ? view.containers : view.groups)?.find(entry => entry.id === item.path);
+    const box = frameOf(item.containerKind === 'dir' ? view.containers : view.groups, item.path);
     if (box) state.flash = { box, until: Infinity, dur: 1, fromChip: true };
   } else {
     const [from, to] = describeChip(item).ids || [];
@@ -1535,6 +1536,7 @@ function buildCanvasLayoutSnapshot() {
     })),
     groups: (v.groups || []).slice(0, 600).map((g) => ({
       id: g.id,
+      ...(g.path && { path: g.path }),
       x: Math.round(g.x),
       y: Math.round(g.y),
       w: Math.round(g.w),
@@ -1726,7 +1728,7 @@ function resolveSelectedCanvasBox() {
   const findBox = (kind, id) => {
     if (!id) return null;
     if (kind === 'file') {
-      const g = (v.groups || []).find((x) => x.id === id);
+      const g = frameOf(v.groups, id);
       return g ? { kind: 'file', box: g, label: t('ai.selection.file', { name: g.label || g.id }) } : null;
     }
     const c = (v.containers || []).find((x) => x.id === id && !x.root);
@@ -1900,7 +1902,7 @@ function openAttachMenu() {
     addSep();
     addTitle(t('ai.captureBoxes'));
     for (const entry of pickableBoxes) {
-      addItem(entry.kind === 'dir' ? 'dir' : 'file', entry.box.label || entry.box.id, entry.box.id, () => {
+      addItem(entry.kind === 'dir' ? 'dir' : 'file', entry.box.label || pathOf(entry.box), pathOf(entry.box), () => {
         captureScopedBoxAttachment(entry);
       });
     }

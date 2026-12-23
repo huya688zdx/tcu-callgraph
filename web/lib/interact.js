@@ -3,6 +3,7 @@ import { edgeCaption, isDataEdge } from './edge-flow.js';
  * 画布交互：命中测试、拖拽移动、连线、折线手柄、滚轮平移与缩放
  * 事件在模块加载时一次性绑定
  */
+import { framesOf, isFurther, pathOf } from '/core/file-pieces.js';
 import { t } from '../i18n.js';
 import { nodePeriodBadge } from './period-text.js';
 import { els, state, cam, esc, edgeKey, THEME } from './state.js';
@@ -371,12 +372,12 @@ function hitBox(e) {
 function boxAiDetail({ kind, box }) {
   // 按周期生成的分组没有对应的源码路径。
   if (state.groupMode === 'period' && !box.root) return null;
-  return fileAiDetail(box.id, kind, box.label || box.id);
+  return fileAiDetail(pathOf(box), kind, box.label || box.id);
 }
 
 function selectBox(hit, { unlock = false } = {}) {
   if (state.pairFlow) clearPairFlow({ paint: false });
-  applySelection(state, { box: { kind: hit.kind, id: hit.box.id } });
+  applySelection(state, { box: { kind: hit.kind, id: hit.box.id, path: hit.box.path } });
   if (unlock) state.moveTarget = { kind: hit.kind, item: hit.box, view: state.view };
   renderDetail(null, boxAiDetail(hit));
   renderVars();
@@ -512,8 +513,8 @@ els.cv.addEventListener('contextmenu', (e) => {
     if (detail && !window.__EXPORT) sections.push({ items: [{ value: 'askAi', label: 'ai.askFile' }] });
     showMenuSections(e.clientX, e.clientY, title, sections, (v) => {
       if (v === 'askAi') return askAi(detail);
-      if (v === 'addFn') return openManualNodeDialog({ file: box.box.id, kind: 'fn' });
-      if (v === 'addVar') return openManualNodeDialog({ file: box.box.id, kind: 'var' });
+      if (v === 'addFn') return openManualNodeDialog({ file: pathOf(box.box), kind: 'fn' });
+      if (v === 'addVar') return openManualNodeDialog({ file: pathOf(box.box), kind: 'var' });
       if (v === 'unlockBox') return selectBox(box, { unlock: true });
       if (v === 'fitBox') {
         pushHistory();
@@ -521,7 +522,7 @@ els.cv.addEventListener('contextmenu', (e) => {
         draw();
         return;
       }
-      revealInTree(box.kind, box.box.id);
+      revealInTree(box.kind, pathOf(box.box));
     });
     return;
   }
@@ -912,7 +913,8 @@ function tooltipOf(hit) {
     else if (edge === state.selectedEdge && canEdit()) lines.push(minor(t('canvas.edgeInactive')));
   } else if (hit.kind === 'title') {
     const { kind, box } = hit.title;
-    lines.push(`<b>${esc(box.label || box.id)}</b>`);
+    lines.push(`<b>${esc(box.label || pathOf(box))}</b>`);
+    if (isFurther(box)) lines.push(esc(pathOf(box)), minor(t('frame.furtherHint', { n: framesOf(state.view.groups, box).length })));
     if (moveReady(kind, box)) lines.push(minor(t('canvas.groupDragActive')));
     else if (pickedBox(state)?.kind === kind && state.ctxBox.id === box.id && canEdit()) lines.push(minor(t('canvas.groupDragInactive')));
   } else if (hit.kind === 'handle') {

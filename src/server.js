@@ -8543,7 +8543,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // 共享路由模块（浏览器端动态重路由用）
-    if (['/core/routing.js', '/core/route-index.js', '/core/route-search.js', '/core/route-board.js', '/core/layout-metrics.js'].includes(u.pathname)) {
+    if (['/core/routing.js', '/core/route-index.js', '/core/route-search.js', '/core/route-board.js', '/core/layout-metrics.js', '/core/file-pieces.js'].includes(u.pathname)) {
       return sendFile(res, path.join(__dirname, 'core', path.basename(u.pathname)), {
         'Content-Type': 'text/javascript; charset=utf-8',
         'Cache-Control': 'no-store',

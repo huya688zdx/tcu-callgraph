@@ -11,6 +11,7 @@ import { isDataEdge, svgEdgeStroke } from '../../web/lib/edge-flow.js';
  * 所以 MCP / HTTP 导出的图与界面上看到的是同一份布局。
  */
 import { roundedPathD } from './routing.js';
+import { frameTitle, isFurther } from './file-pieces.js';
 import {
   deletedEdgeMarkSvg,
   displayEdgeLabels,
@@ -185,9 +186,9 @@ export function exportSvg(view, { title = '' } = {}) {
   if (v.groups) {
     for (const g of v.groups) {
       out.push(
-        `<rect x="${g.x.toFixed(1)}" y="${g.y.toFixed(1)}" width="${g.w.toFixed(1)}" height="${g.h.toFixed(1)}" rx="12" fill="rgba(230,241,251,0.45)" stroke="#B5D4F4" stroke-width="1.2"/>`
+        `<rect x="${g.x.toFixed(1)}" y="${g.y.toFixed(1)}" width="${g.w.toFixed(1)}" height="${g.h.toFixed(1)}" rx="12" fill="rgba(230,241,251,0.45)" stroke="#B5D4F4" stroke-width="1.2"${isFurther(g) ? ' stroke-dasharray="7 5"' : ''}/>`
       );
-      titles.push(boxTitle(g.label, g.w - 20, `x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" font-size="13" font-weight="500" fill="#0C447C"`));
+      titles.push(boxTitle(frameTitle(g, '续'), g.w - 20, `x="${(g.x + 12).toFixed(1)}" y="${(g.y + 14).toFixed(1)}" font-size="13" font-weight="500" fill="#0C447C"`));
     }
   }
 

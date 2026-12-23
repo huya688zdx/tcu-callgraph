@@ -7,6 +7,7 @@ import { els, THEME, FONT, hexToRgba, shortFile } from './state.js';
 import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { midAnchor } from '/core/labels.js';
+import { frameTitle, isFurther } from '/core/file-pieces.js';
 import { mixHex } from './relation-focus.js';
 import { createNamer } from './short-name.js';
 import { nodeTag, nodeTagBox, TAG_COLORS } from './node-tag.js';
@@ -130,7 +131,7 @@ export function titlePlan(scene, k) {
     for (const g of view.groups || []) {
       // 缩小后字占满标题栏；再小就读不出来了，由选中时的文件标签补上（见 fileTags）。
       const size = Math.min(overview ? 24 : 20, Math.max(12, 11 / at));
-      if (size * at >= 4.8) out.set(g, { text: fitText(String(g.label), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
+      if (size * at >= 4.8) out.set(g, { text: fitText(frameTitle(g, t('frame.further')), size, g.w - 20), size, x: g.x, y: g.y, w: g.w, h: 26 });
     }
     const { room, parents, children } = nesting(view), placed = [];
     const free = (box) => !placed.some((p) => meets(box, p));
@@ -218,9 +219,10 @@ export function drawBoxBody(ctx, box, container, k, behind = false) {
   if (!behind) ctx.fill();
   ctx.strokeStyle = style?.border || hexToRgba(THEME.container.stroke, container ? 0.55 + Math.min(0.25, (box.depth || 0) * 0.08) : 0.6);
   ctx.lineWidth = Math.max(container ? 1.4 : 1.2, Math.min(0.7 / k, 5));
-  if (style?.dashed) ctx.setLineDash([7, 5]);
+  const dashed = style?.dashed || (!container && isFurther(box)); // 同一个文件的另一个框
+  if (dashed) ctx.setLineDash([7, 5]);
   ctx.stroke();
-  if (style?.dashed) ctx.setLineDash([]);
+  if (dashed) ctx.setLineDash([]);
   if (behind) ctx.fill();
 }
 

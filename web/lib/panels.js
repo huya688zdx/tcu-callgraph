@@ -1,6 +1,7 @@
 /**
  * 侧栏面板：统计 / 文件树 / 搜索结果 / 节点详情
  */
+import { frameOf, pathOf } from '/core/file-pieces.js';
 import { t } from '../i18n.js';
 import { els, state, esc, shortFile, edgeKey, nodeById } from './state.js';
 import { callCountChange, edgeCaption, isDataEdge } from './edge-flow.js';
@@ -165,9 +166,9 @@ export function renderVars() {
     return;
   }
 
-  const prefix = ctx.id ? ctx.id + '/' : '';
+  const path = pathOf(ctx), prefix = path ? path + '/' : '';
   const scope = varList.filter((x) =>
-    ctx.kind === 'file' ? x.file === ctx.id : x.file === ctx.id || x.file.startsWith(prefix)
+    ctx.kind === 'file' ? x.file === path : x.file === path || x.file.startsWith(prefix)
   );
   if (!scope.length) {
     el.innerHTML = `<div class="empty">${t('vars.none')}</div>`;
@@ -582,7 +583,7 @@ function openTreeMenu(ev, kind, payload) {
       });
     }
     const boxes = kind === 'file' ? state.view?.groups : state.view?.containers;
-    if (boxes?.some((box) => box.id === payload.id)) items.push({ value: 'locate', label: t('common.locateCanvas') });
+    if (frameOf(boxes, payload.id)) items.push({ value: 'locate', label: t('common.locateCanvas') });
     else if (!window.__EXPORT && payload.fnIds?.length) items.push({ value: 'alone', label: t('common.openAlone') });
     if (items.length) sections.push({ items });
   }

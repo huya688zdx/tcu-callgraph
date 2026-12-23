@@ -19,6 +19,7 @@ import { flowPulseColor, mergeFlowStreams } from './flow-geometry.js';
 import { edgeDirection } from './edge-flow.js';
 import { mixHex, roleColor, focusModel, sharedRoles } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
+import { frameOf, framesOf } from '/core/file-pieces.js';
 import { Layer, MARGIN } from './layer-cache.js';
 import { pickedBox } from './selection-state.js';
 import { exitPoint, offscreenHints, placeHints } from './offscreen-hints.js';
@@ -720,14 +721,17 @@ function captions(scene, focus, files, labels, titles, visible, k) {
 
 /** 点选的文件框 / 目录：描深边框、标题反白。不退淡其它内容，它只是右侧变量的范围。 */
 function drawSelectedBox(ctx, scene, { kind, id }, titles, k) {
-  const box = (kind === 'file' ? scene.view.groups : scene.view.containers)?.find((b) => b.id === id);
-  if (!box || state.dragBox || state.resizeBox) return;
+  const boxes = kind === 'file' ? scene.view.groups : scene.view.containers, picked = frameOf(boxes, id);
+  if (!picked || state.dragBox || state.resizeBox) return;
   const p = pixel(k);
-  roundRect(ctx, box.x, box.y, box.w, box.h, kind === 'dir' ? 14 : 12);
-  ctx.strokeStyle = THEME.node.selected;
-  ctx.lineWidth = 2.4 * p;
-  ctx.stroke();
-  if (kind === 'file' || titles.has(box)) drawBoxTitle(ctx, box, kind === 'dir', titles.get(box), true);
+  // 选中的是文件，它的几个框一起描深
+  for (const box of framesOf(boxes, picked)) {
+    roundRect(ctx, box.x, box.y, box.w, box.h, kind === 'dir' ? 14 : 12);
+    ctx.strokeStyle = THEME.node.selected;
+    ctx.lineWidth = 2.4 * p;
+    ctx.stroke();
+    if (kind === 'file' || titles.has(box)) drawBoxTitle(ctx, box, kind === 'dir', titles.get(box), true);
+  }
 }
 
 /** 正在拉的手动连线、正在改接的端点。 */

@@ -88,7 +88,7 @@ export function packView(view, more = new Map(), undrawn = new Map()) {
   return {
     size: [round(view.width || 0), round(view.height || 0)], root: at.get(view.root) ?? -1, comparison: Boolean(view.comparison) || undefined, groupMode: view.groupMode,
     files: files.items, tasks: tasks.items, points: points.items, nodes: nodes.map(trim), edges: edges.map(trim),
-    groups: view.groups?.map((g) => trim([g.id, g.label, ...box(g), pick(g, ['kind', 'depth', 'root'])])),
+    groups: view.groups?.map((g) => trim([g.id, g.label, ...box(g), pick(g, ['kind', 'depth', 'root', 'path'])])),
     containers: view.containers?.map((c) => trim([c.id, c.label, ...box(c), pick(c, ['kind', 'depth', 'root'])])),
   };
 }

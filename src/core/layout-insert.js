@@ -5,6 +5,7 @@
  * 往下推，再一级一级撑开外框，被推开的内容相对先后不变。整块新增的文件或目录先由 placement.js
  * 排好内部，再当成一块放入。只算矩形，不布线。
  */
+import { pathOf } from './file-pieces.js';
 import { Placement, SPACE, TUNE, callRank, fileClearance, isDataEdge, isReverseFlow, screenArea, solve } from './placement.js';
 
 // 推动一个已有函数的代价（像素）：空位稍远也比挪动别人好，但不至于绕过大半张图。
@@ -47,6 +48,7 @@ function restore(previous, nodes, group) {
   const root = { id: '', x, y, w: previous.width - x, h: previous.height - y, up: null, kids: [], depth: rootBox ? 1 : 0, count: 0 };
   const known = new Map([...(previous.containers || []), ...(previous.groups || [])].filter(b => !b.root).map(b => [b.id, b]));
   const boxes = new Map([['', root]]), items = new Map(), fresh = [];
+  const paths = new Map((previous.groups || []).map(g => [g.id, pathOf(g)]));
   const open = (id) => {
     if (boxes.has(id)) return boxes.get(id);
     const rect = known.get(id);
@@ -61,7 +63,7 @@ function restore(previous, nodes, group) {
   for (const node of nodes) {
     const was = old.get(node.id), file = node.file || 'unknown';
     if (!was || was.file !== node.file || was.w !== node.w || was.h !== node.h) { fresh.push(node); continue; }
-    const box = group ? open(file) : root;
+    const box = group ? open(paths.get(was.group) === file ? was.group : file) : root;
     if (!box) return null;
     if (group) box.file = true;
     const item = { node, x: was.x, y: was.y, w: node.w, h: node.h, up: box, count: 1 };
@@ -440,7 +442,7 @@ export function insertIntoLayout(previous, nodes, edges, { group = true, fresh }
 
   const view = { width: root.x + root.w, height: root.y + root.h, layoutDirection: previous.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT',
     ...(against && { layoutBase: against }), groups: [], containers: [],
-    nodes: nodes.map((n) => { const i = items.get(n.id); return { ...n, x: i.x, y: i.y, w: i.w, ...(group && { group: n.file || 'unknown' }) }; }) };
+    nodes: nodes.map((n) => { const i = items.get(n.id); return { ...n, x: i.x, y: i.y, w: i.w, ...(group && { group: i.up?.id || n.file || 'unknown' }) }; }) };
   const top = previous.containers?.find(c => c.root);
   if (top) view.containers.push({ ...top, x: root.x, y: root.y, w: Math.max(top.w, root.w), h: Math.max(top.h, root.h) });
   const write = (box) => {

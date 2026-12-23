@@ -8,6 +8,7 @@ import { edgeStyleKey, routeOverlapConflicts, portAt } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
 import { callRank, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas } from './placement.js';
 import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
+import { pathOf } from './file-pieces.js';
 const require = createRequire(import.meta.url);
 // elkjs 体积大，载入要几百毫秒；只有用到它的小图才载入。
 let engine;
@@ -1112,7 +1113,10 @@ function priorRoute(e, oldEdges) {
 function keepLayout(previous, sized, edges, group) {
   const oldNodes = new Map(previous.nodes.map((n) => [n.id, n]));
   const oldEdges = new Map(previous.edges.map((e) => [edgeKey(e), e]));
-  const files = new Set(sized.map((n) => n.file || 'unknown'));
+  // 一个文件可以有几个框：函数留在原来的那个框里，框里没有函数了才去掉
+  const known = new Map((previous.groups || []).map((g) => [g.id, pathOf(g)]));
+  const frameOfNode = (n) => { const { group: was } = oldNodes.get(n.id), file = n.file || 'unknown'; return known.get(was) === file ? was : file; };
+  const files = new Set(sized.map((n) => n.file || 'unknown')), frames = new Set(sized.map(frameOfNode));
   const groupDirections = new Map(previous.groups?.map(g => [g.id, g.layoutDirection]));
   const directories = new Set();
   for (const file of files) {
@@ -1124,10 +1128,10 @@ function keepLayout(previous, sized, edges, group) {
   const view = repairRoutes({ width: previous.width, height: previous.height,
     layoutDirection: previous.layoutDirection === 'DOWN' ? 'DOWN' : 'RIGHT',
     nodes: sized.map((n) => ({ ...n, x: oldNodes.get(n.id).x, y: oldNodes.get(n.id).y,
-      ...(group ? { group: n.file || 'unknown' } : {}),
-      ...(group && groupDirections.get(n.file || 'unknown') && { layoutDirection: groupDirections.get(n.file || 'unknown') }) })),
+      ...(group ? { group: frameOfNode(n) } : {}),
+      ...(group && groupDirections.get(frameOfNode(n)) && { layoutDirection: groupDirections.get(frameOfNode(n)) }) })),
     edges: edges.map((e) => priorRoute(e, oldEdges)),
-    groups: group ? (previous.groups || []).filter((g) => files.has(g.id)).map((g) => ({ ...g })) : [],
+    groups: group ? (previous.groups || []).filter((g) => frames.has(g.id)).map((g) => ({ ...g })) : [],
     containers: group ? (previous.containers || []).filter((c) => c.root || directories.has(c.id)).map((c) => ({ ...c })) : [],
   });
   if (previous.layoutBase) view.layoutBase = previous.layoutBase;

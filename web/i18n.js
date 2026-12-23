@@ -1227,6 +1227,8 @@ const messages = [
   ["locate.treeDir", "在左侧文件列定位到当前目录", "左のファイルツリーでディレクトリの位置を表示", "Locate this directory in the file tree"],
   ["locate.treeFile", "在左侧文件列定位到当前文件", "左のファイルツリーでファイルの位置を表示", "Locate this file in the file tree"],
   ["locate.treeFn", "在左侧文件列定位到当前函数", "左のファイルツリーで関数の位置を表示", "Locate this function in the file tree"],
+  ["frame.further", "续", "続き", "continued"],
+  ["frame.furtherHint", "同一个文件的另一个框，这里共 {n} 个框", "同じファイルの別の枠です（全 {n} 個）", "Another frame of the same file, {n} in all"],
   ["menu.change", "模块变更分类", "モジュールの変更分類", "Module change classification"],
   ["menu.dataflow", "数据流分析", "データフロー解析", "Data flow analysis"],
   ["menu.edge", "连线状态", "エッジの状態", "Edge status"],
