@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { eventPage } from './fixtures/ai-page.js';
-import { shiftId, taskId, VEHICLES } from './fixtures/ai-tool-bench.js';
+import { shiftId, taskId, threeVehicles, VEHICLES } from './fixtures/ai-tool-bench.js';
 
 const X = shiftId('x223'), all = VEHICLES.map(v => shiftId(v));
 const BAD = '<img src=x onerror=alert(1)>';
@@ -251,4 +251,22 @@ test('选中、带入、提示让输入区变高变矮，正在读的那一问�
   await ev(pick(3));
   await rest();
   assert.equal(await top(), before, '读到一半也不动');
+});
+
+test('宽的时候旁边有目录：换到别的对话，名字按扣掉目录以后的宽度取写法', async t => {
+  const long = 'Shift_CalcDownshiftInterruptTorqueCompensationRatio', id = `common/long.c::${long}`;
+  const thread = (name, at) => ({ id: name, title: name, updatedAt: at, messages: [1, 2].flatMap(n => [{ role: 'user', text: `第 ${n} 问` }, { role: 'assistant', completed: true, text: `\`${id}\` 计算比例。` }]) });
+  const page = await eventPage(t, { threads: [thread('one', 2), thread('two', 1)], files: { ...threeVehicles(), 'common/long.c': `int ${long}(int x)\n{\n    return x;\n}\n` } });
+  if (!page) return;
+  const { browser, ev } = page;
+  await ev("document.getElementById('app').style.setProperty('--ai-dock-width', '640px')");
+  await browser.waitFor("aiOutline.offsetWidth > 100");
+  const names = () => ev("[...document.querySelectorAll('.ai-msg.assistant .nm')].map(el => [el.textContent, el.scrollWidth > el.clientWidth + 1])");
+  await browser.waitFor("[...document.querySelectorAll('.ai-msg.assistant .nm')].every(el => el.textContent.includes('…'))");
+  const first = await names();
+  await ev("aiThreads.click(); document.querySelector('.op[data-thread=two]').click()");
+  await browser.waitFor("aiThreads.dataset.thread === 'two' && document.querySelectorAll('.ai-msg.assistant .nm').length === 2");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(await names(), first);
+  assert.ok(first.every(([, cut]) => !cut));
 });

@@ -225,9 +225,9 @@ export function createThread({ root, wrap, outline, ruler, messages, threadId, r
       // 离开时没有停下的回答还是原来的元素，接着往下写。
       const run = live();
       if (run?.box) { root.append(run.box); answers.revive(run.box.querySelector('.ai-msg-text')); run.log.revive(); }
+      places.refresh(); // 目录先画好，正文才是最后的宽度
       answers.layout();
       size();
-      places.refresh();
       if (was) places.restore(was); else places.go(asked, { jump: true });
       return true;
     },

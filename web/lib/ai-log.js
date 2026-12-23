@@ -131,6 +131,8 @@ export function createLogs({ thread, about, onNames, keyOf, hasMade, showMade, o
       put(text, spinner(), h('span.w', null, what), alone ? h('span.o', { inert: true }, split || object) : null,
         h('span.num.clk', { 'aria-hidden': 'true' }, elapsed()));
       settleNames(text);
+      // 很窄时名字最短的写法也放不下：省掉「第几步」，对谁做更要紧。
+      if (object && [...text.querySelectorAll('.o .nm')].some(name => name.scrollWidth > name.clientWidth + 1)) text.querySelector('.w').textContent = verbOf(stepOf(one));
       if (what !== said) { said = what; say(what); onLine(); }
     }
 
