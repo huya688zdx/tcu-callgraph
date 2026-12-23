@@ -17,6 +17,11 @@ test('助手历史长清单可查全、保留警告、展开步骤并按正文�
   await u.click('[data-ai-tab=chat]');
   await u.br.waitFor("document.querySelector('.ai-results-toggle')");
   const visible = () => u.evaluate("Array.from(document.querySelectorAll('.ai-msg-text li:not([hidden])'), row => row.textContent)");
+  assert.ok(await u.evaluate(`(() => {
+    const q = document.querySelector('.ai-msg.user'), a = document.querySelector('.ai-msg.assistant');
+    return q.getBoundingClientRect().left > a.getBoundingClientRect().left &&
+      getComputedStyle(q).backgroundColor !== getComputedStyle(a).backgroundColor;
+  })()`), '提问靠右，底色与回答不同');
   assert.equal((await visible()).length, 4);
   assert.equal((await visible()).at(-1), '未确认运行顺序');
   assert.equal(await u.evaluate("document.querySelector('.ai-investigate').open"), false);
