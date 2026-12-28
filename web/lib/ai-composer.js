@@ -250,13 +250,23 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     while (chipsEl.children.length > views.length) chipsEl.lastChild.remove();
     chipsEl.append(...[want, toggle].filter(Boolean));
     settleNames(chipsEl);
-    // 先量后藏：一次读完所有宽度，再一次写回。
-    const fit = fitChips(views.map(el => el.offsetWidth), { width: chipsEl.clientWidth - 12, gap: CHIP_GAP, rows: narrow ? 2 : 1, more: 66 + (want ? want.offsetWidth + CHIP_GAP : 0) }), visible = Math.max(1, fit);
-    views.slice(visible).forEach((el) => { el.hidden = true; });
-    const hidden = cells.slice(visible).reduce((sum, cell) => sum + cell.items.length, 0);
-    put(toggle, hidden ? `+${hidden}` : t('ai.attached.list'), icon('up', true));
-    toggle.setAttribute('aria-label', t('ai.attached.all', { n }));
+    // 固定一项会加上图钉。实测清单与 +n 两种宽度，避免多藏一格，让方向键意外回到首项。
+    const list = h('span', null, t('ai.attached.list')), count = h('span', null, '+' + n), arrow = icon('up', true);
     toggle.hidden = n < 2 && !attachments.files.length;
+    put(toggle, list, count, arrow);
+    const widths = views.map(el => el.offsetWidth);
+    const tail = toggle.offsetWidth + (want ? want.offsetWidth + CHIP_GAP : 0) - CHIP_GAP;
+    const more = tail - list.offsetWidth;
+    if (!toggle.hidden) widths.push(tail - count.offsetWidth);
+    const fit = fitChips(widths, { width: chipsEl.clientWidth - 12, gap: CHIP_GAP, rows: narrow ? 2 : 1, more });
+    const visible = Math.max(1, Math.min(views.length, fit));
+    views.slice(visible).forEach(el => { el.hidden = true; });
+    const hidden = cells.slice(visible).reduce((sum, cell) => sum + cell.items.length, 0);
+    // 刚好能容纳全部对象和短按钮时，仅保留清单图标及其无障碍名称。
+    const compact = !hidden && fit < widths.length;
+    put(toggle, hidden ? '+' + hidden : compact ? null : list, arrow);
+    toggle.title = t('ai.attached.all', { n });
+    toggle.setAttribute('aria-label', toggle.title);
     syncFocus();
   }
   chipsEl.addEventListener('keydown', (event) => {
