@@ -12,6 +12,15 @@ export function normalizePositions(entries) {
   return [...byId.values()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 }
 
+/** 未保存成员表的旧书签仍按层数展开。空数组表示不自动加入任何邻居。 */
+export function memberFields(ids) {
+  if (ids == null) return {};
+  if (!Array.isArray(ids) || ids.length > 600 || ids.some(id => !id || typeof id !== 'string' || id.length > 4096)) {
+    throw new Error('memberIds 必须是最多 600 项的函数标识数组');
+  }
+  return { memberIds: [...new Set(ids)].sort() };
+}
+
 export function positionFields(positions) {
   const clean = normalizePositions(positions);
   return clean.length ? { positions: clean } : {};

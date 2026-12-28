@@ -1,7 +1,7 @@
 import { usesGroups } from '../../web/lib/layout-mode.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { positionFields, omittedFields } from './positions.js';
+import { positionFields, omittedFields, memberFields } from './positions.js';
 import { resolveGroupMode } from './store.js';
 import { normalizeExpansions } from './expansion.js';
 
@@ -13,6 +13,15 @@ const sortStrings = (arr) => [...new Set((Array.isArray(arr) ? arr : []).filter(
 export function normalizeViewScope(scope = {}) {
   const s = scope && typeof scope === 'object' ? scope : {};
   const groupMode = resolveGroupMode(s.groupMode, s.group);
+  const roots = sortStrings(s.roots);
+  const expansions = normalizeExpansions(s.expansions || []);
+  const members = memberFields(s.memberIds);
+  // 显式入口、局部加入和移出项已单独比较。更新书签时将新增函数写入成员表，不应制造第二份草稿。
+  if (members.memberIds) {
+    const explicit = new Set([...roots, ...expansions.map(e => e.root)]);
+    const omitted = new Set(omittedFields(s.omitted).omitted);
+    members.memberIds = members.memberIds.filter(id => !explicit.has(id) && !omitted.has('n:' + id));
+  }
   const clampDepth = (v, fallback) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(0, Math.min(20, Math.trunc(n))) : fallback;
@@ -20,14 +29,15 @@ export function normalizeViewScope(scope = {}) {
   return {
     ...positionFields(s.positions),
     ...omittedFields(s.omitted),
-    roots: sortStrings(s.roots),
+    ...members,
+    roots,
     up: clampDepth(s.up, 1),
     down: clampDepth(s.down, 1),
     group: usesGroups(groupMode),
     groupMode,
     vars: sortStrings(s.vars),
     hiddenVars: sortStrings(s.hiddenVars),
-    expansions: normalizeExpansions(s.expansions || []),
+    expansions,
   };
 }
 
@@ -72,6 +82,7 @@ export function diffViewScopes(before = {}, after = {}) {
 
   const parts = [];
   if (!isDeepStrictEqual(prev.omitted, next.omitted)) parts.push('调整画布移出项');
+  if (!isDeepStrictEqual(prev.memberIds, next.memberIds)) parts.push('调整书签成员');
   if (!isDeepStrictEqual(prev.positions, next.positions)) parts.push('调整节点位置');
   if (addedNodes.length) {
     const names = addedNodes.slice(0, 3).map(shortName).join('、');

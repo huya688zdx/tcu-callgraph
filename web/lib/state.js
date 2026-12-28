@@ -47,6 +47,7 @@ const state = {
   /** 手动取消勾选（即使视图里有函数引用它也不显示） */
   hiddenVars: new Set(),
   omitted: [],
+  memberIds: undefined,
   /** 互斥的车型目录与当前选择（/api/variants），没有变体时 dimensions 为空 */
   variants: null,
   /** 时间轴回看：0 表示看当前状态，>0 表示看这个事件之后的历史状态 */
@@ -244,6 +245,7 @@ const currentViewScope = () => ({
   vars: [...state.vars],
   hiddenVars: [...state.hiddenVars],
   omitted: [...state.omitted],
+  ...(state.memberIds && { memberIds: [...state.memberIds] }),
   expansions: state.expansions || [],
 });
 
@@ -268,6 +270,7 @@ const scopeFingerprint = (scope = {}) => {
     vars: sortUnique(s.vars),
     hiddenVars: sortUnique(s.hiddenVars),
     ...(s.omitted?.length && { omitted: sortUnique(s.omitted) }),
+    ...(s.memberIds && { memberIds: sortUnique(s.memberIds) }),
     expansions: exps,
     ...(s.positions?.length && { positions: s.positions }),
   });

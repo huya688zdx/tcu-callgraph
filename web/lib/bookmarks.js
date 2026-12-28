@@ -504,7 +504,8 @@ async function updateCurrent(button, overwritten) {
   });
 }
 
-const scopeOf = ({ roots, expansions, up, down, groupMode, vars, hiddenVars, positions = [], omitted = [] }) => ({ roots, expansions, up, down, groupMode, vars, hiddenVars, positions, omitted });
+const scopeOf = ({ roots, expansions, up, down, groupMode, vars, hiddenVars, positions = [], omitted = [], memberIds }) =>
+  ({ roots, expansions, up, down, groupMode, vars, hiddenVars, positions, omitted, memberIds });
 
 /** 撤销对书签的覆盖：放回原来的内容。revision 是覆盖写出的那一版，之后又有人改过就不动它。 */
 const undoWrite = (before, revision) => async () => {
@@ -542,7 +543,10 @@ async function replaceBookmark({ id, name }, button) {
     }
     if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
     const { revision } = result.bookmark;
-    if (reply.isCurrent()) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+    if (reply.isCurrent()) {
+      state.memberIds = result.bookmark.memberIds;
+      installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+    }
     const restore = undoWrite(target, revision);
     return { message: () => t('bookmark.replaced', { name: target.name }), undo: async () => {
       const bound = state.activeBookmark, returning = bound?.id === id && bound.revision === revision;
@@ -582,7 +586,10 @@ export async function saveCanvasAs(name) {
   if (result?.status === 409) throw new Error(t('project.retryAfterSwitch'));
   if (!result?.ok || !result.bookmark) throw new Error(result?.error || t('bookmark.failed'));
   const current = reply.isCurrent();
-  if (current) installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+  if (current) {
+    state.memberIds = result.bookmark.memberIds;
+    installBinding({ ...bindingFor(result.bookmark), baseFingerprint: fingerprint });
+  }
   return { bookmark: result.bookmark, current };
 }
 

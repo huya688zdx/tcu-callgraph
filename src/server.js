@@ -62,7 +62,7 @@ import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange, selecte
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
-import { positionFields, normalizePositions, omittedFields, geometryFields } from './core/positions.js';
+import { positionFields, normalizePositions, omittedFields, memberFields, geometryFields } from './core/positions.js';
 import { contentPadding, inside } from '../web/lib/hierarchy.js';
 import { sanitizeCodeAttachments } from '../web/lib/ai-code-attachments.js';
 import { openStore, fingerprintFiles, importLegacyOverlay, cacheKey, resolveGroupMode } from './core/store.js';
@@ -911,6 +911,7 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
     roots: nodeIds(page.roots || []),
     vars: nodeIds(page.vars || []),
     ...(page.hiddenVars && { hiddenVars: nodeIds(page.hiddenVars) }),
+    ...(page.memberIds && { memberIds: nodeIds(page.memberIds) }),
     ...(page.expansions && { expansions: normalizeExpansions(page.expansions.map((scope) =>
       ({ ...scope, root: nodeId(scope.root), ...(scope.taskTargets && { taskTargets: nodeIds(scope.taskTargets) }) }))) }),
     ...(page.selected && { selected: nodeId(page.selected) }),
@@ -1211,6 +1212,7 @@ function viewSnapshot(view) {
     expansions: normalizeExpansions(view.expansions),
     ...positionFields(view.positions),
     ...omittedFields(view.omitted),
+    ...memberFields(view.memberIds),
     up: Math.max(0, Number(view.up) || 0),
     down: Math.max(0, Number(view.down) || 0),
     group: usesGroups(groupMode), groupMode,
@@ -2145,6 +2147,7 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [],
     vars: [...new Set([...(prior?.vars || []), ...vars])],
     hiddenVars: (prior?.hiddenVars || []).filter((id) => !vars.includes(id)),
     ...positionFields(prior?.positions),
+    ...memberFields(prior?.memberIds),
     ...omittedFields(prior?.omitted?.filter(key => ![...roots, ...functions].some(id => key === 'n:' + id))),
     selected: selected ?? prior?.selected ?? null,
     // 追加仍是原来那份画布；替换是另起一份，不再属于原来的书签，否则下次保存会盖掉它
@@ -2370,12 +2373,40 @@ const bookmarkEventPayload = (b) => ({
   expansions: b.expansions || [],
   ...positionFields(b.positions),
   ...omittedFields(b.omitted),
+  ...memberFields(b.memberIds),
 });
+
+// 书签只限制层数自动带出的函数。主动加的入口和局部范围始终可以加入。
+function memberLimit(memberIds, roots, expansions) {
+  return memberIds == null ? null : new Set([...memberIds, ...roots, ...expansions.map(s => s.root)]);
+}
+
+// 在保存时解析一次。旧书签缺少历史成员，读取时不按现在的源码反推旧图。
+// 与 buildView 一样先取子图再应用局部移出，工程级隐藏是另外一层，不改变书签归属。
+function bookmarkMembers({ roots = [], up = 1, down = 1, expansions = [], omitted, memberIds }) {
+  if (!Array.isArray(roots)) throw new Error('roots 必须是数组');
+  const local = normalizeExpansions(expansions);
+  const limit = memberLimit(memberFields(memberIds).memberIds, roots, local);
+  const scopes = [...roots.map(root => ({ root, up: Number(up) || 0, down: Number(down) || 0 })), ...local];
+  if (!scopes.some(s => s.up || s.down)) return null;
+  const skip = new Set(omittedFields(omitted).omitted);
+  const ids = new Set(), worlds = activeWorlds(MODEL);
+  const maxNodes = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
+  for (const s of scopes) {
+    for (const id of remapLegacyExt(s.root, MODEL)) {
+      const graph = subgraph(MODEL, id, { up: s.up, down: s.down, maxNodes, includeVariables: false, worlds });
+      for (const n of graph.nodes) if (n.kind !== 'var' && (!limit || limit.has(n.id))) ids.add(n.id);
+      if (ids.size >= 600) break;
+    }
+    if (ids.size >= 600) break;
+  }
+  return [...ids].slice(0, 600).filter(id => !skip.has('n:' + id)).sort();
+}
 
 function saveBookmarkWithEvent(data, actor = 'user', { isForeground = true, action, canvas } = {}) {
   return store.transaction(() => {
     const prev = store.findBookmark(PROJECT.id, data.name);
-    const result = store.saveBookmark(PROJECT.id, data);
+    const result = store.saveBookmark(PROJECT.id, { ...data, memberIds: bookmarkMembers(data) });
     const bm = result.bookmark;
     const afterPayload = bookmarkEventPayload(bm);
     const diff = prev ? diffViewScopes(prev, bm) : null;
@@ -2500,6 +2531,13 @@ function dropDraft(projectId, { canvas, bookmarkId = 0, scope, exact = false }, 
 
 function updateBookmarkWithEvent(id, patch, actor, expectedRevision, canvas) {
   return store.transaction(() => {
+    const current = store.getBookmark(PROJECT.id, id);
+    if (current && ['roots', 'expansions', 'up', 'down', 'omitted', 'memberIds'].some(k => Object.hasOwn(patch, k))) {
+      // 整图覆盖来自另一张画布时，不能沿用被覆盖书签的成员限制。
+      const scope = { ...current, ...patch };
+      if (patch.roots !== undefined) scope.memberIds = patch.memberIds;
+      patch = { ...patch, memberIds: bookmarkMembers(scope) };
+    }
     const result = store.updateBookmarkById(PROJECT.id, id, patch, expectedRevision);
     if (!result || result.conflict) return result;
     const bm = result.bookmark;
@@ -3062,7 +3100,7 @@ function canvasCallLabels(orders, viewOverlay) {
 async function canvasLabelScope(page) {
   const scope = viewSnapshot(page || {});
   const { nodes, edges, callOrders, callLabels } = await buildView(scope.roots, scope.up, scope.down, scope.group, null, {
-    want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, expansions: scope.expansions,
+    want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, memberIds: scope.memberIds, expansions: scope.expansions,
     groupMode: scope.groupMode, labelScope: true,
   });
   const nodeIds = new Set(nodes.filter(n => n.kind !== 'var').map(n => n.id));
@@ -3124,12 +3162,13 @@ async function buildView(
     .flatMap((s) => remapLegacyExt(s.root, model).map((root) => ({ ...s, root })))
     .filter((s) => model._index.byId.has(s.root) && model._index.byId.get(s.root).kind !== 'var'));
   const scopes = [...roots.map((root) => ({ root, up, down })), ...cleanExpansions];
+  const limit = memberLimit(varSel.memberIds, roots, cleanExpansions);
   const worlds = varSel.variant === undefined ? activeWorlds(model) : chosenWorlds(model, varSel.variant);
   for (const scope of scopes) {
     const part = subgraph(model, scope.root, { up: scope.up, down: scope.down,
       maxNodes: perRoot, includeVariables: !!COMPARISON, worlds });
     truncated ||= part.truncated;
-    for (const n of part.nodes) if (!nodeMap.has(n.id)) nodeMap.set(n.id, n);
+    for (const n of part.nodes) if ((!limit || limit.has(n.id)) && !nodeMap.has(n.id)) nodeMap.set(n.id, n);
     for (const e of part.edges) {
       const k = `${e.from}|${e.to}|${e.line}|${e.kind}`;
       if (seenEdge.has(k)) continue;
@@ -4333,7 +4372,7 @@ export const server = http.createServer(async (req, res) => {
         if (action === 'inspect' && shown?.groups && shown.containers) {
           // 浏览器已随请求送来当前坐标，只需核对范围和关系。重新排版在大图上要十几秒。
           const scope = await buildView(roots, up, down, group, null, {
-            want: vars, skip: hiddenVars, omitted: activeView.omitted, expansions, groupMode, preview: true, signal: abort.signal,
+            want: vars, skip: hiddenVars, omitted: activeView.omitted, memberIds: activeView.memberIds, expansions, groupMode, preview: true, signal: abort.signal,
           });
           assertActive();
           if (scope.nodes.length && scope.nodes.every(n => shown.nodes.has(n.id)) && isDeepStrictEqual(activeView, viewSnapshot(latestPage() || {}))) {
@@ -4348,7 +4387,7 @@ export const server = http.createServer(async (req, res) => {
           }
         }
         const view = await buildView(roots, up, down, group, null, {
-          want: vars, skip: hiddenVars, omitted: activeView.omitted, expansions, groupMode, signal: abort.signal,
+          want: vars, skip: hiddenVars, omitted: activeView.omitted, memberIds: activeView.memberIds, expansions, groupMode, signal: abort.signal,
         });
         assertActive();
         const current = latestPage();
@@ -4877,14 +4916,18 @@ export const server = http.createServer(async (req, res) => {
       const visibleNodeIds = (page) => {
         const ids = new Set();
         if (!page) return ids;
-        const { roots, up, down, expansions, vars, hiddenVars } = viewSnapshot(page);
+        const { roots, up, down, expansions, vars, hiddenVars, memberIds, omitted } = viewSnapshot(page);
+        const limit = memberLimit(memberIds, roots, expansions);
+        const skip = new Set(omitted);
         for (const scope of [...roots.map(root => ({ root, up, down })), ...expansions]) {
           ids.add(scope.root);
           if (!scope.up && !scope.down) continue;
-          for (const node of subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, includeVariables: false }).nodes) ids.add(node.id);
+          for (const node of subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, includeVariables: false }).nodes) {
+            if (!limit || limit.has(node.id)) ids.add(node.id);
+          }
         }
         for (const id of vars) if (!hiddenVars.includes(id)) ids.add(id);
-        for (const id of ids) if (overlay.deleted.nodes[id]) ids.delete(id);
+        for (const id of ids) if (overlay.deleted.nodes[id] || skip.has('n:' + id)) ids.delete(id);
         return ids;
       };
       const noteEffect = (before, after) => callEffects.push(canvasEffect(before, after, visibleNodeIds));
@@ -5213,10 +5256,13 @@ export const server = http.createServer(async (req, res) => {
             ...baseExps,
           ];
           const perRoot = Math.max(120, Math.floor(600 / Math.max(1, baseRoots.length)));
+          const limit = memberLimit(before.memberIds, baseRoots, baseExps);
+          const skip = new Set(before.omitted);
           for (const scope of scopes) {
             const part = subgraph(MODEL, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false, worlds: activeWorlds() });
             for (const n of part.nodes) {
-              if (!overlay.deleted.nodes[n.id] && n.kind !== 'var') visibleFnIds.add(n.id);
+              if ((!limit || limit.has(n.id)) && !skip.has('n:' + n.id) &&
+                  !overlay.deleted.nodes[n.id] && n.kind !== 'var') visibleFnIds.add(n.id);
             }
           }
           // 名字只在画布上现有的对象里查找。画布上有几个同名函数时先问清楚，不能一起移除。
@@ -6090,6 +6136,7 @@ export const server = http.createServer(async (req, res) => {
                 vars: composed.page.vars || [],
                 expansions: composed.page.expansions || [],
                 ...omittedFields(composed.page.omitted),
+                ...memberFields(composed.page.memberIds),
               }, 'ai', { isForeground: false });
               bookmarkWrites.push(savedBm);
               createdBookmarks.push({ id: savedBm.bookmark?.id ?? null, name: bmName });
@@ -6660,7 +6707,7 @@ export const server = http.createServer(async (req, res) => {
           const expansions = historical?.empty ? [] : scope.expansions;
           const fallback = COMPARISON && !roots.length && !(scope.empty && !expansions.length && !scope.vars.length);
           const view = await buildView(fallback ? COMPARISON.roots : roots, fallback ? 0 : scope.up, fallback ? 0 : scope.down,
-            scope.group, null, { want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, expansions, groupMode: scope.groupMode,
+            scope.group, null, { want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, memberIds: scope.memberIds, expansions, groupMode: scope.groupMode,
               preview: true, signal: abort.signal }, viewOverlay);
           assertActive();
           if (!view.nodes.length) {
@@ -8766,7 +8813,7 @@ export const server = http.createServer(async (req, res) => {
       let expansions = [];
       let bodyRoots = null;
       const depths = { up: Number(u.searchParams.get('up') ?? 1), down: Number(u.searchParams.get('down') ?? 1) };
-      let bodyVars = null, bodyHiddenVars = null, anchors = [], omitted, aiLayout = false;
+      let bodyVars = null, bodyHiddenVars = null, anchors = [], omitted, memberIds, aiLayout = false;
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let body;
@@ -8790,6 +8837,7 @@ export const server = http.createServer(async (req, res) => {
         bodyHiddenVars = body.hiddenVars;
         anchors = normalizePositions(body.positions);
         omitted = omittedFields(body.omitted).omitted;
+        try { memberIds = memberFields(body.memberIds).memberIds; } catch (err) { return bad(res, err.message); }
         aiLayout = body.aiLayout === true;
         if (body.previous == null && !expansions.length && !bodyRoots?.length && !bodyVars?.length &&
             !bodyHiddenVars?.length && !u.searchParams.has('root') && !u.searchParams.has('roots') &&
@@ -8835,7 +8883,7 @@ export const server = http.createServer(async (req, res) => {
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
       // 页面主画布的请求：show 会成为下次打开时的预览，restore 是打开工程后的第一张，沿用上次的排版。
       const canvas = u.searchParams.get('canvas');
-      const varSel = { anchors, aiLayout, omitted, restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      const varSel = { anchors, aiLayout, omitted, memberIds, restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', picker: u.searchParams.get('picker') === '1', signal: responseSignal(res),
         ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态
@@ -8853,7 +8901,7 @@ export const server = http.createServer(async (req, res) => {
       if (reviewSnapshot) {
         const histRoots = reviewSnapshot.empty ? [] : reviewSnapshot.roots;
         const histVars = { want: reviewSnapshot.vars || [], skip: reviewSnapshot.hiddenVars || [],
-          anchors: reviewSnapshot.positions, omitted: reviewSnapshot.omitted, expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
+          anchors: reviewSnapshot.positions, omitted: reviewSnapshot.omitted, memberIds: reviewSnapshot.memberIds, expansions: reviewSnapshot.empty ? [] : reviewSnapshot.expansions || [], groupMode: reviewSnapshot.groupMode, signal: varSel.signal };
         if (!histRoots?.length && !histVars.expansions.length && !histVars.want.length) {
           return json(res, withReviewSnapshot(emptyCanvasView(reviewSnapshot.groupMode)));
         }

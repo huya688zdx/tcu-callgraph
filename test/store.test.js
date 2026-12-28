@@ -449,8 +449,8 @@ test('store：旧版本写出的 v6 库升级后一行不少，并可存草稿',
   old.close();
 
   store = openStore({ dbPath: file });
-  assert.equal(store.version, 9);
-  for (const row of before.bookmark) Object.assign(row, { positions: '[]', omitted: '[]' });
+  assert.equal(store.version, 10);
+  for (const row of before.bookmark) Object.assign(row, { positions: '[]', omitted: '[]', member_ids: null });
   assert.deepEqual(dump(store.db), before);
   const id = before.project[0].id;
   assert.deepEqual(store.listDrafts(id), []);
@@ -490,7 +490,7 @@ test('store：草稿按画布存，互不顶替；删除书签后草稿仍在，
 
 test('store：v6 书签支持 hiddenVars / revision 乐观锁与 milestone / bookmarkId 事件过滤', (t) => {
   const s = tmpStore(t);
-  assert.equal(s.version, 9);
+  assert.equal(s.version, 10);
   const p = s.upsertProject({ path: PROJ_A, name: 'alpha' });
   const r1 = s.saveBookmark(p.id, { name: '链路A', roots: ['a.c::f1'], hiddenVars: ['var::v1'], vars: ['var::v2'] });
   assert.equal(r1.bookmark.revision, 1);
@@ -540,6 +540,26 @@ test('旧 AI 撤销点继承本工程当时的手工定义，显式空快照仍�
   }
 });
 
+test('store：v9 升级保留旧书签的动态范围，成员列表区分缺省、固定和空集', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-v9-'));
+  const dbPath = path.join(dir, 'old.db');
+  let s = openStore({ dbPath });
+  t.after(() => { s.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); });
+  const { id } = s.upsertProject({ path: PROJ_A, name: 'alpha' });
+  const { bookmark } = s.saveBookmark(id, { name: '甲', roots: ['Task'], up: 0, down: 1, omitted: ['n:B'] });
+  s.db.exec('ALTER TABLE bookmark DROP COLUMN member_ids; PRAGMA user_version = 9');
+  s.close();
+  s = openStore({ dbPath });
+  assert.equal(s.version, 10);
+  assert.deepEqual(s.getBookmark(id, bookmark.id), bookmark);
+  const updated = s.updateBookmarkById(id, bookmark.id, { memberIds: ['Task', 'A', 'Task'] }, 1).bookmark;
+  assert.deepEqual(updated.memberIds, ['A', 'Task']);
+  assert.deepEqual(s.updateBookmarkById(id, bookmark.id, { name: '乙' }, 2).bookmark.memberIds, updated.memberIds);
+  s.deleteBookmark(id, bookmark.id);
+  assert.deepEqual(s.restoreDeletedBookmark(id, updated, 3).memberIds, updated.memberIds);
+  assert.deepEqual(s.updateBookmarkById(id, bookmark.id, { memberIds: [] }, 4).bookmark.memberIds, []);
+});
+
 test('store：v7 升级保留范围和版本，坐标独立保存、覆盖、清空', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-v7-'));
   const dbPath = path.join(dir, 'old.db');
@@ -550,7 +570,7 @@ test('store：v7 升级保留范围和版本，坐标独立保存、覆盖、清
   s.db.exec('ALTER TABLE bookmark DROP COLUMN positions; PRAGMA user_version = 7');
   s.close();
   s = openStore({ dbPath });
-  assert.equal(s.version, 9);
+  assert.equal(s.version, 10);
   assert.deepEqual(s.listBookmarks(id), [bookmark]);
   const positions = [['a.c::f1', 200.5, 301]];
   const write = (patch, rev) => s.updateBookmarkById(id, bookmark.id, patch, rev).bookmark;
@@ -560,7 +580,7 @@ test('store：v7 升级保留范围和版本，坐标独立保存、覆盖、清
   s.db.exec('ALTER TABLE bookmark DROP COLUMN omitted; PRAGMA user_version = 8');
   s.close();
   s = openStore({ dbPath });
-  assert.equal(s.version, 9);
+  assert.equal(s.version, 10);
   assert.equal(s.listBookmarks(id)[0].omitted, undefined);
   const omitted = ['e:a->b:5', 'n:a.c::b'];
   assert.deepEqual(write({ omitted }, 4).omitted, omitted);

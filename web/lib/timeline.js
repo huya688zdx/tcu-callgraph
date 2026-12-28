@@ -367,7 +367,7 @@ async function reviewAt(eventId, ts) {
   }
   if (reviewTransition()) return;
   if (!state.at) {
-    preReview = { omitted: [...state.omitted], positions: currentViewScope().positions, roots: [...state.roots], expansions: structuredClone(state.expansions),
+    preReview = { memberIds: state.memberIds, omitted: [...state.omitted], positions: currentViewScope().positions, roots: [...state.roots], expansions: structuredClone(state.expansions),
       up: state.up, down: state.down, group: state.group, groupMode: state.groupMode, vars: [...state.vars], hiddenVars: [...state.hiddenVars],
       empty: !state.roots.length && !state.expansions.length, cam: { ...cam },
       selected: state.selected, selectedEdge: state.selectedEdge ? edgeKey(state.selectedEdge) : null, ctxBox: state.ctxBox };
