@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { preprocessProfile } from './builtin-includes.js';
 import { addPointerTargets } from './pointer-targets.js';
+import { familyEvidence } from './variable-families.js';
 import { parseFile, pointerReferences, declaratorName, collectGlobals, collectFunctions, collectParameters, collectAccesses } from '../cparse.js';
 import { decodeSource } from '../source-files.js';
 import { taskDeclarations } from '../task-declarations.js';
@@ -91,10 +92,15 @@ export function analysisSources(model, { keepOriginal = true } = {}) {
     return { tokens: taskDefs.names.size ? lex(taskDefs.source, f.rel) : original, src: taskDefs.source };
   };
   const rawSources = new Map();
-  const renderTokens = tokens => {
+  const renderTokens = (tokens, file) => {
     const parts = [];
     let line = 1;
     for (const tk of tokens) {
+      // #if 等的条件在转成 C 文本后会丢失。只在主展开记录可能影响编号变量的证据。
+      if (file && tk.t === 'id' && /\d$/.test(tk.v)) {
+        const uses = file.numberedUses ??= new Map();
+        uses.set(tk.v, tk.cond ? NaN : (uses.get(tk.v) ?? 0) + 1);
+      }
       if (tk.line > line) parts.push('\n'.repeat(tk.line - line));
       line = Math.max(line, tk.line);
       parts.push(tk.v, ' ');
@@ -104,7 +110,7 @@ export function analysisSources(model, { keepOriginal = true } = {}) {
   };
   const saveExpanded = (f, input, { tokens }) => {
     f.src = rawSources.get(f.rel) ?? input.src;
-    f.expanded = renderTokens(tokens);
+    f.expanded = renderTokens(tokens, f);
     if (!keepOriginal) delete f.src;
   };
   if (model.pruneInactive) {
@@ -143,6 +149,7 @@ export async function buildBuiltinDataflow(model) {
     let failedFiles = readFailures;
     if (keepOriginal) model._analysisSources = { sources, failedFiles };
     const releaseExpanded = !keepOriginal && sources !== model._analysisSources?.sources;
+    const evidence = familyEvidence();
     const defsByName = new Map();
     const fnAccess = new Map(); // fnId -> { writes: Map, reads: Map }
     const readers = new Map(); // varId -> Set<fnId>
@@ -164,6 +171,7 @@ export async function buildBuiltinDataflow(model) {
       let rec;
       try {
         rec = await parseFile(path.join(model.root, f.rel), f.rel, f.expanded);
+        evidence.source(f.numberedUses, rec.root.hasError || f.alternatives?.length);
         if (fnsByFile.has(f.rel)) for (const text of f.alternatives || []) {
           const { root, tree } = await parseFile(path.join(model.root, f.rel), f.rel, text);
           parsedFiles.push({ file: f.rel, root, tree });
@@ -173,7 +181,7 @@ export async function buildBuiltinDataflow(model) {
         console.warn(`[数据流] 解析失败，已跳过 ${f.rel}：`, err.message);
         continue; // 单个文件解析失败不影响整体
       } finally {
-        if (releaseExpanded) { f.expanded = ''; delete f.alternatives; }
+        if (releaseExpanded) { f.expanded = ''; delete f.alternatives; delete f.numberedUses; }
       }
       const initializers = [];
       try {
@@ -184,6 +192,7 @@ export async function buildBuiltinDataflow(model) {
           }
         });
         for (const g of globals) {
+          evidence.declaration(g.name);
           const id = variableId(space, { ...g, file: f.rel });
           const def = { ...g, id, file: f.rel };
           const prev = defsByName.get(g.name) || [];
@@ -245,6 +254,7 @@ export async function buildBuiltinDataflow(model) {
       const found = own ? [own] : space.none ? [all.find((f) => !f.isStatic)] : all.filter(f => !f.isStatic && (nodeWorlds(space, f) & rec.worlds));
       return found.flatMap(fn => (fn && records.has(fn.id) ? [records.get(fn.id)] : []));
     };
+    evidence.prepare(linked.list);
     const queue = [...records.keys()];
     const queued = new Set(queue);
     const enqueue = id => {
@@ -255,8 +265,9 @@ export async function buildBuiltinDataflow(model) {
       const id = queue[i];
       queued.delete(id);
       const rec = records.get(id);
+      const observeAccess = evidence.observe(id, rec.nodes);
       const accs = rec.nodes.map(node => collectAccesses(node, rec.resolveAll, {
-        bindings: rec.bindings, pointerTypes,
+        bindings: rec.bindings, pointerTypes, observeAccess,
         globalPointer(key) {
           addTo(pointerUsers, key, id);
           return visible([...(globalBindings.get(key)?.values() || [])], rec.worlds);
@@ -304,6 +315,7 @@ export async function buildBuiltinDataflow(model) {
     if (failedFiles) {
       console.warn(`[数据流] 共跳过 ${failedFiles} 个文件，变量面板可能不完整`);
     }
+    idx.variableFamilies = evidence.finish(idx);
     return idx;
   } finally {
     for (const { tree } of parsedFiles) tree.delete();

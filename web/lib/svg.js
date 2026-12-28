@@ -15,8 +15,7 @@ import { fitText, namePlan, nodeName, nodeFill, edgeInk, stepLook, textWidth } f
 import { stepSvg } from '/core/step-svg.js';
 import { nodeTag, nodeTagSvg } from './node-tag.js';
 
-function buildSVG() {
-  const v = state.view;
+function buildSVG(v = state.view) {
   const labels = labelLayout(v), names = namePlan(sceneOf(v), 1);
   const pad = 24;
 

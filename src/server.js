@@ -77,6 +77,7 @@ import { activeValue, countCalls, describeVariants, distinguish, exclusive, isAl
 import { hasStaleVariables, variableRemapper } from './core/remap-symbols.js';
 import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
+import { visibleVariableFamilies } from './core/variable-family-view.js';
 import {
   LABEL_PRESETS,
   visibleCallOrderMap,
@@ -3457,6 +3458,8 @@ async function buildView(
   const view = { ...laid, ...unresolved, root: g.root, roots, groupMode, expansions: [...cleanExpansions, ...waiting], missing, truncated, layoutEngine: 'elk', projectId, macroNameMode,
     ...(!roots.length && !cleanExpansions.length ? { empty: true } : {}),
     comparison: COMPARISON ? { ...comparisonInfo(), shownNodes: laid.nodes.length, truncated } : null };
+  const families = visibleVariableFamilies(view, model._df);
+  if (families.length) view.variableFamilies = families;
   if (arrangement) viewLayouts.set(view, arrangement);
   return view;
 }
@@ -9594,7 +9597,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // 共享路由模块（浏览器端动态重路由用）
-    if (['/core/routing.js', '/core/route-index.js', '/core/route-search.js', '/core/route-board.js', '/core/layout-metrics.js', '/core/frames.js', '/core/file-pieces.js', '/core/step-paint.js', '/core/step-picture.js', '/core/step-svg.js'].includes(u.pathname)) {
+    if (['/core/routing.js', '/core/route-index.js', '/core/route-search.js', '/core/route-board.js', '/core/variable-family-view.js', '/core/layout-metrics.js', '/core/frames.js', '/core/file-pieces.js', '/core/step-paint.js', '/core/step-picture.js', '/core/step-svg.js'].includes(u.pathname)) {
       return sendFile(res, path.join(__dirname, 'core', path.basename(u.pathname)), {
         'Content-Type': 'text/javascript; charset=utf-8',
         'Cache-Control': 'no-store',

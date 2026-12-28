@@ -256,6 +256,21 @@
   #canvasBar .sep { width: 1px; height: 16px; margin: 0 3px; background: #E4E1D8; }
   #zoomText { min-width: 46px; justify-content: center; font-variant-numeric: tabular-nums; }
   #canvasCount { padding: 0 8px; color: #6B685F; font-size: 12px; font-variant-numeric: tabular-nums; }
+  #canvasBar #familyToggle { background: #E6F1FB; color: #0C447C; }
+  #familyView { width: min(96vw, 1800px); height: 92vh; border: 1px solid #D5D3CB; padding: 0; border-radius: 14px; color: #2C2C2A; }
+  #familyView[open] { display: grid; grid-template-rows: auto auto 1fr; }
+  #familyView::backdrop { background: rgba(30,35,40,.35); }
+  #familyView .family-tools, #familyView .family-list { display:flex; gap:6px; align-items:center; padding:10px 16px; flex-wrap:wrap; border-bottom:1px solid #E4E1D8; }
+  #familyView .family-tools b { margin-right:auto; }
+  #familyView button { font-size:12px; padding:5px 9px; border:1px solid #D5D3CB; border-radius:6px; background:white; cursor:pointer; }
+  #familyView button:hover { background:#F1F0EC; }
+  #familyView .family-list { max-height: 22vh; overflow:auto; }
+  #familyView .family-list span, #familyView output { font-size:12px; color:#625F58; }
+  #familyView .family-list button { overflow-wrap:anywhere; white-space:normal; max-width:100%; }
+  #familyView button[aria-pressed=true] { color:#0C447C; background:#E6F1FB; border-color:#85B7EB; }
+  #familyView .family-image { overflow:auto; display:grid; min-height:0; min-width:0; background:#F6F5F1; cursor:grab; touch-action:none; }
+  #familyView .family-image:active { cursor:grabbing; }
+  #familyView img { margin:auto; max-width:none; user-select:none; }
   #addNotice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 6px 6px 12px; border-radius: 8px; background: #23231F; color: #fff; font-size: 12.5px; line-height: 1.5; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
   #addNotice button { height: 26px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .34); border-radius: 6px; background: none; color: #fff; font-size: 12px; }
   #addNotice button.primary { background: #2F7DC8; border-color: #2F7DC8; }
@@ -1525,6 +1540,7 @@
         <button id="zoomText" type="button" title="回到 100%" data-i18n-title="view.zoomReset">100%</button>
         <button id="zoomIn" type="button" aria-label="放大" title="放大（Ctrl+滚轮）" data-i18n-aria-label="view.zoomIn" data-i18n-title="view.zoomInHint">＋</button>
         <button id="fitView" type="button" title="把整张图放进画面（F）" data-i18n-title="view.fitHint">看全部</button>
+        <button id="familyToggle" type="button" aria-haspopup="dialog" data-i18n="family.open" hidden>合并同族变量</button>
         <span id="canvasCount"></span>
       </div>
       <section id="definitionPreview" aria-live="polite" hidden></section>

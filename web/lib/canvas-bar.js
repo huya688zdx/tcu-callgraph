@@ -4,6 +4,7 @@ import { state, cam } from './state.js';
 import { hooks } from './hooks.js';
 import { fit, zoomBy, onScreen } from './camera.js';
 import { hideNotice } from './add-notice.js';
+import { openFamilies, closeStaleFamilies } from './family-view.js';
 
 const $ = (id) => document.getElementById(id);
 const bar = $('canvasBar');
@@ -15,10 +16,13 @@ function sync() {
   const back = hooks.undoLabel(false), again = hooks.undoLabel(true), readOnly = state.at > 0;
   const lost = nodes.length > 0 && !nodes.some(onScreen), percent = Math.round(cam.k * 100);
   const vars = nodes.reduce((n, node) => n + (node.kind === 'var'), 0);
-  const now = [nodes.length, vars, lines, percent, back, again, readOnly, lost, document.documentElement.lang].join('|');
+  const families = !window.__EXPORT && !readOnly && !state.view?.comparison && !!state.view?.variableFamilies?.length;
+  closeStaleFamilies();
+  const now = [nodes.length, vars, lines, percent, back, again, readOnly, lost, families, document.documentElement.lang].join('|');
   if (now === last) return;
   last = now;
   bar.hidden = !nodes.length && !back && !again;
+  $('familyToggle').hidden = !families;
   for (const id of ['zoomOut', 'zoomText', 'zoomIn', 'fitView', 'canvasCount']) $(id).hidden = !nodes.length;
   $('undoBtn').disabled = !back || readOnly;
   $('undoBtn').title = back ? t('undo.hint', { step: back }) : t('undo.none');
@@ -32,6 +36,7 @@ function sync() {
 }
 
 hooks.painted.push(sync);
+$('familyToggle').addEventListener('click', openFamilies);
 $('undoBtn').addEventListener('click', () => hooks.undo(false));
 $('redoBtn').addEventListener('click', () => hooks.undo(true));
 $('zoomOut').addEventListener('click', () => zoomBy(1 / 1.25));

@@ -258,7 +258,7 @@ export function pointerReferences(globals, localPointer = () => null, globalPoin
 
 /** 收集函数内全局变量的读写。只给实际解引用处记目标访问，未解析的地址转义保守按读写处理。 */
 export function collectAccesses(fnNode, resolve, {
-  bindings = new Map(), resolveCall, pointerTypes = new Set(), globalPointer, assignGlobal,
+  bindings = new Map(), resolveCall, pointerTypes = new Set(), globalPointer, assignGlobal, observeAccess,
 } = {}) {
   const writes = new Map(), reads = new Map(), calls = [];
   let locals = new Map(); // 局部名 -> 指针绑定，非指针也要遮蔽全局同名变量
@@ -314,6 +314,7 @@ export function collectAccesses(fnNode, resolve, {
 
   function classify(node, mode) {
     for (const ref of refer(node)) {
+      observeAccess?.(ref, node, mode);
       if (mode === 'escape') ref.indirect = true;
       if (mode !== 'read') touch(writes, ref, node);
       if (mode !== 'write') touch(reads, ref, node);
