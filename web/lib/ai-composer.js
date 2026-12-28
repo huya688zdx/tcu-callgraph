@@ -256,7 +256,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     while (chipsEl.children.length > views.length) chipsEl.lastChild.remove();
     chipsEl.append(...[want, toggle].filter(Boolean));
     settleNames(chipsEl);
-    // 固定一项会加上图钉。实测清单与 +n 两种宽度，避免多藏一格，让方向键意外回到首项。
+    // 一次测量清单文字、数字和图标。固定或删除一项后，按新宽度重新判定能否全部显示。
     const list = h('span', null, t('ai.attached.list')), count = h('span', null, '+' + n), arrow = icon('up', true);
     toggle.hidden = n < 2 && !attachments.files.length;
     put(toggle, list, count, arrow);
@@ -264,16 +264,19 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     const availableWidth = chipsEl.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     const measure = el => el.getBoundingClientRect().width;
     const widths = views.map(measure);
-    const tail = measure(toggle) + (want ? measure(want) + gap : 0) - gap;
-    const more = tail - measure(list);
-    if (!toggle.hidden) widths.push(tail - measure(count));
+    const buttonGap = parseFloat(getComputedStyle(toggle).columnGap) || 0;
+    const tail = measure(toggle) + (want ? measure(want) + gap : 0);
+    const more = tail - measure(list) - buttonGap;
+    const labelled = tail - measure(count) - buttonGap;
+    const iconOnly = more - measure(count) - buttonGap;
     const options = { width: availableWidth, gap, rows: narrow ? 2 : 1, more };
-    const fit = fitChips(widths, options);
+    // 能用清单图标容纳所有项就不折叠。只有确实有隐藏项时才给 +n 留位置。
+    const fit = toggle.hidden ? widths.length : fitChips([...widths, iconOnly], options);
     let first = 0, end = Math.max(1, Math.min(views.length, fit));
     // 方向键按全部带入项的顺序移动。窄屏放不下时，移动可见范围，保持目标在屏幕上。
     while (reveal >= end && first < views.length - 1) {
       first++;
-      const rest = [...widths.slice(first, views.length), more];
+      const rest = [...widths.slice(first), more];
       end = Math.min(views.length, first + Math.max(1, fitChips(rest, options)));
     }
     let hidden = 0;
@@ -281,8 +284,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
       el.hidden = i < first || i >= end;
       if (el.hidden) hidden += cells[i].items.length;
     });
-    // 刚好能容纳全部对象和短按钮时，仅保留清单图标及其无障碍名称。
-    const compact = !hidden && fit < widths.length;
+    const compact = !toggle.hidden && !hidden && fitChips([...widths, labelled], options) <= widths.length;
     put(toggle, hidden ? '+' + hidden : compact ? null : list, arrow);
     toggle.title = t('ai.attached.all', { n });
     toggle.setAttribute('aria-label', toggle.title);

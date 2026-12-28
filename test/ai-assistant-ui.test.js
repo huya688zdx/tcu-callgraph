@@ -227,6 +227,16 @@ test('带入项：实际内宽刚好容纳第三项时保留它，窄到只显�
   await step('ArrowLeft', 37);
   assert.equal(await active(), 'End');
   assert.equal(await browser.evaluate("items().filter(c => c.querySelector('.ai-chip-main').tabIndex === 0 && !c.hidden).length"), 1);
+
+  // 删除后剩下三项。末项稍宽，放得下清单图标，放不下带数字的 +1。
+  await browser.evaluate("items()[3].style.width = (parseFloat(items()[3].style.width) + 8) + 'px'");
+  await step('ArrowLeft', 37);
+  assert.equal(await active(), 'Beta');
+  await step('Delete', 46);
+  assert.equal(await active(), 'End');
+  assert.deepEqual(await browser.evaluate("items().filter(c => !c.hidden).map(c => c.querySelector('.nm').dataset.n)"), ['Start', 'Alpha', 'End']);
+  assert.equal(await browser.evaluate("aiContextToggle.textContent"), '');
+  assert.ok(await browser.evaluate("!aiContextToggle.hidden && aiContextToggle.getAttribute('aria-label') && aiPinnedList.scrollWidth <= aiPinnedList.clientWidth"));
 });
 
 test('带入的东西再多也只占一行：放不下的收进「+n」，清单里有全部，可以移除、固定、写明关系；同名的合成一格', async t => {
