@@ -189,10 +189,8 @@ async function openPage(ws, { width = 1500, height = 900, language = 'zh-CN' } =
     add: (name) => u.functionMenu(name, '直接加入'),
     alone: (name) => u.functionMenu(name, '仅看此函数'),
     remove: (name) => u.functionMenu(name, '移出'),
-    group: async (mode) => {
-      await br.evaluate(`(() => { const el = document.getElementById('layoutGroupSelect'); el.value = '${mode}'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-      await settle();
-    },
+    /** 通过载入入口模拟旧版画布，工具栏已不再提供其他分组方式。 */
+    group: (mode) => u.hook(`hooks.loadView(window.__cg.view.roots, { expansions: window.__cg.view.expansions, groupMode: '${mode}', step: { key: 'step.group' } })`),
     /** 点文件框标题，在右侧变量清单里勾选或取消一个变量 */
     toggleVar: async (name) => {
       const { x, y } = await br.evaluate(`(() => {

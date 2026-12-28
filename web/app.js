@@ -12,7 +12,7 @@ import { hooks } from './lib/hooks.js';
 import { shortNames } from './lib/scope-diff.js';
 import { fit, holdCommon, stopCamAnim, constrainCam, onScreen, showBoxes } from './lib/camera.js';
 import { draw, resize, pulseAdded } from './lib/render.js';
-import { history, saveHistory, restoreHistory, undo, redo } from './lib/history.js';
+import { history, saveHistory, restoreHistory, undo, redo, collectManual } from './lib/history.js';
 import { loadStats, loadTree, loadVars, resetVars, renderVars, renderDetail, renderTree, runSearch, syncTreeSelection } from './lib/panels.js';
 import { loadVariants, variantCaption } from './lib/variants.js';
 import { chooseDefinition } from './lib/definitions.js';
@@ -139,7 +139,9 @@ async function loadView(rootId, opts = {}) {
   const expansions = opts.expansions ?? (incremental || !nav ? state.expansions : []);
   const up = opts.exact ? 0 : opts.up ?? state.up;
   const down = opts.exact ? 0 : opts.down ?? state.down;
-  const groupMode = opts.groupMode ?? (opts.group == null ? state.groupMode : opts.group ? 'file' : 'flat');
+  // 从旧书签另起一张图时也使用文件分组。
+  const defaultMode = opts.binding === null && !opts.restore ? 'file' : state.groupMode;
+  const groupMode = opts.groupMode ?? (opts.group == null ? defaultMode : opts.group ? 'file' : 'flat');
   const group = usesGroups(groupMode);
   const vars = new Set(opts.vars ?? state.vars);
   const hiddenVars = new Set(opts.hiddenVars ?? state.hiddenVars);
@@ -197,8 +199,6 @@ async function loadView(rootId, opts = {}) {
   state.up = snapshot?.up ?? up; state.down = snapshot?.down ?? down;
   state.group = snapshot?.group ?? group;
   state.groupMode = snapshot?.groupMode ?? (snapshot ? (state.group ? 'file' : 'flat') : groupMode);
-  els.groupMode.checked = state.group;
-  els.layoutGroupSelect.value = state.groupMode;
   const visibleVars = new Set(data.nodes.filter((node) => node.kind === 'var').map((node) => node.id));
   // 当前代码里没有的不是用户移走的：留在范围里，书签不会因此变成「未保存」，更新时也不会抹掉它们
   state.missing = state.at ? [] : data.missing || [];
@@ -795,8 +795,6 @@ function syncCanvasControls() {
   clearButton.disabled = canvasAction || !canEditCanvas();
   visibility.hidden = !!window.__EXPORT || !!state.at || !!state.view?.comparison;
   document.getElementById('showOmitted').disabled = !state.omitted.length;
-  els.groupMode.disabled = !!state.at;
-  els.layoutGroupSelect.disabled = !!state.at;
   els.parserSelect.disabled = parserBusy || !!state.at || !!state.view?.comparison || els.parserSelect.options.length < 2;
   if (buildConfigBtn) buildConfigBtn.disabled = parserBusy || !!state.at || !!state.view?.comparison;
   els.resetLayout.disabled = !!state.at;
@@ -1060,23 +1058,6 @@ window.addEventListener('keydown', (e) => {
   if (document.querySelector('.modal.show')) return;
   if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') return;
   if (e.key === 'f' || e.key === 'F') fit();
-});
-
-async function changeGrouping(groupMode) {
-  if (state.at) return;
-  state.selectedEdge = null;
-  state.selectedLabel = null;
-  try {
-    const view = await loadView(state.roots.length ? state.roots : state.root, { expansions: state.expansions, groupMode, step: { key: 'step.group' } });
-    if (view && groupMode === 'levels') toast(t('levels.guide'), { canvasOnly: true });
-  } finally {
-    els.groupMode.checked = state.group;
-    els.layoutGroupSelect.value = state.groupMode;
-  }
-}
-els.layoutGroupSelect.addEventListener('change', () => changeGrouping(els.layoutGroupSelect.value).catch(reportCanvasError));
-els.groupMode.addEventListener('change', () => {
-  changeGrouping(els.groupMode.checked ? 'file' : 'flat').catch(reportCanvasError);
 });
 
 let parserBusy = false;
@@ -1344,16 +1325,20 @@ els.parserSelect.addEventListener('change', async () => {
   }
 });
 els.resetLayout.addEventListener('click', async () => {
-  const { view, roots, root, expansions, groupMode } = state;
+  const { view, roots, root, expansions } = state;
   try {
     if (view && !view.comparison) {
-      const result = await api.layout({
-        root: roots.join('+') || root || '',
-        mode: !usesGroups(groupMode) ? 'flat' : 'group', resetPositions: groupMode,
-      });
-      if (!result?.ok) throw new Error(result?.error || t('app.viewFailed'));
+      // 老画布打开时保留原貌。重排时清理原布局的覆盖坐标，把平铺视图里的手工线一并带到文件分组。
+      const { groupMode, group } = state;
+      const manual = group ? [] : collectManual();
+      const reset = async (mode, resetPositions, addManual) => {
+        const result = await api.layout({ root: roots.join('+') || root || '', mode, resetPositions, addManual });
+        if (!result?.ok) throw new Error(result?.error || t('app.viewFailed'));
+      };
+      if (groupMode !== 'file') await reset(group ? 'group' : 'flat', groupMode);
+      if (state.view === view && !state.at) await reset('group', 'file', manual.length ? manual : undefined);
     }
-    if (state.view === view && !state.at) await loadView(roots.length ? roots : root, { expansions, aiReset: true, step: { key: 'step.layout' } });
+    if (state.view === view && !state.at) await loadView(roots.length ? roots : root, { expansions, groupMode: 'file', aiReset: true, step: { key: 'step.layout' } });
   } catch (error) { reportCanvasError(error); }
 });
 clearButton.addEventListener('click', () => clearCanvas().catch(reportCanvasError));

@@ -1,4 +1,6 @@
 import { CHANGE_FILL } from '../web/lib/graph-colors.js';
+import { accessGrid } from './core/file-layout.js';
+import { ACCESS_GAP, sharedFiles } from './core/placement.js';
 import { usesGroups, LAYOUT_MODES } from '../web/lib/layout-mode.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -4552,6 +4554,10 @@ export const server = http.createServer(async (req, res) => {
               cursor = next[axis] + item.rect[length] + gap;
             }
           }
+        } else if (action === 'tidy' && groupMode === 'file' && !args.direction && args.gap == null && args.groupGap == null) {
+          // buildView 已按当前范围完整排版。此前手动整理过的画布从覆盖坐标之前的快照取回自动位置。
+          const automatic = view.layoutSlots?.aiArranged ? view.layoutSlots.nodes : view.nodes;
+          for (const n of automatic) updated.set(n.id, n);
         } else if (action === 'tidy') {
           // 按调用拓扑深度一键整理画布：支持 LR（从左到右）与 TB（从上到下），自动按文件/目录干净紧凑排布且零重叠。
           const direction = args.direction === 'TB' ? 'TB' : 'LR';
@@ -4672,10 +4678,14 @@ export const server = http.createServer(async (req, res) => {
               childrenOf.get(parent).push(item);
             };
             const groupMetrics = new Map();
+            const networks = groupMode === 'file' ? sharedFiles(nodes, view.edges) : new Set();
             for (const g of view.groups) {
               const members = groupNodes.get(g.id) || [];
               if (!members.length) continue;
-              const { w, h } = layoutNodeCluster(members, 0, 0);
+              const grid = networks.has(g.id) && accessGrid(members, view.edges, direction === 'TB', args.gap == null ? ACCESS_GAP.x : nodeGapX,
+                args.gap == null ? ACCESS_GAP.y : nodeGapY);
+              if (grid) for (const n of members) Object.assign(n, grid.pos.get(n.id));
+              const { w, h } = grid || layoutNodeCluster(members, 0, 0);
               const avgRank = members.reduce((s, n) => s + (rank.get(n.id) || 0), 0) / members.length;
               const entry = { kind: 'file', id: g.id, members, pad: 8, top: 32, w: w + 16, h: h + 40, rank: avgRank, relX: 0, relY: 0 };
               groupMetrics.set(g.id, entry);

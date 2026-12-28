@@ -506,8 +506,6 @@ export async function restorePage({ root = null, isCurrent = () => true } = {}) 
       Object.assign(state, { up: saved.up, down: saved.down, groupMode, group: usesGroups(groupMode) });
       state.vars = new Set(saved.vars || []);
       state.hiddenVars = new Set(saved.hiddenVars || []);
-      els.groupMode.checked = state.group;
-      els.layoutGroupSelect.value = state.groupMode;
     }
     let empty = !!saved && (saved.empty || (!saved.roots?.length && !saved.expansions?.length));
     if (!root && !saved) {

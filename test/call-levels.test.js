@@ -30,12 +30,13 @@ test('调用层级按链长排布，共用节点只画一次，候选回调和�
   const repeat = await layoutElk(nodes, edges, { groupMode:'levels' });
   assert.deepEqual(repeat.nodes, view.nodes);
 });
-test('可选调用层级可增量添加、保存并重开，不改变默认文件模式', async t => {
+test('工具栏仅保留按文件重排，旧调用层级画布仍可重开、增量添加和撤销重排', async t => {
   const ws = await openWorkspace(t);
   if (!ws) return;
   const u = await ws.window();
   await u.open('换挡');
-  const mode = () => u.evaluate("document.getElementById('layoutGroupSelect').value");
+  assert.equal(await u.evaluate("!!document.querySelector('#layoutGroupSelect, #groupMode')"), false);
+  const mode = () => u.evaluate('window.__cg.view.groupMode');
   assert.equal(await mode(),'file');
   await u.group('levels');
   assert.equal(await mode(),'levels');
@@ -51,9 +52,13 @@ test('可选调用层级可增量添加、保存并重开，不改变默认文�
   assert.equal(await mode(),'levels');
   assert.deepEqual(await read(),before);
   await u.click('#resetLayout');
+  assert.equal(await mode(),'file');
+  assert.deepEqual((await read()).map(n=>n[0]),before.map(n=>n[0]));
   await u.undo();
   assert.equal(await mode(),'levels');
   assert.deepEqual(await read(),before);
+  await u.alone('adc_poll');
+  assert.equal(await mode(),'file');
   assert.deepEqual(await u.evaluate('window.requests.failed'),[]);
 });
 

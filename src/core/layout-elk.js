@@ -1,4 +1,5 @@
 // 应用和评估共用 ELK 的层级分组与四中点端口转换。
+import { accessGrid, fileColumns } from './file-layout.js';
 import { callLevels } from './call-levels.js';
 import { restorePositions } from './fixed-layout.js';
 import { createRequire } from 'node:module';
@@ -8,7 +9,7 @@ import { textWidth, routeScore, directoryWhitespace } from './layout-metrics.js'
 import { routeView, settleView, repairView } from './route-board.js';
 import { edgeStyleKey, routeOverlapConflicts, portAt, pathBlockedByNodes, separateCallPorts } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
-import { callRank, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas } from './placement.js';
+import { ACCESS_GAP, sharedFiles, callRank, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas } from './placement.js';
 import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
 import { pathOf } from './frames.js';
 const require = createRequire(import.meta.url);
@@ -264,27 +265,45 @@ export function facesOf(view) {
 }
 
 /** 比较走线、调用是否朝着阅读方向、相连节点距离、画布比例与目录间留白。 */
-function quality(view, routed = true) {
+function quality(view, networks) {
   const byId = new Map(view.nodes.map((n) => [n.id, n]));
-  // 文件框可以有自己的方向：一条链在框里竖着排，照样顺着读
-  const own = new Map(view.groups?.map((g) => [g.id, g.layoutDirection]));
-  let distSum = 0, projectedWire = 0, edgeCnt = 0, astray = 0;
+  // 并排的目录内部可以各自向下调用。用两个端点的最近公共框判断那一段的阅读方向。
+  const own = new Map([...view.groups, ...view.containers].map(g => [g.id, g.layoutDirection]));
+  const direction = (a, b) => {
+    let path = a.group;
+    while (path && path !== b.group && !b.group?.startsWith(path + '/')) {
+      path = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    }
+    return own.get(path) || view.layoutDirection;
+  };
+  let distSum = 0, edgeCnt = 0, astray = 0;
   for (const e of view.edges) {
     if (e.from === e.to) continue;
     const a = byId.get(e.from), b = byId.get(e.to);
     if (!a || !b) continue;
     const dx = Math.abs(a.x + a.w / 2 - b.x - b.w / 2), dy = Math.abs(a.y + a.h / 2 - b.y - b.h / 2);
     distSum += Math.hypot(dx, dy);
-    projectedWire += dx + dy + (dx > 0.5 && dy > 0.5 ? NODE_GAP * 2 : 0);
     edgeCnt++;
-    const down = (a.group === b.group && own.get(a.group) || view.layoutDirection) === 'DOWN';
+    const down = direction(a, b) === 'DOWN';
     if (!isDataEdge(e) && (down ? b.y < a.y + a.h : b.x < a.x + a.w)) astray++;
   }
   const avgDist = edgeCnt ? distSum / edgeCnt : 0;
   const aspect = Math.max(1, view.width) / Math.max(1, view.height);
-  return astray * ASTRAY + (routed ? routeScore(view.edges) : projectedWire / 50) +
-    140 * Math.log(aspect) ** 2 + Math.sqrt(view.width * view.height) / 40 + avgDist * 0.22 +
-    Math.sqrt(directoryWhitespace(view)) * 0.25;
+  // 网状文件需要为读写线和调用顺序留通道。框内允许展开，框间的空洞单独计价。
+  let crowding = 0;
+  for (const g of view.groups) if (networks.has(g.id)) {
+    const members = view.nodes.filter(n => n.group === g.id);
+    for (let i = 0; i < members.length; i++) for (let j = 0; j < i; j++) {
+      const a = members[i], b = members[j];
+      const dx = Math.max(a.x - b.x - b.w, b.x - a.x - a.w);
+      const dy = Math.max(a.y - b.y - b.h, b.y - a.y - a.h);
+      if (dx < 0) crowding += Math.max(0, ACCESS_GAP.y - dy);
+      if (dy < 0) crowding += Math.max(0, ACCESS_GAP.x - dx);
+    }
+  }
+  return astray * ASTRAY + routeScore(view.edges) + crowding +
+    170 * Math.log(aspect / 1.25) ** 2 + Math.sqrt(view.width * view.height) / 40 + avgDist * 0.22 +
+    Math.sqrt(directoryWhitespace(view)) * 0.45;
 }
 
 /** 有没有两个矩形互相重叠；nested(i, j) 为真的一对允许包含。 */
@@ -356,8 +375,11 @@ function preservesSemanticOrder(baseline, candidate, edges) {
   for (const e of edges) {
     if (e.from === e.to || e.kind === 'var' || e.kind === 'dataflow' || e.kind?.startsWith('df-')) continue;
     if (!callRank(e)) continue;
-    if (!byCaller.has(e.from)) byCaller.set(e.from, new Map());
-    const targets = byCaller.get(e.from);
+    // 同文件子调用和跨框子调用分属不同层次。二者混在一起会强迫下个文件排在本文件内部的函数之间。
+    const local = nodeById.get(e.from)?.group === nodeById.get(e.to)?.group;
+    const key = (local ? 'local:' : 'external:') + e.from;
+    if (!byCaller.has(key)) byCaller.set(key, new Map());
+    const targets = byCaller.get(key);
     targets.set(e.to, Math.min(targets.get(e.to) ?? Infinity, callRank(e)));
   }
   for (const targets of byCaller.values()) {
@@ -596,7 +618,7 @@ function placeStateWing(box, states, peers, external, origin) {
   [box.w, box.h] = best.dims;
 }
 
-async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packMain = false, period = null, previous = null, cache = new Map(), deferRouting = false }) {
+async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packMain = false, networks, columns = false, period = null, previous = null, cache = new Map(), deferRouting = false }) {
   const order = modelOrder(sized, edges);
   let depths;
   const peers = new Map(sized.map(n => [n.id, []]));
@@ -682,6 +704,18 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     const top = box.top = TOP_PADDING + extra / 2;
     box.gap = NODE_GAP + extra;
     const direction = box.fileGroup ? (fileDir === 'AUTO' ? rootDir : fileDir) : box === mainBox ? rootDir : dirDir;
+    const grid = networks?.has(box.id) && box.fileGroup
+      ? accessGrid(box.leafNodes, edges, direction === 'DOWN', ACCESS_GAP.x + extra, ACCESS_GAP.y + extra)
+      : columns && !box.fileGroup && box !== mainBox && direction === 'DOWN' && fileColumns(childItems, agg, 24,
+        edges.some(e => memberOf.has(flowTarget(e)) && !memberOf.has(flowSource(e))));
+    if (grid) {
+      box.grid = true;
+      box.usedDir = direction;
+      box.w = grid.w + sidePad * 2;
+      box.h = grid.h + top + sidePad;
+      box.relPos = new Map([...grid.pos].map(([id, p]) => [id, { x: sidePad + p.x, y: top + p.y }]));
+      return;
+    }
     if (period && !box.fileGroup) {
       const index = child => isRoot ? period.lanes.indexOf(child.ref.id) : Number(child.ref.id.endsWith('/state'));
       childItems.sort((a, b) => index(a) - index(b));
@@ -706,7 +740,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
       return;
     }
     const pad = `[top=${top},left=${sidePad},bottom=${sidePad},right=${sidePad}]`;
-    const gap = box.fileGroup ? 16 + extra : hybrid ? 20 : 30;
+    const gap = box.fileGroup ? 16 + extra : 20;
     // 同一外部调用者的一组孤立目标按调用顺序共用一层，避免装箱打乱源码顺序。
     if (!period && agg.size === 0 && !states.length) {
       const calls = new Map();
@@ -753,7 +787,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     }
     const serialLayer = !period && box.fileGroup && agg.size && new Set([...agg.values()].map(e => e.s)).size === agg.size &&
       new Set([...agg.values()].map(e => e.t)).size === agg.size;
-    const layerGap = box.fileGroup ? (serialLayer ? 20 : 28) + extra : hybrid ? 30 : 44;
+    const layerGap = box.fileGroup ? (serialLayer ? 20 : 28) + extra : 28;
     const pack = packMain && box === mainBox;
     // 文件内的局部边不足以把函数分层时，使用整图的调用/读写深度约束 ELK。
     // 同层节点仍按调用序和外部访问者的位置排列，没有关系的文件仍可装箱。
@@ -919,6 +953,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
   computeAbs(root, 0, 0);
 
   async function pass2(box, depth) {
+    if (box.grid) return false;
     const prevW = box.w, prevH = box.h;
     let childChanged = false;
     for (const child of box.children.values()) if (await pass2(child, depth + 1)) childChanged = true;
@@ -937,7 +972,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
       const owner = new Map(children.flatMap(c => c.ids.map(id => [id, c.id])));
       const ordered = new Map();
       for (const e of edges) {
-        if (!owner.has(e.to) || !callRank(e)) continue;
+        if (isDataEdge(e) || !owner.has(e.to) || owner.get(e.to) === owner.get(e.from) || !callRank(e)) continue;
         if (!ordered.has(e.from)) ordered.set(e.from, new Set());
         ordered.get(e.from).add(owner.get(e.to));
       }
@@ -1011,7 +1046,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     }
     return Math.abs(box.w - prevW) > 0.5 || Math.abs(box.h - prevH) > 0.5;
   }
-  if (edges.length && fileDir === 'AUTO' && !period) await pass2(root, 0);
+  if (edges.length && !period) await pass2(root, 0);
 
   const view = { nodes: [], groups: [], containers: [], width: root.w, height: root.h,
     layoutDirection: mainBox.children.size === 1 ? mainBox.children.values().next().value.usedDir :
@@ -1020,14 +1055,14 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     for (const child of box.children.values()) {
       const p = box.relPos.get('box:' + child.id);
       const x = ox + p.x, y = oy + p.y;
-      const entry = { id: child.id, label: child.label, x, y, w: child.w, h: child.h, depth, ...(fileDir === 'AUTO' && { layoutDirection: child.usedDir }), ...period?.boxes.get(child.id) };
+      const entry = { id: child.id, label: child.label, x, y, w: child.w, h: child.h, depth, ...(!period && { layoutDirection: child.usedDir }), ...period?.boxes.get(child.id) };
       (child.fileGroup ? view.groups : view.containers).push(entry);
       flatten(child, x, y, depth + 1);
     }
     for (const n of box.leafNodes) {
       const p = box.relPos.get(n.id);
       view.nodes.push({ ...n, x: ox + p.x, y: oy + p.y, group: box.id,
-        ...(fileDir === 'AUTO' && { layoutDirection: box.usedDir }) });
+        ...(!period && { layoutDirection: box.usedDir }) });
     }
   };
   flatten(root, 0, 0, 1);
@@ -1196,12 +1231,13 @@ async function elkLayout(sized, edges, group) {
     return { ...result, layoutDirection: dir };
   };
   // 全部候选统一在整理干线后校验和评分，避免纵向/分层候选因未合并干线而被过早淘汰。
+  const networks = group ? sharedFiles(sized, edges) : new Set();
   const baseline = routeCandidate(await generate('RIGHT'));
-  let view = baseline, score = validLayout(baseline) ? quality(baseline) : Infinity;
+  let view = baseline, score = validLayout(baseline) ? quality(baseline, networks) : Infinity;
   const consider = candidate => {
     if (!candidate || !validLayout(candidate)) return;
     if (!preservesSemanticOrder(baseline, candidate, edges)) return;
-    const next = quality(candidate);
+    const next = quality(candidate, networks);
     if (next < score) {
       view = candidate;
       score = next;
@@ -1214,6 +1250,8 @@ async function elkLayout(sized, edges, group) {
     { rootDir: 'RIGHT', dirDir: 'DOWN', packMain: true },
     { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT' },
   ] : [{ rootDir: 'DOWN', dirDir: 'RIGHT' }];
+  if (group && canFold(sized, edges)) buConfigs.push({ rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', columns: true, networks });
+  if (networks.size) buConfigs.push({ rootDir: 'RIGHT', dirDir: 'DOWN', networks }, { rootDir: 'DOWN', dirDir: 'RIGHT', networks });
   const buTasks = group && sized.length <= 120 && edges.length <= 240
     ? buConfigs.map(cfg => bottomUpCandidate(sized, edges, { fileDir: 'AUTO', ...cfg, cache }))
     : [];
@@ -1257,6 +1295,18 @@ async function chainLayout(sized, edges) {
 const isChain = (nodes, edges) => edges.length === nodes.length - 1 && new Set(edges.map(e => e.from)).size === edges.length &&
   new Set(edges.map(e => e.to)).size === edges.length && !nodes.some(n => n.kind === 'var');
 
+// 只有并列模块中含有长文件序列才值得额外排一次。单独的一条链不折行。
+function canFold(nodes, edges) {
+  if (nodes.length < 7 || !edges.length || isChain(nodes, edges)) return false;
+  const files = new Set(nodes.map(n => n.file || 'unknown'));
+  const counts = new Map();
+  for (const path of files) {
+    const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    if (parent) counts.set(parent, (counts.get(parent) || 0) + 1);
+  }
+  return [...counts.values()].some(count => count >= 6 && count < files.size);
+}
+
 /** 整图重新摆放。大图用 placement.js，间距从标准值起，窄缝里布不下线时逐步放宽；都不行再交给 ELK。 */
 async function freshLayout(sized, edges, group, placed) {
   if (group && sized.length > 120 && isChain(sized, edges)) {
@@ -1265,7 +1315,18 @@ async function freshLayout(sized, edges, group, placed) {
   }
   if (sized.length >= FAST_FROM) for (const loose of [1, 1.6, 2.4]) {
     const view = routeCandidate(loose === 1 && placed || placeCanvas(sized, edges, { group, loose, tune: FORWARD }));
-    if (validLayout(view)) return polishRoutes(view);
+    if (!validLayout(view)) continue;
+    // 快速布局也要比较并列长链与共享变量文件。限制额外分层工作的规模，避免超大画布回退到全图 ELK。
+    if (group && sized.length <= 120 && edges.length <= 240) {
+      const networks = sharedFiles(sized, edges);
+      if (networks.size || canFold(sized, edges)) {
+        const alt = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', columns: true, networks });
+        if (alt && validLayout(alt) && preservesSemanticOrder(view, alt, edges) && quality(alt, networks) < quality(view, networks)) {
+          return polishRoutes(alt);
+        }
+      }
+    }
+    return polishRoutes(view);
   }
   return elkLayout(sized, edges, group);
 }

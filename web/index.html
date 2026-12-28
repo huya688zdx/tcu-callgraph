@@ -1386,19 +1386,12 @@
       <button id="gitCompareRefresh" type="button" hidden data-i18n="git.refresh">检测到新代码改动 · 重新计算待导入函数</button>
       <button id="compareExit" hidden data-i18n="compare.exit">退出比较</button>
       <div class="tool-group">
-        <input type="checkbox" id="groupMode" checked hidden>
-        <select id="layoutGroupSelect" class="toolbar-select" aria-label="布局分组" data-i18n-aria-label="toolbar.layoutGrouping">
-          <option value="file" data-i18n="btn.group">文件分组</option>
-          <option value="period" data-i18n="toolbar.layoutPeriod">周期泳道</option>
-          <option value="flat" data-i18n="toolbar.layoutFlat">平铺</option>
-          <option value="levels" data-i18n="toolbar.layoutLevels">调用层级</option>
-        </select>
         <select id="parserSelect" class="toolbar-select" aria-label="解析引擎" data-i18n-aria-label="toolbar.parser" data-i18n-title="toolbar.parser" hidden></select>
         <span id="variantPicker" class="variant-picker" hidden></span>
         <button id="buildConfigBtn" type="button" title="选择机种构建配置（.cproject / .mak / QAC）、设置便携版 Clang 路径或导出 compile_commands.json" data-i18n-title="build.hint" hidden data-i18n="build.button">⚙ 构建配置</button>
       </div>
       <div class="tool-group">
-        <button id="resetLayout" title="重新排列整张图，清除手拖位置。可按 Ctrl+Z 撤销" data-i18n-title="toolbar.relayoutHint" data-i18n="btn.reset">重新排版</button>
+        <button id="resetLayout" title="按文件分组重新排版，清除手拖位置。可按 Ctrl+Z 撤销" data-i18n-title="toolbar.relayoutHint" data-i18n="btn.reset">重新排版</button>
         <button id="clearCanvas" type="button" disabled data-i18n="timeline.kindClearCanvas">清空画布</button>
       </div>
       <div class="top-actions" aria-label="工程工具" data-i18n-aria-label="toolbar.projectTools">

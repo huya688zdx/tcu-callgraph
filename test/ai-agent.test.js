@@ -388,6 +388,18 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
   assert.deepEqual(layouts.map(change => change.op), ['layout.save', 'layout.save', 'layout.save', 'layout.clear']);
   assert.ok(layouts.every(change => change.actor === 'ai' && change.projectId === view.projectId));
 
+  await t.test('AI 默认整理复用文件分组的自动位置，不沿用上次移动的坐标', async () => {
+    assert.equal((await jsonPost('/api/page', { ...page, groupMode: 'file' })).ok, true);
+    steps.push({ action: 'move_group', group: 'main.c', dx: 0, dy: 3000 }, { action: 'tidy' });
+    await chat();
+    const tidy = outputs.pop(), moved = outputs.pop();
+    assert.equal(moved.ok, true, JSON.stringify(moved));
+    assert.equal(tidy.ok, true, JSON.stringify(tidy));
+    const coords = nodes => nodes.map(({ id, x, y }) => [id, x, y]).sort();
+    assert.deepEqual(coords(tidy.positions), coords(grouped.nodes));
+    assert.deepEqual(coords((await get(viewUrl.replace('groupMode=flat', 'groupMode=file'))).nodes), coords(grouped.nodes));
+  });
+
   await t.test('工具栏重新排版会持久清除 AI 坐标并保留手工连线', async browserTest => {
     try { resolveChromePath(); } catch (error) { browserTest.skip(error.message); return; }
     assert.equal((await jsonPost('/api/page', page)).ok, true);
@@ -400,7 +412,10 @@ test('e2e：AI 对话接收多张图片和混合选区，检查、调整并重�
     const rootX = `window.__cg?.view?.nodes.find(node => node.id === ${JSON.stringify(root)})?.x`;
     await browser.waitFor(`${rootX} === ${x + 500}`);
     await browser.evaluate("document.getElementById('resetLayout').click()");
-    await browser.waitFor(`${rootX} === ${x}`);
+    await browser.waitFor("window.__cg.view.groupMode === 'file' && window.__cg.view.groups.length > 0");
+    const regrouped = await get(viewUrl.replace('groupMode=flat', 'groupMode=file'));
+    assert.equal(await browser.evaluate(rootX), regrouped.nodes.find(node => node.id === root).x);
+    assert.ok(manualVisible(regrouped));
     const afterToolbar = await get(viewUrl);
     assert.equal(afterToolbar.nodes.find(node => node.id === root).x, x);
     assert.ok(manualVisible(afterToolbar));

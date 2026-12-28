@@ -12,8 +12,6 @@ const els = {
   ctx: document.getElementById('cv').getContext('2d'),
   search: document.getElementById('search'),
   resetLayout: document.getElementById('resetLayout'),
-  groupMode: document.getElementById('groupMode'),
-  layoutGroupSelect: document.getElementById('layoutGroupSelect'),
   parserSelect: document.getElementById('parserSelect'),
   stats: document.getElementById('stats'),
   results: document.getElementById('results'),

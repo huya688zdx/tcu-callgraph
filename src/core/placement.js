@@ -17,6 +17,31 @@ export const isReverseFlow = (e) => (e.kind === 'var' || e.kind === 'df-read') &
 export const flowSource = (e) => isReverseFlow(e) ? e.to : e.from;
 export const flowTarget = (e) => isReverseFlow(e) ? e.from : e.to;
 export const isDataEdge = (e) => e.kind === 'var' || e.kind === 'dataflow' || !!e.kind?.startsWith('df-');
+
+// 两个方向的通道分别为调用顺序、平行读写线和端口转弯留空间。
+export const ACCESS_GAP = { x: 80, y: 46 };
+
+/** 只为存在多处读写的网状文件增加试排，纯调用链维持原样。 */
+export function sharedFiles(nodes, edges) {
+  const byId = new Map(nodes.map(n => [n.id, n])), access = new Map(), files = new Map();
+  for (const e of edges) {
+    if (!isDataEdge(e)) continue;
+    const a = byId.get(e.from), b = byId.get(e.to);
+    if (!a || !b || a.file !== b.file || (a.kind === 'var') === (b.kind === 'var')) continue;
+    const [v, f] = a.kind === 'var' ? [a, b] : [b, a];
+    if (!access.has(v)) access.set(v, new Set());
+    access.get(v).add(f);
+  }
+  for (const [v, peers] of access) {
+    const key = v.file || 'unknown';
+    if (!files.has(key)) files.set(key, { variables: 0, links: 0 });
+    const file = files.get(key);
+    file.variables++;
+    file.links += peers.size;
+  }
+  return new Set([...files].filter(([, f]) => f.variables >= 2 && f.links >= f.variables + 2).map(([file]) => file));
+}
+
 export function explicitRank(e) {
   const raw = e.labels ?? e.label;
   const label = raw && numberedCallLabel(Array.isArray(raw) ? raw : [raw]);
@@ -218,6 +243,9 @@ export class Placement {
     });
     // 成员多的文件线也多，行列之间和标题下方按人数放宽。
     this.extra = m.boxes.map((b, i) => this.lanes[i] ? fileClearance(b.kids.length) : 0);
+    // 只给读写密集的文件放宽内部通道，文件框、目录框仍沿用正常间距。
+    const networks = m.group ? sharedFiles(nodes, edges) : new Set();
+    this.access = m.boxes.map(b => b.file && networks.has(b.id));
     this.pad = m.boxes.map((b, i) => !i ? space.rootPad : m.group ? space.pad + this.extra[i] / 2 : 0);
     this.top = m.boxes.map((b, i) => !i ? space.rootTop : m.group ? space.top + this.extra[i] / 2 : 0);
     this.min = m.boxes.map((b, i) => i && m.group ? textWidth(b.label) + 2 * this.pad[i] + 4 : 0);
@@ -231,8 +259,14 @@ export class Placement {
     this.search = new Search(this);
   }
 
-  gapX(b) { return this.lanes[b] || !this.m.group ? this.space.nodeX + this.extra[b] : this.space.boxX; }
-  gapY(b) { return this.lanes[b] || !this.m.group ? this.space.nodeY + this.extra[b] : this.space.boxY; }
+  gapX(b) {
+    if (!this.lanes[b] && this.m.group) return this.space.boxX;
+    return Math.max(this.space.nodeX, this.access[b] ? ACCESS_GAP.x : 0) + this.extra[b];
+  }
+  gapY(b) {
+    if (!this.lanes[b] && this.m.group) return this.space.boxY;
+    return Math.max(this.space.nodeY, this.access[b] ? ACCESS_GAP.y : 0) + this.extra[b];
+  }
 
   /** 执行一串记号：子项坐标写入 px / py，先后次序写入 turn，内容尺寸写入 outW / outH。 */
   run(prog, len, x0, y0, gx, gy) {
