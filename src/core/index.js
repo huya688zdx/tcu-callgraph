@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SRC_EXT, HDR_EXT } from './source-files.js';
 import { getParser, resolveParserForTarget } from './parsers/registry.js';
-import { normalizeGraphIR } from './parsers/ir.js';
+import { accessesOverlap, normalizeGraphIR } from './parsers/ir.js';
 import { countCalls, isHostSimFile, isTestFile, nodeWorlds, relationKey, splitWorlds, stepWorlds, variantIndex, variantsOf } from './variants.js';
 export { decodeSource, listSourceFiles, scanSources } from './source-files.js';
 
@@ -205,6 +205,8 @@ export function dataflowOf(model, nodeId) {
   // 经公共变量连起来的两端也要能出现在同一个车型里。
   const push = (from, to, a) => {
     if (from === to || !(nodeWorlds(space, idx.byId.get(from === fn.id ? to : from)) & here)) return;
+    const df = model._df;
+    if (df && !accessesOverlap(df.byId.get(a.id), df.fnAccess.get(from)?.writes.get(a.id), df.fnAccess.get(to)?.reads.get(a.id))) return;
     const k = `${from}|${to}|${a.id}`;
     if (seen.has(k)) return;
     seen.add(k);

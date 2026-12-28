@@ -13,7 +13,7 @@ import { searchSources } from './core/ai-source-search.js';
 import { competingBranches, nearMisses, variantBranchOf, variantLens } from './core/ai-variants.js';
 import { listPage } from './core/ai-tool-view.js';
 import { outlineFunctions } from './core/function-outline.js';
-import { readFunctionHeaderComment } from './core/detect-tasks.js';
+import { multiTargetDispatchKeys, readFunctionHeaderComment } from './core/detect-tasks.js';
 import { createTurnRegistry } from './core/ai-turns.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -45,6 +45,7 @@ import {
   DEFAULT_AI_CONFIG,
   SUBAGENT_READONLY_TOOLS,
   isReadOnlyAiTool,
+  readIntent,
   compactConversation,
   listModels as listAiModels,
   normalizeAiConfig,
@@ -54,6 +55,7 @@ import {
   testConnection as testAiConnection,
 } from './core/ai-agent.js';
 import { aiTranslator } from './core/ai-messages.js';
+import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange } from './core/ai-git-scope.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
@@ -1285,7 +1287,7 @@ function indexSourceEdges(edges) {
     const prev = pairs.get(pair);
     if (!prev || (callRank[edge.kind] ?? 0) > (callRank[prev.kind] ?? 0)) pairs.set(pair, edge);
   }
-  return { exact, pairs };
+  return { exact, pairs, dispatch: multiTargetDispatchKeys(edges) };
 }
 
 function sourceEdgeIndex(model) {
@@ -1321,7 +1323,7 @@ function mcpEdgeIndex() {
     if (notDeleted(man)) return man;
     return candidate || man;
   };
-  return { exact, resolve: key => exact(key) || resolvePair(key) };
+  return { exact, resolve: key => exact(key) || resolvePair(key), dispatch: source.dispatch };
 }
 
 // 普通图上同一函数和变量之间只有一条读写线。沿用前端的键以兼容已保存的标注。
@@ -1380,11 +1382,11 @@ function normalizeAiLabel(raw) {
 /** 同一处调用的几个候选，本来就是同一个顺序号。 */
 const sameCallSite = (a, b) => isAlternative(a) && isAlternative(b) && a.siteId === b.siteId;
 
-function checkAiCallOrders(index, updates) {
+function checkAiCallOrders(index, updates, skipDispatch = false) {
   const pending = new Map();
   for (const [key, labels] of updates) {
     const edge = index.exact(key);
-    if (!edge) continue;
+    if (!edge || (skipDispatch && index.dispatch.has(key))) continue;
     for (const label of labels || []) {
       const order = callLabelOrder(label.text);
       if (!Number.isSafeInteger(order) || order < 1) continue;
@@ -1397,7 +1399,8 @@ function checkAiCallOrders(index, updates) {
   for (const [key, annotation] of Object.entries(overlay.edges)) {
     if (updates.has(key)) continue;
     const edge = index.resolve(key);
-    if (!edge || (edge.kind === 'var' && key !== annotationEdgeKey(overlay.edges, edge, MODEL)) ||
+    if (!edge || (skipDispatch && index.dispatch.has(edgeKeyOf(edge))) ||
+        (edge.kind === 'var' && key !== annotationEdgeKey(overlay.edges, edge, MODEL)) ||
         updates.has(canvasEdgeKey(edge)) || overlay.deleted.edges[key] || overlay.deleted.edges[canvasEdgeKey(edge)] ||
         overlay.deleted.nodes[edge.from] || overlay.deleted.nodes[edge.to]) continue;
     for (const label of normalizeLabels(annotation.labels ?? annotation.label)) {
@@ -2137,17 +2140,26 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [] 
   return { ok: true, page, ...scope.details, ...review, eventId: page.revision };
 }
 
+const fixedCallLabel = item => item.preset === 'call' ||
+  (item.preset === 'free' && callLabelOrder(String(item.text ?? '').trim()) > 0);
+
 function applyMcpTaskLabels({ items, merge = true }) {
   if (!Array.isArray(items) || items.length < 1 || items.length > 200 || typeof merge !== 'boolean') {
     throw new Error('items 需要 1–200 条标签，merge 必须是布尔值');
   }
   const index = mcpEdgeIndex();
   const updates = new Map();
+  const skipped = new Set();
   const presetsByEdge = new Map();
   const occupied = Object.values(overlay.edges).flatMap((o) => normalizeLabels(o.labels ?? o.label));
   for (const item of items) {
     const edge = index.resolve(item?.edgeKey);
     if (!edge) throw new Error(`找不到实际连线：${item?.edgeKey}`);
+    // 在创建更新前跳过，避免 merge:false 清空只提交了固定顺序的分派边。
+    if (fixedCallLabel(item) && index.dispatch.has(edgeKeyOf(edge))) {
+      skipped.add(item.edgeKey);
+      continue;
+    }
     const label = normalizeAiLabel(item);
     const key = annotationEdgeKey(overlay.edges, edge, MODEL);
     if (!updates.has(key)) {
@@ -2180,7 +2192,9 @@ function applyMcpTaskLabels({ items, merge = true }) {
     if (labels.length > LABELS_MAX) throw new Error(`一条连线最多 ${LABELS_MAX} 条标签：${key}`);
     updates.set(key, normalizeLabels(labels));
   }
-  checkAiCallOrders(index, updates);
+  const result = { ok: true, edgeKeys: [...updates.keys()], ...(skipped.size && { skippedEdgeKeys: [...skipped] }) };
+  if (!updates.size) return result;
+  checkAiCallOrders(index, updates, true);
   const stored = store.transaction(() => [...updates].map(([target, labels]) => {
     const after = { labels, label: null };
     const annotation = writeAnnotation('edge', target, after, 'ai');
@@ -2188,7 +2202,7 @@ function applyMcpTaskLabels({ items, merge = true }) {
   }).filter(([, annotation]) => annotation));
   for (const [target, annotation] of stored) overlay.edges[target] = annotation;
   if (stored.length) broadcastChange('labels.apply', 'ai', { edgeKeys: stored.map(([target]) => target), projectId: PROJECT.id });
-  return { ok: true, edgeKeys: [...updates.keys()] };
+  return result;
 }
 
 // 外部写入（MCP / 脚本）只接受默认四色，不受浏览器自定义主题影响。
@@ -3905,6 +3919,8 @@ export const server = http.createServer(async (req, res) => {
         const detected = model.parserId === 'dot' ? { suggestions: [], tasks: [] }
           : await analyzeTasks(model, { onlyIds: nodeIds });
         assertActive();
+        const { dispatch } = sourceEdgeIndex(model);
+        const skippedCallOrders = [...edgeMap.keys()].filter(key => dispatch.has(key)).length;
         const canvasEdges = [...edgeMap.values()].slice(0, 60).map((e) => {
           const key = annotationEdgeKey(viewOverlay.edges, e, model);
           const existing = normalizeLabels(viewOverlay.edges?.[key]?.labels ?? viewOverlay.edges?.[key]?.label);
@@ -3912,6 +3928,7 @@ export const server = http.createServer(async (req, res) => {
             from: e.from,
             to: e.to,
             line: e.line,
+            ...(dispatch.has(key) && { skipCallOrder: true }),
             labels: existing.map((l) => ({ preset: l.preset, text: l.text })),
           };
         });
@@ -3935,6 +3952,7 @@ export const server = http.createServer(async (req, res) => {
         return {
           canvasNodeCount: nodeIds.size,
           canvasEdges,
+          ...(skippedCallOrders && { skippedCallOrders }),
           ...(edgeMap.size > canvasEdges.length && { canvasEdgesOmitted: edgeMap.size - canvasEdges.length }),
           suggestedLabels: suggestedLabels.slice(0, 60),
           ...(suggestedLabels.length > 60 && { suggestedLabelsOmitted: suggestedLabels.length - 60 }),
@@ -4720,7 +4738,8 @@ export const server = http.createServer(async (req, res) => {
       const listOffset = args => Math.max(0, Math.trunc(Number(args.offset) || 0));
       let quickGitGiven = false;
       // 只在本轮内承接上一次查询，不能拿别的对话或工程的比较结果着色。
-      let queriedGitSnapshot;
+      let queriedGitSnapshot, gitDraw;
+      let queriedKeywords = [];
       const collectedSubagents = [];
       let turnChangeset = null, savedChangeset = null;
       const eventsBefore = store.latestEventId(chatProjectId);
@@ -4806,8 +4825,11 @@ export const server = http.createServer(async (req, res) => {
           return arrangeCanvas(args);
         }
         if (name === 'get_git_changes') {
-          const wantsWorktree = args.baseRef === undefined && args.targetRef === undefined;
+          const keywords = changeKeywords(args.keywords ?? (args.offset ? queriedKeywords : []), gitDraw?.part);
+          if (gitDraw?.refs) args = { ...args, ...gitDraw.refs };
+          const wantsWorktree = !keywords.length && args.baseRef === undefined && args.targetRef === undefined;
           queriedGitSnapshot = undefined;
+          queriedKeywords = [];
           const full = aiGitQuery(args, req);
           let timer;
           const waited = pendingGitChanges ? Date.now() - pendingGitChanges.startedAt : 0;
@@ -4835,13 +4857,18 @@ export const server = http.createServer(async (req, res) => {
           }
           const snap = getMcpChangeSnapshot(result.snapshotId);
           queriedGitSnapshot = result.snapshotId;
+          queriedKeywords = keywords;
           const compared = snap.comparison.model;
           // 分页接口每页最多 100 项，这里要的是全部改动，才能给出准确的总数。
           const allNodes = compared ? changesPage(snap.comparison, { offset: 0, limit: compared.functions.length + compared.variables.length }).nodes : [];
           const describe = c => ({ id: c.id, name: c.name, file: c.file, line: c.line, change: c.change });
-          const allFiles = snap.comparison.git?.changedFiles || [];
-          const changedFunctions = allNodes.filter(c => c.kind !== 'var').map(describe);
-          const changedVars = allNodes.filter(c => c.kind === 'var').map(describe);
+          const files = snap.comparison.git?.changedFiles || [];
+          const matches = matchesChange(keywords);
+          const selected = keywords.length ? allNodes.filter(matches) : allNodes;
+          const selectedFiles = new Set(selected.map(c => c.file));
+          const allFiles = keywords.length ? files.filter(f => selectedFiles.has(f.file) || matches(f)) : files;
+          const changedFunctions = selected.filter(c => c.kind !== 'var').map(describe);
+          const changedVars = selected.filter(c => c.kind === 'var').map(describe);
           // 分组和车型分支只分析前面一部分，改动极多时不会长时间占用服务端。
           const analyzed = changedFunctions.slice(0, GIT_LIST);
           const groupModel = snap?.comparison?.afterModel || snap?.comparison?.model || MODEL;
@@ -4862,7 +4889,13 @@ export const server = http.createServer(async (req, res) => {
             source: result.source,
             snapshotId: result.snapshotId,
             ...gitRangeOf(snap.comparison),
-            noChanges: !allNodes.length && !(result.edges?.length) && !allFiles.length,
+            noChanges: !allNodes.length && !(result.edges?.length) && !files.length,
+            ...(keywords.length && { keywords }),
+            // 让模型用实际工程命名补充同义词，示例不计入匹配结果。
+            ...(keywords.length && allNodes.length && !selected.length && {
+              noMatch: true, note: tr('git.noMatch'),
+              samplePaths: files.slice(0, 12).map(f => f.file), sampleNames: allNodes.slice(0, 24).map(n => n.name),
+            }),
             totals: { files: allFiles.length, functions: changedFunctions.length, vars: changedVars.length },
             ...listPage('changedFiles', allFiles, GIT_LIST, offset),
             ...listPage('changedFunctions', changedFunctions, GIT_LIST, offset),
@@ -5608,8 +5641,10 @@ export const server = http.createServer(async (req, res) => {
               !Array.isArray(g.functions) || !g.functions.length || (g.vars !== undefined && !Array.isArray(g.vars))))) {
             return { ok: false, error: '请给至少两个分组分别指定书签名和函数列表' };
           }
+          const fromGit = Boolean(args.fromGit || args.snapshotId !== undefined || args.baseRef !== undefined || args.targetRef !== undefined);
+          // 本轮用户选中的范围优先。同轮查询已锁定快照时继续使用快照，不能悄悄改查工作区。
+          if (fromGit && gitDraw?.refs) args = { ...args, ...gitDraw.refs, snapshotId: args.snapshotId ?? queriedGitSnapshot };
           const hasRefs = args.baseRef !== undefined || args.targetRef !== undefined;
-          const fromGit = Boolean(args.fromGit || args.snapshotId !== undefined || hasRefs);
           const excludeColorPaths = normalizePathPrefixes(args.excludeColorPaths);
           if (fromGit || (custom && COMPARISON)) {
             if (fromGit) {
@@ -5638,8 +5673,13 @@ export const server = http.createServer(async (req, res) => {
             const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
             const directFns = (targetModel.functions || []).filter(n => !n.external && !hidden[n.id] && n.change !== 'existing');
             const impactFns = directFns.length ? directFns : (targetModel.functions || []).filter(n => !n.external && !hidden[n.id] && (n.impact || n.macroImpact || n.periodImpact));
-            defaultFnIds = impactFns.map(n => n.id);
-            defaultVarIds = (targetModel.variables || []).filter(v => !hidden[v.id] && v.change !== 'existing').map(v => v.id);
+            const keywords = fromGit ? changeKeywords(args.keywords?.length ? args.keywords : queriedKeywords, gitDraw?.part) : [];
+            const matches = matchesChange(keywords);
+            defaultFnIds = impactFns.filter(matches).map(n => n.id);
+            defaultVarIds = (targetModel.variables || []).filter(v => !hidden[v.id] && v.change !== 'existing' && matches(v)).map(v => v.id);
+            if (keywords.length && !defaultFnIds.length && !defaultVarIds.length && !custom && !args.functions?.length) {
+              return { ok: false, noMatch: true, keywords, error: tr('git.noMatch') };
+            }
             for (const n of [...(targetModel.functions || []), ...(targetModel.variables || [])]) {
               if (['modified', 'added', 'deleted'].includes(n.change)) detectedNodeChanges.set(n.id, n.change);
             }
@@ -5983,17 +6023,16 @@ export const server = http.createServer(async (req, res) => {
           if (COMPARISON) return { ok: false, error: '当前处于比较视图（只读），退出比较后才能写入标签' };
           let rawItems = Array.isArray(args.items) ? args.items : [];
           let remaining = 0;
+          let skippedCallOrders = 0;
           if (!rawItems.length && args.autoDetect) {
             const model = MODEL;
             const labelCtx = await collectCanvasLabelContext(model, latestPage());
             if (MODEL !== model) return { ok: false, error: '源码已刷新，请重新检测标签' };
             rawItems = labelCtx.suggestedLabels;
             remaining = labelCtx.suggestedLabelsOmitted || 0;
-            if (!rawItems.length) {
-              return { _step: { facts: { ids: [], count: 0 } }, ok: true, applied: 0, edgeKeys: [], note: tr('labels.complete') };
-            }
+            skippedCallOrders = labelCtx.skippedCallOrders || 0;
           }
-          if (!rawItems.length) return { ok: false, error: tr('labels.needItems') };
+          if (!rawItems.length && !args.autoDetect) return { ok: false, error: tr('labels.needItems') };
           const items = [];
           const seenEdgePreset = new Set();
           for (const item of rawItems) {
@@ -6025,13 +6064,21 @@ export const server = http.createServer(async (req, res) => {
             });
           }
           assertActive();
-          const applied = write(() => applyMcpTaskLabels({ items, merge: true }));
+          const applied = items.length ? write(() => applyMcpTaskLabels({ items, merge: true })) : { edgeKeys: [] };
+          const skipped = new Set(applied.skippedEdgeKeys);
+          skippedCallOrders += skipped.size;
+          const accepted = items.filter(item => !fixedCallLabel(item) || !skipped.has(item.edgeKey));
           const written = mergeEffects(callEffects).effect.labels || 0;
-          return { _step: { facts: { ids: items.flatMap(item => item.edgeKey.replace(/:\d+$/, '').split('->')), count: written,
-            kinds: [...new Set(items.map(item => item.preset))] } },
-            ok: true, applied: applied.edgeKeys?.length || 0, edgeKeys: applied.edgeKeys || [],
-            // 自动检测一次最多写 60 条，再次调用会接着处理其余的。
-            ...(remaining && { remainingSuggestions: remaining, note: tr('labels.remaining', { n: remaining }) }), ...reviewWriteResult() };
+          const notes = [];
+          if (skippedCallOrders) notes.push(tr('labels.skipDispatch', { n: skippedCallOrders }));
+          if (remaining) notes.push(tr('labels.remaining', { n: remaining }));
+          if (!notes.length && !items.length) notes.push(tr('labels.complete'));
+          return { _step: { facts: { ids: accepted.flatMap(item => item.edgeKey.replace(/:\d+$/, '').split('->')), count: written,
+            kinds: [...new Set(accepted.map(item => item.preset))] } },
+            ok: true, applied: applied.edgeKeys.length, edgeKeys: applied.edgeKeys,
+            ...(skippedCallOrders && { skippedCallOrders }), ...(skipped.size && { skippedEdgeKeys: [...skipped] }),
+            ...(remaining && { remainingSuggestions: remaining }), ...(notes.length && { note: notes.join(' ') }),
+            ...reviewWriteResult() };
         }
         const toChainStep = (id, edgeKind) => {
           const cleanId = String(id || '');
@@ -6721,8 +6768,24 @@ export const server = http.createServer(async (req, res) => {
       let analysisTimer;
       try {
         if (p.uiContext && !COMPARISON && !MODEL._df) sendEvent({ type: 'status', text: tr('preparing') });
-        const gitInfo = MODEL.parserId === 'dot' ? null : await quickGitDirtySummary(COMPARISON?.projectPath || root).catch(() => null);
-        assertActive();
+        let gitInfo, rangeQuestion;
+        if (MODEL.parserId !== 'dot') {
+          const intent = readIntent(prompt);
+          if (!COMPARISON && (!intent.explaining || intent.hasEditIntent)) gitDraw = gitDrawIntent(prompt, p.history, tr);
+          if (gitDraw && (!gitDraw.refs || gitDraw.count)) {
+            const info = await inspectGitRepo(root, { firstParent: true });
+            gitInfo = { isRepo: info.isRepo, dirtyFiles: info.workingTree?.files.map(f => f.file) || [] };
+            // 自然语言“最近 N 次”若恰好覆盖整个仓库，HEAD~N 并不存在。
+            if (gitDraw.count && info.historyComplete && gitDraw.count === info.recentCommits.length) {
+              gitDraw.refs.baseRef = ':empty';
+            }
+            if (!gitDraw.refs) rangeQuestion = gitRangeQuestion(info, tr);
+          } else {
+            gitInfo = await quickGitDirtySummary(COMPARISON?.projectPath || root).catch(() => null);
+          }
+          if (!gitInfo?.isRepo) gitDraw = null;
+          assertActive();
+        }
         const tasks = MODEL.parserId === 'dot' ? [] : projectTasks(MODEL).slice(0, 10).map(t => t.name);
         const sanitizeUiContext = async (raw) => {
           if (!raw || typeof raw !== 'object') return null;
@@ -6962,6 +7025,7 @@ export const server = http.createServer(async (req, res) => {
           canvasRoots: (latestPage()?.roots || []).slice(0, 12),
           isGitRepo: Boolean(gitInfo?.isRepo),
           gitDirtyFiles: gitInfo?.isRepo ? gitInfo.dirtyFiles : [],
+          rangeQuestion, gitDraw,
           tasks,
           ...(uiContext ? { uiContext } : {}),
         };

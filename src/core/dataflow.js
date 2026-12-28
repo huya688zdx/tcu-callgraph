@@ -2,7 +2,7 @@
 import { rebuildIndex } from './index.js';
 import { taskPeriods } from './task-periods.js';
 import { getParser } from './parsers/registry.js';
-import { applyDataflow, validateDataflow } from './parsers/ir.js';
+import { accessesOverlap, applyDataflow, validateDataflow } from './parsers/ir.js';
 import { distinguish, nodeWorlds, variantsOf } from './variants.js';
 
 const MAX_VARS = 16;
@@ -62,11 +62,12 @@ export async function dataflowFor(model, fnId, dir = 'out') {
   };
   addNode(fnNodeOf(model, fnId));
 
-  const pushEdge = (from, to, kind, via, line) => {
+  const pushEdge = (from, to, kind, via, rec) => {
     const k = `${from}|${to}|${kind}|${via}`;
     if (seenEdge.has(k)) return;
     seenEdge.add(k);
-    edges.push({ from, to, kind, via, line, callee: via, df: true });
+    edges.push({ from, to, kind, via, line: firstLine(rec), callee: via, df: true,
+      ...(!rec?.whole && rec?.fields.size ? { fields: [...rec.fields] } : {}) });
   };
 
   const labels = ({ variant, place } = {}) => ({ ...(variant === undefined ? {} : { variant }), ...(place ? { place } : {}) });
@@ -76,11 +77,14 @@ export async function dataflowFor(model, fnId, dir = 'out') {
   // 经公共变量连起来的两端也要能出现在同一个车型里。
   const space = variantsOf(model), here = nodeWorlds(space, variable || fn);
   const coexists = id => space.none || (model._index.byId.has(id) && (nodeWorlds(space, model._index.byId.get(id)) & here) !== 0n);
-  const sameSide = (varId, mode) => [...(mode === 'write' ? idx.writers : idx.readers).get(varId) || [fnId]].filter(coexists);
   const emitVar = (varId, rec, mode) => {
     const def = idx.byId.get(varId);
     if (!def) return null;
-    const peers = [...(mode === 'write' ? idx.readers.get(varId) : idx.writers.get(varId)) || []].filter((id) => id !== fnId && coexists(id));
+    const writes = mode === 'write';
+    const related = writing => [...(writing ? idx.writers : idx.readers).get(varId) || []]
+      .filter(id => id !== fnId && coexists(id) &&
+        accessesOverlap(def, rec, idx.fnAccess.get(id)?.[writing ? 'writes' : 'reads'].get(varId)));
+    const peers = related(!writes);
     const list = peers.slice(0, MAX_PEERS);
     if (!list.length) return null;
 
@@ -109,26 +113,26 @@ export async function dataflowFor(model, fnId, dir = 'out') {
       indirect: !!rec?.indirect,
       peers: [],
       // 和它一样写入（或读取）这个变量的还有几个函数：只看它自己这一侧，会以为只有它在写
-      others: sameSide(varId, mode).length - 1,
+      others: related(writes).length,
       truncated: peers.length > list.length,
     };
 
     if (mode === 'write') {
-      pushEdge(fnId, def.id, 'df-write', def.name, firstLine(rec));
+      pushEdge(fnId, def.id, 'df-write', def.name, rec);
       for (const peer of list) {
         const pn = fnNodeOf(model, peer);
         if (pn) addNode(pn);
-        pushEdge(def.id, peer, 'df-read', def.name, firstLine(idx.fnAccess.get(peer)?.reads.get(varId)));
+        pushEdge(def.id, peer, 'df-read', def.name, idx.fnAccess.get(peer)?.reads.get(varId));
         entry.peers.push({ id: peer, name: pn?.name || peer, file: pn?.file || '', ...labels(pn), taskPeriods: periods.get(peer) || [] });
       }
     } else {
       for (const peer of list) {
         const pn = fnNodeOf(model, peer);
         if (pn) addNode(pn);
-        pushEdge(peer, def.id, 'df-write', def.name, firstLine(idx.fnAccess.get(peer)?.writes.get(varId)));
+        pushEdge(peer, def.id, 'df-write', def.name, idx.fnAccess.get(peer)?.writes.get(varId));
         entry.peers.push({ id: peer, name: pn?.name || peer, file: pn?.file || '', ...labels(pn), taskPeriods: periods.get(peer) || [] });
       }
-      pushEdge(def.id, fnId, 'df-read', def.name, firstLine(rec));
+      pushEdge(def.id, fnId, 'df-read', def.name, rec);
     }
     return entry;
   };
@@ -149,7 +153,7 @@ export async function dataflowFor(model, fnId, dir = 'out') {
         if (!peer) continue;
         addNode(peer);
         const rec = idx.fnAccess.get(id)?.[writers ? 'writes' : 'reads'].get(fnId);
-        pushEdge(writers ? id : fnId, writers ? fnId : id, kind, variable.name, firstLine(rec));
+        pushEdge(writers ? id : fnId, writers ? fnId : id, kind, variable.name, rec);
         peers.push({ id, name: peer.name, file: peer.file, ...labels(peer), taskPeriods: periods.get(id) || [] });
       }
       if (peers.length) vars.push({ id: fnId, name: fn.name, mode: writers ? 'write' : 'read', peers });
@@ -259,7 +263,8 @@ export async function sharedVariables(model) {
     const w = idx.writers.get(def.id) || new Set();
     const r = idx.readers.get(def.id) || new Set();
     if (!w.size && !r.size) continue;
-    const crossFn = [...w].some((id) => [...r].some((rid) => rid !== id && (worlds(rid) & worlds(id))));
+    const crossFn = [...w].some(id => [...r].some(rid => rid !== id && (worlds(rid) & worlds(id)) &&
+      accessesOverlap(def, idx.fnAccess.get(id)?.writes.get(def.id), idx.fnAccess.get(rid)?.reads.get(def.id))));
     if (!crossFn) continue;
     out.push({
       id: def.id,

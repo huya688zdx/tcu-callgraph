@@ -171,6 +171,11 @@ function goBack() {
   if (opener?.isConnected) opener.focus();
 }
 
+// 一个结构体共用一个节点。面板按各自读写的位置显示成员，保留原变量 ID 供画布操作。
+function memberName(name, edge) {
+  return edge?.fields?.length ? edge.fields.map(field => name + '.' + field).join(', ') : name;
+}
+
 /** 起点函数自己在哪里读、哪里写，单独列在最上面，不混进读取者和写入者的清单。 */
 function ownList(places, fn) {
   if (!places.size) return '';
@@ -212,7 +217,8 @@ function renderDataflowResult(error = '') {
       const present = relationInView(row, res);
       const hash = [...v.id].reduce((value, ch) => (value * 31 + ch.charCodeAt(0)) >>> 0, 0);
       const hue = Math.round((hash * 137.508) % 360);
-      const search = `${v.name} ${v.file} ${peer.name} ${peer.file}`.toLowerCase();
+      const ownName = memberName(v.name, own), peerName = memberName(v.name, access);
+      const search = `${ownName} ${peerName} ${v.file} ${peer.name} ${peer.file}`.toLowerCase();
       const variableVersion = versionLabel(v.version);
       const peerVersion = versionLabel(peer.version);
       const period = periodCaption(periodNode(peer), comparison);
@@ -220,13 +226,18 @@ function renderDataflowResult(error = '') {
       const html = `<div class="edge-item df-relation${df.selected === index ? ' selected' : ''}" data-search="${esc(search)}" data-added="${present}"><label class="df-choice" title="${esc(peer.file)}${line && !evidence ? `:${line}` : ''} · ${hint}">
         <input type="radio" name="dfRelation" value="${index}" ${df.selected === index ? 'checked' : ''}>
         ${comparison ? `<span>${mode === 'read' ? '←' : '→'}</span> ` : ''}<b class="df-peer-name">${nameHtml(peer.name, peer)}</b>${comparison ? '' : ` <span>${esc(access?.indirect ? accessLabel(peerWrites ? 'write' : 'read', access) : t(peerWrites ? 'df.verb.write' : 'df.verb.read'))}</span>`}${peerVersion && !evidence ? `<span class="chip">${esc(peerVersion)}</span>` : ''}
+        ${!comparison && peerName !== ownName && access?.fields?.length ? `<span class="df-member">${esc(peerName)}</span>` : ''}
         ${period ? `<span class="compare-badge period" title="${t('df.period')}">${esc(period)}</span>` : ''}
         ${line && !evidence ? (comparison ? `<span class="df-access-line">:${line}</span>` : sourceLink(peer.file, line)) : ''}
-        <span class="chip df-via" ${comparison ? '' : 'hidden'} data-var="${esc(v.id)}" style="--df-var-hue:${hue}" title="${esc(t('df.via', { name: v.name }))} · ${esc(v.file)}:${v.line}${v.indirect ? ` · ${t('df.viaPtr')}` : ''}">${esc(v.name)}</span>${variableVersion && !evidence ? `<span class="chip">${esc(variableVersion)}</span>` : ''}
+        <span class="chip df-via" ${comparison ? '' : 'hidden'} data-var="${esc(v.id)}" style="--df-var-hue:${hue}" title="${esc(t('df.via', { name: v.name }))} · ${esc(v.file)}:${v.line}${v.indirect ? ` · ${t('df.viaPtr')}` : ''}">${esc(ownName)}</span>${variableVersion && !evidence ? `<span class="chip">${esc(variableVersion)}</span>` : ''}
         ${present ? `<span class="df-present" title="${t('df.added')}">✓</span>` : ''}
       </label>${evidence ? evidenceLinks(edgesByVersion, res, row, index) : ''}</div>`;
-      if (!comparison && own) (ownPlaces.get(v.id) || ownPlaces.set(v.id, { name: v.name, places: new Map() }).get(v.id)).places.set(peerWrites ? 'read' : 'write', own.line);
-      if (!byVariable.has(v.id)) byVariable.set(v.id, { name: v.name, rows: [], others: comparison || root ? 0 : v.others || 0, mode });
+      if (!comparison && own) {
+        const key = JSON.stringify([v.id, ownName]);
+        if (!ownPlaces.has(key)) ownPlaces.set(key, { name: ownName, places: new Map() });
+        ownPlaces.get(key).places.set(peerWrites ? 'read' : 'write', own.line);
+      }
+      if (!byVariable.has(v.id)) byVariable.set(v.id, { name: comparison ? v.name : ownName, rows: [], others: comparison || root ? 0 : v.others || 0, mode });
       byVariable.get(v.id).rows.push(html);
     });
     const entries = [...byVariable].map(([id, variable]) => {

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
+import { aiTranslator } from '../src/core/ai-messages.js';
+import { gitDrawIntent } from '../src/core/ai-git-scope.js';
+import { getLang, setLang, t as translate } from '../web/i18n.js';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 
 const range = { baseRef: 'HEAD~1', targetRef: 'HEAD' };
@@ -158,4 +162,124 @@ test('显式历史区间优先于本轮工作区查询，不把区间之后的�
   assert.equal(colors.Local, undefined);
   const schema = requests[0].tools.find(tool => tool.function.name === 'add_to_canvas').function.parameters.properties;
   assert.deepEqual([schema.baseRef.type, schema.targetRef.type, schema.excludeColorPaths.type], ['string', 'string', 'array']);
+});
+
+test('三语快捷入口都先选区间，按 Git 画图不误匹配普通函数名和已明确排除的工作区', t => {
+  const initial = getLang();
+  t.after(() => setLang(initial));
+  for (const lang of ['zh-CN', 'ja', 'en']) {
+    setLang(lang);
+    assert.equal(gitDrawIntent(translate('ai.quickPrompt.git'), [], aiTranslator(lang)).refs, null);
+  }
+  const intent = prompt => gitDrawIntent(prompt, [], aiTranslator('zh-CN'));
+  assert.equal(intent('根据git去画').refs, null);
+  assert.equal(intent('画出 DigitalFilter 的上游'), null);
+  assert.deepEqual(intent('把最近三次提交的改动画出来，不含工作区').refs, { baseRef: 'HEAD~3', targetRef: 'HEAD' });
+  assert.deepEqual(intent('画出最近三次提交和未提交改动').refs, { baseRef: 'HEAD~3', targetRef: 'WORKTREE' });
+});
+
+async function chooseRange(bench, prompt, index = 0) {
+  const { events, requests } = await bench.run([], { prompt });
+  const question = events.find(e => e.type === 'question');
+  assert.ok(question, JSON.stringify(events).slice(-1200));
+  assert.equal(requests.length, 0);
+  assert.equal(question.allowCustom, true);
+  const history = [{ role: 'user', content: prompt }, { role: 'assistant', content: question.question }];
+  return { question, next: { prompt: question.options[index].label, history } };
+}
+
+test('工作区干净时也先给出提交选项，选中后查询和入图沿用同一区间', async t => {
+  const bench = await fixture(t, false);
+  const { question, next } = await chooseRange(bench, '根据 Git 画图');
+  assert.equal(question.options.some(o => o.label.includes('WORKTREE')), false);
+  assert.match(question.options[0].description, /after/);
+  assert.match(question.options[1].description, /before/);
+  const { outputs: [changes, result] } = await bench.runSteps([
+    [['get_git_changes', {}]], [['add_to_canvas', add]],
+  ], next);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual([result.baseRef, result.targetRef], [changes.baseRef, changes.targetRef]);
+  assert.ok(next.prompt.includes(changes.baseRef + '..' + changes.targetRef));
+  assert.deepEqual(states(await bench.view()), { Entry: 'modified', Added: 'added', Context: 'modified', Extra: 'modified', g_state: 'modified' });
+  const first = await bench.one('get_git_changes', {}, { ...next, prompt: question.options[1].label });
+  assert.equal(first.baseRef, ':empty');
+  assert.ok(first.changedFunctions.some(f => f.name === 'Local' && f.change === 'added'));
+});
+
+test('模糊模块描述跨轮保留，按路径匹配函数和变量，命中多个别名也只添加一次', async t => {
+  const bench = await fixture(t, false);
+  const { next } = await chooseRange(bench, '把修改的 CT_X 部分画出来');
+  const { outputs: [changes, result], requests } = await bench.runSteps([
+    [['get_git_changes', {}]], [['add_to_canvas', add]],
+  ], next);
+  assert.match(requests[0].messages[0].content, /CT_X/);
+  assert.deepEqual(changes.changedFunctions.map(n => n.name), ['Context']);
+  assert.deepEqual(changes.changedVars.map(n => n.name), ['g_state']);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(states(await bench.view()), { Context: 'modified', g_state: 'modified' });
+});
+
+test('工作区有修改时提供组合选项，明确说了最近一次或未提交时直接使用对应区间', async t => {
+  const bench = await fixture(t);
+  const { question } = await chooseRange(bench, '请根据 Git 改动画图');
+  assert.equal(question.options.filter(o => o.label.includes('WORKTREE')).length, 2);
+  const committed = await bench.one('get_git_changes', { targetRef: 'WORKTREE' }, { prompt: '把最近一次提交的改动画出来' });
+  assert.equal(committed.targetRef, 'HEAD');
+  assert.equal(committed.changedFunctions.some(n => n.name === 'Local'), false);
+  const dirty = await bench.one('get_git_changes', {}, { prompt: '把 Git 未提交改动画出来' });
+  assert.deepEqual(dirty.changedFunctions.map(n => n.name), ['Local']);
+  const both = await bench.one('get_git_changes', {}, { prompt: '把最近两次提交画出来' });
+  assert.equal(both.baseRef, ':empty');
+  assert.equal(both.targetRef, 'HEAD');
+  const read = await bench.run([], { prompt: '只分析 Git 改动，不要画图', accessMode: 'read' });
+  assert.equal(read.events.some(e => e.type === 'question'), false);
+});
+
+test('可用代码别名补充中文描述，查询未命中也不能在入图时退回全部改动', async t => {
+  const bench = await fixture(t);
+  bench.write({ 'shift.c': 'void Gear_Shift(void) {}\nvoid Unrelated(void) {}\n' });
+  const options = { prompt: '把未提交修改的换挡部分画出来' };
+  const { outputs: [changes, result] } = await bench.runSteps([
+    [['get_git_changes', { keywords: ['gearshift'] }]], [['add_to_canvas', add]],
+  ], options);
+  assert.deepEqual(changes.changedFunctions.map(n => n.name), ['Gear_Shift']);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(states(await bench.view()), { Gear_Shift: 'added' });
+  const before = await bench.get('/api/page?saved=1');
+  const { outputs: [empty, skipped] } = await bench.runSteps([
+    [['get_git_changes', { keywords: ['no_such_module'] }]], [['add_to_canvas', add]],
+  ], { prompt: '把 Git 未提交改动画出来' });
+  assert.equal(empty.noMatch, true);
+  assert.ok(empty.sampleNames.includes('Gear_Shift'));
+  assert.equal(empty.noChanges, false);
+  assert.equal(skipped.ok, false);
+  assert.equal(skipped.noMatch, true);
+  assert.deepEqual(await bench.get('/api/page?saved=1'), before);
+});
+
+for (const manual of [false, true]) test('浏览器从 Git 开始，' + (manual ? '手填范围并保留模块' : '点选提交') + '后只授权本次改图', async t => {
+  try { resolveChromePath(); } catch (error) { return t.skip(error.message); }
+  const bench = await fixture(t, false);
+  const requests = bench.prepareSteps([[['get_git_changes', {}]], [['add_to_canvas', add]]]);
+  const browser = await launchCdp({ url: bench.srv.baseUrl, width: 1360, height: 840 });
+  t.after(() => browser.close());
+  await browser.waitFor('Boolean(window.__cg?.view)');
+  await browser.evaluate('aiBtn.click()');
+  await browser.waitFor('document.querySelector("[data-ai-quick=git]")?.offsetWidth');
+  const send = text => browser.evaluate(`aiPromptInput.value = ${JSON.stringify(text)}; aiPromptInput.dispatchEvent(new Event('input')); aiSendChat.click()`);
+  if (manual) await send('把修改的 ctx 部分画出来');
+  else await browser.evaluate('document.querySelector("[data-ai-quick=git]").click()');
+  await browser.waitFor('document.querySelector(".ai-q-opt:enabled")');
+  assert.match(await browser.evaluate('document.querySelector(".ai-q-opt").textContent'), /after/);
+  if (manual) await send('HEAD~1..HEAD');
+  else await browser.evaluate('document.querySelector(".ai-q-opt").click()');
+  await browser.waitFor('aiNotice.querySelector(".b")?.offsetWidth');
+  assert.equal(requests.length, 0);
+  await browser.evaluate('aiNotice.querySelector(".b").click()');
+  await browser.waitFor('aiMessages.textContent.includes("完成。")');
+  assert.equal(await browser.evaluate('aiReadMode.getAttribute("aria-pressed")'), 'true');
+  assert.equal(requests.length, 3);
+  const graph = states(await bench.view());
+  if (manual) assert.deepEqual(graph, { Context: 'modified', g_state: 'modified' });
+  else assert.equal(graph.Entry, 'modified');
 });

@@ -9,7 +9,7 @@
  * 2. 调度入口：ISR / Handler / main 主循环调用任务函数；
  *    「入口 → 任务」这条边挂 TASK:xx 标签；
  * 3. コール順：按同一调用者内各被调函数首次出现的位置编号，重复调用不占序号。
- *    宏间接调用（CALL(Task_10ms)）与函数指针在解析期已还原成普通边，这里不用管。
+ *    多目标函数指针分派占一个源码位置，不给各个目标写固定编号。
  */
 
 import fs from 'node:fs';
@@ -32,6 +32,24 @@ const CALL_RANK = { direct: 3, macro: 2, fnptr: 1 };
 
 const shortName = (id) => String(id).split('::').pop();
 const edgeKeyOf = (e) => `${e.from}->${e.to}:${e.line}`;
+// 优先用源码调用点区分同行的两次独立调用，旧模型缺少位置信息时按调用者和行号归组。
+const dispatchSite = e => e.siteId || `${e.from}@${e.line}:${e.col ?? 0}`;
+
+/** 使用完整源码边判定，即使这次只展示或提交了一个目标也不能固定其调用顺序。 */
+export function multiTargetDispatchKeys(edges) {
+  const first = new Map(), keys = new Set();
+  for (const e of edges) {
+    if (e.kind !== 'fnptr' || (!e.siteId && !e.line)) continue;
+    const site = dispatchSite(e), previous = first.get(site);
+    if (!previous) first.set(site, e);
+    else if (previous.to !== e.to) {
+      keys.add(edgeKeyOf(previous));
+      keys.add(edgeKeyOf(e));
+    }
+  }
+  return keys;
+}
+
 const NO_CALLEE = { v: '' };
 const sourceLines = new WeakMap();
 const SIGNATURE_LINE = /^(?:[A-Za-z_]\w*\s+)*[A-Za-z_]\w*(?:\s*\*)*$|^(?:[A-Z][A-Z_0-9]*|__attribute__|__declspec)\s*\(.*\)$/;
@@ -234,8 +252,14 @@ export function detectTasks(model, from = null, options = {}) {
     }
     // 每个被调函数只记录首次调用，后续重复调用不占序号。
     const byTarget = new Map(), bySite = new Map();
+    const dispatch = multiTargetDispatchKeys(calls);
     let count = 0;
     for (const e of calls) {
+      if (e.kind === 'fnptr' && dispatch.has(edgeKeyOf(e))) {
+        const site = dispatchSite(e);
+        if (!bySite.has(site)) bySite.set(site, ++count);
+        continue;
+      }
       let group = byTarget.get(e.to);
       if (!group) {
         // 同一处调用的几个候选共用一个序号。

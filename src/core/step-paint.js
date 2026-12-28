@@ -4,7 +4,7 @@
  * 画布、SVG 导出和离线页面都只执行这里给出的绘制步骤 [{ op: 'rect' | 'path' | 'text' | 'dot', … }]，三处不会各画各的。
  * 画什么由 step-picture.js 从版面算好；这里只管缩放 k 下画成什么样，文案由 say(key, params) 给，字宽由 measure(text, px, weight) 给。
  *
- * 颜色从不单独传达意思：主链粗、可能的调用空心箭头、回边写着字并从右边进、目录有上边花纹和文字。
+ * 颜色从不单独传达意思：主链粗、调用线统一实心箭头、回边写着字并从右边进、目录有上边花纹和文字。
  */
 import { FAMILIES } from './frames.js';
 import { midAnchor } from './labels.js';
@@ -12,7 +12,7 @@ import { midAnchor } from './labels.js';
 export const PAPER = '#F7F6F2';
 const INK = '#2C2C2A', TITLE = '#14304D';
 /** 线的颜色 */
-export const LINE = { call: INK, main: '#111110', back: '#8E3BB8', possible: INK, against: '#6C6A64' };
+export const LINE = { call: INK, main: '#111110', back: '#8E3BB8', against: '#6C6A64' };
 /** 汇到同一个函数的线，一条一个颜色 */
 export const TONES = ['#1D5FA8', '#0F8579', '#405270', '#A8327A', '#3C7F2A', '#5B52C4'];
 /** 从这个比例起第二行写全；到 MID 只写周期、数字和 ?；再小只剩函数名，周期移到框外 */
@@ -21,10 +21,9 @@ export const FULL = 0.62, MID = 0.42;
 export const FADED = { under: 0.3, over: 0.62 };
 
 /** 线型。rank 大的后画 */
-export function lineLook({ main, back, possible, tone, against } = {}) {
-  if (back) return { ink: LINE.back, width: 2.2, rank: 3, hollow: !!possible };
+export function lineLook({ main, back, tone, against } = {}) {
+  if (back) return { ink: LINE.back, width: 2.2, rank: 3 };
   if (main) return { ink: LINE.main, width: 3, rank: 4 };
-  if (possible) return { ink: LINE.possible, width: 1.7, rank: 2, hollow: true };
   if (against) return { ink: LINE.against, width: 1.3, rank: 1 };
   if (tone != null) return { ink: TONES[tone % TONES.length], width: 1.6, rank: 0 };
   return { ink: LINE.call, width: 1.3, rank: 1 };
@@ -207,7 +206,7 @@ export function linePaint(points, look, { k = 1, ink = look.ink, width = look.wi
     for (const dy of [s, -s]) marks.push({ op: 'path', points: [[x - s, y - dy], [x + s, y + dy]], stroke: ink, width: s * 0.44 });
   }
   return [{ op: 'path', points: shaft, stroke: ink, width: stroke, dash: look.dash || [] }, ...marks,
-    { op: 'path', points: [tip, [base[0] - dy * half, base[1] + dx * half], [base[0] + dy * half, base[1] - dx * half]], close: true, fill: look.hollow ? '#FFFFFF' : ink, ...(look.hollow && { stroke: ink, width: 1.5 }) }];
+    { op: 'path', points: [tip, [base[0] - dy * half, base[1] + dx * half], [base[0] + dy * half, base[1] - dx * half]], close: true, fill: ink }];
 }
 
 export const dotPaint = (d, { k = 1 } = {}) => [{ op: 'dot', x: d.x, y: d.y, r: Math.max(3, 1.8 / k), fill: d.ink }];

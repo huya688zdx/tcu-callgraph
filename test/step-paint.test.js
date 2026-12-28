@@ -109,11 +109,11 @@ test('退淡的函数名仍读得出，正文颜色足够深', () => {
   for (const g of v.groups) for (const s of framePaint(g.piece, tools).filter((x) => x.op === 'text' && x.align !== 'center')) assert.ok(contrast(s.fill, PAPER) >= 4.5);
 });
 
-test('不看颜色也分得清：主链粗、可能的调用空心箭头、回边写着字', () => {
+test('不看颜色也分得清：主链粗、函数调用统一实心箭头、回边写着字', () => {
   const v = view(), look = (from, to) => lineLook(v.edges.find((e) => e.from === from && e.to === to).step), points = [[0, 0], [50, 0]];
   const [main, call, maybe, back] = [look('Task_1ms', 'Ctrl'), look('Task_10ms', 'X::Step'), look('Filter', 'Late'), look('Late', 'Ctrl')];
   assert.ok(main.width > call.width * 2);
-  assert.equal(linePaint(points, maybe).at(-1).fill, '#FFFFFF');
+  assert.deepEqual(linePaint(points, maybe), linePaint(points, call));
   assert.equal(linePaint(points, call).at(-1).fill, call.ink);
   assert.equal(back.ink, LINE.back);
   assert.deepEqual(texts(markPaint(v.steps.marks[0], tools)), ['回边']);
@@ -129,7 +129,7 @@ test('步骤视图的主链、回边、候选和汇流线沿用变更色，删�
     const line = svg.split(`data-from="${e.from}" data-to="${e.to}">`)[1].split('</g>')[0];
     assert.equal(line.match(/stroke="([^"]+)"/)[1], e.change === 'added' ? '#D9303E' : '#2C2C2A');
     if (e.change === 'deleted') assert.equal(linePaint(e.points, look).length, 4, '线、两笔叉号和箭头');
-    if (e.step.possible) assert.match(line, /fill="#FFFFFF"/);
+    if (e.step.possible) assert.match(line, /fill="#2C2C2A"/);
   }
 });
 

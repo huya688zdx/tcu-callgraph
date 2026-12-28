@@ -21,6 +21,7 @@ export async function toolBench(t, files, { config = {}, prepare } = {}) {
   prepare?.(dir);
   let steps = [], requests = [];
   const llm = http.createServer(async (req, res) => {
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'mock' }] }));
     let raw = '';
     for await (const chunk of req) raw += chunk;
     requests.push(JSON.parse(raw));
@@ -38,13 +39,18 @@ export async function toolBench(t, files, { config = {}, prepare } = {}) {
   const post = (route, body) => fetch(srv.baseUrl + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const get = async route => (await fetch(srv.baseUrl + route)).json();
   await post('/api/ai/config', { baseUrl: 'http://127.0.0.1:' + llm.address().port, model: 'mock', toolMode: 'tools', ...config });
-  const runSteps = async (next, options = {}) => {
+  // 浏览器测试也能使用同一组模型响应，由真实的界面发起对话。
+  const prepareSteps = next => {
     steps = next; requests = [];
+    return requests;
+  };
+  const runSteps = async (next, options = {}) => {
+    prepareSteps(next);
     const events = (await (await post('/api/ai/chat', { prompt: '请检查', ...options })).text()).trim().split('\n').map(JSON.parse);
     const outputs = (requests.at(-1)?.messages || []).filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
     return { events, outputs, requests, changeset: events.find(event => event.type === 'changeset')?.changesetId,
       summaries: events.filter(event => event.type === 'tool_end').map(event => event.summary) };
   };
-  return { dir, srv, post, get, write, runSteps, run: (next, options) => runSteps([next], options),
+  return { dir, srv, post, get, write, prepareSteps, runSteps, run: (next, options) => runSteps([next], options),
     one: async (name, args, options) => (await runSteps([[[name, args]]], options)).outputs[0] };
 }

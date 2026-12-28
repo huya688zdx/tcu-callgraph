@@ -24,7 +24,7 @@ const addReason = (node, reason) => {
   if (!node.reasons.includes(reason)) node.reasons.push(reason);
 };
 const fieldOverlap = (a, b) => !a || !b || a === b || a.startsWith(b + '.') || b.startsWith(a + '.');
-const accessFields = (record, variable) => record && !record.whole && !record.indirect && !variable.containsUnion
+const accessFields = (record, variable) => record && !record.whole && !variable.containsUnion
   ? [...record.fields] : [''];
 
 function groupedEdges(model, fingerprint) {

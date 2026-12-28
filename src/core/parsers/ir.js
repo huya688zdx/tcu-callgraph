@@ -7,6 +7,15 @@ function requireIR(condition, field) {
   if (!condition) throw new TypeError(`GraphIR 字段无效：${field}`);
 }
 
+// 间接访问同样可以确定成员路径。整体访问、未知路径及联合体仍保留所有可能的依赖。
+export const fieldsOverlap = (a, b) => !a.length || !b.length || a.some(x => b.some(y =>
+  x === y || x.startsWith(y + '.') || y.startsWith(x + '.')));
+
+export function accessesOverlap(variable, a, b) {
+  if (!a || !b || a.whole || b.whole || variable?.containsUnion) return true;
+  return fieldsOverlap([...a.fields], [...b.fields]);
+}
+
 export function emptyDataflow() {
   return { failedFiles: 0, defs: [], byId: new Map(), fnAccess: new Map(), readers: new Map(), writers: new Map() };
 }

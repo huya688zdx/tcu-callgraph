@@ -281,6 +281,7 @@ function chatHistory(messages) {
     // 服务端据此告诉模型前面还有多少条没有附上。
     ...(!i && omitted ? { omittedBefore: omitted } : {}),
     content: messageContext(m),
+    ...(m.gitRange && { gitRange: true }),
     ...(m.isSummary ? { isSummary: true } : {}),
     ...(m.attachedFiles?.length ? { attachedFiles: m.attachedFiles } : {}),
   })).filter(m => m.content || m.attachedFiles?.length);
@@ -565,8 +566,13 @@ function chooseOption(message, index) {
   if (!idleNow() || activeThread().messages.at(-1) !== message || !freeToAsk(() => chooseOption(message, index))) return;
   const { label } = message.questionOptions[index];
   // 还没配置模型时只提示去配置，题目留着。
-  if (config.configured()) message.questionSelected = index;
-  void sendPrompt(label);
+  const submit = () => {
+    if (config.configured()) message.questionSelected = index;
+    void sendPrompt(label, undefined, message.gitRange ? { accessMode: 'edit' } : {});
+  };
+  // 选范围时才申请本次改图权限，保留会话的只读设置。
+  if (message.gitRange) composer.needEdit(t('ai.blank.fromGit'), submit);
+  else submit();
 }
 
 const prefillPrompt = (draft, readOnly = false) => composer.fill(draft, { readOnly });
@@ -1094,6 +1100,12 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     await saveViewBookmark(rawInput.slice(BOOKMARK_COMMAND.length).trim());
     return;
   }
+  // 自选区间与点选按钮走相同的单次授权，不改变输入栏的只读模式。
+  if (rawText == null && !readOnly && !restored && accessMode === 'read' && !active &&
+      /^\S+\s*\.\.\s*\S+$/u.test(rawInput) && activeThread().messages.at(-1)?.gitRange) {
+    composer.needEdit(t('ai.blank.fromGit'), () => void sendPrompt(null, uiContext, { ...options, accessMode: 'edit' }));
+    return;
+  }
   let text = rawInput;
   const slashMatch = /^\/(present|check|flow|impact|subagent|git|labels|build)(?:\s+([\s\S]*))?$/i.exec(rawInput);
   if (slashMatch) {
@@ -1503,6 +1515,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
         entry.text = ev.question || t('ai.confirmOptions');
         entry.questionOptions = Array.isArray(ev.options) ? ev.options : [];
         entry.allowCustom = ev.allowCustom !== false;
+        if (ev.gitRange) entry.gitRange = true;
       } else {
         const explained = Array.isArray(ev.narration) ? ev.narration : narration;
         entry.text = [...explained, ev.answer || stepText].filter(Boolean).join('\n\n') || t('ai.done');

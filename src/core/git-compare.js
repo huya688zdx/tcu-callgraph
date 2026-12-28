@@ -325,17 +325,18 @@ export async function readHeadFile(projectPath, file) {
   }
 }
 
-export async function inspectGitRepo(projectPath) {
+export async function inspectGitRepo(projectPath, { firstParent = false } = {}) {
   const repo = await locateRepo(projectPath);
   if (!repo.isRepo) return repo;
   const { repoRoot, projectPrefix } = repo;
   try {
     const head = await headOf(repoRoot);
-    const [branchOutput, tagOutput, history, porcelain] = await Promise.all([
+    const [branchOutput, tagOutput, history, porcelain, shallow] = await Promise.all([
       git(repoRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']),
       git(repoRoot, ['for-each-ref', '--sort=-creatordate', '--count=30', '--format=%(refname:short)', 'refs/tags']),
-      head.hasCommits ? git(repoRoot, ['log', '-30', '-z', '--format=%H%x00%h%x00%s%x00%aI', head.sha, '--']) : '',
+      head.hasCommits ? git(repoRoot, ['log', ...(firstParent ? ['--first-parent'] : []), '-30', '-z', '--format=%H%x00%h%x00%s%x00%aI', head.sha, '--']) : '',
       git(repo.root, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...sourcePathspecs]),
+      firstParent ? git(repoRoot, ['rev-parse', '--is-shallow-repository']) : null,
     ]);
     const branches = branchOutput.split(/\r?\n/).filter(Boolean);
     if (branches.includes(head.ref)) {
@@ -350,6 +351,8 @@ export async function inspectGitRepo(projectPath) {
     }
     return {
       ok: true, isRepo: true, repoRoot, projectPrefix, head, branches,
+      // 浅克隆和被条数截断的历史都不能把最老一条当作首次提交。
+      ...(firstParent && { historyComplete: recentCommits.length < 30 && shallow.trim() === 'false' }),
       tags: tagOutput.split(/\r?\n/).filter(Boolean), recentCommits, workingTree: workingStatus(repo, porcelain),
     };
   } catch (error) {
@@ -819,7 +822,8 @@ export async function compareGitProject(projectPath, gitOptions = {}, compareOpt
   if (!repo.isRepo) throw new Error(repo.reason === 'gitUnavailable' ? '未找到 Git 可执行程序' : '当前工程不在 Git 工作区中');
   const buildProfile = selectedBuildProfile(repo.root, compareOptions.parserOptions);
   compareOptions = { ...compareOptions, buildProfile };
-  const base = await resolveCommit(repo, baseRef);
+  // 选择包含首次提交的区间时，以空目录为起点。冒号开头不可能是分支名。
+  const base = baseRef === ':empty' ? { sha: null } : await resolveCommit(repo, baseRef);
   const target = targetRef === worktreeRef || targetRef === indexRef ? null : await resolveCommit(repo, targetRef);
   const before = await commitFiles(repo, base.sha);
   let worktree = null;

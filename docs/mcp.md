@@ -127,7 +127,7 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 3. 用 `cg_compose_view` 的 `changedFunctionIds` 提交修改函数。比较模式按前后版本各自的调用图补齐入口路径，共用节点只显示一次。直接新增或删除的调用、变量读写关系也会补齐另一端。可再用 `vars` 指定其余所需的全局变量。向已有画面追加时传 `mode: "add"`。比较会话内的组图只作用于该比较画布。
    在普通 Git 工程，从 `cg_changes` 取 `snapshotId`，将它连同 `mode: "replace"` 和 `changedFunctionIds` 传给 `cg_compose_view`。这会在临时比较画布显示该快照计算的节点与连线状态，包括已删除的关系。退出比较即可恢复普通工程画布。
 4. 按变更证据独立判断节点与连线。节点自身定义未变用既存绿 `#CCFFCC`，定义实质修改用黄 `#FFFF99`，新增用粉 `#FFCCFF`，删除用灰 `#BFBFBF`。连线按调用或变量读写关系的前后差异分类，既有用黑 `#2C2C2A`，新增用红 `#D9303E`，删除用黑线加 ✕。调用画实线，变量访问画虚线。例如只改被调函数中的运算时，该函数为黄色，上游未改的 TASK 仍为绿色，两者间既有调用仍为黑线。
-5. 用 `cg_apply_task_labels` 写入有证据的调度周期。TASK 文字含周期，如 `10ms TASK`，`note` 写文件、行号和依据。同一调用方按已确认的执行顺序从 `コール順1` 连续编号，未知周期、条件分支或顺序在说明中列出。TASK 用黑框黑字，結合点用红框红字，コール順 用无框黑字。
+5. 用 `cg_apply_task_labels` 写入有证据的调度周期。TASK 文字含周期，如 `10ms TASK`，`note` 写文件、行号和依据。同一调用方按已确认的执行顺序从 `コール順1` 编号。多目标函数指针分派占一个位置，跳过其固定编号。未知周期、条件分支或顺序在说明中列出。TASK 用黑框黑字，結合点用红框红字，コール順 用无框黑字。
 
 ### 参数和服务端校验
 
@@ -137,7 +137,7 @@ WorkBuddy / Claude Desktop / Cursor 等支持 Streamable HTTP 的客户端，在
 | `cg_trace_to_task` → `GET /api/trace-to-task` | 传函数 `id`，用 `offset` 和 `limit` 翻页。比较中可用 `version` 指定 `before` 或 `after`。默认查 `after`，已删除的函数查 `before`。每次回溯只使用一个版本的边。 |
 | `cg_changes` → `GET /api/mcp-changes` | 首次可传 Git 的 `baseRef`、`targetRef`。后续带 `snapshotId` 和 `offset` 从同一快照继续读变更。查询指定函数时，`trace.nextOffset` 对应下一次请求的 `traceOffset`。状态字段 `detectedChange` 给出自动判断，`change` 包含比较中已有的人工调整。 |
 | `cg_compose_view` → `POST /api/mcp-compose` | `roots`、`functionIds`、`changedFunctionIds` 合计提交 1–80 项，可指定 `snapshotId`、`vars`、`selected`、`reason`。额外展开深度 `up`、`down` 取 0–5 的整数。自动加入的完整入口链超过 80 个函数时，按入口分批显式提交所选 `functionIds` 并传 `changedFunctionIds: []`。 |
-| `cg_apply_task_labels` → `POST /api/mcp-task-labels` | 传 `{ items, merge? }`，每条含 `edgeKey`、`preset`，可带 `text`、`order`、`note`。`from->to` 会解析为画布采用的真实边，给出 `:line` 可指定具体调用。TASK 文字必填，样式取自预设。コール順 接受正整数 `order` 或 `コール順N`，同一调用方的批内或已有可见标签重号时整批拒绝。`merge: false` 会替换本批涉及的边上的整组标签。 |
+| `cg_apply_task_labels` → `POST /api/mcp-task-labels` | 传 `{ items, merge? }`，每条含 `edgeKey`、`preset`，可带 `text`、`order`、`note`。`from->to` 会解析为画布采用的真实边，给出 `:line` 可指定具体调用。TASK 文字必填，样式取自预设。コール順 接受正整数 `order` 或 `コール順N`。多目标函数指针分派边的固定编号会跳过，返回 `skippedEdgeKeys`，其他标签继续写入。普通调用在同一调用方内与批内或已有可见标签重号时整批拒绝。`merge: false` 会替换本批涉及的边上的整组标签。 |
 
 标注事件的摘要显示实际标签文字，重复提交相同的标注不会产生新事件。
 

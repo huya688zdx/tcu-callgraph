@@ -1,4 +1,5 @@
 import { children, evaluatedChildren, initializer, typeOf, unwrap, walkEvaluated } from './clang-ast.js';
+import { addPointerTargets, appendMember } from './pointer-targets.js';
 import { emptyDataflow } from './ir.js';
 
 export function collectDataflow(units, records, defs, resolveVariable, callTargets) {
@@ -16,16 +17,8 @@ export function collectDataflow(units, records, defs, resolveVariable, callTarge
   function bind(context, decl, targets) {
     if (!decl?.id || !targets.length) return false;
     const [byDecl, id] = bindingScope(context, decl);
-    if (!byDecl.has(id)) byDecl.set(id, new Map());
-    const values = byDecl.get(id), before = values.size;
-    for (const target of targets) {
-      // 按首个成员归并别名，确保递归转传与循环指针赋值只能增加有限个绑定。
-      const field = target.field.split('.')[0];
-      values.set(JSON.stringify([target.id, field]), { ...target, field });
-    }
-    return values.size !== before;
+    return addPointerTargets(byDecl, id, targets);
   }
-  const member = (prefix, name) => [prefix, name].filter(Boolean).join('.');
   const isArray = (node) => /\[.*\]/.test(typeOf(unwrap(node)));
 
   function refer(node, context) {
@@ -40,7 +33,7 @@ export function collectDataflow(units, records, defs, resolveVariable, callTarge
       const indirect = node.isArrow || (node.kind === 'ArraySubscriptExpr' && !isArray(base));
       const targets = indirect ? pointers(base, context) : refer(base, context);
       return targets.map((t) => ({
-        ...t, field: node.kind === 'MemberExpr' ? member(t.field, node.name) : t.field, indirect: !!indirect || t.indirect,
+        ...t, field: node.kind === 'MemberExpr' ? appendMember(t.field, node.name) : t.field, indirect: !!indirect || t.indirect,
       }));
     }
     if (node.kind === 'UnaryOperator' && node.opcode === '*') {

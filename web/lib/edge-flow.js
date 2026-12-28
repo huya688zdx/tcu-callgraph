@@ -10,16 +10,11 @@ export function edgeEvidence(e) {
     (e.kind === 'fnptr' && e.resolution !== 'exact') || (e.variants?.length && e.variantBasis !== 'build') ? 'possible' : '';
 }
 
-/** 线上不加文字前缀，在线详情和离线查看器用相同的标记解释线型。 */
+// 调用目标的解析依据仅供分析使用，所有调用线统一画实线。
 export function edgeBadgeKeys(e) {
-  const evidence = edgeEvidence(e), keys = [];
-  if (e.levelBack || e.step?.back) keys.push('levels.back');
-  if (evidence) keys.push(evidence === 'unknown' ? 'levels.unknown' : 'offline.possible');
-  return keys;
+  return e.levelBack || e.step?.back ? ['levels.back'] : [];
 }
 
-// 颜色只表达变更状态。候选、未解析用点划线，回边保留方向与元数据。
-export const evidenceDash = [11, 4, 2, 4];
 export const edgeStyle = (e, change = e.skipChangeColor ? 'existing' : e.change) => change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
 export const EDGE_DASH = [7, 4];
 const dashPeriod = EDGE_DASH[0] + EDGE_DASH[1];
@@ -109,7 +104,8 @@ export function svgEdgeStroke(e, d, color, width, marker, data) {
   if (e.levelBack) data += ' data-back="true"';
   const path = (geometry, dash, arrows) =>
     `<path d="${geometry}" fill="none" stroke="${color}" stroke-width="${width}"${dash}${arrows} ${data}/>`;
-  if (edgeEvidence(e)) return path(d, ` stroke-dasharray="${evidenceDash.join(' ')}" data-evidence="${edgeEvidence(e)}"`, svgMarkers(e, marker));
+  const evidence = edgeEvidence(e);
+  if (evidence) data += ` data-evidence="${evidence}"`;
   if (!isDataEdge(e)) return path(d, '', svgMarkers(e, marker));
   const segments = dashSegments(e.points || []);
   return segments.map(({ start, end, offset, reversed }, i) => path(

@@ -37,7 +37,7 @@ export function createBlank({ root, host }) {
     if (host.needed()) return [h('h2', null, t('ai.blank.connect')), h('p', null, t('ai.blank.connectHint')), host.form];
     if (host.canvasEmpty()) {
       return [h('h2', null, t('ai.blank.empty')), h('p', null, t('ai.blank.emptyHint')), row('search', t('ai.cmd.find'), t('ai.blank.find'), host.startFind, { 'data-ai-quick': 'find' }), row('path', t('ai.blank.tasks'), t('ai.blank.tasksHint'), host.startTasks, { edit: true }),
-        row('git', t('ai.blank.fromGit'), t('ai.blank.fromGitHint'), () => host.command('git', true), { edit: true, 'data-ai-quick': 'git' }), row('build', t('ai.cmd.build'), t('ai.blank.buildEmpty'), command('build'), { 'data-ai-quick': 'build' })];
+        row('git', t('ai.blank.fromGit'), t('ai.blank.fromGitHint'), command('git'), { 'data-ai-quick': 'git' }), row('build', t('ai.cmd.build'), t('ai.blank.buildEmpty'), command('build'), { 'data-ai-quick': 'build' })];
     }
     const item = host.selected(), recent = host.threads().slice(0, DEF.recent);
     return [item ? subject(item) : [h('h2', null, t('ai.blank.pick')), h('p', null, t('ai.blank.pickHint'))], h('h3', null, t('ai.blank.whole')), whole(),

@@ -10,7 +10,7 @@ export { fingerprint };
 const unionKeys = (a, b) => new Set([...a.keys(), ...b.keys()]);
 const earlyExits = new Set(['return_statement', 'break_statement', 'continue_statement', 'goto_statement']);
 const loops = new Set(['for_statement', 'while_statement', 'do_statement']);
-const accessFields = (record, variable) => record && !record.whole && !record.indirect && !variable.containsUnion
+const accessFields = (record, variable) => record && !record.whole && !variable.containsUnion
   ? [...record.fields] : [''];
 
 function reference(node) {

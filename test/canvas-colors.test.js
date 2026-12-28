@@ -35,6 +35,11 @@ test('比较画布、步骤框、图例、菜单和导出遵守同一套节点�
       drawEdge(ctx, e, true, false, null, false, false, { role: 'in' });
       return pixel(23, 30);
     });
+    const calls = ['possible', 'unknown'].map(levelEvidence => {
+      strokes.length = 0;
+      drawEdge(ctx, { ...edges[0], kind: 'fnptr', levelEvidence }, true, false);
+      return strokes.map(([, dash]) => dash);
+    });
     const svg = new DOMParser().parseFromString(buildSVG(), 'image/svg+xml');
     const badge = document.createElement('span');
     document.body.append(badge);
@@ -50,7 +55,7 @@ test('比较画布、步骤框、图例、菜单和导出遵守同一套节点�
       box.innerHTML = statusControl(item, edge);
       return [...box.querySelectorAll('option:enabled')].map(option => option.value);
     };
-    return { fills, borders, step, lines, badges, custom: badgeColor('direct'),
+    return { fills, borders, step, lines, calls, badges, custom: badgeColor('direct'),
       svgFills: [...svg.querySelectorAll('g[data-id] > rect')].map(r => r.getAttribute('fill')),
       nodeOptions: options(nodes[0], false), edgeOptions: options(edges[0], true),
       varMenu: edgeItems(edges[2]).map(item => item.color) };
@@ -65,6 +70,7 @@ test('比较画布、步骤框、图例、菜单和导出遵守同一套节点�
   assert.deepEqual(result.borders, [fnBorder, fnBorder, fnBorder, ['#3a3a36', []]]);
   assert.deepEqual(result.step, { fill: '#FFFF99', border: '#3A3A36', dash: [5, 3] });
   assert.deepEqual(result.lines, ['#2C2C2A', '#D9303E', '#2C2C2A'].map(rgb));
+  for (const strokes of result.calls) assert.ok(strokes.length && strokes.every(dash => dash.length === 0));
   assert.deepEqual(result.nodeOptions, ['auto', 'existing', 'modified', 'added', 'deleted']);
   assert.deepEqual(result.edgeOptions, ['auto', 'existing', 'added', 'deleted']);
   assert.deepEqual(result.varMenu, ['#447788', '#D9303E', '#447788']);
@@ -97,6 +103,6 @@ test('候选调用在点选、缩放、转手动和导出时不加问号，手�
   assert.equal(result.label, 'コール順1');
   assert.equal(result.user, '? コール順7?');
   assert.equal(result.stroke, '#2C2C2A');
-  assert.equal(result.dash, '11 4 2 4');
+  assert.equal(result.dash, null);
   assert.deepEqual(result.calls.sort(), ['コール順1', 'コール順2', 'コール順3']);
 });

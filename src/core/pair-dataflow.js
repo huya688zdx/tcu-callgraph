@@ -1,4 +1,5 @@
 import { buildDataflowIndex } from './dataflow.js';
+import { fieldsOverlap } from './parsers/ir.js';
 import { nodeWorlds, splitWorlds, variantsOf } from './variants.js';
 
 const MAX_HOPS = 8, MAX_PATHS = 12, MAX_VISITED = 4096, MAX_EDGES = 50000;
@@ -7,12 +8,10 @@ function metadata(rec) {
   if (!accessMetadata.has(rec)) {
     let line = 0;
     for (const value of rec.lines) if (!line || value < line) line = value;
-    accessMetadata.set(rec, { line, fields: rec.indirect || rec.whole ? [] : [...rec.fields].sort() });
+    accessMetadata.set(rec, { line, fields: rec.whole ? [] : [...rec.fields].sort() });
   }
   return accessMetadata.get(rec);
 }
-const overlap = (a, b) => !a.length || !b.length || a.some(x => b.some(y =>
-  x === y || x.startsWith(y + '.') || y.startsWith(x + '.')));
 
 /** 有向读写图中的最短路径；函数内读写只代表潜在传递关系，不推断执行顺序。 */
 function pathsBetween(index, from, to, allowed = () => true) {
@@ -34,7 +33,7 @@ function pathsBetween(index, from, to, allowed = () => true) {
       const meta = metadata(rec);
       const fields = index.byId.get(variable ? state.id : id)?.containsUnion ? [] : meta.fields;
       const { line } = meta;
-      if (variable && !overlap(state.fields, fields)) continue;
+      if (variable && !fieldsOverlap(state.fields, fields)) continue;
       const next = keyOf(id, variable ? [] : fields);
       const edge = { from: state.id, to: id, kind: variable ? 'df-read' : 'df-write',
         variable: variable ? state.id : id, fields, indirect: !!rec.indirect,

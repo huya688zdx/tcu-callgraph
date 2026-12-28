@@ -1160,9 +1160,9 @@ export const builtinParser = {
     const hasProfile = Boolean(options?.buildProfileId);
     const hasActive = Array.isArray(options?.activeFiles);
     const hasDefines = Array.isArray(options?.defines) && options.defines.length > 0;
-    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:34';
+    if (!hasProfile && !hasActive && !hasDefines && policy === 'expand') return 'builtin:35';
     return JSON.stringify([
-      'builtin:34',
+      'builtin:35',
       policy,
       options?.buildProfileId || null,
       hasActive ? options.activeFiles : null,

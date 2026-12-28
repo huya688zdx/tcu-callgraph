@@ -380,7 +380,7 @@ void call_b(void) {
     ['fnptr', 'a.c::fnA'], ['fnptr', 'a.c::vvv'], ['fnptr', 'a.c::ghh'], ['fnptr', 'a.c::jjj'],
   ]);
 
-  // expand 模式默认把动态下标与结构体表全部候选展开成虚线 fnptr 边，并在 indirectCalls 保留元数据
+  // expand 模式默认把动态下标与结构体表全部候选展开成 fnptr 边，并在 indirectCalls 保留元数据
   const expandDyn = out('a.c::call_dyn').filter((e) => e.kind === 'fnptr');
   assert.ok(expandDyn.every((e) => e.resolution === 'possible' && e.dynamicDispatch));
   assert.deepEqual(new Set(expandDyn.map((e) => e.callee)), new Set(['vvv', 'ggg', 'jjj', 'ghh', 'jkk', 'kkk']));

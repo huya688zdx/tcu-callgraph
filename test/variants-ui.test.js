@@ -257,7 +257,7 @@ test('界面：公共的一份归「其余车型」，每个车型只看到自�
   const all = await choose('');
   assert.deepEqual([all.ctrl, all.extra], [[other, own, common], true], '整个工程三份都在');
   assert.deepEqual(all.calls.filter(([name]) => name === 'Ctrl').map(([, tag]) => tag).sort(), ['X2-8-1', 'X3-6', '公共 / 其余车型']);
-  assert.deepEqual(all.calls.filter(([name]) => name === 'Extra').map(([, ...rest]) => rest), [['X3-6', '候选，未确认'], ['', 'X2-8-1、X5-1、公共 / 其余车型没有定义|1 份同名定义']]);
+  assert.deepEqual(all.calls.filter(([name]) => name === 'Extra').map(([, ...rest]) => rest), [['X3-6', ''], ['', 'X2-8-1、X5-1、公共 / 其余车型没有定义|1 份同名定义']]);
   assert.deepEqual(await choose('X3-6').then(({ ctrl, extra }) => [ctrl, extra]), [[own], true]);
   assert.deepEqual(await choose('X2-8-1').then(({ ctrl, extra }) => [ctrl, extra]), [[other], false]);
   const without = await choose('X5-1');

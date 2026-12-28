@@ -170,6 +170,7 @@ const buildToolDefinitions = tr => [
       properties: {
         baseRef: { type: 'string', description: tr('tool.get_git_changes.baseRef') },
         targetRef: { type: 'string', description: tr('tool.get_git_changes.targetRef') },
+        keywords: { type: 'array', items: { type: 'string' }, maxItems: 12, description: tr('tool.get_git_changes.keywords') },
         offset: { type: 'integer', minimum: 0, description: tr('tool.offset') },
       },
     },
@@ -283,6 +284,7 @@ const buildToolDefinitions = tr => [
         fromGit: { type: 'boolean', description: tr('tool.add_to_canvas.fromGit') },
         baseRef: { type: 'string', description: tr('tool.get_git_changes.baseRef') },
         targetRef: { type: 'string', description: tr('tool.get_git_changes.targetRef') },
+        keywords: { type: 'array', items: { type: 'string' }, maxItems: 12, description: tr('tool.get_git_changes.keywords') },
         snapshotId: { type: 'string', description: tr('tool.add_to_canvas.snapshotId') },
         includePaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.includePaths') },
         excludePaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.excludePaths') },
@@ -822,6 +824,8 @@ function canvasSystemPrompt(context, tr) {
   } else if (context.isGitRepo) {
     ctxLines.push(tr('clean'));
   }
+  if (context.gitDraw?.refs) ctxLines.push(tr('git.selected', context.gitDraw.refs));
+  if (context.gitDraw?.part) ctxLines.push(tr('git.topic', { part: context.gitDraw.part }));
   if (context.tasks?.length) {
     ctxLines.push(tr('tasks', { tasks: context.tasks.slice(0, 10).join(', ') }));
   }
@@ -833,6 +837,7 @@ function canvasSystemPrompt(context, tr) {
     tr('principles'),
     tr('verify'),
     tr('git'),
+    tr('git.scope'),
     tr('present'),
     tr('analyze'),
     tr('labels'),
@@ -1283,6 +1288,7 @@ function summarizeToolResult(name, result, tr) {
   if (result?.ok === false) return tr('failed', { error: result.error || tr('unknownError') });
   if (name === 'get_git_changes') {
     if (result.noChanges) return tr('gitClean');
+    if (result.noMatch) return tr('git.noMatch');
     return tr('gitChanged', { files: result.totals?.files ?? result.changedFiles?.length ?? 0, functions: result.totals?.functions ?? result.changedFunctions?.length ?? 0 });
   }
   if (name === 'inspect_build_config') {
@@ -1362,7 +1368,10 @@ function summarizeToolResult(name, result, tr) {
     if (result.notAdded?.length) parts.push(tr('notAddedCount', { n: result.notAdded.length + (result.notAddedOmitted || 0) }));
     return parts.join(tr('listSep'));
   }
-  if (name === 'apply_labels') return tr('labelsWritten', { n: result.applied || 0 });
+  if (name === 'apply_labels') {
+    const summary = tr('labelsWritten', { n: result.applied || 0 });
+    return result.skippedCallOrders ? summary + ' ' + tr('labels.skipDispatch', { n: result.skippedCallOrders }) : summary;
+  }
   if (name === 'arrange_canvas') {
     if (result.action === 'inspect') return tr('layoutInspected', { n: result.nodes?.length ?? 0 });
     if (result.action === 'reset') return tr('layoutReset');
@@ -1386,7 +1395,7 @@ function summarizeToolResult(name, result, tr) {
 }
 
 const DIGEST_FIELDS = [
-  'snapshotId', 'baseRef', 'targetRef', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup',
+  'snapshotId', 'baseRef', 'targetRef', 'keywords', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup',
   'id', 'file', 'pathBranches', 'needsVehicleChoice', 'isolatedGroups', 'changedFunctions', 'changedFiles', 'changedVars',
   'roots', 'matches', 'upstreamChains', 'applied', 'removed', 'bookmarks', 'edgeKeys', 'error',
   'action', 'axis', 'updatedCount', 'positions', 'target', 'peer', 'direction', 'title',
@@ -1879,6 +1888,10 @@ async function runTurn({
     };
     onEvent({ type: question ? 'question' : 'done', ...result });
     return result;
+  }
+
+  if (context.rangeQuestion && !isSubagent && !readOnlyQuestion && activeToolNames.has('ask_user')) {
+    return finish(context.rangeQuestion.question, [], context.rangeQuestion);
   }
 
   // 不少模型每一步都从同一个编号重新开始，界面要按编号找到各自的那一行。

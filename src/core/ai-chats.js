@@ -309,6 +309,7 @@ export function sanitizeChats(raw) {
             })).filter((opt) => opt.label),
             ...(Number.isInteger(m.questionSelected) && m.questionSelected >= 0 ? { questionSelected: m.questionSelected } : {}),
             ...(m.allowCustom === false ? { allowCustom: false } : {}),
+            ...(m.gitRange === true && { gitRange: true }),
           } : {}),
           ...(m.metrics && typeof m.metrics === 'object' ? {
             metrics: {

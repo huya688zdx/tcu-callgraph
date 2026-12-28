@@ -12,7 +12,7 @@ const DEMO = path.resolve(import.meta.dirname, '../samples/demo');
 /**
  * 单元口径：collectAccesses 的读写判定。
  * 行号断言与下方源码逐行对应（tree-sitter 行号 1 起），改 fixture 记得同步改断言。
- * 显式取地址保守按读写处理；普通按值实参只读。
+ * 未解析的取地址转义保守按读写处理；普通按值实参只读。
  */
 const FIXTURE = `
 unsigned short g_rpm;
@@ -66,17 +66,17 @@ test('数据流口径：= 纯写、复合赋值与 ++ 读写', async () => {
   assert.deepEqual([...acc.writes.get('g_tick').lines], [14], 'g_tick 只有 ++ 一处写');
 });
 
-test('数据流口径：&g 转义与局部指针别名读写', async () => {
+test('数据流口径：绑定局部指针不读写目标，只记录实际的成员读写', async () => {
   const { acc } = await fixtureAccesses();
   const w = acc.writes.get('g_gear');
   const r = acc.reads.get('g_gear');
-  // L21 声明处 &g_gear 转义、L22 p->pos = 3 经别名写
-  assert.deepEqual([...w.lines], [21, 22]);
+  assert.deepEqual([...w.lines], [22]);
+  assert.equal(w.whole, false);
   assert.deepEqual([...w.fields], ['pos']);
-  // L21 转义读 + L23 x = p->ready 经别名读
-  assert.deepEqual([...r.lines], [21, 23]);
+  assert.deepEqual([...r.lines], [23]);
+  assert.equal(r.whole, false);
   assert.deepEqual([...r.fields], ['ready']);
-  assert.ok(w.indirect && r.indirect, '别名与转义访问都应标记 indirect');
+  assert.ok(w.indirect && r.indirect, '通过别名实际读写应标记 indirect');
 });
 
 test('数据流口径：函数名与局部变量不进读写集合', async () => {

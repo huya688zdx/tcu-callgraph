@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { appendMember } from './parsers/pointer-targets.js';
 import { decodeSource } from './source-files.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +84,7 @@ const DECL_NODES = new Set([
 /** 从声明符里取变量/函数名 */
 export function declaratorName(n) {
   if (!n) return null;
-  if (n.type === 'identifier') return n.text;
+  if (n.type === 'identifier' || n.type === 'type_identifier') return n.text;
   if (n.type === 'function_declarator') return declaratorName(n.childForFieldName('declarator'));
   if (n.type === 'init_declarator' || n.type === 'pointer_declarator' || n.type === 'array_declarator') {
     return declaratorName(n.childForFieldName('declarator') || n.namedChildren[0]);
@@ -119,7 +120,7 @@ function isFunctionDeclarator(n) {
  * 文件作用域的变量定义
  * 能处理 typedef 出来的自定义类型、无初始化的声明、一行多个声明符、数组与指针
  */
-export function collectGlobals(root) {
+export function collectGlobals(root, onInitializer) {
   const out = [];
   for (const node of fileDeclarations(root)) {
     if (node.type !== 'declaration') continue;
@@ -136,7 +137,8 @@ export function collectGlobals(root) {
     for (const d of decls) {
       const name = declaratorName(d);
       if (!name) continue;
-      out.push({
+      const decl = d.type === 'init_declarator' ? d.childForFieldName('declarator') : d;
+      const def = {
         name,
         line: d.startPosition.row + 1,
         typeText: typeText || words[0] || '',
@@ -144,8 +146,13 @@ export function collectGlobals(root) {
         isExtern: words.includes('extern'),
         isConst: words.includes('const'),
         hasInit: d.type === 'init_declarator',
-        isArray: (d.type === 'init_declarator' ? d.childForFieldName('declarator') : d)?.type === 'array_declarator',
-      });
+        isArray: decl?.type === 'array_declarator',
+        isPointer: decl?.type === 'pointer_declarator',
+      };
+      out.push(def);
+      if (def.hasInit && (def.isPointer || typeNode?.type === 'type_identifier')) {
+        onInitializer?.(def, d.childForFieldName('value'));
+      }
     }
   }
   return out;
@@ -183,258 +190,239 @@ export function collectDefinitions(root) {
 }
 
 /** 参数位置与指针/数组属性，用于绑定调用处的实参。 */
-export function collectParameters(fnNode) {
+export function collectParameters(fnNode, pointerTypes = new Set()) {
   let decl = fnNode.childForFieldName('declarator');
   while (decl && decl.type !== 'function_declarator') decl = decl.childForFieldName('declarator');
   return (decl?.childForFieldName('parameters')?.namedChildren || [])
     .filter((p) => p.type === 'parameter_declaration')
     .map((p) => {
       const d = p.childForFieldName('declarator');
-      return { name: declaratorName(d), pointer: d?.type === 'pointer_declarator' || d?.type === 'array_declarator' };
+      return { name: declaratorName(d), pointer: d?.type === 'pointer_declarator' || d?.type === 'array_declarator' ||
+        pointerTypes.has(p.childForFieldName('type')?.text) };
     });
 }
 
-/** 沿 field/subscript/pointer/paren 往下找到最底层的标识符 */
-function baseIdentifier(n) {
-  if (!n) return null;
-  switch (n.type) {
-    case 'identifier':
-      return n;
-    case 'field_expression':
-      return baseIdentifier(n.childForFieldName('argument'));
-    case 'subscript_expression':
-      return baseIdentifier(n.childForFieldName('argument'));
-    case 'pointer_expression':
-      return baseIdentifier(n.childForFieldName('argument'));
-    case 'parenthesized_expression':
-    case 'cast_expression':
-      return baseIdentifier(n.namedChildren[n.namedChildren.length - 1]);
-    default:
-      return null;
+const unwrap = n => {
+  while (n?.type === 'parenthesized_expression' || n?.type === 'cast_expression') n = n.namedChildren.at(-1);
+  return n;
+};
+const argument = n => n.childForFieldName('argument');
+const operator = n => n.childForFieldName('operator')?.text;
+
+/** 分清「表达式访问的存储位置」与「指针值指向的位置」。地址传递时一起保留成员前缀。 */
+export function pointerReferences(globals, localPointer = () => null, globalPointer = () => []) {
+  function pointers(node) {
+    const n = unwrap(node);
+    if (!n) return [];
+    if (n.type === 'pointer_expression' && operator(n) === '&') return refer(argument(n), false);
+    if (n.type === 'binary_expression' && ['+', '-'].includes(operator(n))) {
+      const left = pointers(n.childForFieldName('left')), right = pointers(n.childForFieldName('right'));
+      // 数组或指针加减偏移量仍访问原对象。两个指针之差不是地址。
+      return right.length ? (operator(n) === '+' && !left.length ? right : []) : left;
+    }
+    if (n.type === 'conditional_expression') {
+      return [...pointers(n.childForFieldName('consequence')), ...pointers(n.childForFieldName('alternative'))];
+    }
+    if (n.type === 'identifier') {
+      return localPointer(n.text) ?? globals(n.text).flatMap(d => d.isArray ? [{ id: d.id, field: '' }]
+        : d.isPointer ? globalPointer(d.id) : []);
+    }
+    return [];
   }
+
+  function refer(node, allowFallback = true) {
+    const n = unwrap(node);
+    if (!n) return [];
+    if (n.type === 'identifier') return globals(n.text).map(d => ({ id: d.id, field: '' }));
+    const field = n.type === 'field_expression';
+    const subscript = n.type === 'subscript_expression';
+    if (!field && !subscript && !(n.type === 'pointer_expression' && operator(n) === '*')) return [];
+    const base = argument(n);
+    const deref = subscript ? isPointer(base) : !field || operator(n) === '->';
+    const targets = deref ? pointers(base) : [];
+    // 未绑定的指针可展示原有的成员访问，但不把临时回退结果传播给别的函数。
+    if (deref && !targets.length && !allowFallback) return [];
+    const refs = targets.length ? targets : refer(base, allowFallback);
+    const name = field && n.childForFieldName('field')?.text;
+    return refs.map(t => ({ id: t.id, field: name ? appendMember(t.field, name) : t.field,
+      indirect: deref || t.indirect }));
+  }
+
+  function isPointer(node) {
+    const n = unwrap(node);
+    if (n?.type !== 'identifier') return pointers(n).length > 0;
+    return localPointer(n.text) != null || globals(n.text).some(d => d.isPointer);
+  }
+  return { pointers, refer, isPointer };
 }
 
-/**
- * 收集一个函数体里对全局变量的读写
- * 返回值：{ writes, reads }，都是 Map<变量名, { lines:Set, fields:Set, whole:bool, indirect:bool }>
- *
- * 判定口径：
- *   write      赋值左值（= 为纯写；+= 之类与 ++ -- 先读旧值，算读写）
- *   read       其余引用（裸标识符 x = g / g % n、成员链 g.a.b、下标 g[i]）
- *   escape     未解析的 &g 取地址按「读 + 可能被写」处理；已解析调用由形参访问决定
- *   按值实参只读，不会因传参而改写原变量。
- */
-export function collectAccesses(fnNode, isGlobal, { bindings = new Map(), resolveCall, isArray } = {}) {
-  const writes = new Map();
-  const reads = new Map();
-  let locals = new Set();
-  let aliases = new Map(bindings); // 局部指针/形参 -> 可能指向的全局变量
-  const pointers = new Set();
-  const calls = [];
-
+/** 收集函数内全局变量的读写。只给实际解引用处记目标访问，未解析的地址转义保守按读写处理。 */
+export function collectAccesses(fnNode, resolve, {
+  bindings = new Map(), resolveCall, pointerTypes = new Set(), globalPointer, assignGlobal,
+} = {}) {
+  const writes = new Map(), reads = new Map(), calls = [];
+  let locals = new Map(); // 局部名 -> 指针绑定，非指针也要遮蔽全局同名变量
   const body = fnNode.childForFieldName('body');
   if (!body) return { writes, reads, locals, calls };
 
-  // 形参名
-  for (const p of collectParameters(fnNode)) {
-    if (p.name) locals.add(p.name);
-    if (p.pointer) pointers.add(p.name);
+  for (const p of collectParameters(fnNode, pointerTypes)) {
+    if (p.name) locals.set(p.name, p.pointer ? { targets: [...(bindings.get(p.name)?.values() || [])] } : null);
+  }
+  const globals = name => {
+    if (locals.has(name)) return [];
+    const defs = resolve(name);
+    // 单独分析一个函数时也可以只传判断全局名的谓词。
+    return Array.isArray(defs) ? defs : defs ? [{ id: name }] : [];
+  };
+  const { refer, pointers, isPointer } = pointerReferences(globals, name => locals.get(name)?.targets, globalPointer);
+  const touch = (map, { id, field, indirect }, node) => {
+    if (!map.has(id)) map.set(id, { lines: new Set(), fields: new Set(), whole: false, indirect: false });
+    const rec = map.get(id);
+    rec.lines.add(node.startPosition.row + 1);
+    if (field) rec.fields.add(field);
+    else rec.whole = true;
+    if (indirect) rec.indirect = true;
+  };
+
+  // 取地址或转传本身不访问目标值。下标、条件和用于寻址的全局指针仍要记读。
+  function visitAddress(n) {
+    if (!n) return;
+    if (n.type === 'conditional_expression') {
+      visit(n.childForFieldName('condition'));
+      visitAddress(n.childForFieldName('consequence'));
+      visitAddress(n.childForFieldName('alternative'));
+    } else if (n.type === 'parenthesized_expression' || n.type === 'cast_expression') {
+      visitAddress(unwrap(n));
+    } else if (n.type === 'pointer_expression' && operator(n) === '&') {
+      addressing(argument(n));
+    } else if (n.type === 'binary_expression' && ['+', '-'].includes(operator(n))) {
+      visitAddress(n.childForFieldName('left'));
+      visitAddress(n.childForFieldName('right'));
+    } else if (n.type !== 'identifier' || !globals(n.text).some(d => d.isArray)) visit(n);
   }
 
-  const pointerTargets = (n) => {
-    if (!n) return new Set();
-    if (n.type === 'parenthesized_expression' || n.type === 'cast_expression') {
-      return pointerTargets(n.namedChildren[n.namedChildren.length - 1]);
-    }
-    if (n.type === 'conditional_expression') {
-      return new Set([...pointerTargets(n.childForFieldName('consequence')), ...pointerTargets(n.childForFieldName('alternative'))]);
-    }
-    if (n.type === 'pointer_expression' && n.text.trimStart().startsWith('&')) {
-      const base = baseIdentifier(n.childForFieldName('argument'));
-      return base && !locals.has(base.text) && isGlobal(base.text) ? new Set([base.text]) : new Set();
-    }
-    if (n.type === 'identifier') {
-      if (locals.has(n.text)) return aliases.get(n.text) || new Set();
-      if (isGlobal(n.text) && isArray?.(n.text)) return new Set([n.text]);
-    }
-    return new Set();
-  };
+  function addressing(node) {
+    const n = unwrap(node);
+    if (!n || n.type === 'identifier') return;
+    const base = argument(n);
+    if (n.type === 'subscript_expression') visit(n.childForFieldName('index'));
+    if (n.type === 'pointer_expression' || operator(n) === '->' ||
+        (n.type === 'subscript_expression' && isPointer(base))) visitAddress(base);
+    else if (base) addressing(base);
+    else visit(n);
+  }
 
-  const touch = (map, name, node, extra = {}) => {
-    let rec = map.get(name);
-    if (!rec) {
-      rec = { lines: new Set(), fields: new Set(), whole: false, indirect: false };
-      map.set(name, rec);
+  function classify(node, mode) {
+    for (const ref of refer(node)) {
+      if (mode === 'escape') ref.indirect = true;
+      if (mode !== 'read') touch(writes, ref, node);
+      if (mode !== 'write') touch(reads, ref, node);
     }
-    rec.lines.add(node.startPosition.row + 1);
-    if (extra.field) rec.fields.add(extra.field);
-    else rec.whole = true;
-    if (extra.indirect) rec.indirect = true;
-  };
+    addressing(node);
+  }
 
-  const classify = (node, mode) => {
-    const base = baseIdentifier(node);
-    if (!base || base.type !== 'identifier') return;
-    const name = base.text;
-    const parts = [];
-    let part = node;
-    while (part) {
-      if (part.type === 'field_expression') {
-        const fieldNode = part.childForFieldName('field');
-        if (fieldNode) parts.unshift(fieldNode.text);
-        part = part.childForFieldName('argument');
-      } else if (part.type === 'subscript_expression' || part.type === 'pointer_expression') {
-        part = part.childForFieldName('argument');
-      } else if (part.type === 'parenthesized_expression' || part.type === 'cast_expression') {
-        part = part.namedChildren[part.namedChildren.length - 1];
-      } else break;
+  function bind(name, value) {
+    const local = locals.get(name);
+    if (local) local.targets = pointers(value);
+    else {
+      const defs = globals(name).filter(d => d.isPointer);
+      if (!defs.length) return false;
+      const targets = pointers(value);
+      for (const def of defs) assignGlobal?.(def.id, targets);
     }
-    const field = parts.length ? parts.join('.') : null;
+    visitAddress(value);
+    return true;
+  }
 
-    if (locals.has(name)) {
-      // 只把解引用算作目标访问；p = 0 或转传 p 不会读写 *p。
-      if (node.type === 'identifier') return;
-      for (const target of aliases.get(name) || []) {
-        if (mode === 'write' || mode === 'rw') touch(writes, target, node, { field, indirect: true });
-        if (mode !== 'write') touch(reads, target, node, { field, indirect: true });
-      }
-      return;
-    }
-    if (!isGlobal(name)) return;
-
-    if (mode === 'write' || mode === 'rw') touch(writes, name, node, { field });
-    if (mode === 'read' || mode === 'rw' || mode === 'escape') touch(reads, name, node, { field });
-    // escape 无法判断对方是否写，保守算作可能写
-    if (mode === 'escape') touch(writes, name, node, { field, indirect: true });
-  };
-
-  const visit = (n, mode) => {
+  function visit(n, mode = 'read') {
     if (!n) return;
     switch (n.type) {
       case 'compound_statement':
       case 'for_statement': {
-        // 局部声明和指针别名只在当前作用域内有效，退出后恢复外层绑定。
-        const outerLocals = locals, outerAliases = aliases;
-        locals = new Set(locals);
-        aliases = new Map(aliases);
-        for (const child of n.namedChildren) visit(child, mode);
-        locals = outerLocals;
-        aliases = outerAliases;
+        // 嵌套块中的赋值更新外层指针，局部同名声明只遮蔽到块末。
+        const outer = locals;
+        locals = new Map(locals);
+        for (const child of n.namedChildren) visit(child);
+        locals = outer;
+        return;
+      }
+      case 'if_statement': {
+        visit(n.childForFieldName('condition'));
+        // 两条分支从相同的入参开始，合并指针可能指向的对象，避免后一个分支抹掉前一个。
+        const before = [...locals.values()].filter(Boolean).map(p => [p, p.targets]);
+        visit(n.childForFieldName('consequence'));
+        const then = before.map(([p]) => p.targets);
+        for (const [p, targets] of before) p.targets = targets;
+        visit(n.childForFieldName('alternative'));
+        before.forEach(([p], i) => {
+          if (then[i] === p.targets) return;
+          const choices = new Map([...then[i], ...p.targets].map(t => [JSON.stringify([t.id, t.field]), t]));
+          p.targets = [...choices.values()];
+        });
         return;
       }
       case 'assignment_expression': {
-        // 复合赋值（+= 之类）先读旧值再写，左值按读写；= 才是纯写
-        const op = n.childForFieldName('operator')?.text;
-        const left = n.childForFieldName('left');
-        if (op === '=' && left?.type === 'identifier' && pointers.has(left.text)) {
-          aliases.set(left.text, pointerTargets(n.childForFieldName('right')));
-        }
-        visit(n.childForFieldName('left'), op === '=' ? 'write' : 'rw');
-        visit(n.childForFieldName('right'), 'read');
+        const left = n.childForFieldName('left'), right = n.childForFieldName('right');
+        const plain = operator(n) === '=';
+        visit(left, plain ? 'write' : 'rw');
+        const lhs = unwrap(left);
+        if (plain && lhs?.type === 'identifier' && bind(lhs.text, right)) return;
+        visit(right);
         return;
       }
-      case 'update_expression': {
-        visit(n.childForFieldName('argument'), 'rw');
+      case 'update_expression':
+        visit(argument(n), 'rw');
         return;
-      }
-      case 'pointer_expression': {
-        // &g 取地址：可能被调用方写
-        if (n.text.trimStart().startsWith('&')) {
-          classify(n.childForFieldName('argument'), 'escape');
-          return;
-        }
-        classify(n, mode);
+      case 'pointer_expression':
+        if (operator(n) === '&') classify(argument(n), 'escape');
+        else classify(n, mode);
         return;
-      }
       case 'call_expression': {
         const args = n.childForFieldName('arguments');
         const callee = n.childForFieldName('function');
-        // 公共代码的一次调用可能对应各车型的多个实现，逐个绑定形参。
         const candidates = callee?.type === 'identifier' && !locals.has(callee.text) ? resolveCall?.(callee.text) || [] : [];
         for (const [i, a] of (args?.namedChildren || []).entries()) {
-          const targets = pointerTargets(a);
-          // 取地址不访问目标值，但下标和条件表达式仍会被求值。
-          const visitAddress = (part) => {
-            if (!part) return;
-            if (part.type === 'conditional_expression') {
-              visit(part.childForFieldName('condition'), 'read');
-              visitAddress(part.childForFieldName('consequence'));
-              visitAddress(part.childForFieldName('alternative'));
-            } else if (part.type === 'parenthesized_expression' || part.type === 'cast_expression') {
-              visitAddress(part.namedChildren[part.namedChildren.length - 1]);
-            } else if (part.type === 'pointer_expression' && part.text.trimStart().startsWith('&')) {
-              const indices = (n) => {
-                if (n?.type === 'subscript_expression') visit(n.childForFieldName('index'), 'read');
-                if (n?.type === 'subscript_expression' || n?.type === 'field_expression') indices(n.childForFieldName('argument'));
-              };
-              indices(part.childForFieldName('argument'));
-            } else if (part.type !== 'identifier') visit(part, 'read');
-          };
+          const targets = pointers(a);
           const receivers = candidates.filter(target => target.params[i]?.pointer);
-          if (receivers.length && targets.size) {
-            for (const target of receivers) calls.push({ to: target.id, param: target.params[i].name, targets });
+          if (receivers.length) {
+            if (targets.length) for (const target of receivers) calls.push({ to: target.id, param: target.params[i].name, targets });
             visitAddress(a);
-          } else if (!candidates.length && targets.size) {
-            // 外部调用无法知道如何使用指针，保留可能读写的保守口径。
-            for (const name of targets) {
-              touch(reads, name, a, { indirect: true });
-              touch(writes, name, a, { indirect: true });
+          } else if (!candidates.length && targets.length) {
+            for (const ref of targets) {
+              touch(reads, { ...ref, indirect: true }, a);
+              touch(writes, { ...ref, indirect: true }, a);
             }
             visitAddress(a);
-          } else visit(a, 'read');
+          } else visit(a);
         }
-        visit(callee, 'read');
+        visit(callee);
         return;
       }
       case 'field_expression':
-      case 'subscript_expression': {
-        // 整个访问链只记一次，避免 g.a.b 重复计数
-        classify(n, mode);
-        // 下标是独立的读取：g_buf[g_index] = x 也会读 g_index。
-        const visitIndices = (part) => {
-          if (!part) return;
-          if (part.type === 'subscript_expression') visit(part.childForFieldName('index'), 'read');
-          if (part.type === 'field_expression' || part.type === 'subscript_expression') {
-            visitIndices(part.childForFieldName('argument'));
-          }
-        };
-        visitIndices(n);
-        return;
-      }
-      case 'identifier': {
-        // 裸标识符引用：x = g、g % 100u、按值实参。
-        // 此前 classify 只挂在成员/下标/取地址链上，裸读整条漏掉（demo 的 g_tick 链路断在读侧）
+      case 'subscript_expression':
+      case 'identifier':
         classify(n, mode);
         return;
-      }
       case 'declaration': {
-        // 局部声明：收集变量名与「指向全局」的别名
         const blockExtern = n.namedChildren.some(c => c.type === 'storage_class_specifier' && c.text === 'extern');
-        for (const d of n.namedChildren.filter((c) => DECL_NODES.has(c.type))) {
-          const nm = declaratorName(d);
-          if (!nm) continue;
-          if (blockExtern) locals.delete(nm);
-          else locals.add(nm);
-          aliases.delete(nm);
-          if (d.type === 'init_declarator' && d.childForFieldName('declarator')?.type === 'pointer_declarator') {
-            const init = d.childForFieldName('value');
-            pointers.add(nm);
-            aliases.set(nm, pointerTargets(init));
-          } else if (d.type === 'pointer_declarator') {
-            pointers.add(nm);
-          }
+        const pointerType = pointerTypes.has(n.childForFieldName('type')?.text);
+        for (const d of n.namedChildren.filter(c => DECL_NODES.has(c.type))) {
+          const name = declaratorName(d);
+          if (!name) continue;
+          const decl = d.type === 'init_declarator' ? d.childForFieldName('declarator') : d;
+          const pointer = decl?.type === 'pointer_declarator' || pointerType;
+          if (blockExtern) locals.delete(name);
+          else locals.set(name, pointer ? { targets: [] } : null);
+          if (d.type !== 'init_declarator') continue;
+          const value = d.childForFieldName('value');
+          if (!pointer || !bind(name, value)) visit(value);
         }
-        // 初始化表达式里仍可能引用全局
-        for (const c of n.namedChildren) if (c.type === 'init_declarator') visit(c.childForFieldName('value'), 'read');
         return;
       }
-      default: {
+      default:
         for (const c of n.namedChildren) visit(c, mode);
-      }
     }
-  };
-
-  // 按源码顺序访问，声明从出现位置起遮蔽外层同名变量。
-  visit(body, 'read');
+  }
+  visit(body);
   return { writes, reads, locals, calls };
 }

@@ -162,6 +162,28 @@ test('选中函数后旁边四句话：数字说明会加几个，点一下就�
   assert.deepEqual(await u.alerts(), []);
 });
 
+test('画布的数据流面板显示指针读写的完整成员名，只加入读取对应成员的函数', async t => {
+  const ws = await openWorkspace(t, { bookmarks: false, extra: { 'gear.c': `
+typedef struct { struct { int rpm, mode; } gear; } Car;
+Car car;
+Car *p = &car;
+void write_rpm(void) { p->gear.rpm = 1; }
+int read_rpm(void) { Car *q = p; return (*q).gear.rpm; }
+int read_mode(void) { return car.gear.mode; }` } });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['gear.c::write_rpm'], up: 0, down: 0 });
+  const u = await ws.window();
+  await u.go();
+  await u.evaluate("import('/lib/menu.js').then(({ selectNode }) => selectNode('gear.c::write_rpm'))");
+  await u.br.waitFor("document.querySelector('#askBar [data-ask=data]')");
+  await answered(u, '数据流向哪里');
+  assert.equal(await u.evaluate("window.__cg.view.nodes.map(n => n.name).sort().join()"), 'car,read_rpm,write_rpm');
+  const panel = await u.evaluate("document.getElementById('dataflow').innerText");
+  assert.match(panel, /car\.gear\.rpm：写入/);
+  assert.match(panel, /read_rpm/);
+  assert.doesNotMatch(panel, /read_mode/);
+});
+
 test('没找到也有回答；它自己没有共用变量时指给看它调用的函数', async (t) => {
   const ws = await openWorkspace(t, { bookmarks: false, extra: FLOW });
   if (!ws) return;
@@ -225,7 +247,7 @@ test('图例的位置、大小和文字不变，点一下只看这一种线，�
     spans.forEach((s, i) => s.replaceWith(buttons[i]));
     return { text, now, before };
   })()`);
-  assert.equal(sizes.text, '函数调用 数据流向 候选 / 未解析 回边 新增 删除');
+  assert.equal(sizes.text, '函数调用 数据流向 回边 新增 删除');
   assert.equal(sizes.now, sizes.before);
   const pressed = () => u.evaluate("[...document.querySelectorAll('#legend [data-lines]')].map((b) => b.getAttribute('aria-pressed')).join()");
   const only = () => u.evaluate(`Promise.all([import('/lib/relation-focus.js'), import('/lib/scene-index.js'), import('/lib/state.js')]).then(([{ focusModel }, { sceneOf }, { state }]) => {

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { preprocessProfile } from './builtin-includes.js';
-import { parseFile, collectGlobals, collectFunctions, collectParameters, collectAccesses } from '../cparse.js';
+import { addPointerTargets } from './pointer-targets.js';
+import { parseFile, pointerReferences, declaratorName, collectGlobals, collectFunctions, collectParameters, collectAccesses } from '../cparse.js';
 import { decodeSource } from '../source-files.js';
 import { taskDeclarations } from '../task-declarations.js';
 import { lex } from '../lexer.js';
@@ -12,7 +13,8 @@ import { isSpareFile, linkVariables, nodeWorlds, variableId, variantsOf } from '
 
 // 联合体成员共享存储。保守识别含联合体的聚合类型；对无法解析的类型，工程中
 // 存在联合体时不按字段排除，以免把真实依赖误报为不存在。
-function unionTypeResolver() {
+function typeResolver() {
+  const pointerTypes = new Set();
   const types = new Map();
   let hasUnion = false;
   const register = (name, type) => {
@@ -37,8 +39,12 @@ function unionTypeResolver() {
       if (name && node.childForFieldName('body')) register(`struct ${name}`, describe(node));
     }
     if (node.type === 'type_definition') {
-      const alias = node.childForFieldName('declarator')?.text;
-      if (alias) register(alias, describe(node.childForFieldName('type')));
+      for (const decl of node.childrenForFieldName('declarator')) {
+        const alias = declaratorName(decl);
+        if (!alias) continue;
+        if (decl.type === 'pointer_declarator') pointerTypes.add(alias);
+        register(alias, describe(node.childForFieldName('type')));
+      }
     }
     for (const child of node.namedChildren) collect(child);
   };
@@ -60,7 +66,7 @@ function unionTypeResolver() {
     const match = name.match(/^struct\s+([A-Za-z_]\w*)|^([A-Za-z_]\w*)$/);
     return match ? resolve(match[1] ? `struct ${match[1]}` : match[2]) : hasUnion;
   };
-  return { collect, containsUnion };
+  return { collect, containsUnion, pointerTypes };
 }
 
 /** 比较与数据流复用同一份逐文件宏展开口径和原始行号。 */
@@ -152,7 +158,7 @@ export async function buildBuiltinDataflow(model) {
       fnsByFile.get(fn.file).push(fn);
     }
 
-    const { collect: collectTypes, containsUnion } = unionTypeResolver();
+    const { collect: collectTypes, containsUnion, pointerTypes } = typeResolver();
     const space = variantsOf(model);
     for (const f of sources) {
       let rec;
@@ -169,12 +175,15 @@ export async function buildBuiltinDataflow(model) {
       } finally {
         if (releaseExpanded) { f.expanded = ''; delete f.alternatives; }
       }
-      const keepTree = fnsByFile.has(f.rel);
-      if (keepTree) parsedFiles.push({ file: f.rel, root: rec.root, tree: rec.tree });
-
+      const initializers = [];
       try {
         collectTypes(rec.root);
-        for (const g of collectGlobals(rec.root)) {
+        const globals = collectGlobals(rec.root, (def, value) => {
+          if (value && value.type !== 'initializer_list' && value.type !== 'number_literal') {
+            initializers.push({ id: variableId(space, { ...def, file: f.rel }), value });
+          }
+        });
+        for (const g of globals) {
           const id = variableId(space, { ...g, file: f.rel });
           const def = { ...g, id, file: f.rel };
           const prev = defsByName.get(g.name) || [];
@@ -188,31 +197,43 @@ export async function buildBuiltinDataflow(model) {
           defsByName.set(g.name, [...prev, def]);
         }
       } finally {
-        if (!keepTree) rec.tree.delete();
+        // 只有变量定义、没有函数的文件也可能初始化跨文件使用的指针。
+        if (fnsByFile.has(f.rel) || initializers.length) parsedFiles.push({ file: f.rel, root: rec.root, tree: rec.tree, initializers });
+        else rec.tree.delete();
       }
     }
     if (releaseExpanded) sources.length = 0;
 
     const linked = linkVariables(defs, space);
-    for (const def of linked.list) def.containsUnion = containsUnion(def.typeText);
+    for (const def of linked.list) {
+      def.containsUnion = containsUnion(def.typeText);
+      def.isPointer ||= pointerTypes.has(def.typeText.replace(/\b(const|volatile)\b/g, '').trim());
+    }
 
     // 先收齐声明与函数，再沿明确的实参将目标绑定到指针形参。
     const defsById = new Map(linked.list.map((d) => [d.id, d]));
-    const records = new Map();
-    for (const { file, root } of parsedFiles) {
-      const fns = collectFunctions(root);
+    const records = new Map(), globalBindings = new Map(), pointerUsers = new Map();
+    for (const { file, root, initializers } of parsedFiles) {
       // 本文件的 static 优先，其次同名全局；公共文件提到的全局在各车型里各有一个
       const resolveAll = (name) => {
         const own = defsByName.get(name)?.find((d) => d.isStatic && d.file === file);
         return own ? [own] : linked.externals(name, file);
       };
 
-      for (const fn of fnsByFile.get(file) || []) {
+      if (initializers?.length) {
+        const { pointers } = pointerReferences(resolveAll);
+        for (const { id, value } of initializers) {
+          if (defsById.get(id)?.isPointer) addPointerTargets(globalBindings, id, pointers(value));
+        }
+      }
+      if (!fnsByFile.has(file)) continue;
+      const fns = collectFunctions(root);
+      for (const fn of fnsByFile.get(file)) {
         const node = fns.get(fn.name);
         if (!node) continue;
         if (records.has(fn.id)) records.get(fn.id).nodes.push(node);
         else records.set(fn.id, { id: fn.id, file, nodes: [node], resolveAll, worlds: nodeWorlds(space, fn),
-          params: collectParameters(node), bindings: new Map() });
+          params: collectParameters(node, pointerTypes), bindings: new Map() });
       }
     }
     // 与调用图用同一份链接结果，公共代码的一次调用可以对应各车型的实现。
@@ -226,21 +247,32 @@ export async function buildBuiltinDataflow(model) {
     };
     const queue = [...records.keys()];
     const queued = new Set(queue);
+    const enqueue = id => {
+      if (!queued.has(id)) { queued.add(id); queue.push(id); }
+    };
+    const visible = (targets, worlds) => targets.filter(t => nodeWorlds(space, defsById.get(t.id)) & worlds);
     for (let i = 0; i < queue.length; i++) {
       const id = queue[i];
       queued.delete(id);
       const rec = records.get(id);
-      const definitionsOf = name => (defsById.has(name) ? [defsById.get(name)] : rec.resolveAll(name));
-      const accs = rec.nodes.map(node => collectAccesses(node, (name) => rec.resolveAll(name).length > 0, {
-        bindings: rec.bindings,
-        isArray: (name) => !!rec.resolveAll(name)[0]?.isArray,
+      const accs = rec.nodes.map(node => collectAccesses(node, rec.resolveAll, {
+        bindings: rec.bindings, pointerTypes,
+        globalPointer(key) {
+          addTo(pointerUsers, key, id);
+          return visible([...(globalBindings.get(key)?.values() || [])], rec.worlds);
+        },
+        assignGlobal(key, targets) {
+          // 初始化函数可能排在读者之后。只重算依赖此指针的函数，直到绑定不再增加。
+          if (!addPointerTargets(globalBindings, key, visible(targets, nodeWorlds(space, defsById.get(key))))) return;
+          for (const user of pointerUsers.get(key) || []) enqueue(user);
+        },
         resolveCall: name => calleesOf(rec, name),
       }));
       const normalize = (mode) => {
         const result = new Map();
-        for (const acc of accs) for (const [name, access] of acc[mode]) for (const d of definitionsOf(name)) {
-          const prev = result.get(d.id);
-          result.set(d.id, prev ? {
+        for (const acc of accs) for (const [varId, access] of acc[mode]) {
+          const prev = result.get(varId);
+          result.set(varId, prev ? {
             lines: new Set([...prev.lines, ...access.lines]),
             fields: new Set([...prev.fields, ...access.fields]),
             whole: prev.whole || access.whole,
@@ -252,15 +284,7 @@ export async function buildBuiltinDataflow(model) {
       fnAccess.set(id, { writes: normalize('writes'), reads: normalize('reads') });
       for (const call of accs.flatMap(acc => acc.calls)) {
         const callee = records.get(call.to);
-        if (!callee.bindings.has(call.param)) callee.bindings.set(call.param, new Set());
-        const targets = callee.bindings.get(call.param);
-        const size = targets.size;
-        for (const d of [...call.targets].flatMap(definitionsOf)) if (nodeWorlds(space, d) & callee.worlds) targets.add(d.id);
-        // 目标集合只增不减，递归调用也会在不再产生新绑定时结束。
-        if (targets.size > size && !queued.has(call.to)) {
-          queued.add(call.to);
-          queue.push(call.to);
-        }
+        if (addPointerTargets(callee.bindings, call.param, visible(call.targets, callee.worlds))) enqueue(call.to);
       }
     }
     for (const [id, acc] of fnAccess) {

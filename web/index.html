@@ -326,6 +326,7 @@
   #dataflow button:disabled { opacity: .5; cursor: default; }
   #dataflow [hidden] { display: none; }
   .df-group + .df-group { border-top: 1px solid #E8E7E1; margin-top: 10px; padding-top: 10px; }
+  .df-member, .df-own b, [data-df-variable] .detail-meta b { overflow-wrap: anywhere; }
   .df-group h4 { margin: 6px 0; font-size: 12px; font-weight: 600; }
   .edge-item.df-relation { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 32px; padding: 5px 6px; border-radius: 6px; cursor: pointer; user-select: none; }
   .df-choice, .df-sites { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; width: 100%; min-width: 0; }
@@ -604,7 +605,6 @@
   #legend button:hover { background: #EFEDE6; color: #23231F; }
   #legend button[aria-pressed="true"] { background: #E6F1FB; color: #0C447C; font-weight: 600; }
   #legend button:focus-visible { outline: 2px solid #185FA5; }
-  #legend #lg-candidate { width:24px; border:0; height:2px; background:repeating-linear-gradient(to right,var(--cg-call) 0 11px,transparent 11px 15px,var(--cg-call) 15px 17px,transparent 17px 21px); }
   #legend #lg-back { border:0; height:auto; color:var(--cg-call); display:inline-flex; }
   #clearLegend { pointer-events:auto; color:#0C477C; font-size:11px; padding:1px 6px; border-color:#a9c5e2; }
   #clearLegend[hidden] { display:none; }
@@ -1504,7 +1504,6 @@
       <div id="legend">
         <button type="button" data-lines="call" aria-pressed="false" title="只看函数调用，再点一下恢复" data-i18n-title="legend.callHint"><i id="lg-call" style="border-color:#2C2C2A"></i><em data-i18n="legend.call">函数调用</em></button>
         <button type="button" data-lines="data" aria-pressed="false" title="只看数据流向，再点一下恢复。写入函数 → 变量 → 读取函数，双箭头表示读写" data-i18n-title="legend.dataHint"><i id="lg-var" style="border-color:#2C2C2A;border-top-style:dashed"></i><em data-i18n="legend.var">数据流向</em></button>
-        <span data-i18n-title="legend.candidateHint"><i id="lg-candidate"></i><em data-i18n="legend.candidate">候选 / 未解析</em></span>
         <span><i id="lg-back"><svg viewBox="0 0 16 10" width="16" height="10" aria-hidden="true"><path d="M2 1H12a3 3 0 0 1 0 6H2m3-3L2 7l3 3" stroke="currentColor" fill="none" stroke-width="1.5"/></svg></i><em data-i18n="legend.back">回边</em></span>
         <span><i id="lg-added" style="border-color:#D9303E"></i><em data-i18n="legend.added">新增</em></span>
         <span><i id="lg-del"><svg viewBox="0 0 20 8" width="16" height="8" aria-hidden="true"><line x1="0" y1="4" x2="20" y2="4" stroke="currentColor" stroke-width="2"/><path d="M8 1l4 6M12 1l-4 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></i><em data-i18n="legend.deleted">删除</em></span>
@@ -1668,7 +1667,7 @@
       </label>
       <label class="build-check">
         <input type="checkbox" id="buildDispatchExpandCheck" checked>
-        <span data-i18n="build.expand">静态分派候选全展开（对结构成员、多维表索引与运行时赋值保留全部静态函数指针候选边，并用虚线区分）</span>
+        <span data-i18n="build.expand">展开函数指针调用（保留从结构体成员、多维表索引和运行时赋值推断出的所有调用目标）</span>
       </label>
       <label class="build-field">
         <span data-i18n="build.bin">Clang 可执行文件路径（可选，支持内网便携版 clang.exe）</span>

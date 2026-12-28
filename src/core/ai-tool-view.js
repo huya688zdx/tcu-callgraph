@@ -41,7 +41,7 @@ const callLine = ({ from, to, line }) => `${from} -> ${to}:${line}`;
 const VIEWS = {
   // 画布摘要：连线写成「调用方 -> 被调方:行号」，已有标签附在后面；建议标签同样成行，周期附上依据。
   find_symbols: ({ canvasEdges, suggestedLabels, ...output }) => !canvasEdges ? output : { ...output,
-    canvasEdges: canvasEdges.map(edge => callLine(edge) + (edge.labels?.length ? ` [${edge.labels.map(label => label.text).join(', ')}]` : '')),
+    canvasEdges: canvasEdges.map(edge => callLine(edge) + (edge.skipCallOrder ? ' [skipCallOrder]' : '') + (edge.labels?.length ? ` [${edge.labels.map(label => label.text).join(', ')}]` : '')),
     suggestedLabels: suggestedLabels?.map(label => `${callLine(label)} = ${label.text}` +
       (label.preset === 'task' && label.evidence ? ` (${label.evidence})` : '')),
   },

@@ -1,5 +1,5 @@
 import { edgeInk, nodeFill } from './paint.js';
-import { edgeCaption, isDataEdge, edgeEvidence } from './edge-flow.js';
+import { edgeCaption, isDataEdge } from './edge-flow.js';
 /**
  * 画布交互：命中测试、拖拽移动、连线、折线手柄、滚轮平移与缩放
  * 事件在模块加载时一次性绑定
@@ -1179,7 +1179,7 @@ const nodeSelectionType = (n) => JSON.stringify([
   n.kind === 'var' ? THEME.node.varDash : THEME.node.fnDash,
 ]);
 const edgeSelectionType = (e) => JSON.stringify([
-  e.kind, isDataEdge(e) ? 'dashed' : edgeEvidence(e) ? 'dash-dot' : 'solid',
+  e.kind, isDataEdge(e) ? 'dashed' : 'solid',
   edgeInk(e),
   e.change === 'deleted',
 ]);
