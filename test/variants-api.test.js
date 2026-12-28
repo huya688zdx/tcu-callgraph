@@ -17,9 +17,11 @@ const common = {
 const cal = name => `vehicle/${name}/calib/cal_shift.c::Cal_GetShiftPoint`;
 
 async function serve(t, files) {
+  // after 按注册顺序执行。先关服务，再让 writeProject 清理目录，避免 Windows 文件占用。
+  let srv;
+  t.after(() => srv?.close());
   const dir = writeProject(new Map(Object.entries(files)), t);
-  const srv = await launchServer({ target: dir });
-  t.after(() => srv.close());
+  srv = await launchServer({ target: dir });
   const request = async (url, body, headers = {}) => {
     const response = await fetch(srv.baseUrl + url, body === undefined ? { headers } : { method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
