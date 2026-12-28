@@ -272,7 +272,7 @@ export function drawBoxTitle(ctx, box, container, title, active = false) {
 // ---------------- 连线 ----------------
 
 // 高亮画在线外，线芯和箭头始终沿用变更色。
-export function edgeInk(e, change = e.change) {
+export function edgeInk(e, change) {
   const style = edgeStyle(e, change);
   return THEME.edge[style === 'direct' ? 'call' : style];
 }
@@ -452,7 +452,7 @@ export function nodeFill(n) {
   // 画布与导出共用，库中的自定义色只接受 #RRGGBB。
   if (isHexColor(n.color)) return n.color;
   if (n.external) return THEME.node.external;
-  const fill = THEME.fill[n.change] || THEME.fill.existing;
+  const fill = (!n.skipChangeColor && THEME.fill[n.change]) || THEME.fill.existing;
   return THEME.node.tintFill ? mixHex('#FFFFFF', fill, 0.42) : fill;
 }
 

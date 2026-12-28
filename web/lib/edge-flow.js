@@ -20,7 +20,7 @@ export function edgeBadgeKeys(e) {
 
 // 颜色只表达变更状态。候选、未解析用点划线，回边保留方向与元数据。
 export const evidenceDash = [11, 4, 2, 4];
-export const edgeStyle = (e, change = e.change) => change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
+export const edgeStyle = (e, change = e.skipChangeColor ? 'existing' : e.change) => change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
 export const EDGE_DASH = [7, 4];
 const dashPeriod = EDGE_DASH[0] + EDGE_DASH[1];
 

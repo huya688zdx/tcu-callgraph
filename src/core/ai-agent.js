@@ -281,9 +281,12 @@ const buildToolDefinitions = tr => [
         functions: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.functions') },
         vars: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.vars') },
         fromGit: { type: 'boolean', description: tr('tool.add_to_canvas.fromGit') },
+        baseRef: { type: 'string', description: tr('tool.get_git_changes.baseRef') },
+        targetRef: { type: 'string', description: tr('tool.get_git_changes.targetRef') },
         snapshotId: { type: 'string', description: tr('tool.add_to_canvas.snapshotId') },
         includePaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.includePaths') },
         excludePaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.excludePaths') },
+        excludeColorPaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.excludeColorPaths') },
         includeAllBranches: { type: 'boolean', description: tr('tool.add_to_canvas.includeAllBranches') },
         mode: { type: 'string', enum: ['add', 'replace'], description: tr('tool.add_to_canvas.mode') },
         splitByGroup: { type: 'boolean', description: tr('tool.add_to_canvas.splitByGroup') },
@@ -1383,7 +1386,7 @@ function summarizeToolResult(name, result, tr) {
 }
 
 const DIGEST_FIELDS = [
-  'snapshotId', 'includePaths', 'excludePaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup',
+  'snapshotId', 'baseRef', 'targetRef', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup',
   'id', 'file', 'pathBranches', 'needsVehicleChoice', 'isolatedGroups', 'changedFunctions', 'changedFiles', 'changedVars',
   'roots', 'matches', 'upstreamChains', 'applied', 'removed', 'bookmarks', 'edgeKeys', 'error',
   'action', 'axis', 'updatedCount', 'positions', 'target', 'peer', 'direction', 'title',

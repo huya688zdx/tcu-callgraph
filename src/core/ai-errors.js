@@ -22,6 +22,7 @@ const rows = [
   ['源码已刷新，请重新检测标签', 'ソースが更新されました。ラベルを検出し直してください', 'The source was refreshed. Detect the labels again'],
   // 源码与快照
   ['查询快照已失效，请重新调用 cg_changes', '変更のスナップショットは期限切れです。get_git_changes で取得し直してください', 'The change snapshot expired. Call get_git_changes again'],
+  ['Git 基准或目标引用无效', 'Git の基準または対象リビジョンが無効です', 'Invalid base or target Git revision'],
   ['指定的 Git 引用与当前比较快照不符', '指定した Git 参照が現在の比較と一致しません', 'The Git refs do not match the current comparison'],
   ['Git 源码变更查询需要打开 C 工程', 'Git の変更を調べるには C プロジェクトを開いてください', 'Open a C project to query Git changes'],
   ['工程或访问权限已改变', 'プロジェクトまたはアクセス権限が変わりました。もう一度実行してください', 'The project or access rights changed. Try again'],

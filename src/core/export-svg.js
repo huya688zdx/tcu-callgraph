@@ -59,7 +59,7 @@ export function layoutExportEdgeLabels(view) {
 
 export function exportNodeFill(node) {
   if (isHexColor(node.color)) return node.color;
-  return node.external ? EXTERNAL_FILL : CHANGE_FILL[node.change] || CHANGE_FILL.existing;
+  return node.external ? EXTERNAL_FILL : (!node.skipChangeColor && CHANGE_FILL[node.change]) || CHANGE_FILL.existing;
 }
 
 const esc = (s) =>

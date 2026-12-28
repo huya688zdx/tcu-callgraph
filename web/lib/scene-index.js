@@ -121,15 +121,15 @@ function lookValues(v, view) {
       put(v, i + 15, n.impact) | put(v, i + 16, n.impactRole) | put(v, i + 17, n.macroImpact) | put(v, i + 18, n.periodImpact) |
       put(v, i + 19, n.periodBefore) | put(v, i + 20, n.periodAfter) | put(v, i + 21, n.periods) | put(v, i + 22, n.versions) |
       put(v, i + 23, n.taskPeriods) | put(v, i + 24, n.previousTaskPeriods) | put(v, i + 25, n.crossPeriod) | put(v, i + 26, n.place) |
-      put(v, i + 27, n.callLevel) | put(v, i + 28, n.levelCallers) | put(v, i + 29, n.step);
-    i += 30;
+      put(v, i + 27, n.callLevel) | put(v, i + 28, n.levelCallers) | put(v, i + 29, n.step) | put(v, i + 30, n.skipChangeColor);
+    i += 31;
   }
   for (const e of view.edges) {
     changed |= put(v, i, e.from) | put(v, i + 1, e.to) | put(v, i + 2, e.kind) | put(v, i + 3, e.via) |
       put(v, i + 4, e.change) | put(v, i + 5, e.line) | put(v, i + 6, e.callNumbers) | put(v, i + 7, e.orderGroup) |
       put(v, i + 8, e.levelEvidence) | put(v, i + 9, e.levelBack) | put(v, i + 10, e.siteId) |
-      put(v, i + 11, e.variants) | put(v, i + 12, e.variantBasis) | put(v, i + 13, e.resolution) | put(v, i + 14, e.inferred) | put(v, i + 15, e.step);
-    i += 16;
+      put(v, i + 11, e.variants) | put(v, i + 12, e.variantBasis) | put(v, i + 13, e.resolution) | put(v, i + 14, e.inferred) | put(v, i + 15, e.step) | put(v, i + 16, e.skipChangeColor);
+    i += 17;
   }
   for (const list of [view.containers, view.groups]) for (const b of list || []) {
     changed |= put(v, i, b.id) | put(v, i + 1, b.label) | put(v, i + 2, b.kind) | put(v, i + 3, b.root) | put(v, i + 4, b.depth) | put(v, i + 5, b.piece);

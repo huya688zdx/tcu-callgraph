@@ -258,4 +258,25 @@ token 估算前后端共用 `ai-tokens.js`，权重由六个常用分词器实�
 
 ## 首次分析与 Git
 
+### 把指定提交区间的改动加入画布
+
+先调用 `get_git_changes`，用 `baseRef` 和 `targetRef` 指定两个端点。比如查看上一笔提交，传 `HEAD~1` 和 `HEAD`。随后调用 `add_to_canvas` 时传 `fromGit: true` 和查询返回的 `snapshotId`，即可沿用这份差分。也可以直接指定区间。例如下面的请求保留公共库作为上下文，并从画布中排除测试目录。
+
+```json
+{
+  "fromGit": true,
+  "baseRef": "HEAD~1",
+  "targetRef": "HEAD",
+  "functions": ["app.c::Entry", "lib/ctx.c::Context"],
+  "excludePaths": ["tests"],
+  "excludeColorPaths": ["lib"],
+  "splitByGroup": false
+}
+```
+
+- 未传快照或引用时，`fromGit` 优先沿用本轮完整查询。没有查询时默认比较 `HEAD` 和 `WORKTREE`。单独传引用时，未指定的端点使用默认值。
+- 快照失效时用原区间重新查询。如果同时传入快照和引用，两者必须一致。
+- `functions` 和 `vars` 可传查询结果中的 ID 列表。普通画布按所选区间给目标分类，仍从当前工程取可编辑节点和连线。当前工程中已不存在的函数会列在 `deletedFunctions` 中。追加画布不会给无关的原有节点着色。
+- `excludePaths` 按文件或目录前缀将匹配项排除在画布外。`excludeColorPaths` 让它们留在图中，跳过节点和相连边的 Git 自动着色，不清除已有标注。两者重叠时优先排除画布。比较视图仍保留真实的变更状态。
+
 首次变量分析和完整 Git 比较在上万个函数的工程里需要几秒到几十秒。查询函数时最多为变量多等 1 秒（没有找到同名函数时 4 秒），`get_git_changes` 最多等 4 秒，之后先返回已知部分并注明，后台算完再次查询即可取得。Git 的初步结果只比较改动文件的两版函数定义（`function-outline.js`），与扫描时的行号无关。变量分析在模型请求发出后才启动，不推迟首个字。
