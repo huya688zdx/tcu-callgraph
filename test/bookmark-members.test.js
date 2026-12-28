@@ -4,6 +4,49 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fn, openWorkspace } from './fixtures/workspace.js';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
+import { sameViewScope } from '../src/core/view-scope.js';
+
+test('可恢复的本图成员与从未入图的邻居不能判作相同草稿', () => {
+  const base = { roots: ['Task'], up: 0, down: 1, omitted: ['n:A', 'n:B'] };
+  const scope = { ...base, memberIds: ['Task', 'A'] };
+  assert.equal(sameViewScope(scope, { ...base, memberIds: ['Task', 'B'] }), false);
+  assert.equal(sameViewScope(scope, { ...base, memberIds: ['A'] }), true);
+});
+
+test('原成员局部移出后保存、关闭、重开，恢复只找回该成员，不引入排除项和新调用', async t => {
+  const ws = await openWorkspace(t);
+  if (!ws) return;
+  const task = fn('shift_top'), a = fn('shift_mid'), b = fn('shift_leaf');
+  const { bookmark } = await ws.post('/api/bookmarks', {
+    name: '局部', roots: [task], up: 0, down: 2, omitted: ['n:' + b],
+  });
+  assert.deepEqual(bookmark.memberIds, [a, task]);
+  const u = await ws.window();
+  await u.open('局部');
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
+  await u.remove('shift_mid');
+  await u.save();
+  assert.equal(await u.shown(), 'shift_top');
+  await u.leave();
+  await ws.srv.close();
+  const file = path.join(ws.one, 'main.c');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('shift_mid();', 'shift_mid(); diag_read();'));
+  await ws.start();
+  await u.go();
+  await u.open('油压');
+  await u.open('局部');
+  assert.equal(await u.shown(), 'shift_top');
+  await u.evaluate("document.getElementById('showOmitted').click()");
+  await u.settle();
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
+  const saved = (await ws.get('/api/bookmarks')).list.find(bm => bm.id === bookmark.id);
+  assert.deepEqual(saved.memberIds, [a, task]);
+  assert.deepEqual(saved.omitted, ['n:' + b, 'n:' + a]);
+  await u.save();
+  await u.go();
+  assert.equal(await u.shown(), 'shift_mid+shift_top');
+  assert.deepEqual(await ws.drafts(), {});
+});
 
 test('保存书签后源码多出调用，重开、恢复本图移出项和追加后更新都不引入新邻居', async t => {
   const ws = await openWorkspace(t);

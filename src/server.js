@@ -2386,10 +2386,13 @@ function memberLimit(memberIds, roots, expansions) {
 function bookmarkMembers({ roots = [], up = 1, down = 1, expansions = [], omitted, memberIds }) {
   if (!Array.isArray(roots)) throw new Error('roots 必须是数组');
   const local = normalizeExpansions(expansions);
-  const limit = memberLimit(memberFields(memberIds).memberIds, roots, local);
+  const saved = memberFields(memberIds).memberIds;
+  const limit = memberLimit(saved, roots, local);
   const scopes = [...roots.map(root => ({ root, up: Number(up) || 0, down: Number(down) || 0 })), ...local];
   if (!scopes.some(s => s.up || s.down)) return null;
   const skip = new Set(omittedFields(omitted).omitted);
+  // 首次固定时排除画布外的邻居。已经属于书签的函数，局部移出仅改变可见性，仍能在重开后恢复。
+  for (const id of saved || []) skip.delete('n:' + id);
   const ids = new Set(), worlds = activeWorlds(MODEL);
   const maxNodes = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
   for (const s of scopes) {

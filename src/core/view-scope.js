@@ -16,11 +16,10 @@ export function normalizeViewScope(scope = {}) {
   const roots = sortStrings(s.roots);
   const expansions = normalizeExpansions(s.expansions || []);
   const members = memberFields(s.memberIds);
-  // 显式入口、局部加入和移出项已单独比较。更新书签时将新增函数写入成员表，不应制造第二份草稿。
+  // 显式入口和局部加入已单独比较。移出项仍要区分原成员与从未入图的邻居，两者恢复结果不同。
   if (members.memberIds) {
     const explicit = new Set([...roots, ...expansions.map(e => e.root)]);
-    const omitted = new Set(omittedFields(s.omitted).omitted);
-    members.memberIds = members.memberIds.filter(id => !explicit.has(id) && !omitted.has('n:' + id));
+    members.memberIds = members.memberIds.filter(id => !explicit.has(id));
   }
   const clampDepth = (v, fallback) => {
     const n = Number(v);
