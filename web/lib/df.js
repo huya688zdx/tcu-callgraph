@@ -369,6 +369,15 @@ async function drawAll() {
   finally { updating = false; if (df.result === res) renderDataflowResult(); }
 }
 
+// 只补当前图缺少的函数。把它们升为入口会继承整图层数，连同无关的上下游一起展开。
+function relationScope(targets, variable, edges = []) {
+  const present = new Set([...state.roots, ...state.expansions.map(s => s.root), ...state.view.nodes.map(n => n.id)]);
+  const added = targets.filter(id => !present.has(id)).map(root => ({ root, up: 0, down: 0 }));
+  const restore = new Set(['n:' + variable, ...targets.map(id => 'n:' + id), ...edges.map(id => 'e:' + id)]);
+  return { expansions: [...state.expansions, ...added], addVars: [variable],
+    omitted: state.omitted.filter(key => !restore.has(key)) };
+}
+
 async function toggleSelectedRelation() {
   const res = df.result;
   const selected = df.selected;
@@ -382,12 +391,11 @@ async function toggleSelectedRelation() {
   const projectId = state.view?.projectId, canvas = state.canvas;
   renderDataflowResult();
   const step = { key: removing ? 'step.relOff' : 'step.relAdd', params: { name: chosen.v.name, peer: chosen.peer.name } };
-  const roots = removing ? [...state.roots] : [...new Set([...state.roots, res.fn.id, chosen.peer.id])];
-  const addVars = removing ? [] : [chosen.v.id];
+  const targets = removing || fromVariable(res, chosen.v) ? [chosen.peer.id] : [...new Set([res.fn.id, chosen.peer.id])];
   let error = '';
   try {
     if (comparing) {
-      await hooks.loadView(roots, { incremental: true, addVars, step });
+      await hooks.loadView(state.roots, { incremental: true, step, ...relationScope(targets, chosen.v.id) });
       if (!currentDataflowScope(res)) return;
       df.root = res.fn.id;
       df.result = res;
@@ -396,8 +404,6 @@ async function toggleSelectedRelation() {
       return;
     }
     // 只切换所选函数对该变量的引用，保留共用的函数、变量和其他引用。
-    const root = fromVariable(res, chosen.v);
-    const targets = removing || root ? [chosen.peer.id] : [res.fn.id, chosen.peer.id];
     const records = await Promise.all(targets.map((id) => api.node(id)));
     // 等待期间换了画布的话，下面的入口是原来那份的，不能装到新画布上
     if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
@@ -406,12 +412,18 @@ async function toggleSelectedRelation() {
       ...(records[index].outEdges || []).filter((e) => e.kind === 'var' && e.to === chosen.v.id).map(edgeKey),
       ...(state.view.edges || []).filter((e) => e.kind === 'var' && e.from === id && e.to === chosen.v.id).map(edgeKey),
     ]))];
-    const result = await api.del({ edges, restore: !removing, projectId });
-    if (!result?.ok) throw new Error(result?.error || t('df.updateFailed'));
-    if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
-    // 撤销时关系跟着回来或收起；本来就没隐藏过的不去动它
-    const undo = removing ? { show: { edges } } : { hide: { edges: result.restored?.edges || [] } };
-    const view = await hooks.loadView(roots, { incremental: true, addVars, step, undo });
+    let scope;
+    if (removing) {
+      // “从画布移出”与画布上的删线一致，不写入工程级隐藏列表。
+      scope = { omitted: [...new Set([...state.omitted, ...edges.map(id => 'e:' + id)])] };
+    } else {
+      const result = await api.del({ edges, restore: true, projectId });
+      if (!result?.ok) throw new Error(result?.error || t('df.updateFailed'));
+      if (state.view?.projectId !== projectId || state.canvas !== canvas) return;
+      scope = relationScope(targets, chosen.v.id, edges);
+      if (result.restored?.edges?.length) scope.undo = { hide: { edges: result.restored.edges } };
+    }
+    const view = await hooks.loadView(state.roots, { incremental: true, step, recordOp: 'view.snapshot', ...scope });
     if (removing && view) showNotice(t('df.removed', { name: chosen.v.name, peer: chosen.peer.name }), [{ label: t('common.undo'), run: () => hooks.undo() }]);
     if (state.view?.projectId !== projectId || df.root) return;
     df.root = res.fn.id;
