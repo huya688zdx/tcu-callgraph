@@ -1,3 +1,4 @@
+import { CHANGE_FILL } from '../web/lib/graph-colors.js';
 import { usesGroups, LAYOUT_MODES } from '../web/lib/layout-mode.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -2152,12 +2153,8 @@ function applyMcpTaskLabels({ items, merge = true }) {
   return { ok: true, edgeKeys: [...updates.keys()] };
 }
 
-/**
- * 函数/变量框自定义底色的白名单：就是 CHANGE_FILL 的四个值
- * （既存/変更/追加/削除；渲染副本在 web/lib/state.js 与 src/core/export-svg.js，改这里时同步）。
- * 框色是既定的颜色规则，外部写入（MCP / 脚本）不允许引入规则外的颜色。
- */
-const NODE_COLORS = ['#CCFFCC', '#FFFF99', '#FFCCFF', '#BFBFBF'];
+// 外部写入（MCP / 脚本）只接受默认四色，不受浏览器自定义主题影响。
+const NODE_COLORS = Object.values(CHANGE_FILL);
 
 /** 命中白名单则归一成大写返回，否则 null */
 function matchNodeColor(v) {

@@ -1,4 +1,4 @@
-import { edgeCaption, edgeDirection } from './edge-flow.js';
+import { edgeCaption, edgeDirection, edgeBadgeKeys } from './edge-flow.js';
 /**
  * 右侧「连线标签」面板：只在选中连线时出现。
  *
@@ -407,7 +407,8 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   displayedTrunk = trunkHits;
   const navigator = trunkHits ? trunkNavigator(trunkHits, activeBranches, allTrunk, edge) : '';
   const askAiButton = window.__EXPORT ? '' : `<button type="button" class="lbl-add" data-edge-ask-ai>${t('ai.ask')}</button>`;
-  const head = navigator + `<div class="lbl-head" title="${esc(caption)}">${esc(caption)}</div>${askAiButton}${statusControl(edge, true)}`;
+  const badges = edgeBadgeKeys(edge).map(key => `<span class="chip">${esc(t(key))}</span>`).join('');
+  const head = navigator + `<div class="lbl-head" title="${esc(caption)}">${esc(caption)}</div>${badges}${askAiButton}${statusControl(edge, true)}`;
 
   if (state.view?.comparison) {
     const rows = labels.map((label) => labelRow(label, false, true)).join('');

@@ -7,21 +7,25 @@ import { improveEdgeRoutes } from '/core/route-board.js';
 import { pushHistory } from './history.js';
 
 const STATUS_KEYS = { existing: 'status.existing', modified: 'status.modified', added: 'status.added', deleted: 'status.deleted' };
+export const EDGE_STATUS_KEYS = { existing: 'edgeState.existing', added: 'edgeState.added', deleted: 'edgeState.deleted' };
 export const statusLabel = value => t(STATUS_KEYS[value] || STATUS_KEYS.existing);
 export const statusKey = (edge) => edge.comparisonKey || edgeKey(edge);
 let writes = Promise.resolve();
 
-export function statusOptions(change, detected = null) {
-  return (detected ? `<option value="auto" ${change === 'auto' ? 'selected' : ''}>${t('compare.autoStatus', { status: statusLabel(detected) })}</option>` : '') +
-    Object.keys(STATUS_KEYS)
-      .map(value => `<option value="${value}" ${change === value ? 'selected' : ''}>${statusLabel(value)}</option>`).join('');
+export function statusOptions(change, detected = null, isEdge = false) {
+  const keys = isEdge ? EDGE_STATUS_KEYS : STATUS_KEYS;
+  // 兼容已标为“修改”的比较关系，保留其显示值，新的标注和右键菜单统一为三态。
+  const legacy = isEdge && change === 'modified' ? `<option value="modified" disabled selected>${statusLabel(change)}</option>` : '';
+  return (detected ? `<option value="auto" ${change === 'auto' ? 'selected' : ''}>${t('compare.autoStatus', { status: t(keys[detected] || STATUS_KEYS[detected]) })}</option>` : '') +
+    legacy + Object.entries(keys)
+      .map(([value, label]) => `<option value="${value}" ${change === value ? 'selected' : ''}>${t(label)}</option>`).join('');
 }
 
-export function statusControl(target) {
+export function statusControl(target, isEdge = false) {
   const comparing = !!state.view?.comparison;
   const value = comparing && target.statusSource !== 'manual' ? 'auto' : target.change || 'existing';
   return `<label class="detail-meta">${t('status.title')} <select data-change-status ${state.at > 0 || window.__EXPORT ? 'disabled' : ''}>
-    ${statusOptions(value, comparing ? target.detectedChange || target.change || 'existing' : null)}</select></label>
+    ${statusOptions(value, comparing ? target.detectedChange || target.change || 'existing' : null, isEdge)}</select></label>
     ${comparing && target.statusSource === 'manual' ? `<span class="compare-badge context">${t('compare.statusManual')}</span>` : ''}`;
 }
 

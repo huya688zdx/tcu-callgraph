@@ -51,7 +51,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export function labelText(label) {
   if (!label) return '';
   if (label.preset === 'conn') return CONN_PREFIX + (Number(label.num) || 1);
-  return (label.uncertain ? '? ' : '') + String(label.text || '');
+  // 候选状态由连线和详情表达，自动标签转为手动时也保持原文。
+  return String(label.text || '');
 }
 
 /**
@@ -138,6 +139,10 @@ export function numberedCallLabel(labels) {
   return labels.find(savedCallNumber);
 }
 
+// 同一处函数指针调用或同一处调用的不同车型实现共用序号。
+// 不用行号、求值分组代替 siteId，同一行可能写了两次不同的调用。
+export const callOrderSite = e => (e.kind === 'fnptr' || e.ambiguous || e.variants || e.variantBasis === 'ambiguous') && e.siteId;
+
 export function visibleCallOrderMap(view, callerId) {
   const map = new Map();
   if (!view?.edges || !callerId) return map;
@@ -155,8 +160,7 @@ export function visibleCallOrderMap(view, callerId) {
   const bySite = new Map();
   for (const edge of calls) {
     if (map.has(edge.to)) continue;
-    // 同一处调用在各车型的实现共用一个序号。
-    const site = (edge.ambiguous || edge.variants || edge.variantBasis === 'ambiguous') && edge.siteId;
+    const site = callOrderSite(edge);
     const order = site && bySite.get(site) || next++;
     if (site) bySite.set(site, order);
     map.set(edge.to, { order, edge });
@@ -190,7 +194,7 @@ export function displayEdgeLabels(edge, labels = [], viewOrCaller) {
   }
   if (!orderNum) return labels;
   const label = normalizeLabel({ id: 'auto', preset: 'call', text: `${LABEL_PRESETS.call.text}${orderNum}` });
-  return [...labels, { ...label, id: 'auto', auto: true, orderNum, ...(edge.levelEvidence && { uncertain: true }) }];
+  return [...labels, { ...label, id: 'auto', auto: true, orderNum }];
 }
 
 /** 下一张结合点的编号：同一画面内取最小未占用值 */

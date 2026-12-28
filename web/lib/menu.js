@@ -2,6 +2,7 @@
  * 右键菜单：变更分类标记、连线状态、选中
  */
 import { state, edgeKey, THEME } from './state.js';
+import { edgeInk } from './paint.js';
 import { hideMenu, showMenu, showMenuSections } from './ctxmenu.js';
 import { draw } from './render.js';
 import { renderDetail, renderVars, loadVars, revealInTree } from './panels.js';
@@ -11,7 +12,7 @@ import { findCallOrder } from './call-order.js';
 import { showExpansion } from './expand.js';
 import { setNodeName } from './node-name.js';
 import { hooks } from './hooks.js';
-import { setStatus } from './change-status.js';
+import { setStatus, EDGE_STATUS_KEYS } from './change-status.js';
 import { canOpenFlowchart, openFlowchart } from './flowchart.js';
 import { removeManualNodePermanently } from './manual-node.js';
 import { applySelection } from './selection-state.js';
@@ -26,11 +27,11 @@ const CHANGE_ITEMS = [
 ];
 export const COMPARISON_ITEMS = [{ value: 'auto', label: 'status.auto' }, ...CHANGE_ITEMS];
 
-const EDGE_ITEMS = [
-  { value: 'existing', label: 'edgeState.existing', get color() { return THEME.edge.call; } },
-  { value: 'added', label: 'edgeState.added', get color() { return THEME.edge.added; } },
-  { value: 'deleted', label: 'edgeState.deleted', get color() { return THEME.edge.call; } },
-];
+function edgeItems(edge) {
+  return Object.entries(EDGE_STATUS_KEYS).map(([value, label]) => ({
+    value, label, color: edgeInk(edge, value),
+  }));
+}
 
 /** 函数节点的右键菜单：数据流分析 + 手动连线 + 变更分类 */
 export function showNodeMenu(x, y, n, anchor = null) {
@@ -102,7 +103,7 @@ function selectNode(id) {
 
 export {
   CHANGE_ITEMS,
-  EDGE_ITEMS,
+  edgeItems,
   hideMenu,
   showMenu,
   showMenuSections,

@@ -1,3 +1,5 @@
+import { CHANGE_FILL, EDGE_COLORS, NODE_BORDER, EXTERNAL_FILL, isHexColor } from './graph-colors.js';
+import { CALLER_COLOR, CALLEE_COLOR, BIDIR_COLOR } from './visual-states.js';
 import { normalizeMode } from './layout-mode.js';
 import { shortFile } from './variant-text.js';
 
@@ -116,18 +118,18 @@ export const THEME = {
   /** 画布背景（body 背景 + 导出底色） */
   bg: '#F7F6F2',
   edge: {
-    call: '#2C2C2A', // 函数调用
+    call: EDGE_COLORS.direct, // 函数调用
     fnptr: '#7F77DD', // 函数指针调用
-    var: '#2C2C2A', // 变量访问
-    added: '#D9303E', // 新增边
+    var: EDGE_COLORS.var, // 变量访问
+    added: EDGE_COLORS.added, // 新增边
     manual: '#639922', // 手动连线预览
     selPulse: true, // 选中线柔光呼吸（样式面板可关）
   },
   node: {
-    border: '#3A3A36', // 函数框描边
-    varBorder: '#3A3A36', // 变量框描边
+    border: NODE_BORDER, // 函数框描边
+    varBorder: NODE_BORDER, // 变量框描边
     externalBorder: '#D3D1C7', // 外部符号描边
-    external: '#FAFAF7', // 外部符号底色
+    external: EXTERNAL_FILL, // 外部符号底色
     selected: '#0B2E6B', // 选中外框；要比各角色色都深，灰度下也最显眼
     hover: '#378ADD', // 悬停高亮
     fnDash: true, // 函数框虚线（关 = 实线）
@@ -138,20 +140,13 @@ export const THEME = {
     gridDots: true, // 画布点阵网格
   },
   /** 变更分类底色：既存 / 变更 / 追加 / 删除（画布右键分类菜单与图例同源） */
-  fill: {
-    existing: '#CCFFCC',
-    modified: '#FFFF99',
-    added: '#FFCCFF',
-    deleted: '#BFBFBF',
-  },
+  fill: { ...CHANGE_FILL },
   /** 分组容器 / 手动分组框的底色与描边（画布按深度加透明度） */
   container: {
     fill: '#E6F1FB',
     stroke: '#6BA3E0',
   },
 };
-
-const isHexColor = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 
 /** #RRGGBB → rgba(r,g,b,a)（容器按深度叠透明度用） */
 export function hexToRgba(hex, a) {
@@ -161,7 +156,13 @@ export function hexToRgba(hex, a) {
 
 /** THEME 里的图例小色块与页面背景，改主题后同步一次 */
 function syncThemeSideEffects() {
-  document.body.style.background = THEME.bg;
+  const style = document.body.style;
+  style.background = THEME.bg;
+  for (const [key, color] of Object.entries(THEME.fill)) style.setProperty('--cg-fill-' + key, color);
+  style.setProperty('--cg-call', THEME.edge.call);
+  style.setProperty('--cg-caller', CALLER_COLOR);
+  style.setProperty('--cg-callee', CALLEE_COLOR);
+  style.setProperty('--cg-both', BIDIR_COLOR);
   const chip = (id, c) => {
     const el = document.getElementById(id);
     if (el) el.style.borderTopColor = c;
@@ -215,6 +216,8 @@ export function applyTheme(saved = {}, prefix = '') {
     else setThemeColor(path, value);
   }
 }
+
+if (document.body?.style?.setProperty) syncThemeSideEffects();
 
 const FONT = '-apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
 

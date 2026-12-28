@@ -70,7 +70,9 @@ test('四种布局与导出区分候选、数据线和确定调用，按调用�
     assert.match(svg, /stroke-dasharray="11 4 2 4"/);
     assert.match(svg, /stroke-dasharray="7 4"/);
     const captions = view.edges.flatMap(e => displayEdgeLabels(e, [], view).map(labelText));
-    assert.deepEqual(captions.sort(), ['? コール順1', '? コール順1', 'コール順2']);
+    assert.deepEqual(captions.sort(), ['コール順1', 'コール順1', 'コール順2']);
+    assert.doesNotMatch(svg, /[?？]\s*コール/);
+    assert.equal((svg.match(/stroke="#2C2C2A"[^>]+data-evidence="possible"/g) || []).length, 2);
   }
 });
 

@@ -4,7 +4,7 @@ import { edgeDirection } from './edge-flow.js';
 import { state, cam, els, esc } from './state.js';
 import { draw, pulseAdded } from './render.js';
 import { focusBox } from './camera.js';
-import { traceVisiblePaths, visibleGraphKey, resolvePairDisplay } from './visible-paths.js';
+import { traceVisiblePaths, visibleGraphKey, resolvePairDisplay, pathStepColor } from './visible-paths.js';
 import { askAi, nodeAiDetail, publishAiSelection } from './panels.js';
 import { edgeAiDetail } from './label-panel.js';
 import { applySelection } from './selection-state.js';
@@ -293,7 +293,7 @@ function renderPanel() {
           : t('pair.scopeHint');
     details = `<div class="pair-flow-hint">${hintText}${r.truncated ? t('pair.truncated') : ''}</div>`;
     const openByDefault = directed > 0 || (related > 0 && minStaticHops <= 2) || Boolean(pair.showStatic) || pair.selectedPathIndex != null;
-    if (r.paths.length) details += `<details${openByDefault ? ' open' : ''}><summary>${t('pair.show')} (${r.paths.length})</summary>${r.paths.map((p, index) => `<div class="pair-flow-path${pair.selectedPathIndex === index ? ' on' : ''}" data-pair-path-idx="${index}" title="${t('pair.highlightPath')}" style="cursor:pointer"><strong>${t('pair.number', { n: index + 1 })}</strong><div>${p.nodes.map((id, i) => `${i ? `<span class="pair-flow-arrow" style="color:${pair.colors?.get(p.steps[i - 1].edge) || (p.steps[i - 1].forward ? '#2563EB' : '#C26A08')}">${stepArrow(p.steps[i - 1])}</span>` : ''}${esc(labels.get(id) || id)}`).join('')}</div><small>${p.mixed ? t('pair.staticHint') : t('pair.directedHint')}</small>${p.versions ? ` <small>${p.versions.length ? p.versions.map(v => v === 'before' ? t('compare.version.before') : t('compare.version.after')).join(' / ') : t('pair.crossVersion')}</small>` : ''}</div>`).join('')}</details>`;
+    if (r.paths.length) details += `<details${openByDefault ? ' open' : ''}><summary>${t('pair.show')} (${r.paths.length})</summary>${r.paths.map((p, index) => `<div class="pair-flow-path${pair.selectedPathIndex === index ? ' on' : ''}" data-pair-path-idx="${index}" title="${t('pair.highlightPath')}" style="cursor:pointer"><strong>${t('pair.number', { n: index + 1 })}</strong><div>${p.nodes.map((id, i) => `${i ? `<span class="pair-flow-arrow" style="color:${pair.colors?.get(p.steps[i - 1].edge) || pathStepColor(p.steps[i - 1])}">${stepArrow(p.steps[i - 1])}</span>` : ''}${esc(labels.get(id) || id)}`).join('')}</div><small>${p.mixed ? t('pair.staticHint') : t('pair.directedHint')}</small>${p.versions ? ` <small>${p.versions.length ? p.versions.map(v => v === 'before' ? t('compare.version.before') : t('compare.version.after')).join(' / ') : t('pair.crossVersion')}</small>` : ''}</div>`).join('')}</details>`;
     if (pair.rwLoading) {
       details += `<div class="pair-flow-hint">${t('pair.searchingSource')}</div>`;
     } else if (pair.rwError) {

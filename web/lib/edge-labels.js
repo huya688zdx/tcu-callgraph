@@ -306,7 +306,7 @@ export function hitLabel(p, view = state.view) {
 function compactText(label) {
   if (label.preset !== 'call') return labelText(label);
   const number = /(\d+)\s*$/.exec(labelText(label))?.[1];
-  return number ? (label.uncertain ? '?' : '') + number : labelText(label);
+  return number || labelText(label);
 }
 
 const overviewBoxes = new WeakMap();

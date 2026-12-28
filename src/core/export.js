@@ -1,4 +1,5 @@
-import { edgeCaption, isDataEdge, svgEdgeStroke, edgeStyle, evidenceColors } from '../../web/lib/edge-flow.js';
+import { EDGE_COLORS, NODE_BORDER } from '../../web/lib/graph-colors.js';
+import { edgeCaption, isDataEdge, svgEdgeStroke, edgeStyle } from '../../web/lib/edge-flow.js';
 /**
  * 导出：Excel 多 sheet / 单文件 HTML / SVG
  */
@@ -29,7 +30,6 @@ export function buildSVGFromLayout(laid) {
   const W = maxX - minX + pad * 2;
   const H = maxY - minY + pad * 2;
   const out = [];
-  const C = { ...evidenceColors, direct: '#2C2C2A', var: '#2C2C2A', added: '#D9303E' };
 
   out.push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="${minX - pad} ${minY - pad} ${W} ${H}" font-family="Segoe UI, Microsoft YaHei, sans-serif">`
@@ -37,7 +37,7 @@ export function buildSVGFromLayout(laid) {
   out.push(`<title>TCU 调用关系图</title>`);
   out.push(`<rect x="${minX - pad}" y="${minY - pad}" width="${W}" height="${H}" fill="#F7F6F2"/>`);
   out.push('<defs>');
-  for (const [k, c] of Object.entries(C)) {
+  for (const [k, c] of Object.entries(EDGE_COLORS)) {
     out.push(
       `<marker id="mk-${k}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/></marker>`
     );
@@ -47,7 +47,7 @@ export function buildSVGFromLayout(laid) {
   for (const e of laid.edges) {
     const d = roundedPathD(e.points, 0);
     const style = edgeStyle(e);
-    const c = C[style];
+    const c = EDGE_COLORS[style];
     out.push(svgEdgeStroke(e, d, c, 1.3, `mk-${style}`, `data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
   }
@@ -56,7 +56,7 @@ export function buildSVGFromLayout(laid) {
     const period = periodSubtitle(n);
     out.push(`<g data-id="${esc(n.id)}" data-name="${esc(n.displayName || n.name)}">`);
     out.push(
-      `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${n.kind === 'var' ? 3 : 8}" fill="${esc(exportNodeFill(n))}" stroke="#B5D4F4" stroke-width="1"/>`
+      `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${n.kind === 'var' ? 3 : 8}" fill="${esc(exportNodeFill(n))}" stroke="${NODE_BORDER}" stroke-width="1"${n.kind === 'var' ? '' : ' stroke-dasharray="5 3"'}/>`
     );
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${esc(n.displayName || n.name)}</text>`

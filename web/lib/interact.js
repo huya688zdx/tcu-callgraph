@@ -1,4 +1,5 @@
-import { edgeCaption, isDataEdge } from './edge-flow.js';
+import { edgeInk, nodeFill } from './paint.js';
+import { edgeCaption, isDataEdge, edgeEvidence } from './edge-flow.js';
 /**
  * 画布交互：命中测试、拖拽移动、连线、折线手柄、滚轮平移与缩放
  * 事件在模块加载时一次性绑定
@@ -27,7 +28,7 @@ import {
   setNodeChange,
   setEdgeChange,
   CHANGE_ITEMS,
-  EDGE_ITEMS,
+  edgeItems,
   COMPARISON_ITEMS,
 } from './menu.js';
 import { showMenu, showMenuSections, hideMenu, fitMenu } from './ctxmenu.js';
@@ -446,7 +447,7 @@ export function openNodeMenu(x, y, n, anchor = null) {
 function openEdgeMenu(e, edge, selection) {
   selectEdge(edge, selection);
   const comparing = Boolean(state.view?.comparison);
-  const items = [...EDGE_ITEMS];
+  const items = edgeItems(edge);
   if (comparing) items.unshift({ value: 'auto', label: 'status.auto' });
   if (!window.__EXPORT) items.push({ value: 'askAi', label: 'ai.askEdge' });
   const current = comparing && edge.statusSource !== 'manual' ? 'auto' : edge.change || 'existing';
@@ -1174,12 +1175,12 @@ els.cv.addEventListener('lostpointercapture', cancelDrag);
 // 按原始样式分组，不把选中时临时覆盖的蓝色算作组件颜色。
 const nodeSelectionType = (n) => JSON.stringify([
   n.kind === 'var' ? 'var' : 'function', !!n.external,
-  (n.color || (n.external ? THEME.node.external : THEME.fill[n.change] || THEME.fill.existing)).toLowerCase(),
+  nodeFill(n).toLowerCase(),
   n.kind === 'var' ? THEME.node.varDash : THEME.node.fnDash,
 ]);
 const edgeSelectionType = (e) => JSON.stringify([
-  e.kind, isDataEdge(e) ? 'dashed' : 'solid',
-  e.change === 'added' ? THEME.edge.added : isDataEdge(e) ? THEME.edge.var : THEME.edge.call,
+  e.kind, isDataEdge(e) ? 'dashed' : edgeEvidence(e) ? 'dash-dot' : 'solid',
+  edgeInk(e),
   e.change === 'deleted',
 ]);
 const labelSelectionType = (l) => JSON.stringify([

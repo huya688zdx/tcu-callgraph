@@ -43,7 +43,7 @@ test('逐个选中每个函数：名牌不出画布，不盖住标签、进来�
   assert.ok(seen > 80);
 });
 
-test('调用方和被调用的线共用干线时两种颜色并排可见，进来的箭头不被出去的线盖住', async (t) => {
+test('调用方和被调用的线共用干线时外沿并排可见，线芯和箭头保留原色', async (t) => {
   const ctx = await open(t);
   if (!ctx) return;
   const { run } = ctx;
@@ -52,12 +52,20 @@ test('调用方和被调用的线共用干线时两种颜色并排可见，进�
     T.state.selected = 'a'; T.draw(); T.draw();
     const d = devicePixelRatio, { cam, els } = T;
     const seen = (x0, y0, x1, y1) => { const { data } = els.ctx.getImageData(Math.round((x0 * cam.k + cam.x) * d), Math.round((y0 * cam.k + cam.y) * d), Math.max(1, Math.round((x1 - x0) * cam.k * d)), Math.max(1, Math.round((y1 - y0) * cam.k * d)));
-      let orange = 0, blue = 0; for (let i = 0; i < data.length; i += 4) { if (data[i + 3] < 200) continue; if (data[i] > data[i + 2] + 90) orange++; if (data[i + 2] > data[i] + 90) blue++; } return [orange, blue]; };
+      let caller = 0, callee = 0, core = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 65) continue;
+        const [r, g, b] = data.subarray(i, i + 3);
+        if (r > g + 20 && b > g + 10) caller++;
+        if (b > r + 30 && b > g + 15) callee++;
+        if (Math.max(r, g, b) < 65 && data[i + 3] > 200) core++;
+      }
+      return [caller, callee, core]; };
     return { vertical: seen(250, 200, 270, 201), horizontal: seen(180, 290, 181, 310), port: seen(98, 110, 122, 122) };`);
-  for (const [where, [orange, blue]] of Object.entries(colours)) assert.ok(orange >= 2 && blue >= 2, `${where}: 橙 ${orange} 蓝 ${blue}`);
+  for (const [where, [caller, callee, core]] of Object.entries(colours)) assert.ok(caller >= 2 && callee >= 2 && core >= 2, `${where}: 调用方 ${caller} 被调用方 ${callee} 线芯 ${core}`);
   // 没有共用时线仍在原来的位置
   const still = await run(`${demo} T.state.selected = 'a'; T.draw(); const d = devicePixelRatio, { cam, els } = T; const at = (x, y) => [...els.ctx.getImageData(Math.round((x + cam.x) * d), Math.round((y + cam.y) * d), 1, 1).data].slice(0, 3); return at(330, 162);`);
-  assert.ok(still[2] > still[0] + 60);
+  assert.deepEqual(still, [44, 44, 42]);
 });
 
 test('AI 强调的函数同时是选中函数的调用关系时，紫色外圈和 AI 标记与关系标记并存', async (t) => {

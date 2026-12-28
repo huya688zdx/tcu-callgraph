@@ -4,7 +4,8 @@
  */
 import { t, getLang } from '../i18n.js';
 import { els, THEME, FONT, hexToRgba } from './state.js';
-import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments, edgeEvidence, evidenceColors, evidenceDash } from './edge-flow.js';
+import { isHexColor } from './graph-colors.js';
+import { isDataEdge, edgeDirection, EDGE_DASH, dashSegments, edgeEvidence, edgeStyle, evidenceDash } from './edge-flow.js';
 import { canvasPeriodBadge, periodBadgeBox, periodContainerStyle, PERIOD_COLORS, periodSubtitle } from './period-text.js';
 import { midAnchor } from '/core/labels.js';
 import { frameTitle, isFurther } from '/core/frames.js';
@@ -270,9 +271,11 @@ export function drawBoxTitle(ctx, box, container, title, active = false) {
 
 // ---------------- 连线 ----------------
 
-// 选中高亮仍保留虚线区别；候选、回边的含义不能因聚焦而消失。
-export const edgeInk = (e, focus = null) => e.change === 'added' ? THEME.edge.added :
-  e.levelBack ? evidenceColors.back : edgeEvidence(e) ? evidenceColors.candidate : focus || (isDataEdge(e) ? THEME.edge.var : THEME.edge.call);
+// 高亮画在线外，线芯和箭头始终沿用变更色。
+export function edgeInk(e, change = e.change) {
+  const style = edgeStyle(e, change);
+  return THEME.edge[style === 'direct' ? 'call' : style];
+}
 
 export function tracePath(path, pts) {
   let started = false, px = 0, py = 0;
@@ -446,7 +449,8 @@ function drawTag(ctx, n, text, k) {
 }
 
 export function nodeFill(n) {
-  if (n.color) return n.color;
+  // 画布与导出共用，库中的自定义色只接受 #RRGGBB。
+  if (isHexColor(n.color)) return n.color;
   if (n.external) return THEME.node.external;
   const fill = THEME.fill[n.change] || THEME.fill.existing;
   return THEME.node.tintFill ? mixHex('#FFFFFF', fill, 0.42) : fill;
@@ -454,7 +458,7 @@ export function nodeFill(n) {
 
 const STEP_NAMES = 0.42; // 缩到这里以下，函数名改用两行写法
 /** 步骤版面里函数框的底色和边，沿用画布的规则 */
-export const stepLook = (n, changed = false) => ({ fill: nodeFill(n), border: changed ? '#8A490E' : n.external ? THEME.node.externalBorder : THEME.node.border, dash: !changed && THEME.node.fnDash ? [5, 3] : [] });
+export const stepLook = n => ({ fill: nodeFill(n), border: n.external ? THEME.node.externalBorder : THEME.node.border, dash: THEME.node.fnDash ? [5, 3] : [] });
 
 /** 步骤版面里函数框以下的一切：各列、文件框、线、圆点。only 为拖动时跳过的对象 */
 export function drawStepsUnder(ctx, view, k, { boxVisible, pathVisible, area, skip }) {
@@ -463,13 +467,11 @@ export function drawStepsUnder(ctx, view, k, { boxVisible, pathVisible, area, sk
   for (const g of view.groups || []) if (boxVisible(g, area)) drawBoxBody(ctx, g, false, k);
   for (const { e, look } of linesInOrder(view.edges)) {
     if (skip?.has(e) || !pathVisible(e.points, area)) continue;
-    toCanvas(ctx, linePaint(e.points, look, { k, ink: stepInk(e) || look.ink }), FONT);
+    toCanvas(ctx, linePaint(e.points, look, { k, ink: edgeInk(e) }), FONT);
   }
   for (const d of steps.dots) toCanvas(ctx, dotPaint(d, { k }), FONT);
 }
 export const drawStepRim = (ctx, box, k, strong) => toCanvas(ctx, frameRim(box.piece, { k, measure: textWidth, strong }), FONT);
-/** 新增的线始终是红的，其余用线型自己的颜色 */
-export const stepInk = (e) => (e.change === 'added' ? THEME.edge.added : null);
 export const drawStepMarks = (ctx, view, k) => { for (const m of view.steps.marks) toCanvas(ctx, markPaint(m, { k, measure: textWidth, say: t }), FONT); };
 
 /** 副标题：比较时优先周期变化，其余为来源位置。 */
@@ -490,33 +492,33 @@ export function drawNodeBody(ctx, n, k, { names, comparing = false, recent = fal
   const impacted = comparing && !changed && (n.macroImpact || n.impactRole === 'macro_lsb_impact' || n.periodImpact || period.includes('→') ||
     n.impact || n.impactRole === 'dataflow_impact' || n.impactRole === 'caller_impact');
   if (n.step) {
-    toCanvas(ctx, boxPaint(n, n.step, { k, measure: textWidth, say: t, framed, name: k < STEP_NAMES ? names?.get(n) : null, look: stepLook(n, changed) }), FONT);
+    toCanvas(ctx, boxPaint(n, n.step, { k, measure: textWidth, say: t, framed, name: k < STEP_NAMES ? names?.get(n) : null, look: stepLook(n) }), FONT);
     return;
   }
   roundRect(ctx, x, y, w, h, radius);
   ctx.fillStyle = nodeFill(n);
   ctx.fill();
-  ctx.strokeStyle = changed ? '#8A490E' : n.external ? THEME.node.externalBorder : isVar ? THEME.node.varBorder : THEME.node.border;
-  ctx.lineWidth = changed ? Math.min(10, 2.3 * thin) : Math.max(1, Math.min(0.7 / k, 2.5));
-  const dash = impacted ? [7 * thin, 4 * thin] : !changed && k >= 0.3 && (isVar ? THEME.node.varDash : THEME.node.fnDash) ? [5, 3] : null;
-  // 有状态外框时不再画自己的普通描边，避免两道框叠在一起；比较结果的描边是事实，始终保留。
-  if (!framed || changed || impacted) {
+  ctx.strokeStyle = n.external ? THEME.node.externalBorder : isVar ? THEME.node.varBorder : THEME.node.border;
+  ctx.lineWidth = Math.max(1, Math.min(0.7 / k, 2.5));
+  const dash = impacted ? [7 * thin, 4 * thin] : k >= 0.3 && (isVar ? THEME.node.varDash : THEME.node.fnDash) ? [5, 3] : null;
+  // 普通描边由状态外框替代，影响范围的虚线仍保留。
+  if (!framed || impacted) {
     if (dash) ctx.setLineDash(dash);
     ctx.stroke();
     if (dash) ctx.setLineDash([]);
   }
 
-  if (changed || (!isVar && (n.isTaskEntry || n.taskEntry))) {
-    const thickness = changed ? Math.min(10, 3.4 * thin) : Math.min(6, 2.6 * thin);
-    ctx.fillStyle = changed ? '#8A490E' : '#0E7490';
-    roundRect(ctx, x + 4, y + (changed ? 6 : 7), thickness, h - (changed ? 12 : 14), thickness / 2);
+  if (!isVar && (n.isTaskEntry || n.taskEntry)) {
+    const thickness = Math.min(6, 2.6 * thin);
+    ctx.fillStyle = '#0E7490';
+    roundRect(ctx, x + 4, y + 7, thickness, h - 14, thickness / 2);
     ctx.fill();
   }
   if (n.note) {
     // 旧数据里还留着备注的节点：只保留一个小圆点做提示（备注面板已下线）
     ctx.beginPath();
     ctx.arc(x + 8, y + 8, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#EF9F27';
+    ctx.fillStyle = '#185FA5';
     ctx.fill();
   }
   if (k < LOD.name) return;

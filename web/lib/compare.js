@@ -69,7 +69,7 @@ function roleBadge(n) {
   if (n.periodImpact) return roleBadges.period_impact;
   const role = n.impactRole === 'direct_change' && statuses.has(n.id) ? null : roleBadges[n.impactRole];
   return role || (n.impact ? ['impact', 'compare.role.affected'] :
-    n.context ? roleBadges.callee_context : ['context', 'status.existing']);
+    n.context ? roleBadges.callee_context : ['existing', 'status.existing']);
 }
 
 function buildChangePoints() {

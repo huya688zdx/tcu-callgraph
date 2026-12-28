@@ -1,4 +1,5 @@
 import { edgeDirection } from './edge-flow.js';
+import { CALLER_COLOR, CALLEE_COLOR } from './visual-states.js';
 
 /** 构建可复用的路径对象，保留原始边方向语义并识别混合方向与跨版本边界。 */
 function buildPath(view, ids, rawSteps, defaultForward = true) {
@@ -139,12 +140,14 @@ export function traceVisiblePaths(view, a, b, limit = 24) {
 export const visibleGraphKey = view => JSON.stringify([view.nodes.map(n => n.id),
   view.edges.map(e => [e.from, e.to, e.kind, e.via, e.versions])]);
 
+export const pathStepColor = step => step.forward ? CALLEE_COLOR : CALLER_COLOR;
+
 /** 最短路径中共用边的正反向一致，按方向赋色可同时保留连续段和换向边界；优先保留靠前（单向流）路径的方向颜色。 */
 export function pathEdgeColors(paths) {
   const colors = new Map();
   for (const path of paths) {
     for (const step of path.steps) {
-      if (!colors.has(step.edge)) colors.set(step.edge, step.forward ? '#2563EB' : '#C26A08');
+      if (!colors.has(step.edge)) colors.set(step.edge, pathStepColor(step));
     }
   }
   return colors;

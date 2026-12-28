@@ -6,13 +6,21 @@ export function edgeEvidence(e) {
   if (isDataEdge(e)) return '';
   if (e.levelEvidence) return e.levelEvidence;
   if (e.absent || e.resolution === 'unresolved' || e.variantBasis === 'missing' || e.to?.startsWith('ext::fnptr::')) return 'unknown';
-  return e.ambiguous || e.resolution === 'possible' || e.inferred || e.variantBasis === 'directory' || e.variantBasis === 'ambiguous' ||
+  return e.step?.possible || e.ambiguous || e.resolution === 'possible' || e.inferred || e.variantBasis === 'directory' || e.variantBasis === 'ambiguous' ||
     (e.kind === 'fnptr' && e.resolution !== 'exact') || (e.variants?.length && e.variantBasis !== 'build') ? 'possible' : '';
 }
-export const evidenceColors = { candidate: '#B75C06', back: '#803FAB' };
+
+/** 线上不加文字前缀，在线详情和离线查看器用相同的标记解释线型。 */
+export function edgeBadgeKeys(e) {
+  const evidence = edgeEvidence(e), keys = [];
+  if (e.levelBack || e.step?.back) keys.push('levels.back');
+  if (evidence) keys.push(evidence === 'unknown' ? 'levels.unknown' : 'offline.possible');
+  return keys;
+}
+
+// 颜色只表达变更状态。候选、未解析用点划线，回边保留方向与元数据。
 export const evidenceDash = [11, 4, 2, 4];
-export const edgeStyle = e => e.change === 'added' ? 'added' : isDataEdge(e) ? 'var' :
-  e.levelBack ? 'back' : edgeEvidence(e) ? 'candidate' : 'direct';
+export const edgeStyle = (e, change = e.change) => change === 'added' ? 'added' : isDataEdge(e) ? 'var' : 'direct';
 export const EDGE_DASH = [7, 4];
 const dashPeriod = EDGE_DASH[0] + EDGE_DASH[1];
 
@@ -98,6 +106,7 @@ export function buildRoundedSvgPath(pts, radius = 0) {
 
 /** 三个导出入口共用描边；只有整条边的真实端点带箭头。 */
 export function svgEdgeStroke(e, d, color, width, marker, data) {
+  if (e.levelBack) data += ' data-back="true"';
   const path = (geometry, dash, arrows) =>
     `<path d="${geometry}" fill="none" stroke="${color}" stroke-width="${width}"${dash}${arrows} ${data}/>`;
   if (edgeEvidence(e)) return path(d, ` stroke-dasharray="${evidenceDash.join(' ')}" data-evidence="${edgeEvidence(e)}"`, svgMarkers(e, marker));

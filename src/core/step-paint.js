@@ -7,13 +7,14 @@
  * 颜色从不单独传达意思：主链粗、可能的调用空心箭头、回边写着字并从右边进、目录有上边花纹和文字。
  */
 import { FAMILIES } from './frames.js';
+import { midAnchor } from './labels.js';
 
 export const PAPER = '#F7F6F2';
 const INK = '#2C2C2A', TITLE = '#14304D';
 /** 线的颜色 */
-export const LINE = { call: '#4A4944', main: '#111110', back: '#8E3BB8', possible: '#B26A00', against: '#6C6A64' };
+export const LINE = { call: INK, main: '#111110', back: '#8E3BB8', possible: INK, against: '#6C6A64' };
 /** 汇到同一个函数的线，一条一个颜色 */
-export const TONES = ['#1D5FA8', '#0F8579', '#7A6A00', '#A8327A', '#3C7F2A', '#5B52C4'];
+export const TONES = ['#1D5FA8', '#0F8579', '#405270', '#A8327A', '#3C7F2A', '#5B52C4'];
 /** 从这个比例起第二行写全；到 MID 只写周期、数字和 ?；再小只剩函数名，周期移到框外 */
 export const FULL = 0.62, MID = 0.42;
 /** 选中别的时整层降到这个不透明度：函数名与底色的对比度仍在 3:1 以上 */
@@ -134,7 +135,7 @@ export function boxPaint(n, box, { k = 1, measure, say, look = {}, framed = fals
       const small = 9 / k, wide = measure(box.entry, small, 700) + small * 0.8;
       out.push(...chip(box.entry, x - wide - 4 / k, y + h / 2, small, wide, '#0E7490', '#FFFFFF'));
     }
-    if (box.unknown) out.push({ op: 'dot', x: x + w - 3, y: y + 3, r: 2.6 / k, fill: '#D07A00' });
+    if (box.unknown) out.push({ op: 'dot', x: x + w - 3, y: y + 3, r: 2.6 / k, fill: '#185FA5' });
     return out;
   }
   const full = k >= FULL, second = box.fold ? foldNote(box.fold, say) : box.note, big = box.fold && h > 40, row = y + (big ? 29 : h / 2 + (full ? 9.5 : 10));
@@ -142,8 +143,8 @@ export function boxPaint(n, box, { k = 1, measure, say, look = {}, framed = fals
   const size = full ? 12.5 : Math.min(14, 8 / k), line = y + (big ? 14 : h / 2 - (full ? 8 : 8.5));
   const text = middle(title, (s) => measure(s, size, 500), w - 10 - taken - (box.entry ? 6 : 0)), wide = measure(text, size, 500);
   out.push({ op: 'text', x: Math.min(x + w / 2, x + w - 6 - taken - wide / 2), y: line, text, size, weight: 500, align: 'center', fill: INK });
-  if (badge) out.push({ op: 'rect', x: x + w - taken - 2, y: line - 7, w: taken - 2, h: 14, r: 7, fill: '#FFF7EA', stroke: '#C79A55', width: 1 },
-    { op: 'text', x: x + w - 3 - taken / 2, y: line, text: badge, size: 9.5, weight: 600, align: 'center', fill: '#7A4A00' });
+  if (badge) out.push({ op: 'rect', x: x + w - taken - 2, y: line - 7, w: taken - 2, h: 14, r: 7, fill: '#E6F1FB', stroke: '#93B6EA', width: 1 },
+    { op: 'text', x: x + w - 3 - taken / 2, y: line, text: badge, size: 9.5, weight: 600, align: 'center', fill: '#0C447C' });
   out.push(...secondRow(n, box, second, { k, full, y: row, measure, say }));
   if (big) box.fold.files.slice(0, Math.floor((h - 42) / 15)).forEach(([file, count], i, shown) => {
     const rest = i === shown.length - 1 && shown.length < box.fold.files.length, label = rest ? say('fold.files', { n: box.fold.files.length }) : `${file} ${count}`;
@@ -162,7 +163,7 @@ function secondRow(n, box, note, { k, full, y, measure, say }) {
   const put = (text, fill) => { out.push({ op: 'text', x: left, y, text, size, weight: 700, fill }); left += measure(text, size, 700) + 5; };
   if (box.entry) { const w = measure(box.entry, size, 700) + size * 0.8; out.push(...chip(box.entry, left, y, size, w, '#0E7490', '#FFFFFF')); left += w + 4; }
   if (box.digits) { out.push({ op: 'text', x: right, y, text: box.digits, size, weight: 700, align: 'right', fill: '#0B5A70' }); right -= measure(box.digits, size, 700) + 5; }
-  if (box.unknown) put(full ? `?${box.unknown}` : '?', '#8F5200');
+  if (box.unknown) put(full ? `?${box.unknown}` : '?', '#0C447C');
   if (!full) return out;
   if (box.self) put(say('node.selfCall'), LINE.back);
   if (box.callers) {
@@ -200,7 +201,12 @@ export function linePaint(points, look, { k = 1, ink = look.ink, width = look.wi
   const size = head + width * 0.6, half = size * 0.48, base = [tip[0] - dx * size, tip[1] - dy * size], stroke = Math.max(width, 0.7 / k);
   // 线停在箭头底边，空心的箭头里面才是空的
   const shaft = length > size ? [...points.slice(0, -1), base] : points;
-  return [{ op: 'path', points: shaft, stroke: ink, width: stroke, dash: look.dash || [] },
+  const marks = [];
+  if (look.deleted) {
+    const { x, y } = midAnchor(points), s = Math.min(5 / k, 16);
+    for (const dy of [s, -s]) marks.push({ op: 'path', points: [[x - s, y - dy], [x + s, y + dy]], stroke: ink, width: s * 0.44 });
+  }
+  return [{ op: 'path', points: shaft, stroke: ink, width: stroke, dash: look.dash || [] }, ...marks,
     { op: 'path', points: [tip, [base[0] - dy * half, base[1] + dx * half], [base[0] + dy * half, base[1] - dx * half]], close: true, fill: look.hollow ? '#FFFFFF' : ink, ...(look.hollow && { stroke: ink, width: 1.5 }) }];
 }
 
@@ -249,5 +255,9 @@ export function toCanvas(ctx, steps, font) {
 export function linesInOrder(edges) {
   const pairs = new Map();
   for (const e of edges) if (e.points?.length > 1) { const key = `${e.from}\n${e.to}`; if (!pairs.has(key) || e.change === 'added') pairs.set(key, e); }
-  return [...pairs.values()].map((e) => ({ e, look: lineLook(e.step) })).sort((a, b) => a.look.rank - b.look.rank);
+  return [...pairs.values()].map((e) => {
+    const look = lineLook(e.step);
+    if (e.change === 'deleted') look.deleted = true;
+    return { e, look };
+  }).sort((a, b) => a.look.rank - b.look.rank);
 }

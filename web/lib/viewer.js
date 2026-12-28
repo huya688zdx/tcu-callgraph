@@ -12,7 +12,7 @@ import { hitTest, hitTitle, hitEdges, hitHint, hitOwnLabel, selectedEdgeHit, rev
 import { applySelection, pickedBox, nextTrunkPick, nextEndpointPick } from './selection-state.js';
 import { relationRole, roleColor } from './relation-focus.js';
 import { sceneOf } from './scene-index.js';
-import { edgeCaption, edgeDirection, isDataEdge } from './edge-flow.js';
+import { edgeCaption, edgeDirection, edgeBadgeKeys, isDataEdge } from './edge-flow.js';
 import { visibleEdgeLabels } from './edge-labels.js';
 import { labelText } from '/core/labels.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
@@ -52,7 +52,7 @@ const row = (n, { edge = null, role = '', before = '', after = '' } = {}) =>
 const access = (e) => ({ forward: t('offline.write'), reverse: t('offline.read'), both: t('offline.readWrite'), unknown: e.via || '' })[edgeDirection(e)];
 /** 调用方式和把握：宏、指针、手动、推断都和直接调用区分开。 */
 const callKind = (e) => (e.kind === 'macro' ? chip(t('edge.chipMacro')) : e.kind === 'fnptr' ? chip(t('edge.chipFnptr')) : e.manual || e.kind === 'manual' ? chip(t('edge.chipManual')) : '') +
-  (e.inferred ? chip(t('offline.inferred')) : e.levelEvidence ? chip(t('legend.candidate')) : e.resolution === 'possible' ? chip(t('offline.possible')) : '');
+  (e.inferred ? chip(t('offline.inferred')) : '') + edgeBadgeKeys(e).map(key => chip(t(key))).join('');
 const orderLabel = (e) => {
   const label = visibleEdgeLabels(e, view).find(l => l.preset === 'call');
   return label ? labelText(label) : '';

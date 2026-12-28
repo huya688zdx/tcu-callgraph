@@ -9,7 +9,7 @@ function luminance(hex) {
 export function flowPulseColor(lineColor) {
   const l = luminance(lineColor);
   const contrast = color => { const n = luminance(color); return (Math.max(l, n) + 0.05) / (Math.min(l, n) + 0.05); };
-  return ['#FFFFFF', '#00E5FF', '#0B2E6B', '#7C2D12'].sort((a, b) => contrast(b) - contrast(a))[0];
+  return contrast('#FFFFFF') >= contrast('#0B2E6B') ? '#FFFFFF' : '#0B2E6B';
 }
 
 /** 静态重绘时缓存线段长度，动画按实际距离取点。 */

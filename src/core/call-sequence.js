@@ -1,4 +1,4 @@
-import { isAlternative } from './variants.js';
+import { callOrderSite } from './labels.js';
 
 // 同一调用者的调用按求值次序分组：嵌套实参先于外层调用，次序未定的同级实参在同一组。
 const cache = new WeakMap();
@@ -131,7 +131,7 @@ export function callSequence(model, id) {
     if (!call.orderGroup || !callKinds.has(call.kind)) continue;
     const index = call.orderGroup - 1;
     (groups[index] ||= []).push({ to: call.to, name: call.callee, line: call.line, cond: call.cond,
-      ...(call.variants && { variants: call.variants }), ...(isAlternative(call) && { siteId: call.siteId }) });
+      ...(call.variants && { variants: call.variants }), ...(callOrderSite(call) && { siteId: call.siteId }) });
   }
   sequences.set(id, groups);
   return groups;

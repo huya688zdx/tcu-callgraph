@@ -614,16 +614,17 @@ function drawFocusEdges(ctx, scene, focus, area, k) {
     const pts = edgePoints(e);
     if (pts.length < 2 || !pathVisible(pts, area)) continue;
     const style = EDGE_STATES[item.state];
-    const accent = item.color || (item.state === 'relation' ? roleColor(item.role)
-      : ['ai', 'recent', 'hover', 'kept'].includes(item.state) ? null : THEME.node.selected);
-    let ink = edgeInk(e, accent);
+    // 普通点选只加粗原线。仅在不同方向共用干线或追踪路径时，在线外提示方向。
+    const lane = lanes.indexOf(item.role);
+    const band = item.band || item.color || (lane >= 0 ? roleColor(item.role) : null);
+    let ink = edgeInk(e);
     if (item.quiet) ink = mixHex(THEME.bg, ink, item.state === 'trace' ? 0.55 : 0.4);
     const width = Math.max(BASE_LINE, (style.width ? style.width + (item.strong ? 1 : 0) : 1.8) * p);
     // 指向选中函数的箭头排在最后画，和出去的线挤在一起时仍然看得见。
-    const key = [style.rank + (item.strong ? 0.5 : item.quiet ? -0.5 : 0) + (item.role === 'in' ? 0.1 : 0), ink, width, item.band || ''].join('|');
+    const key = [style.rank + (item.strong ? 0.5 : item.quiet ? -0.5 : 0) + (item.role === 'in' ? 0.1 : 0), ink, width, band || ''].join('|');
     let group = groups.get(key);
-    if (!group) groups.set(key, group = { rank: Number(key.split('|')[0]), ink, width, band: item.band, casing: (style.casing || 0) * p, batch: new EdgeBatch() });
-    const lane = lanes.indexOf(item.role), shift = lane < 0 ? 0 : (lane - (lanes.length - 1) / 2) * focusArrow(k, 2.2) * 0.8;
+    if (!group) groups.set(key, group = { rank: Number(key.split('|')[0]), ink, width, band, casing: (style.casing || 0) * p, batch: new EdgeBatch() });
+    const shift = lane < 0 ? 0 : (lane - (lanes.length - 1) / 2) * focusArrow(k, 2.2) * 0.8;
     const path = shift ? shiftPath(pts, shift) : pts;
     group.batch.add(e, { from: back(e.from), to: back(e.to) }, path);
     if (animate && item.flow && !item.quiet && e.change !== 'deleted' && (item.played || THEME.edge.selPulse)) {
@@ -971,12 +972,11 @@ function drawEdge(ctx, e, related, selected, traceColor = null, animated = true,
   const { k } = cam, p = pixel(k), batch = new EdgeBatch();
   batch.add(e);
   const style = selected ? EDGE_STATES[traceColor ? 'trace' : 'selected'] : related ? EDGE_STATES.relation : null;
-  const accent = traceColor || (selected ? THEME.node.selected : related && relationMeta?.role ? roleColor(relationMeta.role) : null);
   const width = style ? Math.max(BASE_LINE, (style.width + (relationMeta?.emphasized ? 1 : 0)) * p) : BASE_LINE;
   ctx.save();
   if (dimmed) ctx.globalAlpha = DIM.under;
-  strokeBatch(ctx, edgeInk(e, accent), batch, { width, arrow: style ? focusArrow(k, width / p) : BASE_ARROW, casing: (style?.casing || 0) * p,
-    band: state.recent?.edges.has(edgeKey(e)) ? RECENT_COLOR : null, k,
+  strokeBatch(ctx, edgeInk(e), batch, { width, arrow: style ? focusArrow(k, width / p) : BASE_ARROW, casing: (style?.casing || 0) * p,
+    band: state.recent?.edges.has(edgeKey(e)) ? RECENT_COLOR : traceColor, k,
     area: { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity } });
   ctx.restore();
 }

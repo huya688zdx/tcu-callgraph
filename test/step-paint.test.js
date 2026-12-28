@@ -120,6 +120,19 @@ test('不看颜色也分得清：主链粗、可能的调用空心箭头、回�
   assert.deepEqual(linesInOrder(v.edges).map(({ e }) => e.to).at(-1), 'Ctrl', '主链画在最上面');
 });
 
+test('步骤视图的主链、回边、候选和汇流线沿用变更色，删除的线带叉', () => {
+  const v = view();
+  v.edges[0].change = 'added';
+  v.edges[1].change = 'deleted';
+  const svg = exportSvg(v);
+  for (const { e, look } of linesInOrder(v.edges)) {
+    const line = svg.split(`data-from="${e.from}" data-to="${e.to}">`)[1].split('</g>')[0];
+    assert.equal(line.match(/stroke="([^"]+)"/)[1], e.change === 'added' ? '#D9303E' : '#2C2C2A');
+    if (e.change === 'deleted') assert.equal(linePaint(e.points, look).length, 4, '线、两笔叉号和箭头');
+    if (e.step.possible) assert.match(line, /fill="#FFFFFF"/);
+  }
+});
+
 test('画布、SVG 和离线页面画的是同一份步骤', () => {
   const v = view(), svg = exportSvg(v);
   for (const n of v.nodes) for (const text of texts(boxPaint(n, n.step, tools))) assert.ok(svg.includes(`>${text.replace('>', '&gt;')}</text>`), text);

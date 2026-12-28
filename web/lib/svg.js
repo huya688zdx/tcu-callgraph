@@ -1,4 +1,4 @@
-import { buildRoundedSvgPath, isDataEdge, svgEdgeStroke, edgeStyle, evidenceColors } from './edge-flow.js';
+import { buildRoundedSvgPath, svgEdgeStroke, edgeStyle } from './edge-flow.js';
 /**
  * 导出：SVG 构建与下载
  * 注意：这里的样式与 render.js 是两套实现，改动样式时两边都要动
@@ -11,21 +11,9 @@ import { sceneOf } from './scene-index.js';
 import { canvasPeriodBadge, periodBadgeSvg, periodContainerStyle, periodSubtitle } from './period-text.js';
 import { deletedEdgeMarkSvg, labelSvg } from '/core/labels.js';
 import { frameTitle, isFurther } from '/core/frames.js';
-import { fitText, namePlan, nodeName, stepInk, stepLook, textWidth } from './paint.js';
+import { fitText, namePlan, nodeName, nodeFill, edgeInk, stepLook, textWidth } from './paint.js';
 import { stepSvg } from '/core/step-svg.js';
 import { nodeTag, nodeTagSvg } from './node-tag.js';
-
-/** 只接受 #RRGGBB：n.color 可经 /api/overlay 落库，导出的 SVG 会被浏览器直接打开 */
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-
-function softTintFill(hex) {
-  if (!HEX_COLOR.test(hex || '')) return hex;
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.round(((n >> 16) & 255) * 0.42 + 255 * 0.58);
-  const g = Math.round(((n >> 8) & 255) * 0.42 + 255 * 0.58);
-  const b = Math.round((n & 255) * 0.42 + 255 * 0.58);
-  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1).toUpperCase()}`;
-}
 
 function buildSVG() {
   const v = state.view;
@@ -71,7 +59,7 @@ function buildSVG() {
   for (const [name, c] of [
     ['dark', THEME.edge.call],
     ['var', THEME.edge.var],
-    ['red', THEME.edge.added], ...Object.entries(evidenceColors),
+    ['red', THEME.edge.added],
   ]) {
     out.push(
       `<marker id="mk-${name}" viewBox="-6 -3.3 6 6.6" refX="0" refY="0" markerWidth="6" markerHeight="6.6" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L-6 3.3L-6 -3.3Z" fill="${c}"/></marker>`
@@ -80,7 +68,7 @@ function buildSVG() {
   out.push('</defs>');
 
   if (v.steps) {
-    out.push(stepSvg(v, { say: t, measure: textWidth, inkOf: stepInk, lookOf: stepLook }));
+    out.push(stepSvg(v, { say: t, measure: textWidth, inkOf: edgeInk, lookOf: stepLook }));
     for (const { label, rect } of labels) out.push(labelSvg(label, rect, THEME.bg));
     return [...out, '</svg>'].join('\n');
   }
@@ -117,7 +105,7 @@ function buildSVG() {
     const e = v.edges[i];
     const d = buildRoundedSvgPath(e.points || [], 0);
     const style = edgeStyle(e);
-    const c = evidenceColors[style] || (style === 'added' ? THEME.edge.added : isDataEdge(e) ? THEME.edge.var : THEME.edge.call);
+    const c = edgeInk(e);
     const mk = 'mk-' + ({ added: 'red', direct: 'dark' }[style] || style);
     out.push(svgEdgeStroke(e, esc(d), c, 1.4, mk, `data-ei="${i}" data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
@@ -129,14 +117,12 @@ function buildSVG() {
     const rx = isVar ? 3 : 8;
     out.push(`<g data-id="${esc(n.id)}">`);
     // 与画布保持一致：按变更分类上色，变量实线框、函数虚线框。
-    const custom = HEX_COLOR.test(n.color || '') ? n.color : '';
-    const baseFill = n.external ? THEME.node.external : THEME.fill[n.change] || THEME.fill.existing;
-    const fill = custom || (THEME.node.tintFill && !n.external ? softTintFill(baseFill) : baseFill);
+    const fill = nodeFill(n);
     out.push(
       `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${rx}" fill="${esc(fill)}" stroke="${n.external ? THEME.node.externalBorder : isVar ? THEME.node.varBorder : THEME.node.border}" stroke-width="1"${(isVar ? THEME.node.varDash : THEME.node.fnDash) ? ' stroke-dasharray="5 3"' : ''}/>`
     );
     if (n.note) {
-      out.push(`<circle cx="${(n.x + 8).toFixed(1)}" cy="${(n.y + 8).toFixed(1)}" r="3.2" fill="#EF9F27"/>`);
+      out.push(`<circle cx="${(n.x + 8).toFixed(1)}" cy="${(n.y + 8).toFixed(1)}" r="3.2" fill="#185FA5"/>`);
     }
     // 副标题与画布一致，优先显示周期。
     const label = names.get(n).lines.join(''), full = names.get(n).full;

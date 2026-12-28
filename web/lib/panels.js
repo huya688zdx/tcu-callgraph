@@ -4,7 +4,7 @@
 import { frameOf, pathOf } from '/core/frames.js';
 import { t } from '../i18n.js';
 import { els, state, esc, edgeKey, nodeById } from './state.js';
-import { callCountChange, edgeCaption, edgeDirection, isDataEdge } from './edge-flow.js';
+import { callCountChange, edgeCaption, edgeDirection, edgeBadgeKeys, isDataEdge } from './edge-flow.js';
 import { visibleCallEdge } from './relation-focus.js';
 import { formatPeriod, nodePeriodBadge, periodCaption } from './period-text.js';
 import { api } from './api.js';
@@ -983,7 +983,7 @@ function impactRoleBadge(node) {
   const automaticRole = node.impactRole === 'direct_change' && node.statusSource === 'manual' ? null : impactRoles[node.impactRole];
   const [style, label] = impactRoles[node.change] || (node.macroImpact && impactRoles.macro_lsb_impact) ||
     (node.periodImpact && impactRoles.period_impact) || automaticRole || (node.context && impactRoles.callee_context) ||
-    (node.impact ? ['impact', 'compare.role.affected'] : ['context', 'status.existing']);
+    (node.impact ? ['impact', 'compare.role.affected'] : ['existing', 'status.existing']);
   return `<span class="compare-badge ${style}" title="${esc(t('compare.role.title'))}">${t(label)}</span>`;
 }
 
@@ -1250,8 +1250,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     const status = e.change && e.change !== 'existing' ? ` · ${statusLabel(e.change)}` : '';
     const arrow = `<span class="rel-dir ${dir}">${dir === 'in' ? '←' : '→'}</span> `;
     const route = visibleCallEdge(e, callsByPeer.get(other) || []);
-    if (route?.levelBack) chip += `<span class="chip fnptr">${esc(t('levels.back'))}</span>`;
-    if (route?.levelEvidence) chip += `<span class="chip">${esc(t(route.levelEvidence === 'unknown' ? 'levels.unknown' : 'offline.possible'))}</span>`;
+    if (route) for (const key of edgeBadgeKeys(route)) chip += `<span class="chip">${esc(t(key))}</span>`;
     const file = e.file || (dir === 'out' ? n.file : nodeById(other)?.file);
     const outside = outsideActive(e.peer?.file || other.split('::')[0]) ? ' outside' : '';
     if (e.absentIn) chip += `<span class="chip" title="${esc(t('definition.absentHint'))}">${esc(absentText(e.absentIn))}</span>`;

@@ -143,7 +143,7 @@ test('各状态在灰度下仍能分开：选中框明显重于其它外框，�
     // 横切一条关系线只经过一次「浅 → 深 → 浅」，没有线芯加光晕的多层结构
     const dark = r.line.map((g) => g < 150);
     assert.equal(dark.filter((d, i) => d && !dark[i - 1]).length, 1, JSON.stringify(r.line));
-    assert.ok(r.mid.b > r.mid.r + 60, '被调用的线用蓝色');
+    assert.ok(Math.max(r.mid.r, r.mid.g, r.mid.b) < 65 && Math.abs(r.mid.b - r.mid.r) < 5, '被调用的既有线保持黑色');
   }
   // 同一条干线上叠多少条，颜色都一样
   const uniform = await run(`T.cam.k = 1; T.selectNode('a'); T.draw(); ${shot} return [at(230, 82), at(330, 162)].map(p => [p.r, p.g, p.b].map(Math.round))`);

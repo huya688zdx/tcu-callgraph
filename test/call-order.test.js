@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { callNumbers, callSequence } from '../src/core/call-sequence.js';
+import { detectTasks } from '../src/core/detect-tasks.js';
+import { displayEdgeLabels, labelText, visibleCallOrderMap } from '../src/core/labels.js';
 import { loadModel } from '../src/core/index.js';
 
 /** 函数体里各调用按求值次序分组后的名字。 */
@@ -57,4 +59,25 @@ test('序号按求值次序连续编号', t => {
   const { model } = order(t, 'send(read());\nfor (; ; step()) send(work());', 'void read(void){} void step(void){} void work(void){} void send(void){}');
   const numbers = callNumbers(callSequence(model, 'a.c::f'));
   assert.deepEqual(Object.fromEntries([...numbers].map(([id, [n]]) => [id.split('::')[1], n])), { read: '1', send: '2', work: '3', step: '4' });
+});
+
+test('函数指针的多个候选只占一个序号，源码、建议和画布不跳号', t => {
+  const { model } = order(t, 'table[i](); done();', `
+    void first(void) {} void second(void) {} void done(void) {}
+    typedef void (*Fn)(void);
+    static const Fn table[2] = { first, second };
+    int i;
+  `);
+  const caller = 'a.c::f', expected = { 'a.c::first': '1', 'a.c::second': '1', 'a.c::done': '2' };
+  const numbers = callNumbers(callSequence(model, caller));
+  assert.deepEqual(Object.fromEntries([...numbers].map(([id, [n]]) => [id, n])), expected);
+  const suggestions = detectTasks(model, caller).suggestions.filter(s => s.kind === 'call');
+  const edges = model._index.outAdj.get(caller).filter(e => e.kind !== 'var');
+  const view = { edges };
+  for (const [id, n] of Object.entries(expected)) {
+    assert.equal(suggestions.find(s => s.to === id)?.text, 'コール順' + n);
+    assert.equal(labelText(displayEdgeLabels(edges.find(e => e.to === id), [], view)[0]), 'コール順' + n);
+  }
+  const separate = edges.filter(e => e.kind === 'fnptr').map((e, i) => ({ ...e, siteId: 'site' + i }));
+  assert.deepEqual([...visibleCallOrderMap({ edges: separate }, caller).values()].map(x => x.order), [1, 2]);
 });

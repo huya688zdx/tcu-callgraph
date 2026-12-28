@@ -1,4 +1,5 @@
-import { isDataEdge, svgEdgeStroke, edgeStyle, evidenceColors } from '../../web/lib/edge-flow.js';
+import { CHANGE_FILL, EDGE_COLORS, NODE_BORDER, EXTERNAL_FILL, isHexColor } from '../../web/lib/graph-colors.js';
+import { isDataEdge, svgEdgeStroke, edgeStyle } from '../../web/lib/edge-flow.js';
 /**
  * 服务端 SVG 导出：与 web/lib/svg.js 的画布样式保持一致。
  *
@@ -56,30 +57,9 @@ export function layoutExportEdgeLabels(view) {
   return placed;
 }
 
-const COLORS = {
-  added: '#D9303E',
-  ...evidenceColors, direct: '#2C2C2A',
-  var: '#2C2C2A',
-  macro: '#D85A30',
-  fnptr: '#7F77DD',
-  manual: '#639922',
-  unknown: '#C9C7BE',
-};
-
-/** 函数框背景色：既存 / 変更 / 追加 / 削除（与 web/lib/state.js 的 CHANGE_FILL 一致） */
-const CHANGE_FILL = {
-  existing: '#CCFFCC',
-  modified: '#FFFF99',
-  added: '#FFCCFF',
-  deleted: '#BFBFBF',
-};
-
-/** 只接受 #RRGGBB：标注里的自定义颜色会被浏览器直接打开，必须挡掉注入 */
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-
 export function exportNodeFill(node) {
-  if (HEX_COLOR.test(node.color || '')) return node.color;
-  return node.external ? '#FAFAF7' : CHANGE_FILL[node.change] || CHANGE_FILL.existing;
+  if (isHexColor(node.color)) return node.color;
+  return node.external ? EXTERNAL_FILL : CHANGE_FILL[node.change] || CHANGE_FILL.existing;
 }
 
 const esc = (s) =>
@@ -148,7 +128,7 @@ export function exportSvg(view, { title = '' } = {}) {
   );
   out.push(`<rect x="${ox}" y="${oy}" width="${W}" height="${H}" fill="#F7F6F2"/>`);
   out.push('<defs>');
-  for (const [k, c] of Object.entries(COLORS)) {
+  for (const [k, c] of Object.entries(EDGE_COLORS)) {
     out.push(
       `<marker id="mk-${k}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/></marker>`
     );
@@ -162,8 +142,8 @@ export function exportSvg(view, { title = '' } = {}) {
   }
 
   if (v.steps) {
-    out.push(stepSvg(v, { say: t, measure: (text, size) => estimateTextWidth(text, size), inkOf: (e) => (e.change === 'added' ? COLORS.added : null),
-      lookOf: (n) => ({ fill: exportNodeFill(n), border: '#3A3A36', dash: [5, 3] }) }));
+    out.push(stepSvg(v, { say: t, measure: (text, size) => estimateTextWidth(text, size), inkOf: (e) => EDGE_COLORS[edgeStyle(e)],
+      lookOf: (n) => ({ fill: exportNodeFill(n), border: NODE_BORDER, dash: [5, 3] }) }));
     for (const { label, rect } of labelRects) out.push(labelSvg(label, rect));
     return [...out, '</svg>'].join('\n');
   }
@@ -200,7 +180,7 @@ export function exportSvg(view, { title = '' } = {}) {
     if (!Array.isArray(e.points) || e.points.length < 2) continue;
     const d = roundedPathD(e.points, 0);
     const style = edgeStyle(e);
-    const c = COLORS[style];
+    const c = EDGE_COLORS[style];
     out.push(svgEdgeStroke(e, esc(d), c, 1.3, `mk-${style}`, `data-from="${esc(e.from)}" data-to="${esc(e.to)}"`));
     if (e.change === 'deleted') out.push(deletedEdgeMarkSvg(e.points, c));
   }
@@ -213,7 +193,7 @@ export function exportSvg(view, { title = '' } = {}) {
     out.push(`<g data-id="${esc(n.id)}">`);
     const fill = exportNodeFill(n);
     out.push(
-      `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${n.kind === 'var' ? 3 : 8}" fill="${esc(fill)}" stroke="#3A3A36" stroke-width="1"${n.kind === 'var' ? '' : ' stroke-dasharray="5 3"'}/>`
+      `<rect x="${n.x.toFixed(1)}" y="${n.y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="${n.kind === 'var' ? 3 : 8}" fill="${esc(fill)}" stroke="${NODE_BORDER}" stroke-width="1"${n.kind === 'var' ? '' : ' stroke-dasharray="5 3"'}/>`
     );
     out.push(
       `<text x="${(n.x + n.w / 2).toFixed(1)}" y="${(n.y + n.h / 2 - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-size="12.5" font-weight="500" fill="#2C2C2A">${name === names[index][0] ? '' : `<title>${esc(name)}</title>`}${esc(names[index][0])}</text>`
