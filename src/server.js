@@ -55,6 +55,7 @@ import {
   testConnection as testAiConnection,
 } from './core/ai-agent.js';
 import { aiTranslator } from './core/ai-messages.js';
+import { gitDataflow, flowForGroup } from './core/ai-git-dataflow.js';
 import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange, selectedGitFiles } from './core/ai-git-scope.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
@@ -1952,39 +1953,7 @@ function gitCallees(model, gitModel, fnIds, { includeNewCalls, down, canAdd, max
   return [...result];
 }
 
-function collectNewlyReferencedVarsAndSources(gitModel, liveModel, fnIds, hidden, pathFilter) {
-  const functions = new Set(fnIds);
-  const refs = new Map();
-  const sources = new Set();
-  const visible = id => !hidden[id] && liveModel._index.byId.has(id) &&
-    !pathFilter?.excludePaths?.some(prefix => fileMatchesPathPrefix(fileOfNodeId(liveModel, id), prefix));
-  const outgoing = gitModel?._index?.outAdj;
-  const edges = outgoing ? fnIds.flatMap(id => outgoing.get(id) || []) : gitModel?.edges || [];
-  for (const edge of edges) {
-    if (edge.kind !== 'var' || edge.change !== 'added' || !functions.has(edge.from) || hidden[edge.from] || !visible(edge.to)) continue;
-    if (!refs.has(edge.to)) {
-      const { id, name, file, line } = liveModel._index.byId.get(edge.to);
-      refs.set(id, { id, name, file, line, via: edge.via, usedBy: [], writers: [] });
-    }
-    const ref = refs.get(edge.to);
-    if (ref.via !== edge.via) ref.via = '读写';
-    if (!ref.usedBy.includes(edge.from)) ref.usedBy.push(edge.from);
-  }
-  for (const ref of refs.values()) {
-    const writers = liveModel._df?.writers?.get(ref.id) ?? (gitModel._index?.inAdj?.get(ref.id) ?? gitModel.edges)
-      .filter(e => e.to === ref.id && e.kind === 'var' && e.change !== 'deleted' && ['写', '读写'].includes(e.via)).map(e => e.from);
-    for (const id of writers) {
-      if (!visible(id) || functions.has(id) || ref.writers.includes(id)) continue;
-      if (!sources.has(id) && sources.size >= 18) continue;
-      sources.add(id);
-      ref.writers.push(id);
-      if (ref.writers.length === 6) break;
-    }
-  }
-  return { varIds: [...refs.keys()], sourceWriterIds: [...sources], newlyReferencedVars: [...refs.values()] };
-}
-
-function changedFunctionScope(model, comparison, changes, isNode, pathFilter = null, { fallbackCallers = false, includeNewCalls = true } = {}) {
+function changedFunctionScope(model, comparison, changes, isNode, pathFilter = null, { fallbackCallers = false, includeNewCalls = true, includeDataflow = true } = {}) {
   const taskRoots = new Set(), functionIds = new Set(changes), variableIds = new Set();
   const untracedIds = [], untracedVersions = [], omittedRelationTargets = new Set();
   const includePaths = normalizePathPrefixes(pathFilter?.includePaths);
@@ -2029,6 +1998,7 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
     for (const adjacency of [model._index.inAdj, model._index.outAdj]) {
       for (const edge of adjacency.get(id) || []) {
         if (edge.change !== 'added' && edge.change !== 'deleted') continue;
+        if (!includeDataflow && edge.kind === 'var') continue;
         if (!includeNewCalls && edge.from === id && edge.change === 'added' && isCallEvidence(edge)) continue;
         const other = edge.from === id ? edge.to : edge.from;
         if (excludePaths.length && excludePaths.some((p) => fileMatchesPathPrefix(fileOfNodeId(model, other), p))) continue;
@@ -2056,7 +2026,7 @@ function omitExpandedPaths(model, page, paths) {
   return omittedFields([...omitted]);
 }
 
-function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [], selectedFiles, includeNewCalls } = {}) {
+function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [], selectedFiles, includeNewCalls, includeDataflow } = {}) {
   // 所有检查在切换画布前完成，失败时不改变工程、预览或时间轴。
   const comparison = p.snapshotId === undefined ? COMPARISON : getMcpChangeSnapshot(p.snapshotId).comparison;
   const entering = comparison && !COMPARISON;
@@ -2107,7 +2077,7 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [],
   const pathFilter = (p.includePaths?.length || p.excludePaths?.length)
     ? { includePaths: p.includePaths, excludePaths: p.excludePaths }
     : null;
-  const scope = changedFunctionScope(model, comparison, changes, isNode, pathFilter, { fallbackCallers: Boolean(p.fallbackCallers), includeNewCalls });
+  const scope = changedFunctionScope(model, comparison, changes, isNode, pathFilter, { fallbackCallers: Boolean(p.fallbackCallers), includeNewCalls, includeDataflow });
   if (changes.length) {
     roots = [...new Set([...scope.taskRoots, ...roots])];
     const rootSet = new Set(roots);
@@ -4063,7 +4033,7 @@ export const server = http.createServer(async (req, res) => {
       };
 
       // 将 Git 改动的函数按调用链、上游 TASK 及共享全局变量做连通分量拆分，互不关联的独立改动分到不同书签。
-      const splitChangedGroups = async (model, fnIds, varIds = []) => {
+      const splitChangedGroups = async (model, fnIds, varIds = [], dataflow = []) => {
         const list = [...new Set(fnIds)].filter((id) => model._index?.byId?.has(id));
         if (list.length <= 1) {
           return list.length ? [{
@@ -4128,12 +4098,12 @@ export const server = http.createServer(async (req, res) => {
             }
           }
           tasksByFn.set(id, fnTasks);
-          if (df?.fnAccess?.has(id)) {
-            const acc = df.fnAccess.get(id);
-            for (const vid of [...(acc.reads?.keys() || []), ...(acc.writes?.keys() || [])]) {
-              claim(`var:${vid}`, id);
-            }
-          }
+        }
+        // 已有读写关系也参与分组。未修改的传递函数可以同时读取一个变量并写入另一个变量。
+        for (const v of dataflow) {
+          const peers = [...v.writers, ...v.readers];
+          const seed = peers.find(id => fnSet.has(id));
+          if (seed) for (const id of peers) claim('fn:' + id, seed);
         }
         const grouped = new Map();
         for (const id of list) {
@@ -4983,10 +4953,12 @@ export const server = http.createServer(async (req, res) => {
           const groupModel = snap?.comparison?.afterModel || snap?.comparison?.model || MODEL;
           if (snap.comparison.model) await ensureAnalysis(groupModel);
           assertActive();
-          const { newlyReferencedVars } = collectNewlyReferencedVarsAndSources(snap.comparison.model, groupModel,
-            analyzed.map(f => f.id), overlay.deleted.nodes);
+          const fnIds = analyzed.map(f => f.id), varIds = changedVars.map(v => v.id);
+          const { dataflow, newlyReferencedVars } = gitDataflow(snap.comparison, fnIds, varIds, {
+            visible: id => !overlay.deleted.nodes[id], worlds: activeWorlds(groupModel),
+          });
           const groups = analyzed.length > 1
-            ? await splitChangedGroups(groupModel, analyzed.map(f => f.id), changedVars.map(v => v.id))
+            ? await splitChangedGroups(groupModel, fnIds, varIds, dataflow)
             : [];
           const pathBranches = analyzed.length
             ? await summarizeVehicleBranches(groupModel, analyzed.map((f) => f.id))
@@ -5013,6 +4985,8 @@ export const server = http.createServer(async (req, res) => {
             ...listPage('changedVars', changedVars, GIT_LIST, offset),
             ...listPage('addedCalls', addedCalls, GIT_LIST, offset),
             ...listPage('newlyReferencedVars', newlyReferencedVars, 40),
+            ...listPage('dataflow', dataflow.map(v => ({ id: v.id, name: v.name, file: v.file, line: v.line,
+              ...listPage('writers', v.writers, 20), ...listPage('readers', v.readers, 20) })), 40, offset),
             ...(pathBranches.length > 1 ? { pathBranches } : {}),
             ...(groups.length > 1 ? {
               isolatedGroupCount: groups.length,
@@ -5021,7 +4995,7 @@ export const server = http.createServer(async (req, res) => {
                 index: g.index,
                 name: g.name,
                 ...listPage('functions', g.fnIds, 12),
-                vars: [...new Set([...g.varIds, ...newlyReferencedVars.filter(v => v.usedBy.some(id => g.fnIds.includes(id))).map(v => v.id)])]
+                vars: [...new Set([...g.varIds, ...flowForGroup(dataflow, g.fnIds, g.varIds).map(v => v.id)])]
                   .map((id) => id.replace(/^var::/, '')),
                 ...listPage('tasks', g.taskIds, 8),
               })),
@@ -5759,6 +5733,7 @@ export const server = http.createServer(async (req, res) => {
           const fromGit = Boolean(gitDraw?.picked || args.fromGit || args.snapshotId !== undefined || args.baseRef !== undefined ||
             args.targetRef !== undefined || args.selectedFiles !== undefined || args.excludeCommits !== undefined);
           const includeNewCalls = fromGit && (args.includeNewCalls ?? !custom);
+          const includeDataflow = fromGit && args.includeDataflow !== false;
           // 本轮用户选中的范围优先。同轮查询已锁定快照时继续使用快照，不能悄悄改查工作区。
           if (fromGit && gitDraw?.refs) args = { ...args, ...gitDraw.refs, snapshotId: args.snapshotId ?? queriedGitSnapshot };
           const hasRefs = args.baseRef !== undefined || args.targetRef !== undefined || args.excludeCommits !== undefined;
@@ -5821,8 +5796,7 @@ export const server = http.createServer(async (req, res) => {
             }
           }
           const groupModel = gitComparison?.afterModel || COMPARISON?.afterModel || MODEL;
-          if (defaultVarIds.length || args.vars?.length || args.groups?.some(g => g.vars?.length) ||
-              gitComparison?.model?.edges.some(e => e.kind === 'var' && e.change === 'added')) {
+          if (includeDataflow || defaultVarIds.length || args.vars?.length || args.groups?.some(g => g.vars?.length)) {
             if (!COMPARISON && MODEL.source !== 'dot') await ensureAnalysis(MODEL);
             if (groupModel !== MODEL) await ensureAnalysis(groupModel);
             assertActive();
@@ -5854,7 +5828,8 @@ export const server = http.createServer(async (req, res) => {
             explicitGroups.push({ name, fnIds: fns.resolved, varIds: vars.resolved, taskNames: [] });
           }
           const fnRes = hasExplicitFns ? resolveGroupSymbols(args.functions, 'fn') : { resolved: filterByPath(defaultFnIds), ambiguous: [], notFound: [] };
-          const varRes = hasExplicitVars ? resolveGroupSymbols(args.vars, 'var') : { resolved: hasExplicitFns ? [] : filterByPath(defaultVarIds), ambiguous: [], notFound: [] };
+          const implicitVars = hasExplicitFns || (fromGit && !includeDataflow) ? [] : filterByPath(defaultVarIds);
+          const varRes = hasExplicitVars ? resolveGroupSymbols(args.vars, 'var') : { resolved: implicitVars, ambiguous: [], notFound: [] };
           // 按改动自动分组时每组各存一个书签，不受一张画布 80 个函数的限制；其余情况先取前 80 个，剩下的在结果里列出。
           const splitting = !custom && !COMPARISON && fromGit && args.splitByGroup !== false && !hasExplicitFns;
           let actualFnIds = custom ? [...new Set(explicitGroups.flatMap(g => g.fnIds))]
@@ -5878,11 +5853,16 @@ export const server = http.createServer(async (req, res) => {
           }
           // 仅勾选了变量定义文件时，用实际读写函数连接变量。读写者只作为上下文，不再从它们寻找其他改动。
           const variableOnly = fromGit && !actualFnIds.length && varIds.length > 0 && !hasExplicitFns && !custom;
+          const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
+          const { dataflow } = includeDataflow || variableOnly ? gitDataflow(gitComparison, actualFnIds, varIds, {
+            live: COMPARISON ? groupModel : MODEL, worlds: activeWorlds(groupModel),
+            visible: id => !hidden[id] && !matchesNodePath(targetModel, id, excludePaths),
+          }) : { dataflow: [] };
+          let contextTruncated = false;
           if (variableOnly) {
-            const df = COMPARISON ? groupModel._df : MODEL._df;
-            const peers = new Set(varIds.flatMap(id => [...(df?.writers.get(id) || []), ...(df?.readers.get(id) || [])]));
-            actualFnIds = [...peers].filter(id => targetModel._index.byId.has(id) && !overlay.deleted.nodes[id] &&
-              !matchesNodePath(targetModel, id, excludePaths)).slice(0, MAX_CANVAS_BATCH);
+            const peers = new Set(dataflow.flatMap(v => [...v.writers, ...v.readers]));
+            contextTruncated = peers.size > MAX_CANVAS_BATCH;
+            actualFnIds = [...peers].slice(0, MAX_CANVAS_BATCH);
           }
           // 支持仅追加全局变量到已有画布
           const currentPage = latestPage();
@@ -5918,7 +5898,7 @@ export const server = http.createServer(async (req, res) => {
             }
           }
           const splitGroups = custom ? explicitGroups : (splitting && !variableOnly && !pureVars && actualFnIds.length > 1)
-            ? await splitChangedGroups(groupModel, actualFnIds, varIds)
+            ? await splitChangedGroups(groupModel, actualFnIds, varIds, dataflow)
             : [];
           assertActive();
           const grouped = splitGroups.length > 1;
@@ -5933,21 +5913,20 @@ export const server = http.createServer(async (req, res) => {
           // 点名要加入的函数以前移出过：先恢复，否则加入以后仍然看不见。
           const removedEarlier = COMPARISON || snapshotId ? [] : [...new Set([...actualFnIds, ...varIds])].filter(id => overlay.deleted.nodes[id]);
           if (removedEarlier.length) write(() => setRemoved({ nodes: removedEarlier }, true, 'ai'));
-          const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
           const isNode = id => targetModel._index.byId.has(id) && !hidden[id] && !targetModel._index.byId.get(id).external;
           const assignedFns = new Set(actualFnIds);
-          let contextTruncated = false;
           for (const g of scopes) {
-            const refs = collectNewlyReferencedVarsAndSources(variableOnly ? null : gitComparison?.model, COMPARISON ? groupModel : MODEL, g.fnIds, hidden, pathFilter);
-            g.varIds = [...new Set([...g.varIds, ...refs.varIds])];
-            // 引用新增只说明多了一条关系。变量是否修改或新增，始终取自变量定义所在的 Git 差分。
-            for (const id of refs.varIds) if (detectedNodeChanges.has(id)) targets.add(id);
+            const flows = flowForGroup(dataflow, g.fnIds, g.varIds);
+            g.varIds = [...new Set([...g.varIds, ...flows.map(v => v.id)])];
+            // 连接函数的变量沿用定义处的差分，不能因新增了读写关系就视为新增变量。
+            for (const v of flows) if (detectedNodeChanges.has(v.id)) targets.add(v.id);
             const capacity = Math.max(0, MAX_CANVAS_BATCH - g.fnIds.length);
             const callees = fromGit && !variableOnly ? gitCallees(COMPARISON ? groupModel : MODEL, gitComparison.model, g.fnIds, {
               includeNewCalls, down, max: capacity,
               canAdd: id => isNode(id) && !assignedFns.has(id) && !matchesNodePath(targetModel, id, excludePaths),
             }) : [];
-            const context = [...new Set([...callees, ...refs.sourceWriterIds.filter(id => !assignedFns.has(id))])];
+            const peers = flows.flatMap(v => [...v.writers, ...v.readers]).filter(id => !assignedFns.has(id));
+            const context = [...new Set([...callees, ...peers])];
             contextTruncated ||= context.length > capacity;
             g.contextIds = context.slice(0, capacity);
             g.callees = callees.slice(0, capacity);
@@ -5989,7 +5968,7 @@ export const server = http.createServer(async (req, res) => {
             };
           let composed;
           let fallbackNote = '';
-          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths, selectedFiles: chosenFiles, includeNewCalls }) };
+          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths, selectedFiles: chosenFiles, includeNewCalls, includeDataflow }) };
           try {
             composed = compose(composePayload, composeOptions);
           } catch (err) {
@@ -6170,7 +6149,7 @@ export const server = http.createServer(async (req, res) => {
             editable: !COMPARISON,
             ...(fromGit && { ...gitRangeOf(gitComparison), ...(!COMPARISON && { colored }),
               ...(excludeColorPaths.length && { excludeColorPaths }), ...(chosenFiles.length && { selectedFiles: chosenFiles }) }),
-            ...(fromGit && { includeNewCalls, ...listPage('downstreamIds', [...new Set(scopes.flatMap(g => g.callees))].filter(id => placed.has(id)), 80) }),
+            ...(fromGit && { includeNewCalls, includeDataflow, ...listPage('downstreamIds', [...new Set(scopes.flatMap(g => g.callees))].filter(id => placed.has(id)), 80) }),
             ...(contextTruncated && { contextTruncated: true, contextNote: tr('git.contextLimit') }),
             addedCount: addedIds.length,
             addedNames: [...new Set(addedNames)].slice(0, 30),
@@ -6254,9 +6233,10 @@ export const server = http.createServer(async (req, res) => {
             ...(remaining && { remainingSuggestions: remaining }), ...(notes.length && { note: notes.join(' ') }),
             ...reviewWriteResult() };
         }
+        const flowModel = name === 'inspect_dataflow' && !COMPARISON && queriedTarget ? queriedTarget : MODEL;
         const toChainStep = (id, edgeKind) => {
           const cleanId = String(id || '');
-          const node = MODEL._index?.byId?.get(cleanId);
+          const node = flowModel._index?.byId?.get(cleanId);
           return {
             id: cleanId,
             name: node?.name || cleanId.replace(/^var::/, '').split('::').pop() || cleanId,
@@ -6268,20 +6248,20 @@ export const server = http.createServer(async (req, res) => {
         const resolveFnOrVar = (raw) => {
           const text = String(raw || '').trim();
           if (!text) return { resolved: [], ambiguous: [], notFound: [] };
-          const exact = MODEL._index?.byId?.get(text);
+          const exact = flowModel._index?.byId?.get(text);
           if (exact && !exact.external) {
             return { resolved: [exact.id], ambiguous: [], notFound: [] };
           }
-          const fnRes = resolveSymbols(MODEL, [text], 'fn');
+          const fnRes = resolveSymbols(flowModel, [text], 'fn');
           if (fnRes.resolved.length || fnRes.ambiguous.length) return fnRes;
-          return resolveSymbols(MODEL, [text], 'var');
+          return resolveSymbols(flowModel, [text], 'var');
         };
         if (name === 'inspect_dataflow') {
           const rawTarget = String(args.target || '').trim();
           if (!rawTarget) return { ok: false, error: tr('flow.target') };
           const maxPaths = Math.max(1, Math.min(20, Math.trunc(Number(args.maxPaths) || 10)));
-          if (!COMPARISON && MODEL.source !== 'dot') {
-            await ensureAnalysis(MODEL);
+          if (!COMPARISON && flowModel.source !== 'dot') {
+            await ensureAnalysis(flowModel);
             assertActive();
           }
           const tRes = resolveFnOrVar(rawTarget);
@@ -6290,11 +6270,11 @@ export const server = http.createServer(async (req, res) => {
               ok: false,
               error: tRes.ambiguous.length ? tr('flow.ambiguous') : tr('flow.missing', { name: rawTarget }),
               ambiguous: tRes.ambiguous,
-              ...missing(MODEL, tRes.notFound),
+              ...missing(flowModel, tRes.notFound),
             };
           }
           const targetId = tRes.resolved[0];
-          const targetNode = MODEL._index?.byId?.get(targetId);
+          const targetNode = flowModel._index?.byId?.get(targetId);
           const rawPeer = typeof args.peer === 'string' ? args.peer.trim() : '';
           if (rawPeer) {
             const pRes = resolveFnOrVar(rawPeer);
@@ -6303,13 +6283,13 @@ export const server = http.createServer(async (req, res) => {
                 ok: false,
                 error: pRes.ambiguous.length ? tr('flow.ambiguousPeer') : tr('flow.noPeer', { peer: rawPeer }),
                 ambiguous: pRes.ambiguous,
-                ...missing(MODEL, pRes.notFound),
+                ...missing(flowModel, pRes.notFound),
               };
             }
             const peerId = pRes.resolved[0];
             if (peerId === targetId) return { ok: false, error: tr('flow.same') };
-            const peerNode = MODEL._index?.byId?.get(peerId);
-            const df = await (COMPARISON ? comparisonPairDataflow(COMPARISON, targetId, peerId) : pairDataflow(MODEL, targetId, peerId));
+            const peerNode = flowModel._index?.byId?.get(peerId);
+            const df = await (COMPARISON ? comparisonPairDataflow(COMPARISON, targetId, peerId) : pairDataflow(flowModel, targetId, peerId));
             assertActive();
             const pathTotal = df.paths?.length || 0, rwPaths = (df.paths || []).slice(0, maxPaths);
             const sharedVars = variablesOnPaths(df, rwPaths).slice(0, 20);
@@ -6321,6 +6301,7 @@ export const server = http.createServer(async (req, res) => {
             }));
             return {
               ok: true,
+              ...(flowModel !== MODEL && { snapshotId: queriedGitSnapshot, ...queriedRange }),
               target: targetId,
               targetName: targetNode?.name || targetId,
               peer: peerId,
@@ -6339,7 +6320,7 @@ export const server = http.createServer(async (req, res) => {
           const touchedPeerIds = new Set();
           let cut = false;
           for (const d of dirs) {
-            const resDf = await (COMPARISON ? comparisonDataflow(COMPARISON, targetId, d) : dataflowFor(MODEL, targetId, d));
+            const resDf = await (COMPARISON ? comparisonDataflow(COMPARISON, targetId, d) : dataflowFor(flowModel, targetId, d));
             assertActive();
             cut ||= Boolean(resDf.truncated || resDf.vars?.some(v => v.truncated) || (targetNode?.kind !== 'var' && resDf.vars?.length >= 16));
             const own = (resDf.edges || []).map(e => ({ ...e, dir: d }));
@@ -6364,14 +6345,15 @@ export const server = http.createServer(async (req, res) => {
             });
           }
           // 不同周期的任务同时读写、又没有找到保护：会不会真的撞上只是推断，没有运行记录。
-          const across = !COMPARISON && targetNode?.kind === 'var' ? withTaskPeriods([targetNode], MODEL)[0]?.crossPeriod : null;
+          const across = !COMPARISON && targetNode?.kind === 'var' ? withTaskPeriods([targetNode], flowModel)[0]?.crossPeriod : null;
           return {
             ...(across && !across.protected && { _step: { facts: { uncertain: [{ cert: 'inferred', kind: 'race' }] } } }),
             ok: true,
+            ...(flowModel !== MODEL && { snapshotId: queriedGitSnapshot, ...queriedRange }),
             target: targetId,
             targetName: targetNode?.name || targetId,
             dir,
-            ...accessSummary(COMPARISON ? [COMPARISON.beforeModel, COMPARISON.afterModel] : [MODEL], targetId, dir, cut, listOffset(args)),
+            ...accessSummary(COMPARISON ? [COMPARISON.beforeModel, COMPARISON.afterModel] : [flowModel], targetId, dir, cut, listOffset(args)),
             vars: [...touchedVarIds].slice(0, 20).map((id) => toChainStep(id)),
             peers: [...touchedPeerIds].slice(0, 20).map((id) => toChainStep(id)),
             edges: allEdges,

@@ -537,3 +537,110 @@ test('只选变量定义文件，带入既存读写函数，不扩大到它们�
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(states(await view()), { Io: 'existing', Shift: 'existing', Demand: 'modified', NewValue: 'added' });
 });
+
+async function flowFixture(t, change) {
+  const bench = await fixture(t, false);
+  const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]);
+  const original = {
+    'shared/signals.c': 'int Raw;\nint Filtered;\nint Status;\nint Limit;\n',
+    'source.c': 'void Sample(void) { Raw = 1; }\n',
+    'middle.c': 'void Convert(void) { Filtered = Raw + 1; }\n',
+    'sink.c': 'void Display(void) { int rpm = Filtered + 1; }\n',
+    'alarm.c': 'void Alarm(void) { int alarm = Status; }\n',
+  };
+  bench.write(original);
+  git('add', '-A');
+  git('commit', '-qm', 'original dataflow');
+  bench.write(change(original));
+  git('add', '-A');
+  git('commit', '-qm', 'changed dataflow');
+  return bench;
+}
+const accessEdges = view => view.edges.filter(e => e.kind === 'var')
+  .map(e => [e.from.split('::').at(-1), e.to.split('::').at(-1), e.via, e.change]).sort();
+const signalEdges = [
+  ['Convert', 'Filtered', '写', 'existing'], ['Convert', 'Raw', '读', 'existing'],
+  ['Display', 'Filtered', '读', 'existing'], ['Sample', 'Raw', '写', 'existing'],
+];
+
+test('三个没有调用关系的改动函数通过两个既存全局变量连起来，查询、自动分组和画布一致', async t => {
+  const bench = await flowFixture(t, files => ({
+    'source.c': files['source.c'].replace('1', '2'),
+    'middle.c': files['middle.c'].replace('1', '3'),
+    'sink.c': files['sink.c'].replace('1', '4'),
+  }));
+  const { outputs: [query, trace, added], requests } = await bench.runSteps([
+    [['get_git_changes', range]],
+    [['inspect_dataflow', { target: 'Sample', peer: 'Display' }]],
+    [['add_to_canvas', { fromGit: true }]],
+  ], prompt);
+  assert.equal(trace.ok, true, JSON.stringify(trace));
+  assert.equal(trace.snapshotId, query.snapshotId);
+  assert.deepEqual(trace.rwPaths[0].nodes, ['source.c::Sample', 'var::Raw', 'middle.c::Convert', 'var::Filtered', 'sink.c::Display']);
+  const schema = requests[0].tools.find(t => t.function.name === 'add_to_canvas').function.parameters.properties;
+  assert.equal(schema.includeDataflow.type, 'boolean');
+  assert.equal(added.ok, true, JSON.stringify(added));
+  assert.equal(added.bookmarks, undefined);
+  const graph = await bench.view();
+  assert.deepEqual(states(graph), { Sample: 'modified', Convert: 'modified', Display: 'modified', Raw: 'existing', Filtered: 'existing' });
+  assert.deepEqual(accessEdges(graph), signalEdges);
+  assert.equal(graph.edges.length, 4);
+  assert.deepEqual(query.changedVars, []);
+  assert.deepEqual(query.newlyReferencedVars, []);
+  assert.deepEqual(query.dataflow.map(v => [v.name, v.writers, v.readers]).sort(), [
+    ['Filtered', ['middle.c::Convert'], ['sink.c::Display']], ['Raw', ['source.c::Sample'], ['middle.c::Convert']],
+  ]);
+  assert.ok((await bench.draw({ ...range, functions: ['Sample', 'Convert', 'Display'] })).ok);
+  assert.deepEqual(accessEdges(await bench.view()), signalEdges);
+  assert.ok((await bench.draw({ ...range, includeDataflow: false })).ok);
+  assert.deepEqual(states(await bench.view()), { Sample: 'modified', Convert: 'modified', Display: 'modified' });
+});
+
+test('两端修改，中间传递函数未变，跨文件数据流保留既存中间节点，排除路径后不会自动补回', async t => {
+  const bench = await flowFixture(t, files => ({
+    'source.c': files['source.c'].replace('1', '2'),
+    'sink.c': files['sink.c'].replace('1', '7'),
+  }));
+  const result = await bench.draw({ ...range, splitByGroup: true, selectedFiles: ['source.c', 'sink.c'] });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.bookmarks, undefined);
+  const graph = await bench.view();
+  assert.deepEqual(states(graph), { Sample: 'modified', Convert: 'existing', Display: 'modified', Raw: 'existing', Filtered: 'existing' });
+  assert.deepEqual(accessEdges(graph), signalEdges);
+  assert.ok((await bench.draw({ ...range, excludePaths: ['shared'] })).ok);
+  assert.deepEqual(states(await bench.view()), { Sample: 'modified', Display: 'modified' });
+});
+
+test('只新增写入关系时也补齐既存读取者，变量和读取关系保持既存', async t => {
+  const bench = await flowFixture(t, files => ({ 'source.c': files['source.c'].replace('Raw = 1;', 'Raw = 1; Status = 1;') }));
+  const result = await bench.draw(range);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const graph = await bench.view();
+  assert.deepEqual(states(graph), { Sample: 'modified', Alarm: 'existing', Status: 'existing' });
+  assert.deepEqual(accessEdges(graph), [['Alarm', 'Status', '读', 'existing'], ['Sample', 'Status', '写', 'added']]);
+});
+
+test('间接写入结构体成员只补齐读取同一成员的函数，其他成员不串入', async t => {
+  const bench = await fixture(t, false);
+  const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=test@example.invalid', ...args]);
+  const original = [
+    'typedef struct { int rpm, flag; } Sensor;',
+    'Sensor state;',
+    'void Update(void) { Sensor *p = &state; p->rpm = 1; }',
+    'int Rpm(void) { const Sensor *p = &state; return p->rpm; }',
+    'int Flag(void) { return state.flag; }',
+  ].join('\n') + '\n';
+  bench.write({ 'unit.c': original });
+  git('add', '-A');
+  git('commit', '-qm', 'original members');
+  bench.write({ 'unit.c': original.replace('rpm = 1', 'rpm = 2') });
+  git('commit', '-qam', 'changed write');
+  const { outputs: [query, result] } = await bench.runSteps([
+    [['get_git_changes', range]], [['add_to_canvas', { fromGit: true }]],
+  ], prompt);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(query.dataflow.map(v => v.readers), [['unit.c::Rpm']]);
+  const graph = await bench.view();
+  assert.deepEqual(states(graph), { Update: 'modified', state: 'existing', Rpm: 'existing' });
+  assert.deepEqual(accessEdges(graph), [['Rpm', 'state', '读', 'existing'], ['Update', 'state', '写', 'existing']]);
+});

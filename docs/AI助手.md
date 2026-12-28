@@ -308,7 +308,9 @@ token 估算前后端共用 `ai-tokens.js`，权重由六个常用分词器实�
 
 `get_git_changes` 会在 `addedCalls` 里列出所选改动函数新增的调用关系和调用次数增量。助手可以在画布为空时调用 `trace_upstream`，传入 `{"functions":["Control"],"direction":"both","depth":2}` 检查上游和两层下游。普通画布在同一轮 Git 查询后使用所选目标版本的调用图。需要源码证据时还可以使用 `read_function` 核对当前工程。
 
-- `add_to_canvas({fromGit:true})` 默认补齐上游 TASK 和改动函数里能确定的新增直接调用。目标函数之前已存在时，新增调用不会把它标成新增函数。
+- `add_to_canvas({fromGit:true})` 默认补齐上游 TASK、改动函数里能确定的新增直接调用和相关的全局变量读写关系。目标函数之前已存在时，新增调用不会把它标成新增函数。
+- `get_git_changes` 的 `dataflow` 列出相关全局变量和写入、读取它们的函数。即使变量定义和读写关系没变，只要它们连接所选改动函数，画布也会保留这些变量。比如采样函数写原始值，转换函数读原始值再写结果，显示函数读结果，三个函数可通过两个变量出现在同一张图里。
+- 同轮 `inspect_dataflow` 在所选目标版本上核对读写路径。仅查看调用关系可传 `includeDataflow:false`，手动指定的 `vars` 仍会保留。
 - `includeTasks:false` 关闭上游补齐。`includeNewCalls:false` 关闭新增调用补齐。显式指定 `groups` 时默认不补调用，可主动开启。
 - 要追踪已有调用和新增调用，可设置 `down:1` 到 `down:3`。展开从所选函数出发，避免把上游 TASK 的其他分支也带入。每组最多 80 个函数，超限时查看 `contextTruncated` 或 `notAdded` 并分批添加。
 

@@ -303,6 +303,7 @@ const buildToolDefinitions = tr => [
         bookmarkName: { type: 'string', description: tr('tool.add_to_canvas.bookmarkName') },
         includeTasks: { type: 'boolean', description: tr('tool.add_to_canvas.includeTasks') },
         includeNewCalls: { type: 'boolean', description: tr('tool.add_to_canvas.includeNewCalls') },
+        includeDataflow: { type: 'boolean', description: tr('tool.add_to_canvas.includeDataflow') },
         up: { type: 'integer', description: tr('tool.add_to_canvas.up') },
         down: { type: 'integer', description: tr('tool.add_to_canvas.down') },
         reason: { type: 'string', description: tr('tool.add_to_canvas.reason') },
@@ -1406,7 +1407,7 @@ function summarizeToolResult(name, result, tr) {
 }
 
 const DIGEST_FIELDS = [
-  'snapshotId', 'baseRef', 'targetRef', 'excludeCommits', 'selectedFiles', 'keywords', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup', 'includeTasks', 'includeNewCalls', 'down', 'downstreamIds',
+  'snapshotId', 'baseRef', 'targetRef', 'excludeCommits', 'selectedFiles', 'keywords', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup', 'includeTasks', 'includeNewCalls', 'includeDataflow', 'down', 'downstreamIds',
   'id', 'file', 'pathBranches', 'needsVehicleChoice', 'isolatedGroups', 'changedFunctions', 'changedFiles', 'changedVars',
   'roots', 'matches', 'upstreamChains', 'applied', 'removed', 'bookmarks', 'edgeKeys', 'error',
   'action', 'axis', 'updatedCount', 'positions', 'target', 'peer', 'direction', 'title',
