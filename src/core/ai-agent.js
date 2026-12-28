@@ -171,6 +171,8 @@ const buildToolDefinitions = tr => [
         baseRef: { type: 'string', description: tr('tool.get_git_changes.baseRef') },
         targetRef: { type: 'string', description: tr('tool.get_git_changes.targetRef') },
         keywords: { type: 'array', items: { type: 'string' }, maxItems: 12, description: tr('tool.get_git_changes.keywords') },
+        excludeCommits: { type: 'array', items: { type: 'string' }, description: tr('tool.get_git_changes.excludeCommits') },
+        selectedFiles: { type: 'array', items: { type: 'string' }, minItems: 1, description: tr('tool.get_git_changes.selectedFiles') },
         offset: { type: 'integer', minimum: 0, description: tr('tool.offset') },
       },
     },
@@ -285,6 +287,8 @@ const buildToolDefinitions = tr => [
         baseRef: { type: 'string', description: tr('tool.get_git_changes.baseRef') },
         targetRef: { type: 'string', description: tr('tool.get_git_changes.targetRef') },
         keywords: { type: 'array', items: { type: 'string' }, maxItems: 12, description: tr('tool.get_git_changes.keywords') },
+        excludeCommits: { type: 'array', items: { type: 'string' }, description: tr('tool.get_git_changes.excludeCommits') },
+        selectedFiles: { type: 'array', items: { type: 'string' }, minItems: 1, description: tr('tool.get_git_changes.selectedFiles') },
         snapshotId: { type: 'string', description: tr('tool.add_to_canvas.snapshotId') },
         includePaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.includePaths') },
         excludePaths: { type: 'array', items: { type: 'string' }, description: tr('tool.add_to_canvas.excludePaths') },
@@ -298,6 +302,7 @@ const buildToolDefinitions = tr => [
         } }, description: tr('tool.add_to_canvas.groups') },
         bookmarkName: { type: 'string', description: tr('tool.add_to_canvas.bookmarkName') },
         includeTasks: { type: 'boolean', description: tr('tool.add_to_canvas.includeTasks') },
+        includeNewCalls: { type: 'boolean', description: tr('tool.add_to_canvas.includeNewCalls') },
         up: { type: 'integer', description: tr('tool.add_to_canvas.up') },
         down: { type: 'integer', description: tr('tool.add_to_canvas.down') },
         reason: { type: 'string', description: tr('tool.add_to_canvas.reason') },
@@ -824,7 +829,13 @@ function canvasSystemPrompt(context, tr) {
   } else if (context.isGitRepo) {
     ctxLines.push(tr('clean'));
   }
-  if (context.gitDraw?.refs) ctxLines.push(tr('git.selected', context.gitDraw.refs));
+  if (context.gitDraw?.refs) {
+    ctxLines.push(tr('git.selected', context.gitDraw.refs));
+    if (context.gitDraw.picked) {
+      const { excludeCommits, selectedFiles } = context.gitDraw.refs;
+      ctxLines.push(tr('git.filters', { commits: excludeCommits.length, files: selectedFiles?.length ?? '*' }));
+    }
+  }
   if (context.gitDraw?.part) ctxLines.push(tr('git.topic', { part: context.gitDraw.part }));
   if (context.tasks?.length) {
     ctxLines.push(tr('tasks', { tasks: context.tasks.slice(0, 10).join(', ') }));
@@ -1395,7 +1406,7 @@ function summarizeToolResult(name, result, tr) {
 }
 
 const DIGEST_FIELDS = [
-  'snapshotId', 'baseRef', 'targetRef', 'keywords', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup',
+  'snapshotId', 'baseRef', 'targetRef', 'excludeCommits', 'selectedFiles', 'keywords', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup', 'includeTasks', 'includeNewCalls', 'down', 'downstreamIds',
   'id', 'file', 'pathBranches', 'needsVehicleChoice', 'isolatedGroups', 'changedFunctions', 'changedFiles', 'changedVars',
   'roots', 'matches', 'upstreamChains', 'applied', 'removed', 'bookmarks', 'edgeKeys', 'error',
   'action', 'axis', 'updatedCount', 'positions', 'target', 'peer', 'direction', 'title',

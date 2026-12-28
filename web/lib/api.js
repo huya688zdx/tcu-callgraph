@@ -132,7 +132,8 @@ export const api = {
   removeProject: (id) => post('/api/projects/remove', { id }),
   /** 切换工程：传 id 或绝对路径，服务端重新解析并整体替换会话状态 */
   switchProject: (body) => post('/api/switch', body, { timeout: ANALYSIS_TIMEOUT }),
-  gitStatus: () => get('/api/git/status'),
+  gitStatus: (firstParent = false) => get(firstParent === true ? '/api/git/status?firstParent=1' : '/api/git/status'),
+  gitSelectionFiles: body => post('/api/git/selection-files', body, { timeout: ANALYSIS_TIMEOUT }),
   compare: (body) => post('/api/compare', body, { timeout: ANALYSIS_TIMEOUT }),
   applyComparison: (body) => post('/api/compare/apply', body, { timeout: ANALYSIS_TIMEOUT }),
   comparisonStatus: (body) => post('/api/compare/status', body),

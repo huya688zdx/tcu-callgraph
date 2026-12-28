@@ -668,6 +668,14 @@ export function openStore({ dbPath, userData } = {}) {
       `INSERT INTO event (project_id, ts, seq, actor, op, target, before, after, ctx)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ),
+    changeHistory: db.prepare(
+      `SELECT op, target, actor, json_extract(ctx, '$.changesetId') AS turn,
+              json_extract(before, '$.change') AS prior, json_extract(after, '$.change') AS current
+       FROM event WHERE project_id = ? AND op IN ('node.annotate', 'edge.annotate')
+         AND target IN (SELECT value FROM json_each(?))
+         AND json_extract(before, '$.change') IS NOT json_extract(after, '$.change')
+       ORDER BY id DESC`
+    ),
     edgeLabelHistory: db.prepare(
       `SELECT target, actor, before, after FROM event
        WHERE project_id = ? AND op = 'edge.annotate' AND target IN (SELECT value FROM json_each(?))
@@ -872,6 +880,31 @@ export function openStore({ dbPath, userData } = {}) {
         if (!pending.size) break;
       }
       return ai;
+    },
+
+    /** 追溯本地助手自动写入的差分分类。只撤回连续的自动分类，不改人工颜色、备注或连线标签。 */
+    priorGitChanges(projectId, entries) {
+      const pending = new Map(entries.map(item => [item.target, item]));
+      const restored = new Map();
+      if (!pending.size) return [];
+      const undone = new Map();
+      for (const row of q.changeHistory.iterate(projectId, str([...pending.keys()]))) {
+        const item = pending.get(row.target);
+        if (!item || row.op !== item.kind + '.annotate') continue;
+        if (row.turn && !undone.has(row.turn)) undone.set(row.turn, this.changesetUndone(projectId, row.turn));
+        if (undone.get(row.turn)) continue;
+        // 只有本地助手的画布写入会登记 changesetId，手工标注与独立的 MCP 标注都要保留。
+        if (row.actor !== 'ai' || !row.turn || item.change !== row.current) {
+          pending.delete(row.target);
+        } else {
+          const prior = { ...item, change: row.prior };
+          restored.set(row.target, prior);
+          if (row.prior == null) pending.delete(row.target);
+          else pending.set(row.target, prior);
+        }
+        if (!pending.size) break;
+      }
+      return [...restored.values()];
     },
 
     getAnnotation(projectId, kind, targetId) {

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { aiTranslator } from '../src/core/ai-messages.js';
 import { gitDrawIntent } from '../src/core/ai-git-scope.js';
+import { pickedRange } from '../web/lib/ai-git-picker.js';
 import { getLang, setLang, t as translate } from '../web/i18n.js';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 
@@ -29,7 +30,7 @@ async function fixture(t, dirty = true) {
   if (dirty) bench.write({ 'app.c': app.replace('Local(void) {}', 'Local(void) { int only_here = 1; }') });
   const view = async () => {
     const { page } = await bench.get('/api/page');
-    return (await bench.post('/api/view?up=0&down=0', page)).json();
+    return (await bench.post('/api/view?up=' + page.up + '&down=' + page.down, page)).json();
   };
   return { ...bench, view, draw: args => bench.one('add_to_canvas', { ...add, ...args }, prompt) };
 }
@@ -37,7 +38,7 @@ const states = view => Object.fromEntries(view.nodes.map(n => [n.name, n.change 
 
 test('指定提交区间在干净工作区也能给所选函数和新增连线上色', async t => {
   const { draw, view } = await fixture(t, false);
-  const result = await draw({ ...range, functions: ['Entry', 'Added'] });
+  const result = await draw({ ...range, functions: ['Entry', 'Added'], includeNewCalls: false });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.editable, true);
   assert.equal(result.targetRef, 'HEAD');
@@ -69,7 +70,7 @@ test('快照与引用冲突或快照过期时不退回工作区，不改画布',
   assert.equal((await draw({ snapshotId, targetRef: 'WORKTREE' })).ok, false);
   assert.equal((await draw({ snapshotId: 'expired' })).ok, false);
   assert.deepEqual(await get('/api/page?saved=1'), before);
-  const result = await draw({ snapshotId, functions: ['Entry', 'Local'] });
+  const result = await draw({ snapshotId, functions: ['Entry', 'Local'], includeNewCalls: false });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.targetRef, 'HEAD');
 });
@@ -77,7 +78,7 @@ test('快照与引用冲突或快照过期时不退回工作区，不改画布',
 test('不指定区间仍使用工作区，追加不会给未点名的旧节点上色', async t => {
   const { one, draw, view } = await fixture(t);
   await one('add_to_canvas', { functions: ['Context'], includeTasks: false }, prompt);
-  const result = await draw({ ...range, functions: ['Entry'], mode: 'add' });
+  const result = await draw({ ...range, functions: ['Entry'], mode: 'add', includeNewCalls: false });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(states(await view()), { Context: 'existing', Entry: 'modified' });
   const worktree = await draw({});
@@ -126,7 +127,7 @@ test('工作区有修改时，空的已提交区间不回退；同一快照可�
   assert.doesNotMatch(empty.error, /工作区|WORKTREE/);
   assert.deepEqual(await get('/api/page?saved=1'), before);
   const changes = await one('get_git_changes', range);
-  const result = await draw({ ...range, snapshotId: changes.snapshotId, functions: ['Entry', 'Context'], vars: ['g_state'] });
+  const result = await draw({ ...range, snapshotId: changes.snapshotId, functions: ['Entry', 'Context'], vars: ['g_state'], includeNewCalls: false });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(states(await view()), { Entry: 'modified', Context: 'modified', g_state: 'modified' });
 });
@@ -282,4 +283,257 @@ for (const manual of [false, true]) test('浏览器从 Git 开始，' + (manual 
   const graph = states(await bench.view());
   if (manual) assert.deepEqual(graph, { Context: 'modified', g_state: 'modified' });
   else assert.equal(graph.Entry, 'modified');
+});
+
+// 同一份差分里，函数新增了对变量的引用，变量本身可能是修改、新增或既存。
+async function ioFixture(t) {
+  const bench = await fixture(t, false);
+  const commit = message => {
+    const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]);
+    git('add', '-A');
+    git('commit', '-qm', message);
+  };
+  bench.write({
+    'app/io/ctrl.c': 'int IoStatus = 0;\nvoid Io(void) {}\n',
+    'app/shared/data.c': 'int Demand = 0;\nint AlreadyThere = 0;\n',
+    'app/io2/shift.c': 'void Shift(void) {}\n',
+  });
+  commit('original');
+  bench.write({
+    'app/io/ctrl.c': 'int IoStatus = 1;\nvoid Io(void) { IoStatus = Demand; }\nvoid IoNew(void) {}\n',
+    'app/shared/data.c': 'int Demand = 2;\nint AlreadyThere = 0;\nint NewValue = 3;\n',
+    'app/io2/shift.c': 'void Shift(void) { Demand++; Io(); IoNew(); NewValue = AlreadyThere; }\n',
+  });
+  commit('change');
+  return bench;
+}
+const omitIoColor = { ...range, functions: ['Io', 'IoNew', 'Shift'], excludeColorPaths: ['app/io'] };
+const ioStates = { Io: 'existing', IoNew: 'existing', IoStatus: 'existing',
+  Shift: 'modified', Demand: 'modified', NewValue: 'added', AlreadyThere: 'existing' };
+
+test('指定函数时，自动带入的变量按定义差分着色，IO 路径只跳过自己的节点与相连边', async t => {
+  const { draw, view, run } = await ioFixture(t);
+  const { outputs: [changes], events } = await run([['get_git_changes', range]]);
+  assert.equal(changes?.ok, true, JSON.stringify({ changes, events }));
+  assert.equal(changes.changedVars.find(v => v.name === 'Demand').change, 'modified');
+  const result = await draw({ ...omitIoColor, snapshotId: changes.snapshotId });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const graph = await view();
+  assert.deepEqual(states(graph), ioStates);
+  assert.equal(result.colored.nodes, 3);
+  assert.ok(graph.edges.some(e => e.from.includes('io2/') && e.to === 'var::Demand' && e.change === 'added'));
+  assert.ok(graph.edges.filter(e => e.from.includes('app/io/') || e.to.includes('app/io/')).every(e => e.change === 'existing'));
+});
+
+test('重复从 Git 画图再排除 IO 颜色，清除上次 Git 着色，保留人工状态、颜色、标签', async t => {
+  const { draw, view, post } = await ioFixture(t);
+  assert.ok((await draw(range)).ok);
+  const before = await view();
+  assert.equal(states(before).IoNew, 'added');
+  assert.equal(states(before).IoStatus, 'modified');
+  const link = before.edges.find(e => e.to.endsWith('::IoNew'));
+  assert.equal(link.change, 'added');
+  const key = link.from + '->' + link.to + ':' + link.line;
+  assert.ok((await post('/api/overlay', { edgeKey: key, data: { labels: [{ preset: 'task', text: 'TASK:10ms' }] } })).ok);
+  assert.ok((await post('/api/overlay', { nodeId: 'app/io/ctrl.c::Io', data: { change: 'added', note: '人工保留', color: '#FFCCFF' } })).ok);
+  const result = await draw({ ...omitIoColor, excludeColorPaths: ['APP\\IO\\'] });
+  assert.ok(result.ok, JSON.stringify(result));
+  const graph = await view();
+  assert.deepEqual(states(graph), { ...ioStates, Io: 'added' });
+  const manual = graph.nodes.find(n => n.name === 'Io');
+  assert.deepEqual([manual.note, manual.color], ['人工保留', '#FFCCFF']);
+  const edge = graph.edges.find(e => e.to === link.to);
+  assert.equal(edge.change, 'existing');
+  assert.equal(edge.labels[0].text, 'TASK:10ms');
+  assert.ok(graph.edges.filter(e => e.from.includes('app/io/')).every(e => e.change === 'existing'));
+});
+
+test('先同步公共库再开发，保留相关库函数为既存绿，目录外新增变量为紫色，撤销可以恢复', async t => {
+  const { dir, write, run, draw, view, post } = await fixture(t, false);
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=test@example.invalid', ...args]);
+  write({ 'app/io/common.c': 'extern int CtlInput;\nvoid LibRead(void) { int x = CtlInput; }\nvoid Unrelated(void) {}\n' });
+  git('add', '-A');
+  git('commit', '-qm', 'sync library');
+  write({ 'app/ctl/input.c': 'int CtlInput = 0;\nvoid CtlRun(void) { LibRead(); }\n' });
+  git('add', '-A');
+  git('commit', '-qm', 'add control');
+  const args = { ...add, baseRef: 'HEAD~2', targetRef: 'HEAD', functions: ['CtlRun', 'LibRead'] };
+  assert.ok((await draw(args)).ok);
+  const before = await view();
+  assert.equal(states(before).LibRead, 'added');
+  const { outputs: [result], changeset } = await run([['add_to_canvas', { ...args, excludeColorPaths: ['app/io'] }]], prompt);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const graph = await view();
+  assert.deepEqual(states(graph), { CtlRun: 'added', LibRead: 'existing', CtlInput: 'added' });
+  const { exportNodeFill } = await import('../src/core/export-svg.js');
+  assert.deepEqual(Object.fromEntries(graph.nodes.map(n => [n.name, exportNodeFill(n)])), {
+    CtlRun: '#FFCCFF', LibRead: '#CCFFCC', CtlInput: '#FFCCFF',
+  });
+  assert.equal(graph.edges.length, 2);
+  assert.ok(graph.edges.every(e => e.change === 'existing'));
+  assert.ok(changeset);
+  const undo = await post('/api/ai/undo-changeset', { changesetId: changeset });
+  assert.equal(undo.status, 200);
+  assert.deepEqual(states(await view()), states(before));
+  assert.ok((await draw({ ...args, excludeColorPaths: ['app/io'] })).ok);
+  assert.deepEqual(states(await view()), states(graph));
+});
+
+test('区间端点跟随勾选项，工作区可单选或跨过中间提交，首笔提交以空树为起点', () => {
+  const history = ['C', 'B', 'A'].map(sha => ({ sha }));
+  assert.equal(pickedRange(history, [], false), null);
+  assert.deepEqual(pickedRange(history, [], true), { baseRef: 'C', targetRef: 'WORKTREE', excludeCommits: [] });
+  assert.deepEqual(pickedRange(history, [1], false), { baseRef: 'A', targetRef: 'B', excludeCommits: [] });
+  assert.deepEqual(pickedRange(history, [2], true), { baseRef: ':empty', targetRef: 'WORKTREE', excludeCommits: ['C', 'B'] });
+});
+
+async function mixedHistory(t, overlap = false) {
+  const bench = await fixture(t, false);
+  const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
+  const commit = (msg, files) => {
+    bench.write(files);
+    git('add', '-A');
+    git('commit', '-qm', msg);
+  };
+  const first = 'void First(void) { int i = 1; }\n\n// gap\n\nvoid Common(void) {}\n';
+  commit('base', { 'part.c': first.replace('i = 1', 'i = 0') });
+  commit('first', { 'part.c': first });
+  commit('import', { 'part.c': overlap ? first.replace('i = 1', 'i = 2') : first.replace('Common(void) {}', 'Common(void) { int j = 2; }'),
+    'lib/sync.c': 'void Link(void) {}\nvoid Unrelated(void) {}\n' });
+  commit('last', { 'last.c': 'void Last(void) { Link(); }\n' });
+  return { ...bench, git, refs: { baseRef: 'HEAD~3', targetRef: 'HEAD', excludeCommits: ['HEAD~1'] } };
+}
+
+test('跨过中间一次提交，同文件不同位置的改动分开统计，关联函数能作为既存节点展开', async t => {
+  const { runSteps, git, refs, post, view, draw } = await mixedHistory(t);
+  const head = git('rev-parse', 'HEAD');
+  const preview = await (await post('/api/git/selection-files', refs)).json();
+  assert.deepEqual(preview, { ok: true, files: ['last.c', 'part.c'] });
+  assert.ok((await draw({ ...refs, excludeCommits: [] })).ok);
+  assert.equal(states(await view()).Link, 'added');
+  const { outputs: [query, result] } = await runSteps([
+    [['get_git_changes', refs]], [['add_to_canvas', add]],
+  ], prompt);
+  assert.equal(query.ok, true, JSON.stringify(query));
+  assert.deepEqual(query.changedFunctions.map(n => n.name).sort(), ['First', 'Last']);
+  assert.deepEqual(query.excludedShas, [git('rev-parse', 'HEAD~1')]);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.excludedShas, query.excludedShas);
+  const graph = await view();
+  assert.deepEqual(states(graph), { First: 'modified', Last: 'added', Link: 'existing' });
+  assert.equal(graph.edges.find(e => e.to === 'lib/sync.c::Link').change, 'added');
+  const dirty = await (await post('/api/git/selection-files', { ...refs, targetRef: 'WORKTREE' })).json();
+  assert.deepEqual(dirty, preview);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(git('rev-parse', 'HEAD'), head);
+});
+
+test('文件精确选择只限制改动起点，未选文件可以沿调用展开，空选和无匹配不扩大范围', async t => {
+  const { runSteps, view, draw } = await fixture(t, false);
+  const { outputs: [query, result] } = await runSteps([
+    [['get_git_changes', { ...range, selectedFiles: ['./app.c'] }]],
+    [['add_to_canvas', { ...add, down: 1 }]],
+  ], prompt);
+  assert.deepEqual(query.changedFiles.map(f => f.file), ['app.c']);
+  assert.deepEqual(query.changedFunctions.map(n => n.name).sort(), ['Added', 'Entry']);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.selectedFiles, ['app.c']);
+  const original = states(await view());
+  assert.deepEqual(original, { Entry: 'modified', Context: 'existing', Extra: 'existing', Added: 'added' });
+  for (const selectedFiles of [[], ['missing.c']]) {
+    assert.equal((await draw({ ...range, selectedFiles })).ok, false);
+    assert.deepEqual(states(await view()), original);
+  }
+});
+
+test('排除提交有冲突、超出区间或与快照不符时停止，不改画布、工作区或暂存区', async t => {
+  const { draw, git, refs, get, one } = await mixedHistory(t, true);
+  const before = await get('/api/page?saved=1');
+  const { snapshotId } = await one('get_git_changes', range);
+  assert.equal((await draw({ ...range, snapshotId, excludeCommits: ['HEAD'] })).ok, false);
+  assert.equal((await draw({ ...refs, excludeCommits: [refs.baseRef] })).ok, false);
+  const conflict = await draw(refs);
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.error, /重叠/);
+  assert.deepEqual(await get('/api/page?saved=1'), before);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('浏览器勾选不连续提交并精确选择文件，工具参数不能覆盖用户范围', async t => {
+  try { resolveChromePath(); } catch (error) { return t.skip(error.message); }
+  const bench = await mixedHistory(t);
+  const requests = bench.prepareSteps([
+    [['get_git_changes', { targetRef: 'WORKTREE', selectedFiles: ['lib/sync.c'] }]],
+    [['add_to_canvas', { ...add, baseRef: 'HEAD', targetRef: 'WORKTREE' }]],
+  ]);
+  const browser = await launchCdp({ url: bench.srv.baseUrl, width: 1360, height: 840 });
+  t.after(() => browser.close());
+  await browser.waitFor('Boolean(window.__cg?.view)');
+  await browser.evaluate('aiBtn.click()');
+  await browser.waitFor('document.querySelector("[data-ai-quick=git]")?.offsetWidth');
+  await browser.evaluate('document.querySelector("[data-ai-quick=git]").click()');
+  await browser.waitFor('document.querySelector(".ai-git-picker summary")');
+  await browser.evaluate('document.querySelector(".ai-git-picker summary").click()');
+  await browser.waitFor('document.querySelector(".ai-git-commits input")');
+  const click = (selector, i = 0) => browser.evaluate('document.querySelectorAll(' + JSON.stringify(selector) + ')[' + i + '].click()');
+  await click('.ai-git-commits input', 2);
+  await click('.ai-git-actions .sml');
+  await browser.waitFor('document.querySelector(".ai-git-files input")');
+  assert.deepEqual(await browser.evaluate('[...document.querySelectorAll(".ai-git-files label")].map(n => n.textContent)'), ['last.c', 'part.c']);
+  await click('.ai-git-files .tx', 1);
+  assert.equal(await browser.evaluate('document.querySelector(".ai-git-actions .pri").disabled'), true);
+  await click('.ai-git-files input');
+  await click('.ai-git-actions .pri');
+  await browser.waitFor('aiNotice.querySelector(".b")?.offsetWidth');
+  assert.equal(requests.length, 0);
+  await browser.evaluate('aiNotice.querySelector(".b").click()');
+  await browser.waitFor('aiMessages.textContent.includes("完成。")');
+  assert.equal(requests.length, 3);
+  assert.equal(await browser.evaluate('aiReadMode.getAttribute("aria-pressed")'), 'true');
+  assert.deepEqual(states(await bench.view()), { Last: 'added', Link: 'existing' });
+});
+
+test('Git 默认向上找入口并补新增的直接调用，AI 可在空画布查询全工程并独立控制展开', async t => {
+  const bench = await fixture(t, false);
+  const source = [
+    'void Old(void) {}', 'void Leaf(void) {}', 'void New(void) { Leaf(); }', 'void Peer(void) {}',
+    'void ChangeMe(void) { Old(); }', 'void Task_Run(void) { ChangeMe(); Peer(); }',
+  ].join('\n') + '\n';
+  bench.write({ 'feature.c': source });
+  const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=test@example.invalid', ...args]);
+  git('add', '-A');
+  git('commit', '-qm', 'original');
+  bench.write({ 'feature.c': source.replace('Old();', 'Old(); New();') });
+  git('commit', '-qam', 'new call');
+  const { outputs: [changes, trace, added], requests } = await bench.runSteps([
+    [['get_git_changes', range]],
+    [['trace_upstream', { functions: ['ChangeMe'], direction: 'both', depth: 2 }]],
+    [['add_to_canvas', { fromGit: true }]],
+  ], prompt);
+  assert.deepEqual(changes.addedCalls.map(e => [e.from, e.to, e.added]), [['feature.c::ChangeMe', 'feature.c::New', 1]]);
+  assert.equal(trace.ok, true, JSON.stringify(trace));
+  assert.equal(trace.snapshotId, changes.snapshotId);
+  assert.ok(trace.traces[0].directCallees.some(c => c.to === 'feature.c::Old'));
+  assert.ok(trace.traces[0].directCallers.some(c => c.from === 'feature.c::Task_Run'));
+  assert.equal(added.ok, true, JSON.stringify(added));
+  assert.deepEqual(added.downstreamIds, ['feature.c::New']);
+  const schema = requests[0].tools.find(t => t.function.name === 'add_to_canvas').function.parameters.properties;
+  assert.equal(schema.includeNewCalls.type, 'boolean');
+  const graph = await bench.view();
+  assert.deepEqual(states(graph), { Task_Run: 'existing', ChangeMe: 'modified', New: 'existing' });
+  assert.equal(graph.edges.find(e => e.to === 'feature.c::New').change, 'added');
+  assert.ok((await bench.draw({ ...range, includeNewCalls: false })).ok);
+  assert.deepEqual(states(await bench.view()), { ChangeMe: 'modified' });
+  assert.ok((await bench.draw({ ...range, includeTasks: true, down: 2 })).ok);
+  assert.deepEqual(states(await bench.view()), { Task_Run: 'existing', ChangeMe: 'modified', Old: 'existing', New: 'existing', Leaf: 'existing' });
+  assert.equal((await bench.draw({ ...range, functions: ['ChangeMe'], excludePaths: ['feature.c'] })).ok, false);
+});
+
+test('只选变量定义文件，带入既存读写函数，不扩大到它们的其他改动', async t => {
+  const { draw, view, one } = await ioFixture(t);
+  const query = await one('get_git_changes', { ...range, selectedFiles: ['app/shared/data.c'] });
+  assert.deepEqual(query.changedFunctions, []);
+  const result = await draw({ snapshotId: query.snapshotId });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(states(await view()), { Io: 'existing', Shift: 'existing', Demand: 'modified', NewValue: 'added' });
 });

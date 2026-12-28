@@ -55,7 +55,7 @@ import {
   testConnection as testAiConnection,
 } from './core/ai-agent.js';
 import { aiTranslator } from './core/ai-messages.js';
-import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange } from './core/ai-git-scope.js';
+import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange, selectedGitFiles } from './core/ai-git-scope.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
@@ -1431,7 +1431,8 @@ async function readMcpChanges(q, req, { bypassMcpAccess = false, forceGit = fals
   if (!forceGit && (q.has('snapshotId') || COMPARISON)) {
     snapshot = getMcpChangeSnapshot(q.get('snapshotId') ?? COMPARISON.id);
     const git = snapshot.comparison.git;
-    if (hasRefs && (!git || ['baseRef', 'targetRef'].some(k => q.has(k) && q.get(k) !== git[k]))) {
+    if ((hasRefs && (!git || ['baseRef', 'targetRef'].some(k => q.has(k) && q.get(k) !== git[k]))) ||
+        (q.has('excludeCommits') && !isDeepStrictEqual(q.getAll('excludeCommits'), git?.excludeCommits))) {
       throw new Error('指定的 Git 引用与当前比较快照不符');
     }
   } else {
@@ -1441,11 +1442,13 @@ async function readMcpChanges(q, req, { bypassMcpAccess = false, forceGit = fals
     const projectPath = COMPARISON?.projectPath || model.root;
     const comparison = await compareGitProject(projectPath, {
       baseRef: q.get('baseRef') ?? undefined, targetRef: q.get('targetRef') ?? undefined,
+      excludeCommits: q.getAll('excludeCommits'),
     }, { parserId: model.parserId, parserOptions: parserOptionsFor(model.parserId, projectPath), runComparison: compareProjects,
       allowEmptyRefresh: !!query.id, deferUnchangedAnalysis: true });
     if (!sessionCurrent() || MODEL !== model || (!bypassMcpAccess && mcpAccess() === 'off')) throw new Error('工程或访问权限已改变');
     if (requestId !== latestSnapshotRequest) throw new Error('较新的 Git 查询已开始，请使用最新查询的快照');
-    snapshot = { id: randomUUID(), comparison, revision: sessionRevision };
+    snapshot = { id: randomUUID(), comparison, revision: sessionRevision,
+      ...(bypassMcpAccess && q.has('selectedFiles') && { selectedFiles: q.getAll('selectedFiles') }) };
   }
   if (query.id && snapshot.comparison.analyze) {
     // 空差分列表无需重建全图；只有随后查询函数上下文时才解析当时保存的源码。
@@ -1677,13 +1680,21 @@ function aiGitQuery(args, req) {
   const { baseRef = 'HEAD', targetRef = 'WORKTREE' } = args;
   if ([baseRef, targetRef].some(ref => typeof ref !== 'string' || !ref.trim())) throw new Error('Git 基准或目标引用无效');
   const q = new URLSearchParams({ limit: '80', baseRef, targetRef });
-  const forceGit = Boolean(COMPARISON && (COMPARISON.git?.baseRef !== baseRef || COMPARISON.git?.targetRef !== targetRef));
+  const { excludeCommits = [] } = args;
+  if (!Array.isArray(excludeCommits) || excludeCommits.some(ref => typeof ref !== 'string' || !ref.trim())) {
+    throw new Error('excludeCommits 需要提交引用数组');
+  }
+  for (const ref of excludeCommits) q.append('excludeCommits', ref);
+  for (const file of selectedGitFiles(args.selectedFiles)) q.append('selectedFiles', file);
+  const forceGit = Boolean(COMPARISON && (COMPARISON.git?.baseRef !== baseRef || COMPARISON.git?.targetRef !== targetRef ||
+    !isDeepStrictEqual(excludeCommits, COMPARISON.git?.excludeCommits ?? [])));
   return sharedGitChanges(q, req, forceGit);
 }
 
 function gitRangeOf(comparison) {
   const git = comparison?.git;
-  return git ? { baseRef: git.baseRef, targetRef: git.targetRef } : {};
+  return git ? { baseRef: git.baseRef, targetRef: git.targetRef,
+    ...(git.excludeCommits && { excludeCommits: git.excludeCommits, excludedShas: git.excludedShas }) } : {};
 }
 
 let pendingGitChanges = null;
@@ -1897,6 +1908,50 @@ function fallbackCallerPaths(model, id, isNode, includePaths, excludePaths) {
   return [...roots].map(root => [root.id, ...root.path.map(step => step.id)]);
 }
 
+// 一个调用者到同一被调函数的多处调用在比较图里可能合并为一条边。
+function addedGitCalls(gitModel, fnIds) {
+  const calls = [];
+  for (const from of fnIds) {
+    for (const e of gitModel?._index.outAdj.get(from) || []) {
+      if (!isCallEvidence(e) || e.absent || e.change === 'deleted') continue;
+      const added = (e.afterCalls?.length ?? 0) - (e.beforeCalls?.length ?? 0);
+      if (added <= 0) continue;
+      const target = gitModel._index.byId.get(e.to);
+      if (!target || target.external || target.headerSymbol) continue;
+      calls.push({ from, to: e.to, kind: e.kind, added,
+        ...(e.change === 'added' && { line: e.line }), ...(possibleCall(e) && { possible: true }) });
+    }
+  }
+  return calls;
+}
+
+// 从改动函数向下找，不能从上游 TASK 展开同级的无关分支。当前工程里没有的历史边不凭空补画。
+function gitCallees(model, gitModel, fnIds, { includeNewCalls, down, canAdd, max }) {
+  if (!includeNewCalls && !down) return [];
+  const added = new Map();
+  if (includeNewCalls) for (const call of addedGitCalls(gitModel, fnIds)) {
+    if (call.possible) continue;
+    if (!added.has(call.from)) added.set(call.from, new Set());
+    added.get(call.from).add(call.to);
+  }
+  const walk = variantWalk(model), worlds = activeWorlds(model);
+  const todo = fnIds.map(id => ({ id, depth: 0, worlds: walk.start(id, worlds) }));
+  const result = new Set();
+  for (const cur of todo) {
+    if (cur.depth && cur.depth >= down) continue;
+    for (const e of model._index.outAdj.get(cur.id) || []) {
+      if (!isCallEvidence(e) || possibleCall(e) || e.absent || overlay.deleted.edges[edgeKeyOf(e)] || !canAdd(e.to)) continue;
+      if (!down && !added.get(cur.id)?.has(e.to)) continue;
+      const next = walk.next(cur.worlds, e, e.to);
+      if (!next) continue;
+      result.add(e.to);
+      if (result.size > max) return [...result];
+      if (cur.depth + 1 < down) todo.push({ id: e.to, depth: cur.depth + 1, worlds: next });
+    }
+  }
+  return [...result];
+}
+
 function collectNewlyReferencedVarsAndSources(gitModel, liveModel, fnIds, hidden, pathFilter) {
   const functions = new Set(fnIds);
   const refs = new Map();
@@ -1929,7 +1984,7 @@ function collectNewlyReferencedVarsAndSources(gitModel, liveModel, fnIds, hidden
   return { varIds: [...refs.keys()], sourceWriterIds: [...sources], newlyReferencedVars: [...refs.values()] };
 }
 
-function changedFunctionScope(model, comparison, changes, isNode, pathFilter = null, { fallbackCallers = false } = {}) {
+function changedFunctionScope(model, comparison, changes, isNode, pathFilter = null, { fallbackCallers = false, includeNewCalls = true } = {}) {
   const taskRoots = new Set(), functionIds = new Set(changes), variableIds = new Set();
   const untracedIds = [], untracedVersions = [], omittedRelationTargets = new Set();
   const includePaths = normalizePathPrefixes(pathFilter?.includePaths);
@@ -1974,6 +2029,7 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
     for (const adjacency of [model._index.inAdj, model._index.outAdj]) {
       for (const edge of adjacency.get(id) || []) {
         if (edge.change !== 'added' && edge.change !== 'deleted') continue;
+        if (!includeNewCalls && edge.from === id && edge.change === 'added' && isCallEvidence(edge)) continue;
         const other = edge.from === id ? edge.to : edge.from;
         if (excludePaths.length && excludePaths.some((p) => fileMatchesPathPrefix(fileOfNodeId(model, other), p))) continue;
         if (!isNode(other) || overlay.deleted.edges[edgeKeyOf(edge)]) omittedRelationTargets.add(other);
@@ -2000,7 +2056,7 @@ function omitExpandedPaths(model, page, paths) {
   return omittedFields([...omitted]);
 }
 
-function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [] } = {}) {
+function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [], selectedFiles, includeNewCalls } = {}) {
   // 所有检查在切换画布前完成，失败时不改变工程、预览或时间轴。
   const comparison = p.snapshotId === undefined ? COMPARISON : getMcpChangeSnapshot(p.snapshotId).comparison;
   const entering = comparison && !COMPARISON;
@@ -2051,7 +2107,7 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [] 
   const pathFilter = (p.includePaths?.length || p.excludePaths?.length)
     ? { includePaths: p.includePaths, excludePaths: p.excludePaths }
     : null;
-  const scope = changedFunctionScope(model, comparison, changes, isNode, pathFilter, { fallbackCallers: Boolean(p.fallbackCallers) });
+  const scope = changedFunctionScope(model, comparison, changes, isNode, pathFilter, { fallbackCallers: Boolean(p.fallbackCallers), includeNewCalls });
   if (changes.length) {
     roots = [...new Set([...scope.taskRoots, ...roots])];
     const rootSet = new Set(roots);
@@ -2118,6 +2174,7 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [] 
     }
     COMPARISON.excludePaths = excludePaths;
     if (excludeColorPaths) COMPARISON.excludeColorPaths = excludeColorPaths;
+    if (selectedFiles) COMPARISON.selectedFiles = selectedFiles;
     page.comparisonId = COMPARISON.id;
     page.revision = (COMPARISON.composedPage?.revision ?? 0) + 1;
     COMPARISON.roots = visible;
@@ -3331,9 +3388,10 @@ async function buildView(
   // 比较视图只隐藏自动着色，保留差分事实和用户手动调整的状态。
   const uncolored = COMPARISON?.excludeColorPaths?.length
     ? new Set(laid.nodes.filter(n => matchesNodePath(model, n.id, COMPARISON.excludeColorPaths)).map(n => n.id)) : null;
+  const inSelectedFiles = COMPARISON?.selectedFiles?.length ? matchesChange([], COMPARISON.selectedFiles) : null;
   // 合并标注 + 变更状态
   for (const n of laid.nodes) {
-    if (uncolored?.has(n.id) && n.statusSource !== 'manual') n.skipChangeColor = true;
+    if ((uncolored?.has(n.id) || (inSelectedFiles && !inSelectedFiles(model._index.byId.get(n.id)))) && n.statusSource !== 'manual') n.skipChangeColor = true;
     const ov = viewOverlay.nodes?.[n.id];
     if (ov) Object.assign(n, { note: ov.note, color: COMPARISON ? undefined : ov.color, tag: ov.tag });
     // 既存 / 変更 / 追加 / 削除，前端据此决定背景色与线框样式
@@ -3341,7 +3399,7 @@ async function buildView(
     n.kind = n.kind === 'var' ? 'var' : 'fn';
   }
   for (const e of laid.edges) {
-    if (uncolored && (uncolored.has(e.from) || uncolored.has(e.to)) && e.statusSource !== 'manual') e.skipChangeColor = true;
+    if ((uncolored?.has(e.from) || uncolored?.has(e.to) || (inSelectedFiles && !inSelectedFiles(model._index.byId.get(e.from)))) && e.statusSource !== 'manual') e.skipChangeColor = true;
     const ov = viewOverlay.edges?.[COMPARISON ? edgeKeyOf(e) : annotationEdgeKey(viewOverlay.edges, e, model)];
     // 原有 / 新增 / 删除
     e.change = COMPARISON ? e.change || 'existing' : (ov && ov.change) || 'existing';
@@ -4782,8 +4840,8 @@ export const server = http.createServer(async (req, res) => {
       const listOffset = args => Math.max(0, Math.trunc(Number(args.offset) || 0));
       let quickGitGiven = false;
       // 只在本轮内承接上一次查询，不能拿别的对话或工程的比较结果着色。
-      let queriedGitSnapshot, gitDraw;
-      let queriedKeywords = [];
+      let queriedGitSnapshot, queriedTarget, gitDraw;
+      let queriedKeywords = [], queriedFiles = [], queriedRange;
       const collectedSubagents = [];
       let turnChangeset = null, savedChangeset = null;
       const eventsBefore = store.latestEventId(chatProjectId);
@@ -4871,10 +4929,12 @@ export const server = http.createServer(async (req, res) => {
         if (name === 'get_git_changes') {
           const keywords = changeKeywords(args.keywords ?? (args.offset ? queriedKeywords : []), gitDraw?.part);
           if (gitDraw?.refs) args = { ...args, ...gitDraw.refs };
-          const wantsWorktree = !keywords.length && args.baseRef === undefined && args.targetRef === undefined;
-          queriedGitSnapshot = undefined;
-          queriedKeywords = [];
-          const full = aiGitQuery(args, req);
+          if (args.offset && queriedRange) args = { ...queriedRange, ...args };
+          const chosenFiles = args.selectedFiles === undefined && args.offset ? queriedFiles : selectedGitFiles(args.selectedFiles);
+          const wantsWorktree = !keywords.length && !chosenFiles.length && !args.excludeCommits?.length && args.baseRef === undefined && args.targetRef === undefined;
+          queriedGitSnapshot = queriedTarget = queriedRange = undefined;
+          queriedKeywords = queriedFiles = [];
+          const full = aiGitQuery(chosenFiles.length ? { ...args, selectedFiles: chosenFiles } : args, req);
           let timer;
           const waited = pendingGitChanges ? Date.now() - pendingGitChanges.startedAt : 0;
           const late = new Promise(resolve => { timer = setTimeout(resolve, Math.max(200, GIT_GRACE_MS - waited), null); });
@@ -4901,20 +4961,25 @@ export const server = http.createServer(async (req, res) => {
           }
           const snap = getMcpChangeSnapshot(result.snapshotId);
           queriedGitSnapshot = result.snapshotId;
+          queriedTarget = snap.comparison.afterModel;
           queriedKeywords = keywords;
+          queriedFiles = chosenFiles;
+          queriedRange = gitRangeOf(snap.comparison);
           const compared = snap.comparison.model;
           // 分页接口每页最多 100 项，这里要的是全部改动，才能给出准确的总数。
           const allNodes = compared ? changesPage(snap.comparison, { offset: 0, limit: compared.functions.length + compared.variables.length }).nodes : [];
           const describe = c => ({ id: c.id, name: c.name, file: c.file, line: c.line, change: c.change });
           const files = snap.comparison.git?.changedFiles || [];
-          const matches = matchesChange(keywords);
-          const selected = keywords.length ? allNodes.filter(matches) : allNodes;
+          const matches = matchesChange(keywords, chosenFiles);
+          const filtered = keywords.length || chosenFiles.length;
+          const selected = filtered ? allNodes.filter(matches) : allNodes;
           const selectedFiles = new Set(selected.map(c => c.file));
-          const allFiles = keywords.length ? files.filter(f => selectedFiles.has(f.file) || matches(f)) : files;
+          const allFiles = filtered ? files.filter(f => selectedFiles.has(f.file) || matches(f)) : files;
           const changedFunctions = selected.filter(c => c.kind !== 'var').map(describe);
           const changedVars = selected.filter(c => c.kind === 'var').map(describe);
           // 分组和车型分支只分析前面一部分，改动极多时不会长时间占用服务端。
           const analyzed = changedFunctions.slice(0, GIT_LIST);
+          const addedCalls = addedGitCalls(compared, changedFunctions.map(f => f.id));
           const groupModel = snap?.comparison?.afterModel || snap?.comparison?.model || MODEL;
           if (snap.comparison.model) await ensureAnalysis(groupModel);
           assertActive();
@@ -4935,15 +5000,18 @@ export const server = http.createServer(async (req, res) => {
             ...gitRangeOf(snap.comparison),
             noChanges: !allNodes.length && !(result.edges?.length) && !files.length,
             ...(keywords.length && { keywords }),
+            ...(chosenFiles.length && { selectedFiles: chosenFiles }),
             // 让模型用实际工程命名补充同义词，示例不计入匹配结果。
-            ...(keywords.length && allNodes.length && !selected.length && {
+            ...(filtered && allNodes.length && !selected.length && {
               noMatch: true, note: tr('git.noMatch'),
-              samplePaths: files.slice(0, 12).map(f => f.file), sampleNames: allNodes.slice(0, 24).map(n => n.name),
+              samplePaths: files.filter(matchesChange([], chosenFiles)).slice(0, 12).map(f => f.file),
+              sampleNames: allNodes.filter(matchesChange([], chosenFiles)).slice(0, 24).map(n => n.name),
             }),
             totals: { files: allFiles.length, functions: changedFunctions.length, vars: changedVars.length },
             ...listPage('changedFiles', allFiles, GIT_LIST, offset),
             ...listPage('changedFunctions', changedFunctions, GIT_LIST, offset),
             ...listPage('changedVars', changedVars, GIT_LIST, offset),
+            ...listPage('addedCalls', addedCalls, GIT_LIST, offset),
             ...listPage('newlyReferencedVars', newlyReferencedVars, 40),
             ...(pathBranches.length > 1 ? { pathBranches } : {}),
             ...(groups.length > 1 ? {
@@ -4961,14 +5029,16 @@ export const server = http.createServer(async (req, res) => {
           };
         }
         if (name === 'trace_upstream') {
+          // Git 查询之后追踪该区间目标版本的完整调用图，画布尚未刷新时也能查到新函数。
+          const traceModel = !COMPARISON && queriedTarget ? queriedTarget : MODEL;
           const rawFns = Array.isArray(args.functions) ? args.functions : (args.name ? [args.name] : []);
-          const { resolved, ambiguous, notFound } = resolveSymbols(MODEL, rawFns, 'fn');
+          const { resolved, ambiguous, notFound } = resolveSymbols(traceModel, rawFns, 'fn');
           if (!resolved.length) {
             return {
               ok: false,
               error: ambiguous.length ? '函数名在多个路径下重名，请指定完整「文件::函数名」或先按目录过滤' : '未找到指定函数，请用 find_symbols 按关键词查找',
               ambiguous,
-              ...missing(MODEL, notFound),
+              ...missing(traceModel, notFound),
             };
           }
           const direction = ['up', 'down', 'both'].includes(args.direction) ? args.direction : 'up';
@@ -5064,7 +5134,7 @@ export const server = http.createServer(async (req, res) => {
               ...(tableCallers.length && { tableCallers: tableCallers.slice(0, 20), tableNote: tr('trace.table') }),
             };
           };
-          const sides = callEvidenceSides(MODEL, COMPARISON, resolved);
+          const sides = callEvidenceSides(traceModel, COMPARISON, resolved);
           const traces = [];
           for (const [version, side] of sides) for (const id of resolved.slice(0, TRACED_FUNCTIONS)) {
             if (!side._index.byId.has(id)) continue;
@@ -5072,7 +5142,7 @@ export const server = http.createServer(async (req, res) => {
             await breathe();
           }
           // 没有调用者的函数可能登记为回调。给出源码里提到它的位置，不让「没有调用者」成为结论。
-          if (direction !== 'down' && !COMPARISON && MODEL.source !== 'dot') {
+          if (direction !== 'down' && !COMPARISON && traceModel === MODEL && MODEL.source !== 'dot') {
             const unused = traces.filter(item => !item.callerCount && !item.tableCallers && !item.totalTasks).slice(0, 3);
             for (const item of unused) {
               const mentions = await mentionsOf(MODEL, MODEL._index.byId.get(item.id));
@@ -5086,13 +5156,14 @@ export const server = http.createServer(async (req, res) => {
           }
           assertActive();
           // 只问一个函数时写明一共几个直接调用者、哪些没有确认，界面据此给出清单。
-          const callers = resolved.length === 1 && direction !== 'down' && !COMPARISON ? uncertainCallers(sides[0][1], resolved[0], shownRelations()) : null;
+          const callers = resolved.length === 1 && direction !== 'down' && !COMPARISON ? uncertainCallers(sides[0][1], resolved[0], shownRelations(traceModel)) : null;
           const cut = resolved.length > TRACED_FUNCTIONS || traces.some(item => item.downstreamPathsTruncated || item.upstreamTasksOmitted ||
             item.directCallersOmitted || item.directCalleesOmitted);
           return {
             _step: { facts: { ...(callers && { callers: callers.total, uncertain: callers.uncertain }), ...(cut && { cut }) } },
             ok: true,
             direction,
+            ...(traceModel !== MODEL && { snapshotId: queriedGitSnapshot, ...queriedRange }),
             functions: resolved.slice(0, TRACED_FUNCTIONS),
             ...(resolved.length > TRACED_FUNCTIONS && { notTraced: resolved.slice(TRACED_FUNCTIONS) }),
             traces,
@@ -5685,15 +5756,21 @@ export const server = http.createServer(async (req, res) => {
               !Array.isArray(g.functions) || !g.functions.length || (g.vars !== undefined && !Array.isArray(g.vars))))) {
             return { ok: false, error: '请给至少两个分组分别指定书签名和函数列表' };
           }
-          const fromGit = Boolean(args.fromGit || args.snapshotId !== undefined || args.baseRef !== undefined || args.targetRef !== undefined);
+          const fromGit = Boolean(gitDraw?.picked || args.fromGit || args.snapshotId !== undefined || args.baseRef !== undefined ||
+            args.targetRef !== undefined || args.selectedFiles !== undefined || args.excludeCommits !== undefined);
+          const includeNewCalls = fromGit && (args.includeNewCalls ?? !custom);
           // 本轮用户选中的范围优先。同轮查询已锁定快照时继续使用快照，不能悄悄改查工作区。
           if (fromGit && gitDraw?.refs) args = { ...args, ...gitDraw.refs, snapshotId: args.snapshotId ?? queriedGitSnapshot };
-          const hasRefs = args.baseRef !== undefined || args.targetRef !== undefined;
+          const hasRefs = args.baseRef !== undefined || args.targetRef !== undefined || args.excludeCommits !== undefined;
+          const sameRange = queriedRange && ['baseRef', 'targetRef', 'excludeCommits'].every(k =>
+            args[k] === undefined || isDeepStrictEqual(args[k], queriedRange[k] ?? (k === 'excludeCommits' ? [] : undefined)));
+          const reuseQuery = sameRange && (args.snapshotId === undefined || args.snapshotId === queriedGitSnapshot);
+          let chosenFiles = fromGit && args.selectedFiles === undefined && reuseQuery ? queriedFiles : selectedGitFiles(args.selectedFiles);
           const excludeColorPaths = normalizePathPrefixes(args.excludeColorPaths);
           if (fromGit || (custom && COMPARISON)) {
             if (fromGit) {
               // 显式区间优先于本轮隐式快照。显式快照失效或与区间冲突时，不能改查别的差分。
-              const requested = args.snapshotId !== undefined ? args.snapshotId : !hasRefs ? queriedGitSnapshot : undefined;
+              const requested = args.snapshotId !== undefined ? args.snapshotId : (!hasRefs || reuseQuery) ? queriedGitSnapshot : undefined;
               let snap;
               if (requested !== undefined) {
                 try {
@@ -5701,7 +5778,8 @@ export const server = http.createServer(async (req, res) => {
                 } catch {
                   return { ok: false, error: tr('gitSnapshotExpired') };
                 }
-                if (['baseRef', 'targetRef'].some(key => args[key] !== undefined && args[key] !== snap.comparison.git?.[key])) {
+                if (['baseRef', 'targetRef'].some(key => args[key] !== undefined && args[key] !== snap.comparison.git?.[key]) ||
+                    (args.excludeCommits !== undefined && !isDeepStrictEqual(args.excludeCommits, snap.comparison.git?.excludeCommits ?? []))) {
                   throw new Error('指定的 Git 引用与当前比较快照不符');
                 }
               } else {
@@ -5709,6 +5787,7 @@ export const server = http.createServer(async (req, res) => {
                 assertActive();
                 snap = getMcpChangeSnapshot(gitRes.snapshotId);
               }
+              if (args.selectedFiles === undefined && snap.selectedFiles) chosenFiles = snap.selectedFiles;
               gitComparison = snap.comparison;
               if (!gitComparison.model) return { ok: false, ...gitRangeOf(gitComparison), error: tr('gitClean') };
               if (COMPARISON) snapshotId = snap.id;
@@ -5717,11 +5796,11 @@ export const server = http.createServer(async (req, res) => {
             const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
             const directFns = (targetModel.functions || []).filter(n => !n.external && !hidden[n.id] && n.change !== 'existing');
             const impactFns = directFns.length ? directFns : (targetModel.functions || []).filter(n => !n.external && !hidden[n.id] && (n.impact || n.macroImpact || n.periodImpact));
-            const keywords = fromGit ? changeKeywords(args.keywords?.length ? args.keywords : queriedKeywords, gitDraw?.part) : [];
-            const matches = matchesChange(keywords);
+            const keywords = fromGit ? changeKeywords(args.keywords?.length ? args.keywords : reuseQuery ? queriedKeywords : [], gitDraw?.part) : [];
+            const matches = matchesChange(keywords, chosenFiles);
             defaultFnIds = impactFns.filter(matches).map(n => n.id);
             defaultVarIds = (targetModel.variables || []).filter(v => !hidden[v.id] && v.change !== 'existing' && matches(v)).map(v => v.id);
-            if (keywords.length && !defaultFnIds.length && !defaultVarIds.length && !custom && !args.functions?.length) {
+            if ((keywords.length || chosenFiles.length) && !defaultFnIds.length && !defaultVarIds.length && !custom && !args.functions?.length) {
               return { ok: false, noMatch: true, keywords, error: tr('git.noMatch') };
             }
             for (const n of [...(targetModel.functions || []), ...(targetModel.variables || [])]) {
@@ -5753,11 +5832,12 @@ export const server = http.createServer(async (req, res) => {
           assertActive();
           const hasExplicitFns = Array.isArray(args.functions) && args.functions.length > 0;
           const hasExplicitVars = Array.isArray(args.vars) && args.vars.length > 0;
-          const filterByPath = ids => ids.filter(id => !matchesNodePath(targetModel, id, excludePaths));
+          const matchesFile = matchesChange([], chosenFiles);
+          const filterByPath = ids => ids.filter(id => matchesFile(targetModel._index.byId.get(id)) && !matchesNodePath(targetModel, id, excludePaths));
           if (deletedFnIds.length) deletedFnIds = deletedFnIds.filter(id => !matchesNodePath(gitComparison.model, id, excludePaths));
           const resolveGroupSymbols = (items, kind) => {
             const res = resolveSymbols(targetModel, items, kind, node =>
-              !excludePaths.some(prefix => fileMatchesPathPrefix(node.file, prefix)) &&
+              matchesFile(node) && !excludePaths.some(prefix => fileMatchesPathPrefix(node.file, prefix)) &&
               (!includePaths.length || includePaths.some(prefix => fileMatchesPathPrefix(node.file, prefix))));
             res.resolved = filterByPath(res.resolved);
             return res;
@@ -5796,6 +5876,14 @@ export const server = http.createServer(async (req, res) => {
                 : tr('ambiguousSymbols'),
             };
           }
+          // 仅勾选了变量定义文件时，用实际读写函数连接变量。读写者只作为上下文，不再从它们寻找其他改动。
+          const variableOnly = fromGit && !actualFnIds.length && varIds.length > 0 && !hasExplicitFns && !custom;
+          if (variableOnly) {
+            const df = COMPARISON ? groupModel._df : MODEL._df;
+            const peers = new Set(varIds.flatMap(id => [...(df?.writers.get(id) || []), ...(df?.readers.get(id) || [])]));
+            actualFnIds = [...peers].filter(id => targetModel._index.byId.has(id) && !overlay.deleted.nodes[id] &&
+              !matchesNodePath(targetModel, id, excludePaths)).slice(0, MAX_CANVAS_BATCH);
+          }
           // 支持仅追加全局变量到已有画布
           const currentPage = latestPage();
           const pureVars = !actualFnIds.length && varIds.length > 0 && !fromGit && (currentPage?.roots?.length > 0);
@@ -5829,7 +5917,7 @@ export const server = http.createServer(async (req, res) => {
               };
             }
           }
-          const splitGroups = custom ? explicitGroups : (splitting && !pureVars && actualFnIds.length > 1)
+          const splitGroups = custom ? explicitGroups : (splitting && !variableOnly && !pureVars && actualFnIds.length > 1)
             ? await splitChangedGroups(groupModel, actualFnIds, varIds)
             : [];
           assertActive();
@@ -5838,18 +5926,31 @@ export const server = http.createServer(async (req, res) => {
           const scopes = grouped ? splitGroups : [{ name: '', fnIds: actualFnIds, varIds }];
           const pathFilter = { includePaths, excludePaths };
           // 目标与补齐的上下文分开记录。不能给追加前已在画布上的无关函数、同名变量顺手上色。
-          const targets = new Set(scopes.flatMap(g => [...g.fnIds, ...g.varIds]));
-          const skipColor = id => matchesNodePath(targetModel, id, excludeColorPaths);
+          const targets = new Set(variableOnly ? varIds : scopes.flatMap(g => [...g.fnIds, ...g.varIds]));
+          const skipColor = id => matchesNodePath(targetModel, id, excludeColorPaths) || !matchesFile(targetModel._index.byId.get(id));
+          // 调用和读写发生在发起一端。按文件筛选时，目标在外部仍可有新增连线。
+          const skipEdgeColor = e => skipColor(e.from) || matchesNodePath(targetModel, e.to, excludeColorPaths);
           // 点名要加入的函数以前移出过：先恢复，否则加入以后仍然看不见。
           const removedEarlier = COMPARISON || snapshotId ? [] : [...new Set([...actualFnIds, ...varIds])].filter(id => overlay.deleted.nodes[id]);
           if (removedEarlier.length) write(() => setRemoved({ nodes: removedEarlier }, true, 'ai'));
           const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
           const isNode = id => targetModel._index.byId.has(id) && !hidden[id] && !targetModel._index.byId.get(id).external;
           const assignedFns = new Set(actualFnIds);
+          let contextTruncated = false;
           for (const g of scopes) {
-            const refs = collectNewlyReferencedVarsAndSources(gitComparison?.model, COMPARISON ? groupModel : MODEL, g.fnIds, hidden, pathFilter);
+            const refs = collectNewlyReferencedVarsAndSources(variableOnly ? null : gitComparison?.model, COMPARISON ? groupModel : MODEL, g.fnIds, hidden, pathFilter);
             g.varIds = [...new Set([...g.varIds, ...refs.varIds])];
-            g.sourceWriterIds = refs.sourceWriterIds.filter(id => !assignedFns.has(id));
+            // 引用新增只说明多了一条关系。变量是否修改或新增，始终取自变量定义所在的 Git 差分。
+            for (const id of refs.varIds) if (detectedNodeChanges.has(id)) targets.add(id);
+            const capacity = Math.max(0, MAX_CANVAS_BATCH - g.fnIds.length);
+            const callees = fromGit && !variableOnly ? gitCallees(COMPARISON ? groupModel : MODEL, gitComparison.model, g.fnIds, {
+              includeNewCalls, down, max: capacity,
+              canAdd: id => isNode(id) && !assignedFns.has(id) && !matchesNodePath(targetModel, id, excludePaths),
+            }) : [];
+            const context = [...new Set([...callees, ...refs.sourceWriterIds.filter(id => !assignedFns.has(id))])];
+            contextTruncated ||= context.length > capacity;
+            g.contextIds = context.slice(0, capacity);
+            g.callees = callees.slice(0, capacity);
             if (!grouped) continue;
             await breathe();
             assertActive();
@@ -5857,7 +5958,7 @@ export const server = http.createServer(async (req, res) => {
             const trace = includeTasks ? changedFunctionScope(groupModel, null, g.fnIds, isNode, pathFilter, { fallbackCallers: true }) : null;
             const roots = [...(trace?.taskRoots || [])].filter(withinGroup);
             g.roots = roots.length ? roots : g.fnIds;
-            g.functions = [...new Set([...(trace?.functionIds || g.fnIds), ...g.sourceWriterIds])]
+            g.functions = [...new Set([...(trace?.functionIds || g.fnIds), ...g.contextIds])]
               .filter(id => withinGroup(id) && !g.roots.includes(id));
             if (g.roots.length + g.functions.length > MAX_CANVAS_BATCH) {
               if (custom) return { ok: false, error: '分组超过 80 个函数：' + g.name };
@@ -5879,31 +5980,31 @@ export const server = http.createServer(async (req, res) => {
               ...(includePaths.length ? { includePaths } : {}),
               ...(excludePaths.length ? { excludePaths } : {}),
               ...(grouped ? { roots: active.roots, functionIds: active.functions, changedFunctionIds: [] }
-                : includeTasks ? { changedFunctionIds: activeFnsForCanvas, functionIds: active.sourceWriterIds, fallbackCallers: true }
-                : { roots: activeFnsForCanvas, functionIds: active.sourceWriterIds, changedFunctionIds: [] }),
+                : includeTasks ? { changedFunctionIds: activeFnsForCanvas, functionIds: active.contextIds, fallbackCallers: true }
+                : { roots: activeFnsForCanvas, functionIds: active.contextIds, changedFunctionIds: [] }),
               vars: activeVarsForCanvas,
               up: custom ? 0 : up,
-              down: custom ? 0 : down,
+              down: custom || fromGit ? 0 : down,
               reason: reason || (activeGroup ? tr('reason.split', { name: activeGroup.name }) : tr(fromGit ? 'reason.addGit' : 'reason.add')),
             };
           let composed;
           let fallbackNote = '';
-          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths }) };
+          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths, selectedFiles: chosenFiles, includeNewCalls }) };
           try {
             composed = compose(composePayload, composeOptions);
           } catch (err) {
             if (includeTasks && !pureVars && !grouped && /80|入口过多/.test(err.message)) {
-              actualFnIds = activeFnsForCanvas.slice(0, MAX_CANVAS_BATCH - active.sourceWriterIds.length);
+              actualFnIds = activeFnsForCanvas.slice(0, MAX_CANVAS_BATCH - active.contextIds.length);
               composed = compose({
                 mode,
                 ...(snapshotId ? { snapshotId } : {}),
                 ...(excludePaths.length ? { excludePaths } : {}),
                 roots: actualFnIds,
-                functionIds: active.sourceWriterIds,
+                functionIds: active.contextIds,
                 changedFunctionIds: [],
                 vars: activeVarsForCanvas,
                 up: Math.min(up, 1),
-                down: Math.min(down, 1),
+                down: fromGit ? 0 : Math.min(down, 1),
                 reason: reason || tr('reason.add'),
               }, composeOptions);
               fallbackNote = '上游入口链超过 80 个函数，只加入了目标函数本体，没有加入上游';
@@ -5974,10 +6075,34 @@ export const server = http.createServer(async (req, res) => {
           // 两个端点分别放入不同书签时，之间的连线没有入图。
           const groupIds = grouped ? scopes.map(g => new Set([...g.roots, ...g.functions, ...g.varIds])) : null;
           const colored = { nodes: 0, edges: 0 };
-          if (!COMPARISON && fromGit && (detectedNodeChanges.size || detectedAddedEdges.length)) {
+          if (!COMPARISON && fromGit && (detectedNodeChanges.size || detectedAddedEdges.length || excludeColorPaths.length)) {
             write(() => store.transaction(() => {
               overlay.nodes = overlay.nodes || {};
               overlay.edges = overlay.edges || {};
+              const edgeIdx = sourceEdgeIndex(MODEL);
+              if (excludeColorPaths.length || chosenFiles.length || mode === 'replace') {
+                // 跳过本次写入还不够，之前按 Git 画过的节点和边会带着旧分类重新出现。
+                const shown = new Set([...placed, ...visibleNodeIds(composed.page)]);
+                const resetNodes = [...shown].filter(id => skipColor(id) || (mode === 'replace' && !detectedNodeChanges.has(id)));
+                const added = new Set(detectedAddedEdges.map(e => edgeKeyOf(e)));
+                const stale = [];
+                for (const target of resetNodes) {
+                  const change = overlay.nodes[target]?.change;
+                  if (change) stale.push({ kind: 'node', target, change });
+                }
+                for (const [target, { change }] of Object.entries(overlay.edges)) {
+                  if (!change) continue;
+                  const e = edgeIdx.exact.get(target);
+                  if (!e || !shown.has(e.from) || !shown.has(e.to)) continue;
+                  if (!skipEdgeColor(e) && (mode !== 'replace' || added.has(edgeKeyOf(e)))) continue;
+                  if (groupIds && !groupIds.some(ids => ids.has(e.from) && ids.has(e.to))) continue;
+                  stale.push({ kind: 'edge', target, change });
+                }
+                for (const { kind, target, change } of store.priorGitChanges(PROJECT.id, stale)) {
+                  const merged = writeAnnotation(kind, target, { change }, 'ai');
+                  if (merged) (kind === 'node' ? overlay.nodes : overlay.edges)[target] = merged;
+                }
+              }
               for (const [id, ch] of detectedNodeChanges) {
                 if (!targets.has(id) || !placed.has(id) || skipColor(id) || !MODEL._index.byId.has(id)) continue;
                 const prevColor = overlay.nodes?.[id]?.color;
@@ -5986,11 +6111,10 @@ export const server = http.createServer(async (req, res) => {
                 if (merged) overlay.nodes[id] = merged;
                 colored.nodes++;
               }
-              const edgeIdx = sourceEdgeIndex(MODEL);
               for (const e of detectedAddedEdges) {
                 if (!placed.has(e.from) || !placed.has(e.to) || (!targets.has(e.from) && !targets.has(e.to))) continue;
                 if (groupIds && !groupIds.some(ids => ids.has(e.from) && ids.has(e.to))) continue;
-                if (skipColor(e.from) || skipColor(e.to)) continue;
+                if (skipEdgeColor(e)) continue;
                 const live = edgeIdx.exact.get(edgeKeyOf(e)) || edgeIdx.pairs.get(`${e.from}->${e.to}`);
                 if (!live) continue;
                 const key = annotationEdgeKey(overlay.edges, live, MODEL);
@@ -6032,7 +6156,7 @@ export const server = http.createServer(async (req, res) => {
               prewarmChangedFlowcharts(PROJECT.id, MODEL, changedEntries, gitComparison.beforeModel, gitComparison.beforePath);
             }
           }
-          const addedIds = [...new Set([...actualFnIds, ...scopes.flatMap(g => [...g.varIds, ...g.sourceWriterIds])])].filter(id => placed.has(id));
+          const addedIds = [...new Set([...actualFnIds, ...scopes.flatMap(g => [...g.varIds, ...g.contextIds])])].filter(id => placed.has(id));
           const wanted = custom ? actualFnIds : [...fnRes.resolved, ...varRes.resolved];
           const notAdded = wanted.filter(id => !placed.has(id));
           if (scopes.some(g => g.withoutChain)) fallbackNote = '上游入口链超过 80 个函数，只加入了目标函数本体，没有加入上游';
@@ -6045,7 +6169,9 @@ export const server = http.createServer(async (req, res) => {
             ok: true,
             editable: !COMPARISON,
             ...(fromGit && { ...gitRangeOf(gitComparison), ...(!COMPARISON && { colored }),
-              ...(excludeColorPaths.length && { excludeColorPaths }) }),
+              ...(excludeColorPaths.length && { excludeColorPaths }), ...(chosenFiles.length && { selectedFiles: chosenFiles }) }),
+            ...(fromGit && { includeNewCalls, ...listPage('downstreamIds', [...new Set(scopes.flatMap(g => g.callees))].filter(id => placed.has(id)), 80) }),
+            ...(contextTruncated && { contextTruncated: true, contextNote: tr('git.contextLimit') }),
             addedCount: addedIds.length,
             addedNames: [...new Set(addedNames)].slice(0, 30),
             ...(notAdded.length && { ...listPage('notAdded', notAdded, 200), notAddedNote: tr('notAdded', { max: MAX_CANVAS_BATCH }) }),
@@ -6820,6 +6946,12 @@ export const server = http.createServer(async (req, res) => {
         if (MODEL.parserId !== 'dot') {
           const intent = readIntent(prompt);
           if (!COMPARISON && (!intent.explaining || intent.hasEditIntent)) gitDraw = gitDrawIntent(prompt, p.history, tr);
+          if (p.gitSelection && !COMPARISON) {
+            const { baseRef, targetRef, excludeCommits = [], selectedFiles } = p.gitSelection;
+            if (!baseRef || !targetRef || !Array.isArray(excludeCommits)) throw new Error('Git 选择范围无效');
+            if (selectedFiles !== undefined) selectedGitFiles(selectedFiles);
+            gitDraw = { picked: true, part: gitDraw?.part, refs: { baseRef, targetRef, excludeCommits, selectedFiles } };
+          }
           if (gitDraw && (!gitDraw.refs || gitDraw.count)) {
             const info = await inspectGitRepo(root, { firstParent: true });
             gitInfo = { isRepo: info.isRepo, dirtyFiles: info.workingTree?.files.map(f => f.file) || [] };
@@ -7819,7 +7951,16 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/git/status' && req.method === 'GET') {
-      return json(res, await inspectGitRepo(COMPARISON?.projectPath || root));
+      return json(res, await inspectGitRepo(COMPARISON?.projectPath || root, { firstParent: u.searchParams.get('firstParent') === '1' }));
+    }
+    if (u.pathname === '/api/git/selection-files' && req.method === 'POST') {
+      if (!guardWrite(req, res)) return;
+      const { baseRef, targetRef, excludeCommits, language } = await readJson(req, res);
+      try {
+        const { git } = await compareGitProject(COMPARISON?.projectPath || root, { baseRef, targetRef, excludeCommits }, { filesOnly: true });
+        if (!currentSession(req)) return bad(res, localizeToolError('工程或访问权限已改变', language));
+        return json(res, { ok: true, files: git.changedFiles.map(f => f.file) });
+      } catch (err) { return bad(res, localizeToolError(err.message, language)); }
     }
     if (u.pathname === '/api/compare' && req.method !== 'POST') return json(res, { comparison: comparisonInfo() });
     if (u.pathname === '/api/compare/status' && req.method === 'POST') {

@@ -10,7 +10,16 @@ import { launchServer } from '../../scripts/lib/server.mjs';
  */
 export async function toolBench(t, files, { config = {}, prepare } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-ai-tools-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  // Windows 下先等待服务释放 Git 文件监听，再清理临时工程。即使清理失败也不能留下监听端口。
+  let srv, llm;
+  t.after(async () => {
+    try {
+      await srv?.close();
+    } finally {
+      if (llm?.listening) await new Promise(resolve => llm.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
   const write = entries => {
     for (const [rel, text] of Object.entries(entries)) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -20,7 +29,7 @@ export async function toolBench(t, files, { config = {}, prepare } = {}) {
   write(files);
   prepare?.(dir);
   let steps = [], requests = [];
-  const llm = http.createServer(async (req, res) => {
+  llm = http.createServer(async (req, res) => {
     if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'mock' }] }));
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -33,9 +42,7 @@ export async function toolBench(t, files, { config = {}, prepare } = {}) {
     res.end(JSON.stringify({ choices: [{ message }] }));
   });
   await new Promise(resolve => llm.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => llm.close(resolve)));
-  const srv = await launchServer({ target: dir });
-  t.after(srv.close);
+  srv = await launchServer({ target: dir });
   const post = (route, body) => fetch(srv.baseUrl + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const get = async route => (await fetch(srv.baseUrl + route)).json();
   await post('/api/ai/config', { baseUrl: 'http://127.0.0.1:' + llm.address().port, model: 'mock', toolMode: 'tools', ...config });

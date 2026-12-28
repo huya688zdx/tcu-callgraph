@@ -22,6 +22,12 @@ const rows = [
   ['源码已刷新，请重新检测标签', 'ソースが更新されました。ラベルを検出し直してください', 'The source was refreshed. Detect the labels again'],
   // 源码与快照
   ['查询快照已失效，请重新调用 cg_changes', '変更のスナップショットは期限切れです。get_git_changes で取得し直してください', 'The change snapshot expired. Call get_git_changes again'],
+  ['Git 选择范围无效', 'Git の選択範囲が無効です', 'Invalid Git selection'],
+  ['excludeCommits 需要提交引用数组', 'excludeCommits にはコミット参照の配列を指定してください', 'excludeCommits must be an array of commit refs'],
+  ['selectedFiles 需要非空的工程相对文件路径数组', 'selectedFiles にはプロジェクト相対パスを 1 件以上指定してください', 'selectedFiles needs a nonempty array of project-relative paths'],
+  ['没有可供排除的提交', '除外できるコミットがありません', 'There are no commits to exclude'],
+  ['排除的提交必须位于所选区间的第一父提交链内，起点提交不在区间内', '除外するコミットは開始点を除いた範囲の第一親系列から選んでください', 'Select exclusions on the first-parent chain within the range, excluding the base commit'],
+  ['排除提交 {a} 时改动重叠，请缩小区间或按文件选择：{b}', 'コミット {a} の除外時に変更が競合しました。範囲を狭めるかファイルを選んでください：{b}', 'Changes overlap when excluding {a}. Narrow the range or choose files instead: {b}'],
   ['Git 基准或目标引用无效', 'Git の基準または対象リビジョンが無効です', 'Invalid base or target Git revision'],
   ['指定的 Git 引用与当前比较快照不符', '指定した Git 参照が現在の比較と一致しません', 'The Git refs do not match the current comparison'],
   ['Git 源码变更查询需要打开 C 工程', 'Git の変更を調べるには C プロジェクトを開いてください', 'Open a C project to query Git changes'],

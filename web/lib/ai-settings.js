@@ -454,6 +454,7 @@ const post = createPost({
   figure: (box, message) => figures.render(box, message, { scope: questionScope(talk.questionBefore(message)), turn: Number(box.dataset.turn) || 0 }),
   act: {
     allow: message => allowOnce(message), fix: issue => composer.needEdit(issue.title || t('ai.fix'), () => void sendPrompt(issue.fixPrompt, null, { accessMode: 'edit', show: issue.title })), choose: chooseOption,
+    gitStatus: () => api.gitStatus(true), gitFiles: refs => api.gitSelectionFiles({ ...refs, language: getLang() }), gitPick: chooseGitSelection,
     goOn: () => { if (idleNow()) void sendPrompt(t('ai.stop.goOnPrompt'), null, { readOnly: true, original: {}, show: t('ai.stop.goOn') }); },
     canRetry: message => canRetry(message, interruptedInputs.get(message)), retry: retryTurn, inspect: inspectTurn, restore: restoreTurn, again: askAgain,
     readThese: (items) => { if (idleNow()) void sendPrompt(t('ai.end.readPrompt', { names: items.map(item => item.id).join(t('ai.prose.comma')) }), null, { readOnly: true, show: t('ai.end.readShow', { n: items.length }) }); },
@@ -562,13 +563,20 @@ function backToText({ origin, key, nodeIds }) {
 }
 
 /** 选了一项：当作回答发出去。 */
+function chooseGitSelection(message, gitSelection, label) {
+  if (!idleNow() || activeThread().messages.at(-1) !== message || !freeToAsk(() => chooseGitSelection(message, gitSelection, label))) return;
+  composer.needEdit(t('ai.blank.fromGit'), () => void sendPrompt(label, undefined, { accessMode: 'edit', gitSelection }));
+}
+
 function chooseOption(message, index) {
   if (!idleNow() || activeThread().messages.at(-1) !== message || !freeToAsk(() => chooseOption(message, index))) return;
   const { label } = message.questionOptions[index];
   // 还没配置模型时只提示去配置，题目留着。
   const submit = () => {
     if (config.configured()) message.questionSelected = index;
-    void sendPrompt(label, undefined, message.gitRange ? { accessMode: 'edit' } : {});
+    // 模型接着询问车型或书签拆分时，继续沿用此前勾选的提交与文件。
+    const gitSelection = sentInputs.get(talk.questionBefore(message))?.gitSelection;
+    void sendPrompt(label, undefined, message.gitRange ? { accessMode: 'edit' } : { gitSelection });
   };
   // 选范围时才申请本次改图权限，保留会话的只读设置。
   if (message.gitRange) composer.needEdit(t('ai.blank.fromGit'), submit);
@@ -623,8 +631,8 @@ function buildFallbackFollowups(message) {
 function allowOnce(message) {
   const original = talk.questionBefore(message);
   if (!original?.text || !idleNow() || activeThread().messages.at(-1) !== message) return;
-  const { files, images, attachments, stagedImages, uiContext, history } = sentInputs.get(original) || {};
-  void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', show: original.show, original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history } });
+  const { files, images, attachments, stagedImages, uiContext, history, gitSelection } = sentInputs.get(original) || {};
+  void sendPrompt(original.text, uiContext ?? null, { accessMode: 'edit', show: original.show, original: { files, images, attachments: attachments || original.attachedFiles, stagedImages, history, gitSelection } });
 }
 
 /** 上一条回答之后可以接着问的：模型给的，或按它做过的事配好的。有事等着读者决定时没有。 */
@@ -1064,7 +1072,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   const restoring = rawText == null ? restored : null;
   let accessMode = readOnly || restored?.accessMode === 'read' ? 'read' : options.accessMode ?? composer.mode;
   if (restoring?.retryOf && restoring.accessMode === accessMode && rawInput === restoring.draft) {
-    options = { ...options, retryOf: restoring.retryOf };
+    options = { ...options, retryOf: restoring.retryOf, gitSelection: restoring.gitSelection };
   }
   composer.closeMenus();
   popovers.close();
@@ -1189,7 +1197,8 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
     ...(attachments.length ? { attachedFiles: attachments } : {}),
   };
   thread.messages.push(userEntry);
-  sentInputs.set(userEntry, { images, attachments, uiContext, history: historySnapshot, files, stagedImages });
+  const gitSelection = options.gitSelection ?? options.original?.gitSelection;
+  sentInputs.set(userEntry, { images, attachments, uiContext, history: historySnapshot, files, stagedImages, gitSelection });
   thread.updatedAt = Date.now();
   const controller = new AbortController(), finished = Promise.withResolvers();
   const mine = active = { thread, user: userEntry, abort: controller, done: finished.promise };
@@ -1398,7 +1407,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
       if (!steering && status.canRetry && (composer.mode === 'read' || composer.mode === accessMode) && !inputEl.value && !entry.recovery.hasContext &&
           !composer.attachments.size && !composer.pinned.length) {
         inputEl.value = rawInput;
-        restoredTurn = { threadId, projectId: myProjectId, accessMode, retryOf: turnId, draft: rawInput };
+        restoredTurn = { threadId, projectId: myProjectId, accessMode, retryOf: turnId, draft: rawInput, gitSelection };
       }
     });
   };
@@ -1552,6 +1561,7 @@ async function sendPrompt(rawText, uiContext = composer.context(), options = {})
   try {
     const res = await api.aiChat({
       language: getLang(), prompt: text, turnId, accessMode,
+      ...(gitSelection && { gitSelection }),
       ...(readOnly ? { readOnly: true } : {}),
       ...(options.retryOf ? { retryOf: options.retryOf } : {}),
       history: historySnapshot,

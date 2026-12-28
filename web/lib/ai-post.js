@@ -10,6 +10,7 @@ import { getLang, t } from '../i18n.js';
 import { DEF } from './ai-defaults.js';
 import { h, iconButton, put } from './ai-dom.js';
 import { icon } from './ai-icons.js';
+import { gitPicker } from './ai-git-picker.js';
 import { namesEl, sourceEl } from './ai-refs.js';
 import { isEdit, plainError, reasonsOf, stepOf, subjectOf, verbOf, waitsForYou } from './ai-steps.js';
 
@@ -143,7 +144,8 @@ export function createPost({ about, view, undo, figure, link: canvas, act, histo
     const options = message.questionOptions;
     if (!options) return null;
     const open = view.isLast(message) && !view.busy(), choose = (i) => { if (open && options[i]) act.choose(message, i); };
-    return h('section.ai-question', null, options.length ? h('div.ai-question-opts', { role: 'group', 'aria-label': t('ai.ask.label'), onkeydown: (event) => {
+    return h('section.ai-question', null, open && message.gitRange ? gitPicker(message, act) : null,
+      options.length ? h('div.ai-question-opts', { role: 'group', 'aria-label': t('ai.ask.label'), onkeydown: (event) => {
       const n = Number(event.key);
       if (!n || !options[n - 1] || event.ctrlKey || event.altKey || event.metaKey) return;
       event.preventDefault();

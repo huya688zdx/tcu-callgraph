@@ -397,6 +397,60 @@ async function commitFiles(repo, sha) {
   return files;
 }
 
+/** 把排除的提交叠到比较基准，目标仍是完整工程。只读原仓库，交叠文件仅在临时目录做三方合并。 */
+async function baselineWithExclusions(repo, before, baseSha, tipSha, refs) {
+  if (!tipSha) throw new Error('没有可供排除的提交');
+  const excluded = new Set();
+  for (const ref of refs) excluded.add(oid.test(ref) ? ref : (await resolveCommit(repo, validatedRef(ref))).sha);
+  const log = await git(repo.repoRoot, ['log', '--first-parent', '--format=%H %P', tipSha,
+    ...(baseSha ? ['^' + baseSha] : []), '--']);
+  const history = log.trim().split('\n').filter(Boolean).map(line => line.trim().split(' ')).reverse();
+  const selected = history.filter(([sha]) => excluded.has(sha));
+  if (!history.length || (history[0][1] || null) !== baseSha || selected.length !== excluded.size) {
+    throw new Error('排除的提交必须位于所选区间的第一父提交链内，起点提交不在区间内');
+  }
+  const files = new Map(before);
+  let previous = baseSha, previousFiles = before;
+  const read = async object => {
+    if (typeof object !== 'string') return object;
+    const bytes = await git(repo.repoRoot, ['cat-file', 'blob', object], { binary: true });
+    if (bytes.length > maxSourceBytes) throw new Error('Git 源码对象超过 8 MB');
+    return bytes;
+  };
+  for (const [sha, parent = null] of selected) {
+    const old = previous === parent ? previousFiles : await commitFiles(repo, parent);
+    const next = await commitFiles(repo, sha);
+    for (const file of new Set([...old.keys(), ...next.keys()])) {
+      const a = old.get(file), b = next.get(file), current = files.get(file);
+      if (a === b || current === b) continue;
+      if (current === a) {
+        if (b === undefined) files.delete(file);
+        else files.set(file, b);
+        continue;
+      }
+      const conflict = () => new Error('排除提交 ' + sha.slice(0, 10) + ' 时改动重叠，请缩小区间或按文件选择：' + file);
+      if (a === undefined || b === undefined || current === undefined) throw conflict();
+      const temp = await mkdtemp(path.join(os.tmpdir(), 'callgraph-merge-'));
+      try {
+        const entries = [current, a, b];
+        for (let i = 0; i < entries.length; i++) await writeFile(path.join(temp, String(i)), await read(entries[i]));
+        let merged;
+        try {
+          merged = await git(temp, ['merge-file', '-p', '0', '1', '2'], { binary: true });
+        } catch (err) {
+          if (err.gitTimeout) throw err;
+          throw conflict();
+        }
+        if (merged.length > maxSourceBytes) throw conflict();
+        files.set(file, merged);
+      } finally { await removeTempDir(temp); }
+    }
+    previous = sha;
+    previousFiles = next;
+  }
+  return { files, shas: selected.map(([sha]) => sha) };
+}
+
 async function indexFiles(repo, worktree = false) {
   const files = new Map();
   const output = await git(repo.root, ['ls-files', '--stage', '--full-name', '-z', '--', ...sourcePathspecs]);
@@ -621,7 +675,7 @@ async function changedFiles(repo, before, after, baseSha, targetRef, targetSha, 
   for (const file of before.keys()) if (!after.has(file)) add(file, 'deleted');
   for (const [file, object] of after) {
     if (!before.has(file)) add(file, 'added');
-    else if (Buffer.isBuffer(object) || object !== before.get(file)) add(file, 'modified');
+    else if (object !== before.get(file)) add(file, 'modified');
   }
   if (!baseSha || (!targetSha && targetRef === 'HEAD')) return [...result.values()].sort((a, b) => a.file.localeCompare(b.file));
   const entries = precomputedDiff ?? await diffNameStatus(repo, [
@@ -825,22 +879,47 @@ export async function compareGitProject(projectPath, gitOptions = {}, compareOpt
   // 选择包含首次提交的区间时，以空目录为起点。冒号开头不可能是分支名。
   const base = baseRef === ':empty' ? { sha: null } : await resolveCommit(repo, baseRef);
   const target = targetRef === worktreeRef || targetRef === indexRef ? null : await resolveCommit(repo, targetRef);
-  const before = await commitFiles(repo, base.sha);
+  const excludeCommits = gitOptions.excludeCommits ?? [];
+  if (!Array.isArray(excludeCommits) || excludeCommits.some(ref => typeof ref !== 'string' || !ref.trim())) {
+    throw new Error('excludeCommits 需要提交引用数组');
+  }
+  let before = await commitFiles(repo, base.sha);
   let worktree = null;
   let targetFiles = null;
-  if (targetRef === worktreeRef) worktree = await worktreeSnapshot(repo, base.sha, before, includeUntracked);
+  const historyTip = excludeCommits.length ? target?.sha ?? (await headOf(repo.repoRoot)).sha : null;
+  if (targetRef === worktreeRef) {
+    // 排除提交时以 HEAD 获取工作区快照。未改动的文件继续用 Git 对象，避免检出为 CRLF 后误判为修改。
+    worktree = historyTip
+      ? await worktreeSnapshot(repo, historyTip, await commitFiles(repo, historyTip), includeUntracked)
+      : await worktreeSnapshot(repo, base.sha, before, includeUntracked);
+  }
   else if (targetRef === indexRef) targetFiles = await indexFiles(repo);
   else if (target) targetFiles = await commitFiles(repo, target.sha);
 
   const after = worktree?.files ?? targetFiles;
-  const changes = await changedFiles(repo, before, after, base.sha, targetRef, target?.sha, worktree?.diffEntries ?? null);
+  let excludedShas;
+  if (excludeCommits.length) {
+    const adjusted = await baselineWithExclusions(repo, before, base.sha, historyTip, excludeCommits);
+    before = adjusted.files;
+    excludedShas = adjusted.shas;
+    // 合并结果和工作区内容可能以字节保留，按内容识别相同文件。
+    for (const [file, a] of before) {
+      const b = after.get(file);
+      if (a === b || b === undefined) continue;
+      if (Buffer.isBuffer(b) && (Buffer.isBuffer(a) ? a.equals(b) : gitBlobOid(b) === a)) after.set(file, a);
+      else if (Buffer.isBuffer(a) && typeof b === 'string' && gitBlobOid(a) === b) before.set(file, b);
+    }
+  }
+  const changes = await changedFiles(repo, before, after, excludedShas ? null : base.sha, targetRef, target?.sha, worktree?.diffEntries ?? null);
   const metadata = {
     mode: 'git', baseRef, baseLabel: base.shortSha ? baseRef + ' (' + base.shortSha + ')' : baseRef, baseSha: base.sha,
     targetRef, targetLabel: target?.shortSha ? targetRef + ' (' + target.shortSha + ')' : targetRef, targetSha: target?.sha ?? null,
+    ...(excludedShas && { excludeCommits, excludedShas }),
     includeUntracked, changedFiles: changes, worktreeFingerprint: worktree?.fingerprint ?? null,
     noSourceChanges: !changes.length, importFacts: emptyFacts(), commentOnlyFiles: [],
   };
-  const immediateHint = targetRef === worktreeRef && base.sha
+  if (compareOptions.filesOnly) return { git: metadata };
+  const immediateHint = excludedShas ? null : targetRef === worktreeRef && base.sha
     ? { baseClean: true, dirty: worktree.dirty }
     : baseRef === 'HEAD' && base.sha
     ? { headSha: base.sha, headFiles: before }
@@ -854,7 +933,7 @@ export async function compareGitProject(projectPath, gitOptions = {}, compareOpt
       return analyzeGitSnapshot(repo, before, after, metadata, compareOptions, hint);
     }
     const key = JSON.stringify([repo.repoRoot, repo.projectPrefix, baseRef, base.sha, targetRef, target?.sha,
-      worktree?.fingerprint, includeUntracked, parserId, compareOptions.parserOptions || null, buildProfile]);
+      worktree?.fingerprint, excludeCommits, excludedShas, includeUntracked, parserId, compareOptions.parserOptions || null, buildProfile]);
     // INDEX 没有提交 SHA，需核对暂存对象。重命名结果也可能随 Git 配置变化。
     const validation = JSON.stringify([targetRef === indexRef ? [...after].sort() : null, changes,
       metadata.baseLabel, metadata.targetLabel]);

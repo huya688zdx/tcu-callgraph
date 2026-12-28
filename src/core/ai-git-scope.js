@@ -62,11 +62,26 @@ export function changeKeywords(input, part) {
   return [...new Set([part, ...names].filter(s => typeof s === 'string' && fold(s)).map(s => s.trim().slice(0, 80)))].slice(0, 12);
 }
 
-export function matchesChange(keywords) {
+const normalizeFile = file => file.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+
+/** 只限制哪些改动作为起点。空选不能解释为全部，未选择文件仍供调用和读写分析。 */
+export function selectedGitFiles(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.length || raw.some(f => typeof f !== 'string' || !f.trim())) {
+    throw new Error('selectedFiles 需要非空的工程相对文件路径数组');
+  }
+  return [...new Set(raw.map(normalizeFile))];
+}
+
+export function matchesChange(keywords, selectedFiles = []) {
+  const files = new Set(selectedFiles);
   const terms = keywords.map(fold);
-  return item => !terms.length || [item?.name, item?.file, item?.oldFile].some(value => {
-    if (!value) return false;
-    const name = fold(value);
-    return terms.some(term => name.includes(term));
-  });
+  return item => {
+    if (files.size && ![item?.file, item?.oldFile].some(f => f && files.has(normalizeFile(f)))) return false;
+    return !terms.length || [item?.name, item?.file, item?.oldFile].some(value => {
+      if (!value) return false;
+      const name = fold(value);
+      return terms.some(term => name.includes(term));
+    });
+  };
 }

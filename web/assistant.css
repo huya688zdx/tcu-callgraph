@@ -362,6 +362,18 @@
   .cutoff.fail > .ai-icon { color: var(--bad); }
   .cutoff .acts { gap: 6px; margin-left: auto; }
 
+  .ai-git-picker { margin-top: 10px; border: 1px solid var(--line2); border-radius: var(--R); font: 13px/20px var(--ui); }
+  .ai-git-picker summary { cursor: pointer; padding: 8px 12px; color: var(--act); font-weight: 600; }
+  .ai-git-picker[open] summary { border-bottom: 1px solid var(--line); }
+  .ai-git-body { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); padding: 10px 12px; overflow-wrap: anywhere; }
+  .ai-git-list { max-height: 168px; overflow: auto; overscroll-behavior: contain; }
+  .ai-git-list label { display: flex; align-items: baseline; gap: 7px; padding: 4px; border-radius: var(--r); cursor: pointer; }
+  .ai-git-list label:hover { background: var(--wash); }
+  .ai-git-list label:has(:checked) { background: var(--act-bg); }
+  .ai-git-list input { flex: none; margin: 0; accent-color: var(--act); align-self: start; margin-top: 3px; width: 14px; height: 14px; }
+  .ai-git-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .ai-git-files:empty { display: none; }
+  .ai-git-actions .pri { margin-inline-start: auto; }
   .ai-question-opts { margin-top: 12px; border: 1px solid var(--line2); border-radius: var(--R); overflow: hidden; }
   .ai-question > p { margin: 4px 0 0; font-size: 12px; }
   .ai-q-opt { display: flex; align-items: baseline; gap: 10px; box-sizing: border-box; width: 100%; padding: 7px 12px; white-space: normal; }

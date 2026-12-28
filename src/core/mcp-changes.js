@@ -28,6 +28,7 @@ export function changesPage(comparison, query, worldsOf = () => undefined) {
   const git = comparison.git;
   const info = { warnings: warnings.slice(0, 100), warningCount: warnings.length,
     git: git ? { baseRef: git.baseRef, baseSha: git.baseSha, targetRef: git.targetRef, targetSha: git.targetSha,
+      ...(git.excludeCommits && { excludeCommits: git.excludeCommits, excludedShas: git.excludedShas }),
       worktreeFingerprint: git.worktreeFingerprint, noSourceChanges: git.noSourceChanges } : null };
   if (!model && git?.noSourceChanges && !id) return { ...info, nodes: [], edges: [], total: 0, nextOffset: null };
   const { byId, inAdj, outAdj } = model._index;
