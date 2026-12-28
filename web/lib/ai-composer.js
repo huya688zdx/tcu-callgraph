@@ -24,7 +24,6 @@ const QUOTE_MAX = 600;
 /** 反馈显示这么久就走；报错和要决定的留着。 */
 const STAY = 8000;
 const NARROW = 380, LOW = 480;
-const CHIP_GAP = 4;
 /** 附加项之间的关系，决定助手从哪个角度分析。 */
 const INTENTS = { compare: 'ai.rel.compare', path: 'ai.rel.path', dataflow: 'ai.rel.dataflow', common_callers: 'ai.rel.common' };
 const FOLLOW = '/bookmark';
@@ -192,7 +191,7 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
 
   const chips = new Map(); // 键 → createChip 的返回值
   function drop(items, { focus = false } = {}) {
-    const at = focusable().indexOf(document.activeElement);
+    const at = allChips().indexOf(document.activeElement);
     for (const item of items) {
       const place = pinned.indexOf(item);
       if (place >= 0) { host.highlight(item, false); pinned.splice(place, 1); }
@@ -203,18 +202,25 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     renderOffer();
     renderFoot();
     // 焦点留在旁边那一格。
-    if (focus) (focusable()[Math.min(Math.max(at, 0), focusable().length - 1)] || input).focus({ preventScroll: true });
+    if (focus) focusChip(Math.min(Math.max(at, 0), allChips().length - 1));
   }
-  const focusable = () => [...chipsEl.querySelectorAll('.ai-pinned-chip:not([hidden]) .ai-chip-main')];
+  const allChips = () => [...chipsEl.querySelectorAll('.ai-pinned-chip .ai-chip-main')];
+  function focusChip(index) {
+    const button = allChips()[index];
+    if (button?.closest('[hidden]')) host.still(() => paintChips(index));
+    (button || input).focus({ preventScroll: true });
+    syncFocus();
+  }
   /** 整组只占一个 Tab 停靠点，左右键在格子之间移动。 */
   function syncFocus() {
-    const list = focusable(), current = list.find(main => main === document.activeElement) || list.find(main => main.tabIndex === 0) || list[0];
-    for (const main of list) main.tabIndex = main === current ? 0 : -1;
+    const buttons = allChips(), list = buttons.filter(main => !main.closest('[hidden]'));
+    const current = list.find(main => main === document.activeElement) || list.find(main => main.tabIndex === 0) || list[0];
+    for (const main of buttons) main.tabIndex = main === current ? 0 : -1;
   }
   const toggle = h('button.tx.all', { type: 'button', id: 'aiContextToggle', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => openList() });
 
   const renderChips = () => { host.still(paintChips); host.attached(); };
-  function paintChips() {
+  function paintChips(reveal = allChips().indexOf(document.activeElement)) {
     const n = pinned.length + attachments.size;
     chipsEl.hidden = !n;
     if (!n) { for (const { element } of chips.values()) element.remove(); chips.clear(); put(chipsEl); return; }
@@ -254,14 +260,27 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     const list = h('span', null, t('ai.attached.list')), count = h('span', null, '+' + n), arrow = icon('up', true);
     toggle.hidden = n < 2 && !attachments.files.length;
     put(toggle, list, count, arrow);
-    const widths = views.map(el => el.offsetWidth);
-    const tail = toggle.offsetWidth + (want ? want.offsetWidth + CHIP_GAP : 0) - CHIP_GAP;
-    const more = tail - list.offsetWidth;
-    if (!toggle.hidden) widths.push(tail - count.offsetWidth);
-    const fit = fitChips(widths, { width: chipsEl.clientWidth - 12, gap: CHIP_GAP, rows: narrow ? 2 : 1, more });
-    const visible = Math.max(1, Math.min(views.length, fit));
-    views.slice(visible).forEach(el => { el.hidden = true; });
-    const hidden = cells.slice(visible).reduce((sum, cell) => sum + cell.items.length, 0);
+    const style = getComputedStyle(chipsEl), gap = parseFloat(style.columnGap) || 0;
+    const availableWidth = chipsEl.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const measure = el => el.getBoundingClientRect().width;
+    const widths = views.map(measure);
+    const tail = measure(toggle) + (want ? measure(want) + gap : 0) - gap;
+    const more = tail - measure(list);
+    if (!toggle.hidden) widths.push(tail - measure(count));
+    const options = { width: availableWidth, gap, rows: narrow ? 2 : 1, more };
+    const fit = fitChips(widths, options);
+    let first = 0, end = Math.max(1, Math.min(views.length, fit));
+    // 方向键按全部带入项的顺序移动。窄屏放不下时，移动可见范围，保持目标在屏幕上。
+    while (reveal >= end && first < views.length - 1) {
+      first++;
+      const rest = [...widths.slice(first, views.length), more];
+      end = Math.min(views.length, first + Math.max(1, fitChips(rest, options)));
+    }
+    let hidden = 0;
+    views.forEach((el, i) => {
+      el.hidden = i < first || i >= end;
+      if (el.hidden) hidden += cells[i].items.length;
+    });
     // 刚好能容纳全部对象和短按钮时，仅保留清单图标及其无障碍名称。
     const compact = !hidden && fit < widths.length;
     put(toggle, hidden ? '+' + hidden : compact ? null : list, arrow);
@@ -270,11 +289,10 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     syncFocus();
   }
   chipsEl.addEventListener('keydown', (event) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key], list = focusable(), at = list.indexOf(document.activeElement);
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key], list = allChips(), at = list.indexOf(document.activeElement);
     if (!step || at < 0) return;
     event.preventDefault();
-    list[(at + step + list.length) % list.length].focus();
-    syncFocus();
+    focusChip((at + step + list.length) % list.length);
   });
 
   /** 带入一项。quiet：不提示；已经带入的不重复。 */

@@ -191,6 +191,44 @@ test('芯片：候选、附加、固定三种状态，键盘可达，悬停高�
   assert.deepEqual(saved.map(chip => chip.id), [real[0].id, 'a/x.c::Alpha', 'c/x.c::Gamma']);
 });
 
+test('带入项：实际内宽刚好容纳第三项时保留它，窄到只显示部分时方向键仍能到达并删除正确对象', async t => {
+  const page = await assistantPage(t, (_body, res) => say(res, '好的。'));
+  if (!page) return;
+  const { browser } = page;
+  await browser.evaluate(`(() => {
+    for (const name of ['Start', 'Alpha', 'Beta', 'Gamma', 'End']) {
+      document.dispatchEvent(new CustomEvent('cg:selection-changed', { detail: { kind: 'node', id: 'a.c::' + name, name, file: 'a.c' } }));
+      aiPinSelection.click();
+    }
+    window.items = () => [...document.querySelectorAll('.ai-pinned-chip')];
+    window.focusName = () => document.activeElement.closest('.ai-pinned-chip')?.querySelector('.nm').dataset.n;
+    const style = getComputedStyle(aiPinnedList);
+    const room = aiPinnedList.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      - 3 * parseFloat(style.columnGap) - aiContextToggle.getBoundingClientRect().width;
+    items().forEach(el => { el.style.width = (room / 3 - 0.1) + 'px'; });
+    items()[0].querySelector('.ai-chip-main').focus();
+  })()`);
+  const step = (key, vk) => browser.pressKey({ key, code: key === 'p' ? 'KeyP' : key, vk });
+  const active = () => browser.evaluate('focusName()');
+  await step('p', 80);
+  assert.equal(await browser.evaluate('items()[2].hidden'), false);
+  await step('ArrowRight', 39);
+  await step('ArrowRight', 39);
+  assert.equal(await active(), 'Beta');
+  await step('ArrowRight', 39);
+  assert.equal(await active(), 'Gamma');
+  await step('p', 80);
+  assert.equal(await active(), 'Gamma');
+  await step('Delete', 46);
+  assert.equal(await active(), 'End');
+  assert.deepEqual(await browser.evaluate("items().map(c => c.querySelector('.nm').dataset.n)"), ['Start', 'Alpha', 'Beta', 'End']);
+  await step('ArrowRight', 39);
+  assert.equal(await active(), 'Start');
+  await step('ArrowLeft', 37);
+  assert.equal(await active(), 'End');
+  assert.equal(await browser.evaluate("items().filter(c => c.querySelector('.ai-chip-main').tabIndex === 0 && !c.hidden).length"), 1);
+});
+
 test('带入的东西再多也只占一行：放不下的收进「+n」，清单里有全部，可以移除、固定、写明关系；同名的合成一格', async t => {
   const page = await assistantPage(t, (_body, res) => say(res, '好的。'));
   if (!page) return;
