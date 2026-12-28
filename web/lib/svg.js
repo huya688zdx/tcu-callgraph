@@ -123,6 +123,15 @@ function buildSVG(v = state.view) {
     if (n.note) {
       out.push(`<circle cx="${(n.x + 8).toFixed(1)}" cy="${(n.y + 8).toFixed(1)}" r="3.2" fill="#185FA5"/>`);
     }
+    if (isVar && n.familyLines?.length) {
+      const mid = n.x + n.w / 2;
+      n.familyLines.forEach((line, i) => {
+        const y = n.y + n.h / 2 + (i - (n.familyLines.length - 1) / 2) * 18;
+        out.push(`<text x="${mid.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" font-family="Consolas, monospace" font-size="12.5" fill="#2C2C2A">${esc(line)}</text>`);
+      });
+      out.push('</g>');
+      continue;
+    }
     // 副标题与画布一致，优先显示周期。
     const label = names.get(n).lines.join(''), full = names.get(n).full;
     const period = periodSubtitle(n);

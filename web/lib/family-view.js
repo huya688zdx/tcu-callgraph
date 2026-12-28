@@ -18,7 +18,7 @@ async function project(source, groups, signal) {
   const hidden = new Set(groups.flatMap(g => g.ids.slice(1)));
   const scope = currentViewScope();
   const view = await api.view({ ...scope, positions: undefined, signal,
-    vars: scope.vars.filter(id => !hidden.has(id)), hiddenVars: [...new Set([...scope.hiddenVars, ...hidden])] });
+    foldFamilies: groups.map(g => g.ids[0]) });
   const expected = new Set(source.nodes.filter(n => !hidden.has(n.id)).map(n => n.id));
   if (view.projectId !== source.projectId || view.sessionRevision !== source.sessionRevision || view.comparison ||
       !view.nodes || view.nodes.length !== expected.size || view.nodes.some(n => !expected.has(n.id))) {
@@ -32,12 +32,6 @@ async function project(source, groups, signal) {
   const actual = relations(view.edges);
   if (kept.length !== actual.length || kept.some((key, i) => actual[i] !== key)) {
     throw new Error(t('common.viewChanged'));
-  }
-  const nodes = new Map(view.nodes.map(n => [n.id, n]));
-  for (const { ids, name } of groups) {
-    const n = nodes.get(ids[0]);
-    n.name = name;
-    n.typeText = [n.typeText, '×' + ids.length].filter(Boolean).join('  ');
   }
   return view;
 }
@@ -70,7 +64,7 @@ export function openFamilies() {
   const list = make(dialog, 'div', '', 'family-list');
   make(list, 'span', t('family.hint'));
   const groups = families.map(ids => {
-    const name = names.get(ids[0]) + '…' + names.get(ids.at(-1)).match(/\d+$/)[0];
+    const name = names.get(ids[0]) + ' × ' + ids.length;
     const button = make(list, 'button', name);
     button.title = ids.map(id => names.get(id)).join(', ');
     button.setAttribute('aria-pressed', 'true');
@@ -78,7 +72,7 @@ export function openFamilies() {
       button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
       void refresh();
     };
-    return { ids, name, button };
+    return { ids, button };
   });
   const frame = make(dialog, 'div', '', 'family-image');
   const image = make(frame, 'img');

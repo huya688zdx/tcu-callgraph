@@ -77,7 +77,7 @@ import { activeValue, countCalls, describeVariants, distinguish, exclusive, isAl
 import { hasStaleVariables, variableRemapper } from './core/remap-symbols.js';
 import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
-import { visibleVariableFamilies } from './core/variable-family-view.js';
+import { foldVariableFamilies, visibleVariableFamilies } from './core/variable-family-view.js';
 import {
   LABEL_PRESETS,
   visibleCallOrderMap,
@@ -3416,11 +3416,26 @@ async function buildView(
     }
   }
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
-  const positions = COMPARISON ? null : slot?.nodes;
+  const folding = !COMPARISON && varSel.foldFamilies?.length;
+  if (folding) {
+    // 重新检查本图的有效标注，避免在打开预览期间把刚改过的成员折叠掉。
+    const nodes = clean.map(n => {
+      const ov = viewOverlay.nodes?.[n.id];
+      return { ...n, note: ov?.note, color: ov?.color, tag: ov?.tag, change: ov?.change || 'existing' };
+    });
+    const edges = viewEdges.map(e => {
+      if (e.kind !== 'var') return e;
+      const ov = viewOverlay.edges?.[annotationEdgeKey(viewOverlay.edges, e, model)];
+      return { ...e, labels: normalizeLabels(ov?.labels ?? ov?.label) };
+    });
+    ({ nodes: clean, edges: viewEdges } = foldVariableFamilies({ nodes, edges, truncated }, model._df, varSel.foldFamilies));
+    previous = null;
+  }
+  const positions = COMPARISON || folding ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
-  const anchors = COMPARISON ? [] : varSel.anchors;
+  const anchors = COMPARISON || folding ? [] : varSel.anchors;
   const layoutOptions = { group, groupMode, rootLabel: ROOT_LABEL, anchors };
-  const ordinary = !COMPARISON && viewOverlay === overlay;
+  const ordinary = !COMPARISON && !folding && viewOverlay === overlay;
   const graph = ordinary ? canvasGraph(clean, viewEdges, layoutOptions) : null;
   const last = varSel.restore && ordinary && !previous ? canvasMemory.layout(projectId) : null;
   if (!anchors?.length && last && last.graph !== graph && last.laid.groupMode === groupMode) previous = last.laid;
@@ -8819,7 +8834,7 @@ export const server = http.createServer(async (req, res) => {
       let expansions = [];
       let bodyRoots = null;
       const depths = { up: Number(u.searchParams.get('up') ?? 1), down: Number(u.searchParams.get('down') ?? 1) };
-      let bodyVars = null, bodyHiddenVars = null, anchors = [], omitted, memberIds, aiLayout = false;
+      let bodyVars = null, bodyHiddenVars = null, foldFamilies, anchors = [], omitted, memberIds, aiLayout = false;
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let body;
@@ -8837,10 +8852,11 @@ export const server = http.createServer(async (req, res) => {
           if (!Array.isArray(body.roots) || body.roots.length > 600 || body.roots.some((id) => typeof id !== 'string')) return bad(res, 'roots 必须是最多 600 项的标识数组');
           bodyRoots = body.roots;
         }
-        for (const key of ['vars', 'hiddenVars']) if (body[key] !== undefined &&
+        for (const key of ['vars', 'hiddenVars', 'foldFamilies']) if (body[key] !== undefined &&
           (!Array.isArray(body[key]) || body[key].some((id) => typeof id !== 'string'))) return bad(res, `${key} 必须是标识数组`);
         bodyVars = body.vars;
         bodyHiddenVars = body.hiddenVars;
+        foldFamilies = body.foldFamilies;
         anchors = normalizePositions(body.positions);
         omitted = omittedFields(body.omitted).omitted;
         try { memberIds = memberFields(body.memberIds).memberIds; } catch (err) { return bad(res, err.message); }
@@ -8889,7 +8905,7 @@ export const server = http.createServer(async (req, res) => {
       const split = (k) => (u.searchParams.get(k) ? u.searchParams.get(k).split(',').filter(Boolean) : []);
       // 页面主画布的请求：show 会成为下次打开时的预览，restore 是打开工程后的第一张，沿用上次的排版。
       const canvas = u.searchParams.get('canvas');
-      const varSel = { anchors, aiLayout, omitted, memberIds, restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
+      const varSel = { anchors, aiLayout, omitted, memberIds, foldFamilies: !canvas && !at ? foldFamilies : undefined, restore: canvas === 'restore', want: bodyVars || split('vars'), skip: bodyHiddenVars || split('novars'), expansions,
         groupMode, preview: u.searchParams.get('preview') === '1', picker: u.searchParams.get('picker') === '1', signal: responseSignal(res),
         ...(u.searchParams.get('variant') ? { variant: u.searchParams.get('variant') } : {}) };
       // 时间轴回看：at=<eventId> 时用重放出来的历史状态，而不是当前状态

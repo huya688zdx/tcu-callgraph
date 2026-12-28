@@ -71,15 +71,27 @@ test('类型不同、编号断档或只声明不使用时不折叠', async t => 
   }
 });
 
-test('真实画布按需折叠同族并可展开，书签、导出和原始边保持不变', async t => {
+for (const count of [4, 6]) test('真实画布逐行展示同族全名，展开、书签、导出和原始边保持不变，成员数 ' + count, async t => {
+  const stem = count === 4 ? 'u_x' : 'u_WithAnIntentionallyLongVariableName';
+  const names = Array.from({ length: count }, (_, i) => stem + (i + 1));
+  const ids = names.map(name => 'var::' + name);
+  const lines = names.slice(0, 4);
+  if (count > 4) lines.push('…');
   const ws = await openWorkspace(t, { extra: {
-    'vars.c': [defs, 'void Write(void) { ' + write + ' }', 'int Read(void) { return ' + sum + '; }', ''].join('\n'),
+    'vars.c': ['int ' + names.join(', ') + ';', 'void Write(void) { ' + names.map(n => n + '=1;').join(' ') + ' }',
+      'int Read(void) { return ' + names.join('+') + '; }', ''].join('\n'),
   } });
   if (!ws) return;
   const page = { roots: ['vars.c::Write', 'vars.c::Read'], up: 0, down: 0, vars: ids };
   const original = await ws.post('/api/view', page);
   assert.deepEqual(original.variableFamilies, [ids]);
-  assert.equal(original.edges.length, 8);
+  assert.equal(original.edges.length, count * 2);
+  const collapsed = await ws.post('/api/view', { ...page, foldFamilies: [ids[0]] });
+  const box = collapsed.nodes.find(n => n.id === ids[0]);
+  assert.deepEqual(box.familyLines, lines);
+  assert.equal(collapsed.edges.length, 2);
+  assert.ok(box.h >= 18 * lines.length && box.w >= 7.6 * names[0].length);
+  assert.ok(original.nodes.every(n => !n.familyLines));
   for (const data of [{ note: '单独说明' }, { tag: 'A' }, { change: 'added' }, { color: '#112233' }]) {
     const marked = structuredClone(original);
     Object.assign(marked.nodes.find(n => n.id === ids[3]), data);
@@ -90,8 +102,9 @@ test('真实画布按需折叠同族并可展开，书签、导出和原始边�
   assert.deepEqual(visibleVariableFamilies(labelled), []);
   const partial = await ws.post('/api/view', { ...page, vars: ids.slice(1) });
   assert.equal(partial.variableFamilies, undefined);
-  const omitted = await ws.post('/api/view', { ...page, omitted: ['e:vars.c::Read->var::u_x2:0'] });
+  const omitted = await ws.post('/api/view', { ...page, omitted: ['e:vars.c::Read->' + ids[1] + ':0'], foldFamilies: [ids[0]] });
   assert.equal(omitted.variableFamilies, undefined);
+  assert.ok(omitted.nodes.every(n => !n.familyLines));
   await ws.post('/api/bookmarks', { ...page, name: '变量组' });
   const u = await ws.window();
   await u.open('变量组');
@@ -108,10 +121,15 @@ test('真实画布按需折叠同族并可展开，书签、导出和原始边�
   await u.click('#familyToggle');
   const wait = () => u.br.waitFor("document.querySelector('#familyView img:not([hidden])')?.naturalWidth > 0");
   await wait();
-  const folded = await u.evaluate('window.lastFamilySVG');
-  assert.match(folded, /u_x1…4/);
-  assert.doesNotMatch(folded, /data-id="var::u_x[234]"/);
-  assert.equal(await u.evaluate('window.__cg.view.edges.length'), 8);
+  const rows = await u.evaluate(`window.lastFamilySVG.then(svg => {
+    const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    const vars = [...doc.querySelectorAll('g[data-id^="var::"]')];
+    return vars.map(node => [...node.querySelectorAll('text')].map(text => [text.textContent, Number(text.getAttribute('y'))]));
+  })`);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].map(row => row[0]), lines);
+  assert.ok(rows[0].every((row, i, all) => !i || row[1] - all[i-1][1] >= 16));
+  assert.equal(await u.evaluate('window.__cg.view.edges.length'), count * 2);
   assert.equal(await originalSVG(), svg);
   await u.click('#familyView .family-list button');
   await wait();
@@ -121,5 +139,7 @@ test('真实画布按需折叠同族并可展开，书签、导出和原始边�
   assert.equal(await u.canvas(), originalCanvas);
   assert.deepEqual((await ws.get('/api/bookmarks')).list.find(b => b.name === '变量组').vars, ids);
   await ws.post('/api/overlay', { nodeId: ids[0], data: { change: 'added' } });
-  assert.equal((await ws.post('/api/view', page)).variableFamilies, undefined);
+  const markedView = await ws.post('/api/view', { ...page, foldFamilies: [ids[0]] });
+  assert.equal(markedView.variableFamilies, undefined);
+  assert.equal(markedView.nodes.filter(n => n.kind === 'var').length, count);
 });
