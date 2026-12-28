@@ -148,7 +148,7 @@ export function visibleCallOrderMap(view, callerId) {
   if (!view?.edges || !callerId) return map;
   const visibleNodes = view.nodes?.length ? new Set(view.nodes.map((n) => n.id)) : null;
   const calls = view.edges
-    .filter((e) => e.from === callerId && ['direct', 'macro', 'fnptr'].includes(e.kind) &&
+    .filter((e) => e.from === callerId && !e.headerReference && ['direct', 'macro', 'fnptr'].includes(e.kind) &&
       (!visibleNodes || visibleNodes.has(e.to)))
     .slice()
     .sort((a, b) => {

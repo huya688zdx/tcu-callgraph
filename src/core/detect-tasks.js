@@ -166,7 +166,7 @@ export function callNestingTokens(tokens) {
 /**
  * @param {object} model 解析模型（src/core/index.js loadModel 的产物）
  * @param {string|null} from 只检测该调用者；为空时扫描工程
- * @param {{onlyIds?: Set<string>}} options 当前画布上的函数 ID
+ * @param {{onlyIds?: Set<string>, callOrders?: Map<string, number>}} options 当前画布上的函数 ID
  * @returns {{ok:true, suggestions:Array, tasks:Array, skipped:Array}} 建议按调用者及源码顺序排列
  */
 export function detectTasks(model, from = null, options = {}) {
@@ -174,7 +174,7 @@ export function detectTasks(model, from = null, options = {}) {
   const fns = model.functions || [];
   const out = (id) => model._index.outAdj.get(id) || [];
   const byId = model._index.byId;
-  const { onlyIds } = options;
+  const { onlyIds, callOrders } = options;
   const maxTasks = onlyIds ? 30 : MAX_TASKS;
   const maxSuggestions = onlyIds ? 80 : MAX_SUGGESTIONS;
   const visibleEdge = (e) => onlyIds.has(e.from) && onlyIds.has(e.to);
@@ -255,6 +255,9 @@ export function detectTasks(model, from = null, options = {}) {
     const dispatch = multiTargetDispatchKeys(calls);
     let count = 0;
     for (const e of calls) {
+      // 全部源码用于识别多目标分派，编号则先排除当前图外的节点和连线。
+      if (onlyIds && !visibleEdge(e)) continue;
+      if (callOrders && !callOrders.has(edgeKeyOf(e))) continue;
       if (e.kind === 'fnptr' && dispatch.has(edgeKeyOf(e))) {
         const site = dispatchSite(e);
         if (!bySite.has(site)) bySite.set(site, ++count);
@@ -264,7 +267,7 @@ export function detectTasks(model, from = null, options = {}) {
       if (!group) {
         // 同一处调用的几个候选共用一个序号。
         const site = callOrderSite(e);
-        const order = site && bySite.get(site) || ++count;
+        const order = callOrders?.get(edgeKeyOf(e)) ?? ((site && bySite.get(site)) || ++count);
         if (site) bySite.set(site, order);
         group = { edge: e, order, firstLine: e.line };
         byTarget.set(e.to, group);
@@ -273,7 +276,6 @@ export function detectTasks(model, from = null, options = {}) {
       if (CALL_RANK[e.kind] > CALL_RANK[group.edge.kind]) group.edge = e;
     }
     for (const { edge: e, order, firstLine } of byTarget.values()) {
-      if (onlyIds && !visibleEdge(e)) continue;
       push({
         kind: 'call', preset: 'call', edgeKey: edgeKeyOf(e),
         from: e.from, to: e.to, line: e.line,

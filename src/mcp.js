@@ -28,7 +28,7 @@ const AI_INSTRUCTIONS = [
   '1. 写入前先用 cg_page 对齐当前画布，再用 cg_source 读实际 C 源码。结合 cg_search、cg_node、cg_dataflow 和 cg_detect_tasks 核对函数、调用关系、周期及变量读写。',
   '已知源码是 Windows CP932 时，调用 cg_source 传 encoding: "cp932"，按 sourceEncoding 核对。引述注释、字符串、标识符和写图上标签时保留原文及全角、半角。源码修改须保留原编码和换行，新增文字应能用 CP932 无损表示。',
   '2. 变更分析先用 cg_changes 取快照，以相同 snapshotId 和函数 id 查看 trace。已入图的版本也可用 cg_trace_to_task。核对每个 TASK / ISR 的路径、命名推断和间接调用，按分页提示续查，有缺口须说明。用 cg_compose_view 传 snapshotId、changedFunctionIds，在同一比较中显示各入口、中间调用和直接增删关系。每次最多 80 个函数。',
-  '3. 用 cg_apply_task_labels 写标签。只在有周期或调度证据的调用线上写 TASK，文字带周期，note 记录文件行号和依据。按同一调用方在源码中的实际执行顺序从 コール順1 编号。多目标函数指针分派占一个位置，跳过其固定编号，其他调用禁止重号。分支或求值顺序不明时说明已知范围。',
+  '3. 用 cg_apply_task_labels 写标签。只在有周期或调度证据的调用线上写 TASK，文字带周期，note 记录文件行号和依据。每个调用方只给当前画布可见的调用按源码顺序从 コール順1 连续编号，隐藏调用不占号。多目标函数指针分派占一个位置，跳过其固定编号，其他调用禁止重号。分支或求值顺序不明时说明已知范围。',
   '4. 节点按定义源码分类。未改的 TASK、调用方、被调用方和仅受影响者均为 existing（既存绿），自身定义修改为 modified（変更黄），新增为 added（追加粉），删除为 deleted（削除灰）。',
   '5. 连线按关系在两个版本中是否存在独立分类。既有调用及读写关系保持 existing 黑线，新增关系才用 added 红线，删除关系用 deleted 黑线加 ✕。函数变黄不改变既有线色。比较视图直接使用自动分类；普通工程用 cg_annotate 写已核实的 change，标签用预设样式。',
 ].join('\n');
@@ -358,11 +358,11 @@ const TOOLS = [
     name: 'cg_detect_tasks',
     description:
       '服务端扫源码自动找 TASK / コール順 线索：函数名带周期（Task_10ms 等）的任务、ISR 调度边、' +
-      '任务调用链的先后顺序。返回建议清单（含 edgeKey 与证据），不落库——' +
+      '画布中每个调用方的可见调用顺序，空画布回退到完整源码。返回建议清单（含 edgeKey 与证据），不落库——' +
       '用 cg_source 核实后，将确认的标签交给 cg_apply_task_labels。',
     access: 'read',
     inputSchema: { type: 'object', properties: {} },
-    run: (_a, ctx) => get(ctx, '/api/detect-tasks'),
+    run: (_a, ctx) => get(ctx, '/api/detect-tasks?canvas=1'),
   },
   {
     name: 'cg_compose_view',
@@ -406,7 +406,7 @@ const TOOLS = [
               edgeKey: { type: 'string', description: '实际调用边 from->to:line，省略行号时使用画布代表边' },
               preset: { type: 'string', enum: ['task', 'call', 'conn', 'free'] },
               text: { type: 'string', maxLength: 40 },
-              order: { type: 'integer', minimum: 1, description: 'call 的编号，也可用 コール順N 文字' },
+              order: { type: 'integer', minimum: 1, description: '每个调用方按画布可见调用从 1 编号，也可用 コール順N 文字' },
               note: { type: 'string', maxLength: 80 },
             },
           },

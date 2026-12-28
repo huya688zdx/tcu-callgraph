@@ -50,11 +50,11 @@ const jobs = {
     const { packModel } = await import('./model-cache.js');
     return packModel(model, maxBytes);
   },
-  async task({ model, from, onlyIds, headerId }) {
+  async task({ model, from, onlyIds, callOrders, headerId }) {
     const { detectTasks, readFunctionHeaderComment } = await import('./detect-tasks.js');
     if (model) taskModel = await restoreModel(model);
     return headerId ? readFunctionHeaderComment(taskModel, taskModel._index.byId.get(headerId))
-      : detectTasks(taskModel, from, { onlyIds });
+      : detectTasks(taskModel, from, { onlyIds, callOrders });
   },
   async flowchart({ models, id, opts, cachedHash }) {
     const { buildFlowchart, flowchartCacheHash } = await import('./flowchart.js');

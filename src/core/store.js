@@ -668,6 +668,11 @@ export function openStore({ dbPath, userData } = {}) {
       `INSERT INTO event (project_id, ts, seq, actor, op, target, before, after, ctx)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ),
+    edgeLabelHistory: db.prepare(
+      `SELECT target, actor, before, after FROM event
+       WHERE project_id = ? AND op = 'edge.annotate' AND target IN (SELECT value FROM json_each(?))
+       ORDER BY id DESC`
+    ),
     eventList: db.prepare('SELECT * FROM event WHERE project_id = ? ORDER BY ts DESC, seq DESC LIMIT ?'),
     eventUpTo: db.prepare('SELECT * FROM event WHERE project_id = ? AND id <= ? ORDER BY id ASC'),
     eventViewsUpTo: db.prepare(
@@ -850,6 +855,25 @@ export function openStore({ dbPath, userData } = {}) {
     },
 
     /** 读单条标注（库里没有就是空对象）。写事件时用它取真实的 before，别信内存镜像 */
+    /** 只在旧编号与画布不同时回查一次。改颜色、拖位置等不改变文字的操作不改变编号来源。 */
+    aiCallLabels(projectId, texts) {
+      const pending = new Map(texts), ai = new Set();
+      if (!pending.size) return ai;
+      const callText = raw => {
+        const data = parse(raw, null);
+        return (data?.labels ?? [data?.label]).find(l => l?.preset === 'call')?.text;
+      };
+      for (const row of q.edgeLabelHistory.iterate(projectId, str([...pending.keys()]))) {
+        if (!pending.has(row.target)) continue;
+        const after = callText(row.after);
+        if (after === callText(row.before)) continue;
+        if (row.actor === 'ai' && after === pending.get(row.target)) ai.add(row.target);
+        pending.delete(row.target);
+        if (!pending.size) break;
+      }
+      return ai;
+    },
+
     getAnnotation(projectId, kind, targetId) {
       return parse((q.annGet.get(projectId, kind, targetId) || {}).data, {});
     },

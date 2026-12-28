@@ -61,7 +61,7 @@ test('序号按求值次序连续编号', t => {
   assert.deepEqual(Object.fromEntries([...numbers].map(([id, [n]]) => [id.split('::')[1], n])), { read: '1', send: '2', work: '3', step: '4' });
 });
 
-test('函数指针的多个候选只占一个序号，源码、建议和画布不跳号', t => {
+test('函数指针多目标只占一个序号，画布共用顺序，固定建议跳过分派目标', t => {
   const { model } = order(t, 'table[i](); done();', `
     void first(void) {} void second(void) {} void done(void) {}
     typedef void (*Fn)(void);
@@ -74,8 +74,8 @@ test('函数指针的多个候选只占一个序号，源码、建议和画布�
   const suggestions = detectTasks(model, caller).suggestions.filter(s => s.kind === 'call');
   const edges = model._index.outAdj.get(caller).filter(e => e.kind !== 'var');
   const view = { edges };
+  assert.deepEqual(suggestions.map(s => [s.to, s.text]), [['a.c::done', 'コール順2']]);
   for (const [id, n] of Object.entries(expected)) {
-    assert.equal(suggestions.find(s => s.to === id)?.text, 'コール順' + n);
     assert.equal(labelText(displayEdgeLabels(edges.find(e => e.to === id), [], view)[0]), 'コール順' + n);
   }
   const separate = edges.filter(e => e.kind === 'fnptr').map((e, i) => ({ ...e, siteId: 'site' + i }));

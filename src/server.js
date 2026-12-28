@@ -76,6 +76,7 @@ import { scheduleConfig } from './core/tcu-schedule.js';
 import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
 import {
   LABEL_PRESETS,
+  visibleCallOrderMap,
   normalizeLabel,
   normalizeLabels,
   nextConnNumber,
@@ -1382,7 +1383,7 @@ function normalizeAiLabel(raw) {
 /** 同一处调用的几个候选，本来就是同一个顺序号。 */
 const sameCallSite = (a, b) => isAlternative(a) && isAlternative(b) && a.siteId === b.siteId;
 
-function checkAiCallOrders(index, updates, skipDispatch = false) {
+function checkAiCallOrders(index, updates, skipDispatch = false, scope = null) {
   const pending = new Map();
   for (const [key, labels] of updates) {
     const edge = index.exact(key);
@@ -1403,8 +1404,11 @@ function checkAiCallOrders(index, updates, skipDispatch = false) {
         (edge.kind === 'var' && key !== annotationEdgeKey(overlay.edges, edge, MODEL)) ||
         updates.has(canvasEdgeKey(edge)) || overlay.deleted.edges[key] || overlay.deleted.edges[canvasEdgeKey(edge)] ||
         overlay.deleted.nodes[edge.from] || overlay.deleted.nodes[edge.to]) continue;
-    for (const label of normalizeLabels(annotation.labels ?? annotation.label)) {
+    const visible = scope?.callOrders.has(key);
+    for (const label of scope?.callLabels.get(key) ?? normalizeLabels(annotation.labels ?? annotation.label)) {
       const claimed = pending.get(JSON.stringify([edge.from, callLabelOrder(label.text)]));
+      // 画布外已保存的序号不占当前画布的号。无画布的源码标注仍按原规则校验。
+      if (claimed && !visible && scope?.callOrders.has(edgeKeyOf(claimed))) continue;
       if (claimed && !sameCallSite(claimed, edge)) {
         throw new Error(`${edge.from} 的 ${label.text} 已用于 ${key}`);
       }
@@ -2143,7 +2147,7 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [] 
 const fixedCallLabel = item => item.preset === 'call' ||
   (item.preset === 'free' && callLabelOrder(String(item.text ?? '').trim()) > 0);
 
-function applyMcpTaskLabels({ items, merge = true }) {
+function applyMcpTaskLabels({ items, merge = true }, scope = null) {
   if (!Array.isArray(items) || items.length < 1 || items.length > 200 || typeof merge !== 'boolean') {
     throw new Error('items 需要 1–200 条标签，merge 必须是布尔值');
   }
@@ -2194,7 +2198,19 @@ function applyMcpTaskLabels({ items, merge = true }) {
   }
   const result = { ok: true, edgeKeys: [...updates.keys()], ...(skipped.size && { skippedEdgeKeys: [...skipped] }) };
   if (!updates.size) return result;
-  checkAiCallOrders(index, updates, true);
+  checkAiCallOrders(index, updates, true, scope);
+  // 兼容仍传整份源码序号的模型。只校正本次要写的 call，不能改动同一条线上的人工标注。
+  let adjusted = false;
+  for (const [key, labels] of updates) {
+    const order = scope?.callOrders.get(key);
+    if (!order || !presetsByEdge.get(key).has('call')) continue;
+    const label = labels.find(l => l.preset === 'call');
+    if (label && callLabelOrder(label.text) !== order) {
+      label.text = LABEL_PRESETS.call.text + order;
+      adjusted = true;
+    }
+  }
+  if (adjusted) checkAiCallOrders(index, updates, true, scope);
   const stored = store.transaction(() => [...updates].map(([target, labels]) => {
     const after = { labels, label: null };
     const annotation = writeAnnotation('edge', target, after, 'ai');
@@ -2955,6 +2971,52 @@ function callOrderForEdges(model, comparison, visibleNodes = null) {
   };
 }
 
+// 先按实际画出的调用边分组，再在调用方内部连续编号。即使目标节点仍在，移出的线也不占号。
+function ordersOnCanvas(edges) {
+  const callers = new Map(), orders = new Map();
+  for (const edge of edges) {
+    if (!CALL_KINDS.has(edge.kind) || edge.headerReference) continue;
+    if (!callers.has(edge.from)) callers.set(edge.from, []);
+    callers.get(edge.from).push(edge);
+  }
+  for (const [caller, outgoing] of callers) {
+    const visible = visibleCallOrderMap({ edges: outgoing }, caller);
+    for (const { edge, order } of visible.values()) orders.set(edgeKeyOf(edge), order);
+  }
+  return orders;
+}
+
+// 旧 AI 编号属于当时的画布。切换书签或缩小范围时只调整本次视图，不改原始标注或手填编号。
+function canvasCallLabels(orders, viewOverlay) {
+  const replacements = new Map();
+  if (COMPARISON || viewOverlay.edges !== overlay.edges) return replacements;
+  const stale = new Map();
+  for (const [key, order] of orders) {
+    const ov = viewOverlay.edges[key];
+    if (!ov) continue;
+    const call = normalizeLabels(ov.labels ?? ov.label).find(l => l.preset === 'call');
+    if (call && callLabelOrder(call.text) && callLabelOrder(call.text) !== order) stale.set(key, call.text);
+  }
+  for (const key of store.aiCallLabels(PROJECT.id, stale)) {
+    const ov = viewOverlay.edges[key];
+    replacements.set(key, normalizeLabels(ov.labels ?? ov.label).map(l =>
+      l.preset === 'call' ? { ...l, text: LABEL_PRESETS.call.text + orders.get(key) } : l));
+  }
+  return replacements;
+}
+
+async function canvasLabelScope(page) {
+  const scope = viewSnapshot(page || {});
+  const { nodes, edges, callOrders, callLabels } = await buildView(scope.roots, scope.up, scope.down, scope.group, null, {
+    want: scope.vars, skip: scope.hiddenVars, omitted: scope.omitted, expansions: scope.expansions,
+    groupMode: scope.groupMode, labelScope: true,
+  });
+  const nodeIds = new Set(nodes.filter(n => n.kind !== 'var').map(n => n.id));
+  const edgeMap = new Map(edges.filter(e => !e.headerReference && nodeIds.has(e.from) && nodeIds.has(e.to))
+    .map(e => [edgeKeyOf(e), e]));
+  return { nodeIds, edgeMap, callOrders, callLabels };
+}
+
 async function buildView(
   rootIds,
   up,
@@ -3154,6 +3216,7 @@ async function buildView(
     ...wantVars])].filter((id) => id && !known(id) && !pending.some((entry) => entry.id === id));
 
   if (!clean.length) {
+    if (varSel.labelScope) return { nodes: [], edges: [], callOrders: new Map(), callLabels: new Map() };
     if (varSel.preview) return { nodes: [], edges: [], projectId, truncated, ...recommendations([], []),
       ...(COMPARISON ? { comparison: comparisonInfo() } : {}) };
     const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
@@ -3242,6 +3305,15 @@ async function buildView(
     const numbers = getCallOrder(e);
     if (numbers) e.callNumbers = numbers;
   }
+  const callOrders = ordersOnCanvas(viewEdges);
+  const callLabels = canvasCallLabels(callOrders, viewOverlay);
+  if (varSel.labelScope) return { nodes: clean, edges: viewEdges, callOrders, callLabels };
+  if (!COMPARISON) {
+    for (const e of viewEdges) {
+      const order = callOrders.get(edgeKeyOf(e));
+      if (order && e.callNumbers?.length) e.callNumbers = [String(order)];
+    }
+  }
   const groupMode = varSel.groupMode || (group ? 'file' : 'flat');
   const positions = COMPARISON ? null : slot?.nodes;
   if (previous?.layoutSlots?.aiArranged && !clean.some(n => positions?.[n.id]?.arrangedFor === groupMode)) previous = null;
@@ -3275,7 +3347,7 @@ async function buildView(
     e.change = COMPARISON ? e.change || 'existing' : (ov && ov.change) || 'existing';
     // 连线标签（一线可多条）：统一在这里规整，前端与导出拿到的都是干净数据。
     // 旧库存的是单条 label，读出来同样归成数组；e.label 保留为首条做兼容
-    const labels = normalizeLabels(ov ? ov.labels ?? ov.label : null);
+    const labels = callLabels.get(edgeKeyOf(e)) ?? normalizeLabels(ov ? ov.labels ?? ov.label : null);
     if (labels.length) {
       e.labels = labels;
       e.label = labels[0];
@@ -3878,52 +3950,24 @@ export const server = http.createServer(async (req, res) => {
         return { notFound: names, ...(Object.keys(similar).length && { similar }) };
       };
 
-      const collectCanvasLabelContext = async (model, page) => {
-        const roots = (page?.roots || []).flatMap((id) => remapLegacyExt(id, model)).filter((id) => model._index.byId.has(id));
-        const expansions = normalizeExpansions((page?.expansions || [])
-          .flatMap((s) => remapLegacyExt(s.root, model).map((root) => ({ ...s, root })))
-          .filter((s) => model._index.byId.has(s.root) && model._index.byId.get(s.root).kind !== 'var'));
-        const scopes = [
-          ...roots.map((r) => ({ root: r, up: Number(page?.up) || 0, down: Number(page?.down) || 0 })),
-          ...expansions,
-        ];
-        const nodeIds = new Set();
-        const edgeMap = new Map();
-        const perRoot = Math.max(120, Math.floor(600 / Math.max(1, roots.length)));
-        for (const scope of scopes) {
-          const part = subgraph(model, scope.root, { up: scope.up, down: scope.down, maxNodes: perRoot, includeVariables: false, worlds: activeWorlds(model) });
-          for (const n of part.nodes) {
-            if (!overlay.deleted.nodes[n.id] && n.kind !== 'var') nodeIds.add(n.id);
-          }
-          for (const e of part.edges) {
-            if (e.kind === 'var' || overlay.deleted.edges[edgeKeyOf(e)]) continue;
-            if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) continue;
-            const k = edgeKeyOf(e);
-            if (!edgeMap.has(k)) edgeMap.set(k, e);
-          }
-        }
-        for (const id of nodeIds) {
-          for (const e of model._index.outAdj.get(id) || []) {
-            if (e.kind === 'var' || e.headerReference || !nodeIds.has(e.to) || overlay.deleted.edges[edgeKeyOf(e)]) continue;
-            const k = edgeKeyOf(e);
-            if (!edgeMap.has(k)) edgeMap.set(k, e);
-          }
-        }
-        return canvasLabelsForEdges(model, nodeIds, edgeMap, overlay);
+      const collectCanvasLabelContext = async (model, page, scope) => {
+        scope ??= await canvasLabelScope(page);
+        assertActive();
+        return canvasLabelsForEdges(model, scope.nodeIds, scope.edgeMap, overlay, scope.callOrders, scope.callLabels);
       };
 
-      const canvasLabelsForEdges = async (model, nodeIds, edgeMap, viewOverlay) => {
+      const canvasLabelsForEdges = async (model, nodeIds, edgeMap, viewOverlay, callOrders = ordersOnCanvas(edgeMap.values()), callLabels = new Map()) => {
         if (!nodeIds.size) {
           return { canvasNodeCount: 0, canvasEdges: [], suggestedLabels: [], commentTasks: [] };
         }
         const detected = model.parserId === 'dot' ? { suggestions: [], tasks: [] }
-          : await analyzeTasks(model, { onlyIds: nodeIds });
+          : await analyzeTasks(model, { onlyIds: nodeIds, callOrders });
         assertActive();
         const { dispatch } = sourceEdgeIndex(model);
         const skippedCallOrders = [...edgeMap.keys()].filter(key => dispatch.has(key)).length;
         const canvasEdges = [...edgeMap.values()].slice(0, 60).map((e) => {
           const key = annotationEdgeKey(viewOverlay.edges, e, model);
-          const existing = normalizeLabels(viewOverlay.edges?.[key]?.labels ?? viewOverlay.edges?.[key]?.label);
+          const existing = callLabels.get(key) ?? normalizeLabels(viewOverlay.edges?.[key]?.labels ?? viewOverlay.edges?.[key]?.label);
           return {
             from: e.from,
             to: e.to,
@@ -3936,7 +3980,7 @@ export const server = http.createServer(async (req, res) => {
         for (const s of detected.suggestions || []) {
           if (!edgeMap.has(s.edgeKey)) continue;
           const key = annotationEdgeKey(viewOverlay.edges, { from: s.from, to: s.to, line: s.line }, model);
-          const existing = normalizeLabels(viewOverlay.edges?.[key]?.labels ?? viewOverlay.edges?.[key]?.label);
+          const existing = callLabels.get(key) ?? normalizeLabels(viewOverlay.edges?.[key]?.labels ?? viewOverlay.edges?.[key]?.label);
           if (existing.some((l) => l.preset === s.preset)) continue;
           const orderMatch = s.preset === 'call' ? /^コール順(\d+)$/.exec(s.text) : null;
           suggestedLabels.push({
@@ -6024,9 +6068,13 @@ export const server = http.createServer(async (req, res) => {
           let rawItems = Array.isArray(args.items) ? args.items : [];
           let remaining = 0;
           let skippedCallOrders = 0;
+          const page = latestPage();
+          const scope = (!rawItems.length && args.autoDetect) || rawItems.some(item => item && fixedCallLabel(item))
+            ? await canvasLabelScope(page) : null;
+          assertActive();
           if (!rawItems.length && args.autoDetect) {
             const model = MODEL;
-            const labelCtx = await collectCanvasLabelContext(model, latestPage());
+            const labelCtx = await collectCanvasLabelContext(model, page, scope);
             if (MODEL !== model) return { ok: false, error: '源码已刷新，请重新检测标签' };
             rawItems = labelCtx.suggestedLabels;
             remaining = labelCtx.suggestedLabelsOmitted || 0;
@@ -6064,7 +6112,7 @@ export const server = http.createServer(async (req, res) => {
             });
           }
           assertActive();
-          const applied = items.length ? write(() => applyMcpTaskLabels({ items, merge: true })) : { edgeKeys: [] };
+          const applied = items.length ? write(() => applyMcpTaskLabels({ items, merge: true }, scope)) : { edgeKeys: [] };
           const skipped = new Set(applied.skippedEdgeKeys);
           skippedCallOrders += skipped.size;
           const accepted = items.filter(item => !fixedCallLabel(item) || !skipped.has(item.edgeKey));
@@ -7175,8 +7223,13 @@ export const server = http.createServer(async (req, res) => {
           await ensureAnalysis(MODEL);
           if (!currentSession(req)) return sessionConflict(res);
         }
+        let scope;
+        if (u.pathname === '/api/mcp-task-labels' && Array.isArray(payload.items) && payload.items.some(item => item && fixedCallLabel(item))) {
+          scope = await canvasLabelScope(latestPage());
+          if (!currentSession(req)) return sessionConflict(res);
+        }
         if (mcpAccess() !== 'readwrite') return json(res, { ok: false, error: '需要 MCP 读写权限' }, 403);
-        return json(res, u.pathname === '/api/mcp-compose' ? composeMcpView(payload) : applyMcpTaskLabels(payload));
+        return json(res, u.pathname === '/api/mcp-compose' ? composeMcpView(payload) : applyMcpTaskLabels(payload, scope));
       } catch (err) {
         if (err.invalidIds) return json(res, { ok: false, error: err.message, invalidIds: err.invalidIds }, 400);
         return bad(res, err.message);
@@ -9160,7 +9213,11 @@ export const server = http.createServer(async (req, res) => {
     // 界面面板勾选应用 / AI 经 cg_detect_tasks 读取后自己 cg_annotate
     if (u.pathname === '/api/detect-tasks') {
       const model = MODEL;
-      const result = await analyzeTasks(model, { from: u.searchParams.get('from') });
+      const page = u.searchParams.get('canvas') === '1' && latestPage();
+      const scope = page?.roots?.length || page?.expansions?.length ? await canvasLabelScope(page) : null;
+      if (MODEL !== model || !currentSession(req)) return sessionConflict(res);
+      const result = await analyzeTasks(model, { from: u.searchParams.get('from'),
+        ...(scope && { onlyIds: scope.nodeIds, callOrders: scope.callOrders }) });
       return MODEL === model && currentSession(req) ? json(res, result) : sessionConflict(res);
     }
 

@@ -73,3 +73,89 @@ test('手动传入一个分派目标也跳过固定编号，同批的 TASK、普
   assert.deepEqual(texts('Done'), ['コール順2']);
   assert.deepEqual(texts('End'), []);
 });
+
+// 在完整函数里 Left、Right 排第 21、22，画布只保留末尾调用和另一个调用者。
+const earlier = Array.from({ length: 20 }, (_, i) => 'Hidden' + i);
+const partialSource = [
+  ...earlier.map(name => 'void ' + name + '(void) {}'),
+  'void Left(void) {}', 'void Right(void) {}',
+  'void Outer(void) {', ...earlier.map(name => '  ' + name + '();'),
+  '  Left();', '  Right();', '  Left();', '}',
+  'void Other(void) { Right(); Left(); }',
+].join('\n');
+const fn = name => 'main.c::' + name;
+const show = (bench, names) => bench.post('/api/page', { roots: names.map(fn), up: 0, down: 0,
+  expansions: names.map(name => ({ root: fn(name), up: 0, down: 0 })) });
+const visible = async bench => (await (await bench.post('/api/view?up=0&down=0', (await bench.get('/api/page')).page)).json()).edges;
+const orders = edges => Object.fromEntries(edges.map(e => [e.from.split('::')[1] + '>' + e.to.split('::')[1],
+  e.labels?.find(l => l.preset === 'call')?.text]));
+const subset = ['Outer', 'Other', 'Left', 'Right'];
+const expected = { 'Outer>Left': 'コール順1', 'Outer>Right': 'コール順2', 'Other>Right': 'コール順1', 'Other>Left': 'コール順2' };
+
+test('AI 只给当前画布可见调用编号，两个调用者共享目标时各自按源码从 1 开始', async t => {
+  const bench = await toolBench(t, { 'main.c': partialSource });
+  await show(bench, subset);
+  const ctx = await bench.one('find_symbols', {}, request);
+  const suggested = ctx.suggestedLabels.filter(s => s.preset === 'call');
+  assert.deepEqual(orders(suggested.map(s => ({ ...s, labels: [s] }))), expected);
+  const result = await bench.one('apply_labels', { autoDetect: true }, request);
+  assert.equal(result.applied, 4, JSON.stringify(result));
+  assert.deepEqual(orders(await visible(bench)), expected);
+});
+
+test('切换画布时重算旧 AI 顺序，原来的整图和人工输入保留，隐藏的边不再占号', async t => {
+  const bench = await toolBench(t, { 'main.c': partialSource });
+  const full = [...subset, ...earlier];
+  await show(bench, full);
+  const apply = async () => {
+    const { outputs, events } = await bench.run([['apply_labels', { autoDetect: true }]], request);
+    assert.ok(outputs[0], JSON.stringify(events).slice(-1400));
+    return outputs[0];
+  };
+  assert.equal((await apply()).ok, true);
+  assert.equal(orders(await visible(bench))['Outer>Right'], 'コール順22');
+  await show(bench, subset);
+  const compact = await visible(bench);
+  assert.deepEqual(orders(compact), expected);
+  const ctx = await bench.one('find_symbols', {}, request);
+  assert.deepEqual(orders(ctx.canvasEdges), expected);
+  assert.equal((await apply()).applied, 0);
+  const left = compact.find(e => e.from === fn('Outer') && e.to === fn('Left'));
+  const edgeKey = left.from + '->' + left.to + ':' + left.line;
+  await bench.post('/api/overlay', { edgeKey, data: { labels: [{ preset: 'call', text: 'コール順7' }] } });
+  assert.equal(orders(await visible(bench))['Outer>Left'], 'コール順7');
+  await show(bench, full);
+  const restored = orders(await visible(bench));
+  assert.equal(restored['Outer>Left'], 'コール順7');
+  assert.equal(restored['Outer>Right'], 'コール順22');
+});
+
+test('画布中两个节点都在，仅移出它们之间的一条线时，隐藏线不占号也不冲突', async t => {
+  const bench = await toolBench(t, { 'main.c': partialSource });
+  await show(bench, subset);
+  const first = (await visible(bench)).find(e => e.from === fn('Outer') && e.to === fn('Left'));
+  const key = first.from + '->' + first.to + ':' + first.line;
+  const saved = await bench.one('apply_labels', { items: [{ from: first.from, to: first.to, line: first.line, preset: 'call', order: 1 }] }, request);
+  assert.equal(saved.ok, true);
+  const page = (await bench.get('/api/page')).page;
+  const response = await bench.post('/api/page', { ...page, omitted: ['e:' + key] });
+  assert.equal(response.ok, true);
+  const ctx = await bench.one('find_symbols', {}, request);
+  const outer = ctx.suggestedLabels.filter(s => s.from === first.from);
+  assert.deepEqual(outer.map(s => [s.to, s.order]), [[fn('Right'), 1]]);
+  const result = await bench.one('apply_labels', { autoDetect: true }, request);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(orders(await visible(bench))['Outer>Right'], 'コール順1');
+});
+
+test('画布范围的 MCP 建议与本地 AI 一致，模型误传源码长序号时写入实际可见顺序', async t => {
+  const bench = await toolBench(t, { 'main.c': partialSource });
+  await show(bench, subset);
+  const { suggestions } = await bench.get('/api/detect-tasks?canvas=1');
+  assert.deepEqual(orders(suggestions.map(s => ({ ...s, labels: [s] }))), expected);
+  const items = ['Left', 'Right'].map((to, i) => ({ from: 'Outer', to, preset: 'call', order: i + 21 }));
+  const result = await bench.one('apply_labels', { items }, request);
+  assert.equal(result.applied, 2, JSON.stringify(result));
+  const { events } = await bench.get('/api/events?detail=1');
+  assert.deepEqual(events.filter(e => e.op === 'edge.annotate').map(e => e.brief.labels[0]).sort(), ['コール順1', 'コール順2']);
+});
