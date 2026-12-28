@@ -42,7 +42,7 @@ import { openModal, closeModal, confirmDialog } from './lib/modal.js';
 import { applySelection, dropObjectSelection, restoreSelection } from './lib/selection-state.js';
 import { createUndoList, withPresentNotes } from './lib/undo-list.js';
 import { hideNotice, showNotice } from './lib/add-notice.js';
-import './lib/canvas-bar.js';
+import { syncCanvasBar } from './lib/canvas-bar.js';
 import './lib/ask-bar.js';
 import './lib/legend.js';
 import { closeSource } from './lib/source-pane.js';
@@ -75,7 +75,11 @@ function restoreVariables(ids, projectId) {
 }
 
 /** 撤销和重做的时间线。改动画布的每一步都记在这里，拖动等画面内的改动随所在的画布走。 */
-const undoList = createUndoList(() => syncCanvasControls());
+const undoList = createUndoList(() => {
+  syncCanvasControls();
+  // 撤销换图时，重做记录在首帧绘制后才入栈，不能依赖下次重绘刷新标题。
+  syncCanvasBar();
+});
 
 function currentViewSnapshot() {
   return {

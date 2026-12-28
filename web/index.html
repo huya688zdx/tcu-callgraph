@@ -285,7 +285,10 @@
   #askBar :is(button:disabled, .none) .ask-icon { opacity: .4; }
   #askBar .none, #askBar .none b { color: #6B685F; font-weight: 400; }
   #askBar b { font-weight: 600; font-variant-numeric: tabular-nums; }
-  #askBar b:empty { display: none; }
+  #askBar b:not([data-reserve]):empty { display: none; }
+  #askBar b[data-reserve] { display: inline-grid; text-align: center; }
+  #askBar b[data-reserve]::before, #askBar b[data-reserve] span { grid-area: 1 / 1; }
+  #askBar b[data-reserve]::before { content: attr(data-reserve); visibility: hidden; font-weight: 400; }
   #askBar .ask-name { display: block; max-width: 220px; font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: #185FA5; overflow: hidden; text-overflow: ellipsis; }
   #askBar :is(.ask-in, .ask-writers)[aria-pressed="true"] { background: #F9EAF3; border-color: var(--cg-caller); color: var(--cg-caller); }
   #askBar :is(.ask-out, .ask-readers)[aria-pressed="true"] { background: #E6F1FB; border-color: var(--cg-callee); color: var(--cg-callee); }

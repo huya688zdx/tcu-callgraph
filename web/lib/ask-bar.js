@@ -123,7 +123,12 @@ function write(node) {
   kinds.forEach((kind, i) => {
     const el = buttons.get(kind), { label, count, hint, none, off } = items[i];
     el.children[1].textContent = label;
-    el.children[2].textContent = count;
+    if (kind !== 'source') {
+      // 用本语言的空结果文案占位。数字回来后若缩窄按钮，指针下的「更多」会移走。
+      const badge = el.children[2];
+      badge.dataset.reserve = t(info.fixed ? 'ask.noneHere' : 'ask.noneShort');
+      (badge.firstElementChild || badge.appendChild(document.createElement('span'))).textContent = count;
+    }
     el.title = hint;
     el.disabled = Boolean(off || busy);
     el.classList.toggle('none', Boolean(none));
@@ -131,7 +136,10 @@ function write(node) {
   });
   buttons.get('more').disabled = busy;
   bar.hidden = false;
+  // 总是用紧贴节点时的宽度测量。底栏额外显示函数名，不能用它来给悬浮栏定位。
+  bar.classList.add('beside');
   size = { w: bar.offsetWidth, h: bar.offsetHeight };
+  where = '';
 }
 
 /** 每次重画都会来：点选没变就只挪位置。 */
