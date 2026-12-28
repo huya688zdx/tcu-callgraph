@@ -257,7 +257,8 @@ const scopeFingerprint = (scope = {}) => {
   const gm = normalizeMode(s.groupMode, s.group);
   const exps = [...(Array.isArray(s.expansions) ? s.expansions : [])]
     .filter((e) => e && typeof e.root === 'string' && e.root)
-    .map((e) => ({ root: e.root, up: Number(e.up) || 0, down: Number(e.down) || 0 }))
+    .map((e) => ({ root: e.root, up: Number(e.up) || 0, down: Number(e.down) || 0,
+      ...(Array.isArray(e.taskTargets) && { taskTargets: sortUnique(e.taskTargets) }) }))
     .sort((a, b) => (a.root < b.root ? -1 : a.root > b.root ? 1 : 0));
   return JSON.stringify({
     roots: sortUnique(s.roots),

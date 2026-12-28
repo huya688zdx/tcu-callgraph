@@ -31,7 +31,9 @@ export function symbolRemapper(idsOf, edgeEnds = (from, to) => idsOf(from).flatM
     roots: nodeIds(view.roots),
     vars: nodeIds(view.vars),
     ...(view.hiddenVars && { hiddenVars: nodeIds(view.hiddenVars) }),
-    ...(view.expansions && { expansions: normalizeExpansions(view.expansions.flatMap(scope => idsOf(scope.root).map(root => ({ ...scope, root })))) }),
+    ...(view.expansions && { expansions: normalizeExpansions(view.expansions.flatMap(scope => idsOf(scope.root).map(root => ({
+      ...scope, root, ...(scope.taskTargets && { taskTargets: nodeIds(scope.taskTargets) }),
+    })))) }),
     ...(view.selected && { selected: idsOf(view.selected)[0] }),
     ...(view.selectedEdge && { selectedEdge: edgeIds(view.selectedEdge)[0] }),
   };

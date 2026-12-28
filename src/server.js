@@ -912,7 +912,7 @@ function reconcileManualVariables(model, projectId, list, savedPage) {
     vars: nodeIds(page.vars || []),
     ...(page.hiddenVars && { hiddenVars: nodeIds(page.hiddenVars) }),
     ...(page.expansions && { expansions: normalizeExpansions(page.expansions.map((scope) =>
-      ({ ...scope, root: nodeId(scope.root) }))) }),
+      ({ ...scope, root: nodeId(scope.root), ...(scope.taskTargets && { taskTargets: nodeIds(scope.taskTargets) }) }))) }),
     ...(page.selected && { selected: nodeId(page.selected) }),
     ...(page.selectedEdge && { selectedEdge: edgeId(page.selectedEdge) }),
   };
@@ -1958,6 +1958,14 @@ function gitCallees(model, gitModel, fnIds, { includeNewCalls, down, canAdd, max
 function changedFunctionScope(model, comparison, changes, isNode, pathFilter = null, { fallbackCallers = false, includeNewCalls = true, includeDataflow = true } = {}) {
   const taskRoots = new Set(), functionIds = new Set(changes), variableIds = new Set();
   const untracedIds = [], untracedVersions = [], omittedRelationTargets = new Set();
+  const taskTargets = new Map();
+  const rememberPath = path => {
+    for (let i = 1; i + 1 < path.length; i++) {
+      const id = path[i];
+      if (!taskTargets.has(id)) taskTargets.set(id, new Set());
+      taskTargets.get(id).add(path[i + 1]);
+    }
+  };
   const includePaths = normalizePathPrefixes(pathFilter?.includePaths);
   const excludePaths = normalizePathPrefixes(pathFilter?.excludePaths);
   const targetSet = new Set(changes);
@@ -1979,6 +1987,7 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
         }
         reached = true;
         taskRoots.add(chain.taskId);
+        rememberPath(chain.path);
         for (const fn of chain.path) {
           if (!isNode(fn)) throw new Error('入口路径包含已隐藏或无效的函数：' + fn);
           functionIds.add(fn);
@@ -1991,6 +2000,7 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
         for (const chainPath of fallbackCallerPaths(side, id, isNode, includePaths, excludePaths)) {
           reached = true;
           taskRoots.add(chainPath[0]);
+          rememberPath(chainPath);
           for (const fn of chainPath) functionIds.add(fn);
         }
       }
@@ -2010,7 +2020,8 @@ function changedFunctionScope(model, comparison, changes, isNode, pathFilter = n
       }
     }
   }
-  return { taskRoots, functionIds, variableIds,
+  for (const id of [...taskRoots, ...targetSet]) taskTargets.delete(id);
+  return { taskRoots, functionIds, variableIds, taskTargets,
     details: { untracedIds, untracedVersions, omittedRelationTargets: [...omittedRelationTargets] } };
 }
 
@@ -2028,7 +2039,14 @@ function omitExpandedPaths(model, page, paths) {
   return omittedFields([...omitted]);
 }
 
-function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [], selectedFiles, includeNewCalls, includeDataflow } = {}) {
+/** 只对为了连接 TASK 而补齐的中转函数限制同画布自动补边，普通零层展开仍显示全部可见关系。 */
+function pathExpansion(root, targets) {
+  const next = targets?.get(root);
+  return { root, up: 0, down: 0, ...(next && { taskTargets: [...next] }) };
+}
+
+function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [], selectedFiles, includeNewCalls, includeDataflow,
+  fromGit = false, groupTargets, existingFunctions } = {}) {
   // 所有检查在切换画布前完成，失败时不改变工程、预览或时间轴。
   const comparison = p.snapshotId === undefined ? COMPARISON : getMcpChangeSnapshot(p.snapshotId).comparison;
   const entering = comparison && !COMPARISON;
@@ -2080,6 +2098,8 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [],
     ? { includePaths: p.includePaths, excludePaths: p.excludePaths }
     : null;
   const scope = changedFunctionScope(model, comparison, changes, isNode, pathFilter, { fallbackCallers: Boolean(p.fallbackCallers), includeNewCalls, includeDataflow });
+  const targets = fromGit ? groupTargets ?? scope.taskTargets : null;
+  if (targets && !groupTargets) for (const id of functions) targets.delete(id);
   if (changes.length) {
     roots = [...new Set([...scope.taskRoots, ...roots])];
     const rootSet = new Set(roots);
@@ -2106,10 +2126,15 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [],
   if (!allRoots.length) allRoots.push(functions[0]);
   // 保留画布入口和全局深度，追加入口用各自的局部深度。
   const existing = new Set([...allRoots, ...(prior?.expansions || []).map(scope => scope.root)]);
+  // 已在原画布主动展示的函数不能因为这次又被追到而丢边。旧的路径中转点则合并新旧目标。
+  const priorBridges = new Set((prior?.expansions || []).filter(s => s.taskTargets).map(s => s.root));
+  const explicitRoots = new Set(roots);
   const addedScopes = keepRoots ? [...new Set(roots)].filter(root => !existing.has(root)).map(root => ({ root, up, down })) : [];
   const expansions = normalizeExpansions([
-    ...(prior?.expansions || []), ...addedScopes,
-    ...[...(keepRoots ? [] : allRoots.slice(1)), ...functions].map((root) => ({ root, up: 0, down: 0 })),
+    ...(prior?.expansions || []).map(s => s.taskTargets && explicitRoots.has(s.root) ? pathExpansion(s.root) : s),
+    ...addedScopes,
+    ...[...(keepRoots ? [] : allRoots.slice(1)), ...functions].map(root =>
+      pathExpansion(root, existingFunctions?.has(root) && !priorBridges.has(root) ? null : targets)),
   ]);
   const page = {
     projectId: PROJECT.id, roots: allRoots, expansions,
@@ -3311,7 +3336,11 @@ async function buildView(
     viewEdges = [...model.edges, ...(model.headerEdges || []).map((e) => ({ ...e, change: 'existing' })),
       ...viewEdges.filter((e) => e.manual)].filter((e) => ids.has(e.from) && ids.has(e.to));
   }
-  viewEdges = viewEdges.filter((e) => !viewOverlay.deleted.edges[edgeKeyOf(e)])
+  // 放在所有补边（包括推断调用和比较图）之后，预览、导出及调用序计算之前。读写、手工连线不受限制。
+  const taskTargets = new Map(cleanExpansions.filter(s => s.taskTargets && !roots.includes(s.root))
+    .map(s => [s.root, new Set(s.taskTargets)]));
+  viewEdges = viewEdges.filter(e => !viewOverlay.deleted.edges[edgeKeyOf(e)] &&
+    (!taskTargets.has(e.from) || !CALL_KINDS.has(e.kind) || e.manual || taskTargets.get(e.from).has(e.to)))
     .map((e) => COMPARISON ? comparisonStatus(e, COMPARISON.statusOverrides.edges, e.comparisonKey || edgeKeyOf(e))
       : { ...e, change: viewOverlay.edges?.[annotationEdgeKey(viewOverlay.edges, e, model)]?.change || 'existing' });
   if (COMPARISON) clean = clean.map((n) => comparisonStatus(n, COMPARISON.statusOverrides.nodes, n.id));
@@ -5221,7 +5250,10 @@ export const server = http.createServer(async (req, res) => {
           const nextRoots = keptRoots.length ? keptRoots : keptIds.slice(0, 1);
           const nextRootSet = new Set(nextRoots);
           const nextExpansions = normalizeExpansions(
-            keptIds.filter((id) => !nextRootSet.has(id)).map((r) => ({ root: r, up: 0, down: 0 }))
+            keptIds.filter(id => !nextRootSet.has(id)).map(root => {
+              const prior = baseExps.find(s => s.root === root);
+              return prior?.taskTargets ? prior : pathExpansion(root);
+            })
           );
           const nextVars = (before.vars || []).filter((vid) => !shouldRemove(vid));
           const reason = typeof args.reason === 'string' && args.reason.trim()
@@ -5945,6 +5977,10 @@ export const server = http.createServer(async (req, res) => {
             assertActive();
             const withinGroup = id => !assignedFns.has(id) || g.fnIds.includes(id);
             const trace = includeTasks ? changedFunctionScope(groupModel, null, g.fnIds, isNode, pathFilter, { fallbackCallers: true }) : null;
+            if (fromGit && trace) {
+              g.taskTargets = trace.taskTargets;
+              for (const id of g.contextIds) g.taskTargets.delete(id);
+            }
             const roots = [...(trace?.taskRoots || [])].filter(withinGroup);
             g.roots = roots.length ? roots : g.fnIds;
             g.functions = [...new Set([...(trace?.functionIds || g.fnIds), ...g.contextIds])]
@@ -5978,7 +6014,9 @@ export const server = http.createServer(async (req, res) => {
             };
           let composed;
           let fallbackNote = '';
-          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths, selectedFiles: chosenFiles, includeNewCalls, includeDataflow }) };
+          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths, selectedFiles: chosenFiles,
+            includeNewCalls, includeDataflow, fromGit, groupTargets: active.taskTargets,
+            existingFunctions: mode === 'add' ? visibleNodeIds(currentPage) : null }) };
           try {
             composed = compose(composePayload, composeOptions);
           } catch (err) {
@@ -6013,7 +6051,7 @@ export const server = http.createServer(async (req, res) => {
             store.transaction(() => {
               for (const g of splitGroups) {
                 const bmRoots = g.roots, bmVars = g.varIds;
-                const bmExpansions = normalizeExpansions([...bmRoots.slice(1), ...g.functions].map(root => ({ root, up: 0, down: 0 })));
+                const bmExpansions = normalizeExpansions([...bmRoots.slice(1), ...g.functions].map(root => pathExpansion(root, g.taskTargets)));
                 const bmName = !custom && includePaths.length && !g.name.toLowerCase().includes(includePaths[0])
                   ? `${includePaths.join('+')} · ${g.name}`.slice(0, 60)
                   : g.name;
@@ -8727,11 +8765,17 @@ export const server = http.createServer(async (req, res) => {
       let previous = null;
       let expansions = [];
       let bodyRoots = null;
+      const depths = { up: Number(u.searchParams.get('up') ?? 1), down: Number(u.searchParams.get('down') ?? 1) };
       let bodyVars = null, bodyHiddenVars = null, anchors = [], omitted, aiLayout = false;
       if (req.method === 'POST') {
         if (!guardWrite(req, res)) return;
         let body;
         try { body = await readJson(req, res); } catch { return; }
+        for (const key of ['up', 'down']) {
+          if (u.searchParams.get(key)?.trim() || body[key] == null) continue;
+          if (!validDepth(body[key])) return bad(res, key + ' 必须是 0 到 20 的整数');
+          depths[key] = body[key];
+        }
         emptyRequested ||= body.empty === true;
         useSnapshot ||= body.useSnapshot === true;
         try { expansions = normalizeExpansions(body.expansions); } catch (err) { return bad(res, err.message); }
@@ -8782,8 +8826,7 @@ export const server = http.createServer(async (req, res) => {
         : rootId
         ? [rootId]
         : []);
-      const up = Number(u.searchParams.get('up') ?? 1);
-      const down = Number(u.searchParams.get('down') ?? 1);
+      const { up, down } = depths;
       const groupMode = resolveGroupMode(u.searchParams.get('groupMode'), u.searchParams.get('group') !== '0');
       const group = usesGroups(groupMode);
       const prevMode = previous && (previous.groupMode || ((previous.groups.length || previous.layoutSlots?.groups?.length) ? 'file' : 'flat'));

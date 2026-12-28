@@ -5,6 +5,7 @@ import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
 import { aiTranslator } from '../src/core/ai-messages.js';
 import { gitDrawIntent } from '../src/core/ai-git-scope.js';
 import { pickedRange } from '../web/lib/ai-git-picker.js';
+import { mergeScope } from '../web/lib/scope-diff.js';
 import { getLang, setLang, t as translate } from '../web/i18n.js';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 
@@ -643,4 +644,96 @@ test('间接写入结构体成员只补齐读取同一成员的函数，其他�
   const graph = await bench.view();
   assert.deepEqual(states(graph), { Update: 'modified', state: 'existing', Rpm: 'existing' });
   assert.deepEqual(accessEdges(graph), [['Rpm', 'state', '读', 'existing'], ['Update', 'state', '写', 'existing']]);
+});
+
+test('并发追加不同差分路径时合并中转目标，不恢复本地已移除的目标', () => {
+  const path = (...taskTargets) => ({ roots: ['Task'], expansions: [{ root: 'Bridge', up: 0, down: 0, taskTargets }] });
+  const merged = mergeScope(path('Removed'), path('Mine'), path('Removed', 'Theirs'));
+  assert.deepEqual(merged.expansions, path('Mine', 'Theirs').expansions);
+  const shared = mergeScope({ roots: ['Task'] }, path('Mine'), path('Theirs'));
+  assert.deepEqual(shared.expansions, path('Mine', 'Theirs').expansions);
+});
+
+async function taskPathFixture(t) {
+  const bench = await fixture(t, false);
+  const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]);
+  const source = num => [
+    'int Signal;',
+    'void First(void) { int i = ' + num + '; }',
+    'void Second(void) { int j = ' + num + '; }',
+    'void Other(void) {}',
+    'void Bridge(void) { Other(); First(); Second(); Signal = 1; }',
+    'void Task_10ms(void) { Bridge(); }',
+  ].join('\n') + '\n';
+  bench.write({ 'path.c': source(1) });
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  bench.write({ 'path.c': source(2) });
+  git('commit', '-qam', 'two leaves');
+  const id = name => 'path.c::' + name;
+  const init = async roots => {
+    const response = await bench.post('/api/page', { roots: roots.map(id), up: 0, down: 0, groupMode: 'file', vars: ['var::Signal'] });
+    assert.ok((await response.json()).ok);
+  };
+  const append = async functions => {
+    const result = await bench.draw({ ...range, mode: 'add', includeTasks: true, functions });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return bench.view();
+  };
+  return { ...bench, id, init, append };
+}
+
+const bridgeCalls = v => v.edges.filter(e => e.from === 'path.c::Bridge' && e.kind === 'direct')
+  .map(e => e.to.split('::').at(-1)).sort();
+
+test('Git 追加仅限 TASK 中转函数的路径出边，保留同屏兄弟节点、读写边和多个改动路径', async t => {
+  const { init, append, id, get, post } = await taskPathFixture(t);
+  await init(['Other']);
+  const one = await append(['First']);
+  assert.deepEqual(one.nodes.map(n => n.name).sort(), ['Bridge', 'First', 'Other', 'Signal', 'Task_10ms']);
+  assert.deepEqual(bridgeCalls(one), ['First']);
+  assert.ok(one.edges.some(e => e.from === id('Task_10ms') && e.to === id('Bridge')));
+  assert.ok(one.edges.some(e => e.from === id('Bridge') && e.to === 'var::Signal' && e.via === '写'));
+  const both = await append(['Second']);
+  assert.deepEqual(bridgeCalls(both), ['First', 'Second']);
+  const { page } = await get('/api/page');
+  const { bookmark } = await (await post('/api/bookmarks', { ...page, name: '分支' })).json();
+  assert.deepEqual(bridgeCalls(await (await post('/api/view', bookmark)).json()), ['First', 'Second']);
+  const expansions = [...bookmark.expansions, { root: id('Bridge'), up: 0, down: 1 }];
+  assert.deepEqual(bridgeCalls(await (await post('/api/view', { ...bookmark, expansions })).json()), ['First', 'Other', 'Second']);
+});
+
+test('Git 追加保留原画布已显示的中转调用，分组书签各自记录自己的路径', async t => {
+  const { init, append, draw, get, post, id } = await taskPathFixture(t);
+  await init(['Other', 'Bridge']);
+  assert.deepEqual(bridgeCalls(await append(['First'])), ['First', 'Other']);
+  const result = await draw({ ...range, includeTasks: true, groups: [
+    { name: '甲', functions: ['First'] }, { name: '乙', functions: ['Second'] },
+  ] });
+  assert.ok(result.ok, JSON.stringify(result));
+  const { list } = await get('/api/bookmarks');
+  for (const [name, target] of [['甲', 'First'], ['乙', 'Second']]) {
+    const mark = list.find(m => m.name === name);
+    assert.ok(mark);
+    const body = { ...mark, expansions: [...mark.expansions, { root: id('Other'), up: 0, down: 0 }] };
+    const view = await (await post('/api/view?preview=1', body)).json();
+    assert.deepEqual(bridgeCalls(view), [target]);
+  }
+});
+
+test('POST 画布逐方向采用请求体层数，查询参数优先，旧 GET 保留默认值', async t => {
+  const { get, post } = await toolBench(t, {
+    'app.c': 'void Added(void) {}\nvoid Context(void) {}\nvoid Extra(void) {}\nvoid Entry(void) { Context(); Added(); Extra(); }\n',
+  });
+  const body = { roots: ['app.c::Added'], up: 0, down: 0 };
+  const names = async (query, patch = {}) => (await (await post('/api/view' + query, { ...body, ...patch })).json()).nodes.map(n => n.name).sort();
+  assert.deepEqual(await names(''), ['Added']);
+  assert.deepEqual(await names('?up=1'), ['Added', 'Entry']);
+  assert.deepEqual(await names('?up=', { up: 1 }), ['Added', 'Entry']);
+  assert.deepEqual(await names('?up=0', { up: 1 }), ['Added']);
+  assert.equal((await post('/api/view?up=', { ...body, up: 21 })).status, 400);
+  assert.deepEqual(await names('?down=0', { roots: ['app.c::Entry'], down: 1 }), ['Entry']);
+  assert.deepEqual(await names('?up=0', { roots: ['app.c::Entry'], down: 1 }), ['Added', 'Context', 'Entry', 'Extra']);
+  assert.deepEqual((await get('/api/view?root=app.c%3A%3AAdded')).nodes.map(n => n.name).sort(), ['Added', 'Entry']);
+  for (const up of [-1, 1.5, 21, '0']) assert.equal((await post('/api/view', { ...body, up })).status, 400);
 });

@@ -19,7 +19,7 @@ export function describeChange(before, after) {
   const was = functionsOf(before), now = functionsOf(after);
   const wasVars = new Set(before.vars), nowVars = new Set(after.vars);
   const depths = (scope) => JSON.stringify((scope.expansions || []).filter((e) => was.has(e.root) && now.has(e.root))
-    .map((e) => [e.root, e.up || 0, e.down || 0]).sort());
+    .map((e) => [e.root, e.up || 0, e.down || 0, e.taskTargets]).sort());
   const same = (a = [], b = []) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
   const parts = [
     listed('scope.added', missingFrom(now, was)),
@@ -46,7 +46,16 @@ export function mergeScope(base, mine, theirs) {
   const merge = (key, id = (item) => item) => {
     const [was, ai] = [base, theirs].map((scope) => new Map((scope[key] || []).map((item) => [id(item), item])));
     const kept = (mine[key] || []).filter((item) => ai.has(id(item)) || !was.has(id(item)))
-      .map((item) => (JSON.stringify(item) === JSON.stringify(was.get(id(item))) ? ai.get(id(item)) : item));
+      .map(item => {
+        const prior = was.get(id(item)), next = ai.get(id(item));
+        if (JSON.stringify(item) === JSON.stringify(prior)) return next;
+        // 两边同时追到了同一中转函数，保留本地选择，只补 AI 这次新追到的下游。
+        if (key === 'expansions' && item.taskTargets && next?.taskTargets) {
+          const added = next.taskTargets.filter(target => !prior?.taskTargets?.includes(target));
+          return { ...item, taskTargets: [...new Set([...item.taskTargets, ...added])].sort() };
+        }
+        return item;
+      });
     const shown = new Set(kept.map(id));
     return [...kept, ...[...ai.values()].filter((item) => !was.has(id(item)) && !shown.has(id(item)))];
   };
