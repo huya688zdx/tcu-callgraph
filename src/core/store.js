@@ -30,7 +30,11 @@ export { resolveDbPath };
 
 import { normalizePositions, positionFields, omittedFields, memberFields } from './positions.js';
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
+
+const MIN_RELIABLE_TS = Date.UTC(2000, 0, 1);
+const validTimestamp = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= MIN_RELIABLE_TS ? Math.trunc(v) : null);
+const cleanDescription = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
 
 export { resolveGroupMode };
 
@@ -56,6 +60,8 @@ CREATE TABLE IF NOT EXISTS bookmark (
   positions   TEXT NOT NULL DEFAULT '[]',
   omitted     TEXT NOT NULL DEFAULT '[]',
   member_ids  TEXT,
+  description TEXT NOT NULL DEFAULT '',
+  created_at_reliable INTEGER NOT NULL DEFAULT 1,
   revision    INTEGER NOT NULL DEFAULT 1,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
@@ -238,24 +244,31 @@ const parse = (s, fallback) => {
 const str = (s) => JSON.stringify(s ?? null);
 
 const encodeMembers = ids => ids == null ? null : str(memberFields(ids).memberIds);
-const toBookmark = (r) => ({
-  id: r.id,
-  name: r.name,
-  roots: parse(r.roots, []),
-  up: r.up,
-  down: r.down,
-  group: !!r.grouped,
-  groupMode: resolveGroupMode(r.group_mode, !!r.grouped),
-  vars: parse(r.vars, []),
-  hiddenVars: parse(r.hidden_vars, []),
-  expansions: parse(r.expansions, []),
-  ...positionFields(parse(r.positions, [])),
-  ...omittedFields(parse(r.omitted, [])),
-  ...memberFields(parse(r.member_ids, null)),
-  revision: Number(r.revision) || 1,
-  createdAt: r.created_at,
-  updatedAt: r.updated_at,
-});
+const toBookmark = (r) => {
+  const updatedAt = validTimestamp(r.updated_at);
+  const rawCreated = validTimestamp(r.created_at);
+  // 旧库迁移或导入缺失/异常的时间戳不冒充真实创建时间，交前端明确显示「未知」。
+  const reliable = r.created_at_reliable !== 0 && rawCreated !== null && (updatedAt === null || rawCreated <= updatedAt + 60_000);
+  return {
+    id: r.id,
+    name: r.name,
+    description: String(r.description || ''),
+    roots: parse(r.roots, []),
+    up: r.up,
+    down: r.down,
+    group: !!r.grouped,
+    groupMode: resolveGroupMode(r.group_mode, !!r.grouped),
+    vars: parse(r.vars, []),
+    hiddenVars: parse(r.hidden_vars, []),
+    expansions: parse(r.expansions, []),
+    ...positionFields(parse(r.positions, [])),
+    ...omittedFields(parse(r.omitted, [])),
+    ...memberFields(parse(r.member_ids, null)),
+    revision: Number(r.revision) || 1,
+    createdAt: reliable ? rawCreated : null,
+    updatedAt,
+  };
+};
 
 const toDraft = (r) => ({
   canvas: r.canvas,
@@ -527,6 +540,11 @@ function migrate(db) {
     if (cur < 10 && !db.prepare('PRAGMA table_info(bookmark)').all().some(c => c.name === 'member_ids')) {
       db.exec('ALTER TABLE bookmark ADD COLUMN member_ids TEXT');
     }
+    if (cur < 11) {
+      const cols = new Set(db.prepare('PRAGMA table_info(bookmark)').all().map(c => c.name));
+      if (!cols.has('description')) db.exec("ALTER TABLE bookmark ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+      if (!cols.has('created_at_reliable')) db.exec('ALTER TABLE bookmark ADD COLUMN created_at_reliable INTEGER NOT NULL DEFAULT 1');
+    }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (err) {
@@ -731,25 +749,26 @@ export function openStore({ dbPath, userData } = {}) {
     bmById: db.prepare('SELECT * FROM bookmark WHERE project_id = ? AND id = ?'),
     bmByName: db.prepare('SELECT * FROM bookmark WHERE project_id = ? AND name = ?'),
     bmUpsert: db.prepare(
-      `INSERT INTO bookmark (project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars, expansions, positions, omitted, member_ids, revision, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `INSERT INTO bookmark (project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars, expansions, positions, omitted, member_ids, description, created_at_reliable, revision, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
        ON CONFLICT(project_id, name) DO UPDATE SET
          roots = excluded.roots, up = excluded.up, down = excluded.down,
          grouped = excluded.grouped, group_mode = excluded.group_mode, vars = excluded.vars,
          hidden_vars = excluded.hidden_vars, expansions = excluded.expansions, positions = excluded.positions, omitted = excluded.omitted, member_ids = excluded.member_ids,
+         description = CASE WHEN excluded.description != '' THEN excluded.description ELSE bookmark.description END,
          revision = bookmark.revision + 1, updated_at = excluded.updated_at`
     ),
     bmRestore: db.prepare(
       `INSERT INTO bookmark (id, project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars,
-        expansions, positions, omitted, member_ids, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+        expansions, positions, omitted, member_ids, description, created_at_reliable, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
     ),
     bmUpdateById: db.prepare(
       `UPDATE bookmark
        SET name = ?, roots = ?, up = ?, down = ?, grouped = ?, group_mode = ?,
-           vars = ?, hidden_vars = ?, expansions = ?, positions = ?, omitted = ?, member_ids = ?, revision = revision + 1, updated_at = ?
+           vars = ?, hidden_vars = ?, expansions = ?, positions = ?, omitted = ?, member_ids = ?, description = ?, revision = revision + 1, updated_at = ?
        WHERE project_id = ? AND id = ? RETURNING *`
     ),
-    bmRename: db.prepare('UPDATE bookmark SET name = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? RETURNING *'),
+    bmRename: db.prepare('UPDATE bookmark SET name = ?, description = ?, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? RETURNING *'),
     bmDelete: db.prepare('DELETE FROM bookmark WHERE project_id = ? AND id = ?'),
 
     draftList: db.prepare('SELECT * FROM view_draft WHERE project_id = ? ORDER BY updated_at DESC, rowid DESC'),
@@ -1168,12 +1187,16 @@ export function openStore({ dbPath, userData } = {}) {
      * 保存书签。同名视为覆盖（UNIQUE(project_id,name) + upsert），
      * 用户不用先删再存；返回是否覆盖，前端据此提示。
      */
-    saveBookmark(projectId, { name, roots = [], up = 1, down = 1, group = true, groupMode, vars = [], hiddenVars = [], expansions = [], positions = [], omitted = [], memberIds }) {
+    saveBookmark(projectId, { name, roots = [], up = 1, down = 1, group = true, groupMode, vars = [], hiddenVars = [], expansions = [], positions = [], omitted = [], memberIds, description = '', createdAt, createdAtReliable, fromImport = false }) {
       const clean = String(name || '').trim();
       if (!clean) throw new Error('书签名称不能为空');
       if (!Array.isArray(roots)) throw new Error('roots 必须是数组');
       const existed = !!q.bmByName.get(projectId, clean);
       const ts = nowMs();
+      const useProvidedTime = fromImport || createdAt !== undefined;
+      const validCreated = useProvidedTime ? validTimestamp(createdAt) : ts;
+      const reliable = useProvidedTime ? (validCreated !== null && createdAtReliable !== false ? 1 : 0) : 1;
+      const createdTs = reliable ? validCreated : 0;
       groupMode = resolveGroupMode(groupMode, group);
       q.bmUpsert.run(
         projectId,
@@ -1189,7 +1212,9 @@ export function openStore({ dbPath, userData } = {}) {
         str(normalizePositions(positions)),
         str(omittedFields(omitted).omitted || []),
         encodeMembers(memberIds),
-        ts,
+        cleanDescription(description),
+        reliable,
+        createdTs,
         ts
       );
       return { bookmark: toBookmark(q.bmByName.get(projectId, clean)), overwritten: existed };
@@ -1235,6 +1260,7 @@ export function openStore({ dbPath, userData } = {}) {
           str(normalizePositions(patch.positions === undefined ? current.positions : patch.positions)),
           str(omittedFields(patch.omitted ?? current.omitted).omitted || []),
           encodeMembers(patch.memberIds === undefined ? current.memberIds : patch.memberIds),
+          cleanDescription(patch.description === undefined ? current.description : patch.description),
           nowMs(),
           projectId,
           numId
@@ -1247,18 +1273,24 @@ export function openStore({ dbPath, userData } = {}) {
     },
 
     restoreDeletedBookmark(projectId, before, lastRevision) {
+      const created = validTimestamp(before.createdAt);
+      const reliable = created !== null ? 1 : 0;
       const row = q.bmRestore.get(before.id, projectId, before.name, str(before.roots), before.up, before.down,
-        before.group ? 1 : 0, before.groupMode, str(before.vars), str(before.hiddenVars), str(before.expansions), str(normalizePositions(before.positions)), str(before.omitted || []), encodeMembers(before.memberIds),
-        lastRevision + 1, before.createdAt, nowMs());
+        before.group ? 1 : 0, before.groupMode, str(before.vars), str(before.hiddenVars), str(before.expansions),
+        str(normalizePositions(before.positions)), str(before.omitted || []), encodeMembers(before.memberIds),
+        cleanDescription(before.description), reliable, lastRevision + 1, created ?? 0, nowMs());
       return toBookmark(row);
     },
 
-    renameBookmark(projectId, id, newName) {
+    renameBookmark(projectId, id, newName, description) {
       // 与输入框的长度限制一致，截断时保留完整字符。
       const clean = String(newName ?? '').trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
       if (!clean) throw new Error('书签名称不能为空');
+      const current = q.bmById.get(projectId, Number(id));
+      if (!current) return null;
+      const nextDesc = description === undefined ? String(current.description || '') : cleanDescription(description);
       try {
-        const row = q.bmRename.get(clean, nowMs(), projectId, Number(id));
+        const row = q.bmRename.get(clean, nextDesc, nowMs(), projectId, Number(id));
         return row ? toBookmark(row) : null;
       } catch (err) {
         // SQLITE_CONSTRAINT_UNIQUE：同一工程内已存在此名称。

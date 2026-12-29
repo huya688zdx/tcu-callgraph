@@ -8533,7 +8533,7 @@ export const server = http.createServer(async (req, res) => {
           try {
             const result = store.transaction(() => {
               const prev = store.listBookmarks(PROJECT.id).find((b) => b.id === id);
-              const bookmark = store.renameBookmark(PROJECT.id, id, p.name);
+              const bookmark = store.renameBookmark(PROJECT.id, id, p.name, p.description);
               if (!bookmark) throw new Error('找不到该书签');
               store.appendEvent(PROJECT.id, {
                 op: 'bookmark.save',
@@ -8748,7 +8748,7 @@ export const server = http.createServer(async (req, res) => {
             for (const b of p.bookmarks || []) {
               try {
                 if (!isPlainObject(b)) continue;
-                store.saveBookmark(PROJECT.id, b);
+                store.saveBookmark(PROJECT.id, { ...b, fromImport: true });
                 bookmarks++;
               } catch {
                 /* 单条书签不合法不影响整体导入 */

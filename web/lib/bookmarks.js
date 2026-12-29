@@ -15,6 +15,10 @@ import { describeChange, modeLabel, shortNames } from './scope-diff.js';
 const btn = document.getElementById('bookmarkBtn');
 const listEl = document.getElementById('bookmarkList');
 const nameInput = document.getElementById('bookmarkName');
+const descInput = document.getElementById('bookmarkDesc');
+const filterInput = document.getElementById('bookmarkFilter');
+const sortSelect = document.getElementById('bookmarkSort');
+const countEl = document.getElementById('bookmarkCount');
 const saveBtn = document.getElementById('bookmarkSave');
 const summaryEl = document.getElementById('bookmarkSummary');
 const feedbackEl = document.getElementById('bookmarkFeedback');
@@ -22,6 +26,11 @@ const modal = document.getElementById('bookmarkModal');
 let writing = false;
 let refreshPending = false;
 let renderSeq = 0;
+let filterText = '';
+let sortBy = 'updated_desc';
+let lastRows = [];
+let lastDrafts = [];
+let lastReadOnly = false;
 
 // 元数据刷新继承原绑定；重新打开同一 ID 或另存书签会得到独立绑定。
 const bookmarkBindings = new WeakMap();
@@ -127,6 +136,25 @@ export const missingText = () => t('canvas.missing', { n: state.missing.length, 
 const NAMES_MAX = 8;
 const nameList = (ids) => ids.slice(0, NAMES_MAX).map((id) => id.split('::').at(-1)).join(', ') + (ids.length > NAMES_MAX ? '…' : '');
 
+const MIN_RELIABLE_TS = Date.UTC(2000, 0, 1);
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function isReliableTime(ts) {
+  return typeof ts === 'number' && Number.isFinite(ts) && ts >= MIN_RELIABLE_TS;
+}
+
+function formatBookmarkTime(ts) {
+  if (!isReliableTime(ts)) return t('bookmark.timeUnknown');
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function entryNamesOf(b) {
+  const roots = (b.roots || []).filter(Boolean);
+  const added = (b.expansions || []).map((scope) => scope.root).filter(Boolean);
+  return [...new Set([...roots, ...added])].map((id) => id.split('::').at(-1));
+}
+
 function meta(b) {
   const roots = (b.roots || []).filter(Boolean);
   const added = (b.expansions || []).map((scope) => scope.root);
@@ -138,6 +166,29 @@ function meta(b) {
     b.vars?.length ? t('bookmark.vars', { n: b.vars.length }) : '',
     modeLabel(b),
   ].filter(Boolean).join(' · ');
+}
+
+function matchesFilter(b, query) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  return [b.name, b.description || '', ...entryNamesOf(b)].some((s) => String(s).toLowerCase().includes(q));
+}
+
+function sortBookmarks(rows, mode) {
+  const list = [...rows];
+  const byTime = (a, b, field, dir) => {
+    const ta = isReliableTime(a[field]) ? a[field] : null;
+    const tb = isReliableTime(b[field]) ? b[field] : null;
+    // 不可靠/未知时间始终稳定排在有真实时间的书签之后，不冒充最新或最早。
+    if (ta === null && tb !== null) return 1;
+    if (ta !== null && tb === null) return -1;
+    if (ta !== null && tb !== null && ta !== tb) return (ta - tb) * dir;
+    return (b.updatedAt || 0) - (a.updatedAt || 0) || (b.id - a.id);
+  };
+  if (mode === 'created_desc') return list.sort((a, b) => byTime(a, b, 'createdAt', -1));
+  if (mode === 'created_asc') return list.sort((a, b) => byTime(a, b, 'createdAt', 1));
+  if (mode === 'name_asc') return list.sort((a, b) => a.name.localeCompare(b.name, getLang()) || (b.id - a.id));
+  return list.sort((a, b) => byTime(a, b, 'updatedAt', -1));
 }
 
 const draftTime = (ts) => new Date(ts).toLocaleString(getLang(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -212,8 +263,12 @@ async function render() {
   if (!listEl) return;
   refreshPending = false;
   const readOnly = !!(state.at || state.view?.comparison);
+  lastReadOnly = readOnly;
   saveBtn.disabled = readOnly || writing;
   nameInput.disabled = readOnly;
+  if (descInput) descInput.disabled = readOnly;
+  if (filterInput) filterInput.disabled = readOnly;
+  if (sortSelect) sortSelect.disabled = readOnly;
   const seq = ++renderSeq;
   const projectId = state.view?.projectId;
   const isCurrent = () => seq === renderSeq && state.view?.projectId === projectId;
@@ -277,29 +332,65 @@ async function render() {
     return;
   }
   const loose = drafts.filter((d) => !rows.some((b) => b.id === d.bookmarkId));
+  lastRows = rows;
+  lastDrafts = drafts;
+  paintList(rows, drafts, loose, readOnly);
+}
+
+function paintList(rows, drafts, loose, readOnly) {
   if (!rows.length && !loose.length) {
+    if (countEl) countEl.textContent = '';
     listEl.innerHTML = `<div class="empty">${t('bookmark.empty')}</div>`;
     returnFocus();
     return;
   }
-  const renameLabel = esc(t('project.rename'));
-  listEl.innerHTML = looseRows(loose) + rows
+  const query = filterText.trim();
+  const visibleRows = sortBookmarks(rows.filter((b) => matchesFilter(b, query)), sortBy);
+  if (countEl) {
+    countEl.textContent = query
+      ? t('bookmark.countFiltered', { shown: visibleRows.length, total: rows.length })
+      : t('bookmark.count', { n: rows.length });
+  }
+  if (query && !visibleRows.length) {
+    listEl.innerHTML = `<div class="bm-empty-filter">
+      <span>${esc(t('bookmark.noMatch'))}</span>
+      <button type="button" class="bm-clear-filter"${readOnly ? ' disabled' : ''}>${esc(t('bookmark.clearFilter'))}</button>
+    </div>`;
+    listEl.querySelector('.bm-clear-filter')?.addEventListener('click', () => {
+      filterText = '';
+      if (filterInput) filterInput.value = '';
+      paintList(lastRows, lastDrafts, lastDrafts.filter((d) => !lastRows.some((b) => b.id === d.bookmarkId)), lastReadOnly);
+      filterInput?.focus();
+    });
+    returnFocus();
+    return;
+  }
+  const editLabel = esc(t('bookmark.editInfo'));
+  const showLoose = query ? [] : loose;
+  listEl.innerHTML = looseRows(showLoose) + visibleRows
     .map(
       (b) => {
         const active = state.activeBookmark?.id === b.id;
         const status = active && canvasStatus();
         const own = drafts.filter((d) => d.bookmarkId === b.id);
+        const createdKnown = isReliableTime(b.createdAt);
+        const desc = (b.description || '').trim();
         return `
     <div class="bm${active ? ' is-active' : ''}" data-id="${b.id}">
       <div class="bm-content">
-        <div class="nm">${esc(b.name)}${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : own.length ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
+        <div class="nm"><span class="bm-title">${esc(b.name)}</span>${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : own.length ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
+        <div class="bm-desc${desc ? '' : ' is-empty'}">${esc(desc || t('bookmark.noDesc'))}</div>
+        <div class="bm-times">
+          <span class="bm-created${createdKnown ? '' : ' is-unknown'}">${esc(t('bookmark.created', { time: formatBookmarkTime(b.createdAt) }))}</span>
+          <span class="bm-updated">${esc(t('bookmark.updatedAt', { time: formatBookmarkTime(b.updatedAt) }))}</span>
+        </div>
         <div class="meta">${esc(meta(b))}</div>
       </div>
       <div class="bm-actions">
         <button type="button" class="bm-open">${esc(t('bookmark.open'))}</button>
         ${active ? `<button type="button" class="bm-update">${esc(t('bookmark.update'))}</button>`
           : `<button type="button" class="bm-replace">${esc(t('bookmark.replace'))}</button>`}
-        <button type="button" class="bm-rename icon-btn" title="${renameLabel}" aria-label="${renameLabel}">✎</button>
+        <button type="button" class="bm-rename icon-btn" title="${editLabel}" aria-label="${editLabel}">✎</button>
         <button type="button" class="bm-delete">${esc(t('bookmark.delete'))}</button>
       </div>
     </div>` + own.slice(active ? 0 : 1).map((d) => draftRow(d, b)).join('');
@@ -323,7 +414,7 @@ async function render() {
     }));
   });
   listEl.querySelectorAll('.bm:not(.bm-draft)').forEach((row, index) => {
-    const b = rows[index];
+    const b = visibleRows[index];
     const open = row.querySelector('.bm-open');
     const update = row.querySelector('.bm-update'), replace = row.querySelector('.bm-replace');
     const rename = row.querySelector('.bm-rename');
@@ -394,23 +485,34 @@ function editName(row, bookmark, renameButton) {
   feedback('');
 
   const name = row.querySelector('.nm');
+  const descEl = row.querySelector('.bm-desc');
+  const prevNameHtml = name.innerHTML;
+  const prevDescHtml = descEl ? descEl.innerHTML : '';
+  const prevDescEmpty = descEl ? descEl.classList.contains('is-empty') : false;
   const actions = row.querySelector('.bm-actions');
   const buttons = [...actions.children];
   name.innerHTML = `<input class="bm-rename-input" type="text" maxlength="80"
     aria-label="${esc(t('project.rename'))}" style="box-sizing: border-box; width: 100%; font: inherit">`;
+  if (descEl) {
+    descEl.classList.remove('is-empty');
+    descEl.innerHTML = `<input class="bm-desc-input" type="text" maxlength="200"
+      placeholder="${esc(t('bookmark.descPlaceholder'))}" aria-label="${esc(t('bookmark.descPlaceholder'))}">`;
+  }
   actions.innerHTML = `
     <button type="button" class="bm-rename-save primary">${esc(t('common.save'))}</button>
     <button type="button" class="bm-rename-cancel">${esc(t('common.cancel'))}</button>`;
   const input = name.querySelector('input');
+  const editDescInput = descEl?.querySelector('input');
   const saveButton = actions.querySelector('.bm-rename-save');
   const cancelButton = actions.querySelector('.bm-rename-cancel');
   input.value = bookmark.name;
+  if (editDescInput) editDescInput.value = bookmark.description || '';
 
   const onKey = (event) => {
     if (event.key === 'Escape') {
       event.stopPropagation();
       if (!event.isComposing) cancelButton.click();
-    } else if (event.key === 'Enter' && event.target === input && !event.isComposing) {
+    } else if (event.key === 'Enter' && (event.target === input || event.target === editDescInput) && !event.isComposing) {
       event.preventDefault();
       saveButton.click();
     }
@@ -418,7 +520,11 @@ function editName(row, bookmark, renameButton) {
   row.addEventListener('keydown', onKey);
   cancelButton.addEventListener('click', () => {
     row.removeEventListener('keydown', onKey);
-    name.textContent = bookmark.name;
+    name.innerHTML = prevNameHtml;
+    if (descEl) {
+      descEl.innerHTML = prevDescHtml;
+      descEl.classList.toggle('is-empty', prevDescEmpty);
+    }
     actions.replaceChildren(...buttons);
     feedback('');
     renameButton.focus();
@@ -427,16 +533,18 @@ function editName(row, bookmark, renameButton) {
   saveButton.addEventListener('click', async () => {
     if (writing) return;
     const nextName = input.value.trim();
+    const nextDesc = editDescInput ? editDescInput.value.trim() : undefined;
     if (!nextName) {
       feedback(t('bookmark.needName'), true);
       input.focus();
       return;
     }
     input.readOnly = true;
+    if (editDescInput) editDescInput.readOnly = true;
     cancelButton.disabled = true;
     try {
       const saved = await write(saveButton, 'bookmark.failed', async () => {
-        const result = await api.renameBookmark(bookmark.id, nextName);
+        const result = await api.renameBookmark(bookmark.id, nextName, nextDesc);
         if (!result?.ok) throw new Error(result?.error);
         if (state.activeBookmark?.id === bookmark.id && result.bookmark) {
           installBinding(bookmarkMetadata(state.activeBookmark, result.bookmark, true));
@@ -446,9 +554,14 @@ function editName(row, bookmark, renameButton) {
       if (saved) {
         row.removeEventListener('keydown', onKey);
         name.textContent = nextName;
+        if (descEl) {
+          descEl.textContent = nextDesc || t('bookmark.noDesc');
+          descEl.classList.toggle('is-empty', !nextDesc);
+        }
       }
     } finally {
       input.readOnly = false;
+      if (editDescInput) editDescInput.readOnly = false;
       cancelButton.disabled = false;
       if (input.isConnected) input.focus();
       if (refreshPending) reloadBookmarks();
@@ -578,8 +691,10 @@ async function deleteBookmark(b) {
  * 把画布另存为新书签并归它名下。面板和助手的 /bookmark 走同一处：重名只提示，不覆盖已有书签。
  * current 表示回复到达时还是提交的那份画布，不是的话只存书签、不改绑定。
  */
-export async function saveCanvasAs(name) {
-  const reply = await hooks.requestBookmarkSave(api.saveBookmark, { name, createOnly: true });
+export async function saveCanvasAs(name, description) {
+  const cleanDesc = typeof description === 'string' ? description.trim() : '';
+  const body = cleanDesc ? { name, description: cleanDesc, createOnly: true } : { name, createOnly: true };
+  const reply = await hooks.requestBookmarkSave(api.saveBookmark, body);
   if (!reply) return null;
   const { result, fingerprint } = reply;
   if (result?.code === 'duplicate') throw Object.assign(new Error(t('bookmark.duplicateName')), { duplicate: true });
@@ -593,24 +708,25 @@ export async function saveCanvasAs(name) {
   return { bookmark: result.bookmark, current };
 }
 
-function save(name) {
+function save(name, description) {
   if (state.at || state.view?.comparison) return;
   if (!name) return feedback(t('bookmark.needName'), true);
   if (!hasContent()) return feedback(t('bookmark.noRoot'), true);
   return write(saveBtn, 'bookmark.failed', async () => {
     try {
-      const saved = await saveCanvasAs(name);
+      const saved = await saveCanvasAs(name, description);
       if (!saved?.current) return;
     } catch (error) {
       if (error.duplicate) { nameInput.focus(); nameInput.select(); }
       throw error;
     }
     if (nameInput.value.trim() === name) nameInput.value = '';
+    if (descInput && descInput.value.trim() === (description || '')) descInput.value = '';
     return t('bookmark.saved');
   });
 }
 
-const saveCurrent = () => save(nameInput.value.trim());
+const saveCurrent = () => save(nameInput.value.trim(), descInput?.value.trim() || '');
 
 /** 面板开着时的 Ctrl+S：和画布上一样更新当前书签；正在输名字就按这个名字另存。结果都写在面板里。 */
 function saveFromPanel(saveAs) {
@@ -640,6 +756,21 @@ btn?.addEventListener('click', () => {
 saveBtn?.addEventListener('click', saveCurrent);
 nameInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) saveCurrent();
+});
+descInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) saveCurrent();
+});
+filterInput?.addEventListener('input', () => {
+  filterText = filterInput.value;
+  if (!listEl.querySelector('.bm-rename-input')) {
+    paintList(lastRows, lastDrafts, lastDrafts.filter((d) => !lastRows.some((b) => b.id === d.bookmarkId)), lastReadOnly);
+  }
+});
+sortSelect?.addEventListener('change', () => {
+  sortBy = sortSelect.value || 'updated_desc';
+  if (!listEl.querySelector('.bm-rename-input')) {
+    paintList(lastRows, lastDrafts, lastDrafts.filter((d) => !lastRows.some((b) => b.id === d.bookmarkId)), lastReadOnly);
+  }
 });
 
 wireModals();

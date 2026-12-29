@@ -169,7 +169,7 @@ export const api = {
   bookmarks: () => get('/api/bookmarks'),
   saveBookmark: (body) => guardWrite('bookmarks') || post('/api/bookmarks', body),
   updateBookmark: (body) => guardWrite('bookmarks') || post('/api/bookmarks/update', body),
-  renameBookmark: (id, name) => guardWrite('bookmarks') || post('/api/bookmarks/rename', { id, name }),
+  renameBookmark: (id, name, description) => guardWrite('bookmarks') || post('/api/bookmarks/rename', description === undefined ? { id, name } : { id, name, description }),
   deleteBookmark: (id) => guardWrite('bookmarks') || post('/api/bookmarks/delete', { id }),
   /** 撤销删除：eventId 是删除时返回的时间轴事件 */
   restoreBookmark: (eventId) => guardWrite('bookmarks') || post('/api/bookmarks/restore', { eventId }),

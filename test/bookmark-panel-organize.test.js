@@ -1,0 +1,207 @@
+/**
+ * 任务 10（TCU-010）：书签页面简洁整理、简介、真实创建时间/更新时间分离、
+ * 旧记录不可靠时间显式标「未知」、检索排序、长名/窄屏及三语验证。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fn, openWorkspace } from './fixtures/workspace.js';
+
+const rowsInfo = (u) => u.evaluate(`[...document.querySelectorAll('#bookmarkList .bm:not(.bm-draft)')].map((row) => ({
+  id: Number(row.dataset.id),
+  name: row.querySelector('.bm-title')?.textContent?.trim() ?? '',
+  desc: row.querySelector('.bm-desc')?.textContent?.trim() ?? '',
+  descEmpty: Boolean(row.querySelector('.bm-desc.is-empty')),
+  created: row.querySelector('.bm-created')?.textContent?.trim() ?? '',
+  createdUnknown: Boolean(row.querySelector('.bm-created.is-unknown')),
+  updated: row.querySelector('.bm-updated')?.textContent?.trim() ?? '',
+  meta: row.querySelector('.meta')?.textContent?.trim() ?? '',
+}))`);
+
+test('新建带简介与无简介书签，单列显示创建/更新时间，更新和改名不改变真实创建时间', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: [fn('shift_top')], up: 0, down: 2 });
+  const u = await ws.window({ width: 1280 });
+  await u.panel();
+  await u.type('#bookmarkName', '换挡主链路');
+  await u.type('#bookmarkDesc', '用于核对升挡与油压时序');
+  await u.click('#bookmarkSave');
+  await u.br.waitFor("document.querySelectorAll('#bookmarkList .bm').length === 1");
+
+  const first = (await ws.get('/api/bookmarks')).list[0];
+  assert.equal(first.description, '用于核对升挡与油压时序');
+  assert.equal(typeof first.createdAt, 'number');
+  assert.equal(typeof first.updatedAt, 'number');
+
+  // 新建无简介书签
+  await u.type('#bookmarkName', 'ADC采集');
+  await u.click('#bookmarkSave');
+  await u.br.waitFor("document.querySelectorAll('#bookmarkList .bm').length === 2");
+
+  const items = await rowsInfo(u);
+  const shiftRow = items.find((r) => r.name === '换挡主链路');
+  const adcRow = items.find((r) => r.name === 'ADC采集');
+  assert.equal(shiftRow.desc, '用于核对升挡与油压时序');
+  assert.equal(shiftRow.descEmpty, false);
+  assert.match(shiftRow.created, /^创建：\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.match(shiftRow.updated, /^更新：\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(shiftRow.createdUnknown, false);
+  assert.equal(adcRow.desc, '暂无简介');
+  assert.equal(adcRow.descEmpty, true);
+
+  // 通过行内编辑改名与简介后，createdAt 必须保持原值不变
+  await u.row('换挡主链路', '.bm-rename');
+  await u.type('.bm-rename-input', '换挡主链路V2');
+  await u.type('.bm-desc-input', '核对升挡、降挡与油压时序');
+  await u.click('.bm-rename-save');
+  await u.br.waitFor("document.querySelector('.bm-title')?.textContent.includes('换挡主链路V2') || [...document.querySelectorAll('.bm-title')].some(e => e.textContent === '换挡主链路V2')");
+
+  const afterRename = (await ws.get('/api/bookmarks')).list.find((b) => b.id === first.id);
+  assert.equal(afterRename.name, '换挡主链路V2');
+  assert.equal(afterRename.description, '核对升挡、降挡与油压时序');
+  assert.equal(afterRename.createdAt, first.createdAt);
+  assert.ok(afterRename.updatedAt >= first.updatedAt);
+
+  // 通过 API 更新范围后，createdAt 仍保持原值不变
+  const updated = await ws.post('/api/bookmarks/update', { id: first.id, expectedRevision: afterRename.revision, roots: [fn('oil_top')] });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.bookmark.createdAt, first.createdAt);
+  assert.equal(updated.bookmark.description, '核对升挡、降挡与油压时序');
+});
+
+test('旧记录不可靠创建时间及缺时间戳导入书签均返回 null 并显示「未知」，绝不冒充', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  const u = await ws.window({ width: 1280 });
+  const t1 = Date.UTC(2025, 4, 10, 8, 30);
+  const t2 = Date.UTC(2025, 6, 20, 14, 15);
+  const projId = (await ws.get('/api/page')).page.projectId;
+  const db = new DatabaseSync(path.join(ws.dir, 'callgraph.db'));
+  try {
+    const insert = db.prepare(`INSERT INTO bookmark (project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars, expansions, positions, omitted, description, created_at_reliable, revision, created_at, updated_at)
+      VALUES (?, ?, ?, 0, 1, 1, 'file', '[]', '[]', '[]', '[]', '[]', ?, ?, 1, ?, ?)`);
+    insert.run(projId, '可靠早期书签', JSON.stringify([fn('shift_top')]), '真实早期时间', 1, t1, t2);
+    insert.run(projId, '零时间戳旧书签', JSON.stringify([fn('oil_top')]), '', 1, 0, t2);
+    insert.run(projId, '标记不可靠旧书签', JSON.stringify([fn('diag_read')]), '', 0, t1, t2);
+    insert.run(projId, '创建晚于更新异常', JSON.stringify([fn('diag_clear')]), '', 1, t2 + 10 * 60_000, t2);
+  } finally {
+    db.close();
+  }
+
+  // 会话导入缺少 createdAt 的旧书签，不得拿当前导入时间冒充
+  const imp = await ws.post('/api/session/import', {
+    format: 'tcu-callgraph-session',
+    version: 1,
+    bookmarks: [{ name: '旧会话导入无时间', roots: [fn('adc_poll')], up: 0, down: 0 }],
+  });
+  assert.equal(imp.ok, true);
+
+  const list = (await ws.get('/api/bookmarks')).list;
+  const byName = Object.fromEntries(list.map((b) => [b.name, b]));
+  assert.equal(byName['可靠早期书签'].createdAt, t1);
+  assert.equal(byName['零时间戳旧书签'].createdAt, null);
+  assert.equal(byName['标记不可靠旧书签'].createdAt, null);
+  assert.equal(byName['创建晚于更新异常'].createdAt, null);
+  assert.equal(byName['旧会话导入无时间'].createdAt, null);
+
+  await u.panel();
+  const rows = await rowsInfo(u);
+  const uiByName = Object.fromEntries(rows.map((r) => [r.name, r]));
+  assert.equal(uiByName['可靠早期书签'].createdUnknown, false);
+  for (const name of ['零时间戳旧书签', '标记不可靠旧书签', '创建晚于更新异常', '旧会话导入无时间']) {
+    assert.equal(uiByName[name].created, '创建：未知', name);
+    assert.equal(uiByName[name].createdUnknown, true, name);
+  }
+});
+
+test('支持按标题/简介/入口检索、清空筛选，按创建时间排序时未知时间稳定排在后面', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  const u = await ws.window({ width: 1280 });
+  const projId = (await ws.get('/api/page')).page.projectId;
+  const tOld = Date.UTC(2024, 0, 10, 9, 0);
+  const tNew = Date.UTC(2026, 2, 5, 11, 0);
+  const db = new DatabaseSync(path.join(ws.dir, 'callgraph.db'));
+  try {
+    const insert = db.prepare(`INSERT INTO bookmark (project_id, name, roots, up, down, grouped, group_mode, vars, hidden_vars, expansions, positions, omitted, description, created_at_reliable, revision, created_at, updated_at)
+      VALUES (?, ?, ?, 0, 0, 1, 'file', '[]', '[]', '[]', '[]', '[]', ?, ?, 1, ?, ?)`);
+    insert.run(projId, 'Beta_未知时间', JSON.stringify([fn('diag_read')]), '待核查', 0, 0, tNew + 5000);
+    insert.run(projId, 'Gamma_较早', JSON.stringify([fn('shift_top')]), '油压基线', 1, tOld, tNew + 1000);
+    insert.run(projId, 'Alpha_最新', JSON.stringify([fn('oil_top')]), '热保护逻辑', 1, tNew, tNew + 2000);
+  } finally {
+    db.close();
+  }
+
+  await u.panel();
+  const names = async () => (await rowsInfo(u)).map((r) => r.name);
+
+  // 最近创建：最新 -> 较早 -> 未知
+  await u.evaluate("(() => { const s = document.getElementById('bookmarkSort'); s.value = 'created_desc'; s.dispatchEvent(new Event('change')); })()");
+  assert.deepEqual(await names(), ['Alpha_最新', 'Gamma_较早', 'Beta_未知时间']);
+
+  // 最早创建：较早 -> 最新 -> 未知
+  await u.evaluate("(() => { const s = document.getElementById('bookmarkSort'); s.value = 'created_asc'; s.dispatchEvent(new Event('change')); })()");
+  assert.deepEqual(await names(), ['Gamma_较早', 'Alpha_最新', 'Beta_未知时间']);
+
+  // 名称 A-Z
+  await u.evaluate("(() => { const s = document.getElementById('bookmarkSort'); s.value = 'name_asc'; s.dispatchEvent(new Event('change')); })()");
+  assert.deepEqual(await names(), ['Alpha_最新', 'Beta_未知时间', 'Gamma_较早']);
+
+  // 按简介搜索
+  await u.type('#bookmarkFilter', '热保护');
+  assert.deepEqual(await names(), ['Alpha_最新']);
+  assert.equal(await u.evaluate("document.getElementById('bookmarkCount').textContent"), '显示 1 / 3 个');
+
+  // 按入口函数名搜索
+  await u.type('#bookmarkFilter', 'shift_top');
+  assert.deepEqual(await names(), ['Gamma_较早']);
+
+  // 无匹配时可一键清空筛选
+  await u.type('#bookmarkFilter', '不存在的关键词');
+  assert.match(await u.evaluate("document.getElementById('bookmarkList').textContent"), /没有匹配的书签/);
+  await u.click('.bm-clear-filter');
+  assert.equal((await names()).length, 3);
+  assert.equal(await u.evaluate("document.getElementById('bookmarkCount').textContent"), '共 3 个');
+});
+
+test('长名/无简介/窄屏 420px 无横向溢出，切换书签不改已有书签元数据，三语文案完整', async (t) => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  const longName = '超长书签名称_变速箱油压控制与升挡降挡全链路排查_V2026_测试专用';
+  const a = (await ws.post('/api/bookmarks', { name: longName, roots: [fn('shift_top')], up: 0, down: 1 })).bookmark;
+  const b = (await ws.post('/api/bookmarks', { name: '短名', description: '对照书签', roots: [fn('oil_top')], up: 0, down: 1 })).bookmark;
+
+  const u = await ws.window({ width: 420, height: 800 });
+  await u.panel();
+  const overflow = await u.evaluate(`(() => {
+    const m = document.getElementById('bookmarkModal');
+    const l = document.getElementById('bookmarkList');
+    return { modal: m.scrollWidth - m.clientWidth, list: l.scrollWidth - l.clientWidth };
+  })()`);
+  assert.ok(overflow.modal <= 2, `弹窗窄屏横向溢出: ${overflow.modal}`);
+  assert.ok(overflow.list <= 2, `列表窄屏横向溢出: ${overflow.list}`);
+
+  // 切换打开 A、再打开 B，不删不改任何已有书签元数据
+  await u.row(longName, '.bm-open');
+  await u.panel();
+  await u.row('短名', '.bm-open');
+  const after = (await ws.get('/api/bookmarks')).list;
+  assert.equal(after.length, 2);
+  const byId = Object.fromEntries(after.map((item) => [item.id, item]));
+  assert.deepEqual([byId[a.id].name, byId[a.id].description, byId[a.id].createdAt], [a.name, a.description, a.createdAt]);
+  assert.deepEqual([byId[b.id].name, byId[b.id].description, byId[b.id].createdAt], [b.name, b.description, b.createdAt]);
+
+  // 三语切换验证
+  await u.panel();
+  for (const [lang, expected] of [
+    ['ja', /説明なし|作成：|更新：/],
+    ['en', /No description|Created:|Updated:/],
+    ['zh-CN', /暂无简介|创建：|更新：/],
+  ]) {
+    await u.evaluate(`import('/i18n.js').then((m) => m.setLang('${lang}'))`);
+    await u.settle();
+    assert.match(await u.evaluate("document.getElementById('bookmarkList').innerText"), expected, lang);
+  }
+});
