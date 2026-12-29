@@ -53,8 +53,37 @@ async function parseView(response) {
   return revision === null ? view : { ...view, sessionRevision: Number(revision) };
 }
 
-const post = (url, body, { parse = parseJson, timeout, signal } = {}) =>
-  request(url, {
+const NODE_CACHE_MAX = 64;
+const NO_CACHE_INVALIDATE_URLS = new Set(['/api/page', '/api/ai/chats', '/api/ai/turn-status']);
+const nodeCache = new Map();
+const nodeInflight = new Map();
+const dfReadyCache = new Map();
+const dfReadyInflight = new Map();
+const readCacheKey = (id) =>
+  `${state.view?.projectId ?? ''}|${state.view?.sessionRevision ?? ''}|${state.view?.comparison?.id ?? ''}|${state.at ?? 0}|${id}`;
+function touchLru(cache, key, value) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > NODE_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+export function clearApiReadCache() {
+  nodeCache.clear();
+  nodeInflight.clear();
+  dfReadyCache.clear();
+  dfReadyInflight.clear();
+}
+if (typeof document !== 'undefined') {
+  for (const evt of ['cg:project-changed', 'cg:variants', 'cg:analysed', 'cg:history']) {
+    document.addEventListener(evt, clearApiReadCache);
+  }
+}
+
+const post = (url, body, { parse = parseJson, timeout, signal } = {}) => {
+  if (!NO_CACHE_INVALIDATE_URLS.has(url)) clearApiReadCache();
+  return request(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Callgraph-Client': clientId,
       ...((body.projectId ?? state.view?.projectId) == null ? {} :
@@ -65,6 +94,7 @@ const post = (url, body, { parse = parseJson, timeout, signal } = {}) =>
     ...(url === '/api/overlay' && body.data?.labels && globalThis.document?.hidden && { keepalive: true }),
     signal,
   }, parse, timeout);
+};
 
 /**
  * 回看模式下拦掉写操作。
@@ -192,7 +222,28 @@ export const api = {
   definitionsOutside: (name = '') => get('/api/definitions/outside?q=' + encodeURIComponent(name), { timeout: ANALYSIS_TIMEOUT }),
   /** 函数、变量、文件和目录一起找，每类最多 limit 个，附各类的总数。 */
   aiSearch: (q, limit) => get('/api/search?' + new URLSearchParams({ q, kinds: 'fn,var,file,dir', limit })),
-  node: (id) => get('/api/node?id=' + encodeURIComponent(id)),
+  nodePeek: (id) => nodeCache.get(readCacheKey(id)) || null,
+  // 合并同一次点击内 renderDetail 与 ask-bar 的并发请求，并对最近 64 个节点做短缓存
+  node: (id) => {
+    const key = readCacheKey(id);
+    if (nodeCache.has(key)) {
+      const value = nodeCache.get(key);
+      touchLru(nodeCache, key, value);
+      return Promise.resolve(value);
+    }
+    const existing = nodeInflight.get(key);
+    if (existing) return existing;
+    const req = get('/api/node?id=' + encodeURIComponent(id))
+      .then((data) => {
+        if (data && !data.error) touchLru(nodeCache, key, data);
+        return data;
+      })
+      .finally(() => {
+        if (nodeInflight.get(key) === req) nodeInflight.delete(key);
+      });
+    nodeInflight.set(key, req);
+    return req;
+  },
   flowchart(id, { version, expandMacros, projectId, comparisonId, signal }) {
     const query = new URLSearchParams({ id, version, expandMacros: expandMacros ? '1' : '0',
       projectId, comparisonId: comparisonId ?? '' });
@@ -219,8 +270,28 @@ export const api = {
   /** 按需数据流分析：out=它的写影响谁，in=谁的状态影响它 */
   dataflow: (fn, dir = 'out') =>
     get('/api/dataflow?fn=' + encodeURIComponent(fn) + '&dir=' + encodeURIComponent(dir), { timeout: ANALYSIS_TIMEOUT }),
-  /** 只问现成的结果，还没分析过就回答 pending，不会因此开始分析 */
-  dataflowReady: (fn) => get('/api/dataflow?dir=both&ready=1&fn=' + encodeURIComponent(fn)),
+  dataflowReadyPeek: (fn) => dfReadyCache.get(readCacheKey(fn)) || null,
+  /** 只问现成的结果，还没分析过就回答 pending，不会因此开始分析；仅对已完成结果做短缓存 */
+  dataflowReady: (fn) => {
+    const key = readCacheKey(fn);
+    if (dfReadyCache.has(key)) {
+      const value = dfReadyCache.get(key);
+      touchLru(dfReadyCache, key, value);
+      return Promise.resolve(value);
+    }
+    const existing = dfReadyInflight.get(key);
+    if (existing) return existing;
+    const req = get('/api/dataflow?dir=both&ready=1&fn=' + encodeURIComponent(fn))
+      .then((data) => {
+        if (data?.ok && !data.pending) touchLru(dfReadyCache, key, data);
+        return data;
+      })
+      .finally(() => {
+        if (dfReadyInflight.get(key) === req) dfReadyInflight.delete(key);
+      });
+    dfReadyInflight.set(key, req);
+    return req;
+  },
   dataflowSource: (scope, version, { file, line }, signal) => {
     const q = new URLSearchParams({ comparisonId: scope.comparisonId, version, file,
       startLine: Math.max(1, line - 2), endLine: line + 2 });

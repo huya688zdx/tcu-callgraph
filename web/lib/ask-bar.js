@@ -9,6 +9,7 @@ import { state, cam, nodeById } from './state.js';
 import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { draw } from './render.js';
+import { sceneOf } from './scene-index.js';
 import { onScreen } from './camera.js';
 import { isDataEdge, edgeDirection } from './edge-flow.js';
 import { previewAddition } from './expand.js';
@@ -54,11 +55,25 @@ async function load(node) {
     if (!isVar) mine.peers.data = unique(state.view.edges.filter((e) => e.from === id && isDataEdge(e)).map((e) => e.to));
     return;
   }
+  // 命中缓存时当场同步填入 peers，避免先写空数字再异步二次 sync()
+  const cachedDetail = api.nodePeek?.(id);
+  if (cachedDetail && !cachedDetail.error) {
+    mine.peers = peersOf([...(cachedDetail.inEdges || []), ...(cachedDetail.outEdges || [])].filter(counted(shown())), id, isVar);
+    const cachedFlow = (!isVar && !node.manual && !node.external) ? api.dataflowReadyPeek?.(id) : null;
+    if (cachedFlow?.ok && !cachedFlow.pending) {
+      mine.flow = drawableFlow(cachedFlow);
+      mine.peers.data = [...mine.flow.vars, ...mine.flow.peers];
+      return;
+    }
+    if (isVar || node.manual || node.external) return;
+  }
   try {
-    const detail = await api.node(id);
+    const detail = cachedDetail && !cachedDetail.error ? cachedDetail : await api.node(id);
     if (info !== mine || detail?.error) return;
-    mine.peers = peersOf([...(detail.inEdges || []), ...(detail.outEdges || [])].filter(counted(shown())), id, isVar);
-    sync();
+    if (!cachedDetail) {
+      mine.peers = peersOf([...(detail.inEdges || []), ...(detail.outEdges || [])].filter(counted(shown())), id, isVar);
+      sync();
+    }
     if (isVar || node.manual || node.external) return;
     // 变量要全工程分析过才知道；还没分析时不写数字，也不为了一个数字就去分析
     const flow = await api.dataflowReady(id);
@@ -87,6 +102,7 @@ function describe(kind, here) {
 }
 
 const buttons = new Map();
+const sizeCache = new Map();
 let built = '', written = '', size = { w: 0, h: 0 };
 
 /** 按钮只在换成变量或换语言时重建；数字晚到时就地改字，正按着的那一下不会丢。 */
@@ -120,6 +136,7 @@ function write(node) {
   bar.setAttribute('aria-busy', String(busy));
   buttons.get('name').textContent = info.name;
   buttons.get('name').title = t('ask.toFunction', { name: info.name });
+  const counts = [];
   kinds.forEach((kind, i) => {
     const el = buttons.get(kind), { label, count, hint, none, off } = items[i];
     el.children[1].textContent = label;
@@ -128,6 +145,7 @@ function write(node) {
       const badge = el.children[2];
       badge.dataset.reserve = t(info.fixed ? 'ask.noneHere' : 'ask.noneShort');
       (badge.firstElementChild || badge.appendChild(document.createElement('span'))).textContent = count;
+      counts.push(count);
     }
     el.title = hint;
     el.disabled = Boolean(off || busy);
@@ -136,9 +154,20 @@ function write(node) {
   });
   buttons.get('more').disabled = busy;
   bar.hidden = false;
-  // 总是用紧贴节点时的宽度测量。底栏额外显示函数名，不能用它来给悬浮栏定位。
-  bar.classList.add('beside');
-  size = { w: bar.offsetWidth, h: bar.offsetHeight };
+  // 按等宽数字归一化形态缓存尺寸，同一形态整个会话只测量一次 offsetWidth/offsetHeight
+  const shapeKey = `${key}|${info.fixed ? 1 : 0}|${counts.map((c) => String(c).replace(/\d/g, '0')).join('|')}`;
+  const cachedSize = sizeCache.get(shapeKey);
+  if (cachedSize) {
+    size = cachedSize;
+  } else {
+    // 总是用紧贴节点时的宽度测量。底栏额外显示函数名，不能用它来给悬浮栏定位。
+    bar.classList.add('beside');
+    size = { w: bar.offsetWidth, h: bar.offsetHeight };
+    if (size.w > 0 && size.h > 0) {
+      if (sizeCache.size >= 64) sizeCache.clear();
+      sizeCache.set(shapeKey, size);
+    }
+  }
   where = '';
 }
 
@@ -146,7 +175,13 @@ function write(node) {
 function sync() {
   const node = current();
   if (state.ask && state.ask.id !== state.selected) state.ask = null;
-  if (!node) { bar.hidden = true; written = ''; if (!state.selected) info = { id: null }; return; }
+  if (!node) {
+    if (bar.hidden && !state.selected && info.id === null) return;
+    bar.hidden = true;
+    written = '';
+    if (!state.selected) info = { id: null };
+    return;
+  }
   if (info.id !== node.id || info.fixed !== readOnly() || info.vehicles !== activeValues().join() || info.view && info.view !== state.view) { side = ''; void load(node); }
   write(node);
   bar.hidden = false;
@@ -163,12 +198,22 @@ const toScreen = (b) => ({ l: b.x * cam.k + cam.x, t: b.y * cam.k + cam.y, r: (b
 function free(rect, node, floor) {
   if (rect.t < 40 || rect.b > floor) return false;
   const { view } = state;
-  for (const n of view.nodes) if (n !== node && hit(rect, toScreen(n), 3)) return false;
+  const scene = sceneOf(view, false);
+  const worldArea = {
+    left: (rect.l - 3 - cam.x) / cam.k,
+    right: (rect.r + 3 - cam.x) / cam.k,
+    top: (rect.t - 3 - cam.y) / cam.k,
+    bottom: (rect.b + 3 - cam.y) / cam.k,
+  };
+  for (const n of scene ? scene.nodesIn(worldArea) : view.nodes) {
+    if (n !== node && hit(rect, toScreen(n), 3)) return false;
+  }
   for (const boxes of [view.groups || [], view.containers || []]) for (const box of boxes) {
     const { l, t: top, r } = toScreen(box);
     if (hit(rect, { l, t: top, r: Math.min(r, l + 190 * cam.k), b: top + 28 * cam.k })) return false;
   }
-  for (const e of view.edges) {
+  const ownEdges = scene ? scene.edgesOf(node.id) : view.edges;
+  for (const e of ownEdges) {
     if (e.from !== node.id && e.to !== node.id) continue;
     for (let i = 1; i < (e.points?.length || 0); i++) {
       const [a, b] = [e.points[i - 1], e.points[i]];
@@ -185,6 +230,7 @@ const pane = document.getElementById('sourcePane');
 function measure() {
   room.w = main.clientWidth;
   room.h = main.clientHeight - (!pane.hidden && getComputedStyle(pane).position === 'absolute' ? pane.offsetHeight : 0);
+  sizeCache.clear();
   side = '';
   if (current()) sync();
 }
@@ -199,11 +245,12 @@ function place(node) {
     side = [side, 'below', 'above'].find(fits) || 'dock';
   }
   // 窄画布上函数自己看得见时不再重复它的名字，留出一行的位置
-  const now = side === 'dock' ? `dock${onScreen(node)}` : `${side}${Math.round(left)},${Math.round(spots[side])}`;
+  const visible = onScreen(node);
+  const now = side === 'dock' ? `dock${visible}` : `${side}${Math.round(left)},${Math.round(spots[side])}`;
   if (now === where) return;
   where = now;
   bar.classList.toggle('beside', side !== 'dock');
-  bar.classList.toggle('named', !onScreen(node));
+  bar.classList.toggle('named', !visible);
   bar.style.transform = side === 'dock' ? '' : `translate(${Math.round(left)}px, ${Math.round(spots[side])}px)`;
 }
 

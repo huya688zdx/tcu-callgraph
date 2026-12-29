@@ -36,7 +36,12 @@ function getSafeViewport(pad = 0) {
 }
 
 /** 底部那排按钮占的高度，「看全部」把整张图放在它上面；导出的页面没有这排按钮。 */
-const footRoom = () => { const foot = document.getElementById('canvasBar'); return foot && !window.__EXPORT ? 44 : 0; };
+let cachedCanvasBar = null;
+const footRoom = () => {
+  if (window.__EXPORT) return 0;
+  if (!cachedCanvasBar?.isConnected) cachedCanvasBar = document.getElementById('canvasBar');
+  return cachedCanvasBar ? 44 : 0;
+};
 const fittedZoom = (b, vp = getSafeViewport(14)) => {
 
   return Math.min(2, vp.width / b.w, Math.max(120, vp.height - footRoom()) / b.h);
@@ -56,10 +61,15 @@ function constrainCam() {
   cam.k = k;
 }
 
-/** 露出一半以上才算看得见；压在底部按钮下面的不算。 */
+/** 露出一半以上才算看得见；压在底部按钮下面的不算。优先读取画布位图尺寸，避免触发强制同步回流。 */
 function onScreen({ x, y, w, h }) {
+  const cv = els.cv;
+  if (!cv) return false;
+  const dpr = window.devicePixelRatio || 1;
+  const vw = cv.width > 0 ? cv.width / dpr : (cv.clientWidth || 0);
+  const vh = cv.height > 0 ? cv.height / dpr : (cv.clientHeight || 0);
   const cx = (x + w / 2) * cam.k + cam.x, cy = (y + h / 2) * cam.k + cam.y;
-  return cx >= 0 && cy >= 0 && cx <= (els.cv?.clientWidth || 0) && cy <= (els.cv?.clientHeight || 0) - footRoom();
+  return cx >= 0 && cy >= 0 && cx <= vw && cy <= vh - footRoom();
 }
 
 /** 给按钮用的缩放：以选中的函数为准，没有就以离画面中间最近的函数为准，不会缩放到一片空白。 */

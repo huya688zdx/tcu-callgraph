@@ -532,14 +532,14 @@ export function createComposer({ panel, popovers, answers, commands, host }) {
     /** 逐字原样发送时要按只读发的草稿。 */
     get readDraft() { return readDraft; },
     get candidate() { return candidate; },
-    /** 画布上选中的变了。explicit：读者明确要问它，之前关掉过也重新提示。 */
-    select(selection, explicit = false) {
+    /** 画布上选中的变了。explicit：读者明确要问它，之前关掉过也重新提示。paint：抽屉隐藏时可跳过渲染。 */
+    select(selection, explicit = false, { paint = true } = {}) {
       const key = selectionKey(selection);
       if (explicit) dismissed.delete(key);
       const next = key ? selection : null;
       if (candidate === next) return;
       candidate = next;
-      renderOffer();
+      if (paint) renderOffer();
     },
     attachCandidate: () => candidate && attach(candidate),
     /** 随问题发送的对象；没有带入的返回 undefined，画布上选中的从不自动发送。 */

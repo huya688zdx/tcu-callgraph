@@ -452,10 +452,11 @@ function dropStaleSelection(v) {
  * 重绘。底图是否需要重画由内容比较决定，参数只用来省掉确定不需要的检查：
  *   geometryUnchanged  标签沿用现有位置（拖动过程中即使节点动了也不重排标签，松手后的普通 draw() 会补上）
  *   cameraOnly         只有镜头或悬停变了，连内容比较也省掉
+ *   selectionOnly      只有点选/高亮/解锁态变了，跳过内容比较与标签重排，但仍派发选择通知
  *   labelsOf           只重新摆放这一条线的标签
  *   repaint            不用位图，整张重画一次（适应画布时顺带刷新）
  */
-function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, repaint = false } = {}) {
+function draw({ geometryUnchanged = false, cameraOnly = false, selectionOnly = false, labelsOf = null, repaint = false } = {}) {
   cancelAnimationFrame(animationFrame);
   animationFrame = 0;
   effects = [];
@@ -475,9 +476,9 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   if (state.recent && now >= state.recent.until) state.recent = null;
   if (state.flash && (state.flash.view !== state.view || now >= state.flash.until)) state.flash = null;
   const v = state.view;
-  const scene = v ? sceneOf(v, !cameraOnly) : null;
+  const scene = v ? sceneOf(v, !(cameraOnly || selectionOnly)) : null;
   if (!cameraOnly) {
-    if (!geometryUnchanged) state.pairFlow?.refresh?.(v);
+    if (!geometryUnchanged && !selectionOnly) state.pairFlow?.refresh?.(v);
     dropStaleSelection(v);
     document.dispatchEvent(new Event('cg:canvas-selection'));
   }
@@ -496,7 +497,7 @@ function draw({ geometryUnchanged = false, cameraOnly = false, labelsOf = null, 
   const { k } = cam, dim = v.steps ? FADED : DIM;
   const focus = focusModel(scene, state);
   const titles = titlePlan(scene, k);
-  const labels = labelBoxes(scene, labelLayout(scene.view, geometryUnchanged || cameraOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
+  const labels = labelBoxes(scene, labelLayout(scene.view, geometryUnchanged || cameraOnly || selectionOnly, labelsOf, labelsReady), k, focus.labelEdges, titles.values());
   setShownLabels(v, labels);
 
   // 有焦点时底图整体退淡，相关的框在两层之间补回原样，函数框始终压在框的底色上。

@@ -79,7 +79,7 @@ window.addEventListener?.('pagehide', flushPendingSave);
 document.addEventListener?.('visibilitychange', () => { if (document.hidden) flushPendingSave(); });
 
 function nodeName(id) {
-  const n = state.view?.nodes.find((x) => x.id === id);
+  const n = nodeById(id);
   return n ? n.name || n.id : id;
 }
 
@@ -306,13 +306,17 @@ function trunkNavigator(trunkHits, activeBranches, allTrunk, edge) {
 function bindTrunkNavigator(box, trunkHits, scrollTop, revealAnchor) {
   const list = box.querySelector('.trunk-list');
   if (!list) return;
-  list.scrollTop = scrollTop;
+  if (scrollTop > 0) list.scrollTop = scrollTop;
   const anchor = revealAnchor && list.querySelector('[data-trunk-anchor]');
   if (anchor) {
-    const viewport = list.getBoundingClientRect();
-    const row = anchor.getBoundingClientRect();
-    if (row.top < viewport.top) list.scrollTop += row.top - viewport.top;
-    else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
+    // 延后到下一帧读取布局几何，避免点击连线后立刻触发同步回流
+    requestAnimationFrame(() => {
+      if (!anchor.isConnected || !list.isConnected) return;
+      const viewport = list.getBoundingClientRect();
+      const row = anchor.getBoundingClientRect();
+      if (row.top < viewport.top) list.scrollTop += row.top - viewport.top;
+      else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
+    });
   }
 
   box.querySelectorAll('[data-trunk-pick]').forEach((button) => {
@@ -370,6 +374,9 @@ export function renderLabelPanel({ scrollToTrunkBranch = false, notifySelection 
   } else flushPendingSave();
   const edge = state.selectedEdge;
   if (!edge) {
+    // 面板已处于清空隐藏态时快速返回，避免无谓写 DOM 与触发观察者
+    if (!displayedTrunk && sec.style.display === 'none' && !box.firstChild && !detectResult && !connPick &&
+        els.secVars?.style.display !== 'none') return;
     displayedTrunk = null;
     sec.style.display = 'none';
     box.innerHTML = '';

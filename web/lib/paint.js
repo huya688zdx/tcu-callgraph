@@ -263,7 +263,8 @@ export function drawBoxTitle(ctx, box, container, title, active = false) {
     }
   }
   ctx.fillStyle = active ? '#FFFFFF' : style?.ink || '#0C447C';
-  ctx.font = `${container ? 600 : 500} ${title.size}px ${FONT}`;
+  const fontSpec = `${container ? 600 : 500} ${title.size}px ${FONT}`;
+  if (ctx.font !== fontSpec) ctx.font = fontSpec;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(title.text, title.x + (container ? title.size / 2 : 12), title.y + title.h / 2 + title.size * 0.05);

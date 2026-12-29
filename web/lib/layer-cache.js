@@ -145,6 +145,20 @@ export class Layer {
     this.whole = false;
   }
 
-  /** 把当前视口对应的部分贴到目标画布。x, y 为镜头偏移（整像素）。 */
-  blit(ctx, x, y) { ctx.drawImage(this.canvas, x - this.x, y - this.y); }
+  /** 把当前视口对应的部分贴到目标画布。x, y 为镜头偏移（整像素），使用 9 参数裁剪拷贝避免搬运不可见边缘。 */
+  blit(ctx, x, y) {
+    const src = this.canvas;
+    const dst = ctx.canvas;
+    if (!src.width || !src.height || !dst?.width || !dst?.height) return;
+    const dx0 = x - this.x;
+    const dy0 = y - this.y;
+    const ix0 = Math.max(0, dx0);
+    const iy0 = Math.max(0, dy0);
+    const ix1 = Math.min(dst.width, dx0 + src.width);
+    const iy1 = Math.min(dst.height, dy0 + src.height);
+    const w = ix1 - ix0;
+    const h = iy1 - iy0;
+    if (w <= 0 || h <= 0) return;
+    ctx.drawImage(src, ix0 - dx0, iy0 - dy0, w, h, ix0, iy0, w, h);
+  }
 }

@@ -147,10 +147,17 @@ export const THEME = {
   },
 };
 
-/** #RRGGBB → rgba(r,g,b,a)（容器按深度叠透明度用） */
+/** #RRGGBB → rgba(r,g,b,a)（容器按深度叠透明度用，带轻量缓存避免每帧重复解析） */
+const rgbaCache = new Map();
 export function hexToRgba(hex, a) {
+  const key = `${hex}|${a}`;
+  let cached = rgbaCache.get(key);
+  if (cached !== undefined) return cached;
+  if (rgbaCache.size > 256) rgbaCache.clear();
   const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+  cached = `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+  rgbaCache.set(key, cached);
+  return cached;
 }
 
 /** THEME 里的图例小色块与页面背景，改主题后同步一次 */
@@ -228,7 +235,41 @@ const esc = (s) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-const nodeById = (id) => (state.view ? state.view.nodes.find((n) => n.id === id) : null);
+// 基于视图对象的节点索引缓存，避免高频点击与面板渲染重复线性扫描 nodes 数组
+const nodeIndexCache = new WeakMap();
+function getNodeIndex(view) {
+  const nodes = view.nodes;
+  if (!Array.isArray(nodes) || !nodes.length) return null;
+  const len = nodes.length;
+  const first = nodes[0];
+  const last = nodes[len - 1];
+  const cached = nodeIndexCache.get(view);
+  if (cached && cached.nodes === nodes && cached.len === len && cached.first === first && cached.last === last) {
+    return cached.map;
+  }
+  const map = new Map();
+  // 保持与 Array.prototype.find 一致：重复 id 时保留最先出现的节点
+  for (let i = 0; i < len; i++) {
+    const n = nodes[i];
+    if (n && !map.has(n.id)) map.set(n.id, n);
+  }
+  nodeIndexCache.set(view, { nodes, len, first, last, map });
+  return map;
+}
+
+const nodeById = (id) => {
+  const v = state.view;
+  if (!v || !id) return null;
+  const map = getNodeIndex(v);
+  if (map) {
+    const hit = map.get(id);
+    if (hit) return hit;
+  }
+  // 兜底：若数组被原地替换中间元素，find 保持 100% 语义一致并回填索引
+  const found = v.nodes?.find((n) => n.id === id) || null;
+  if (found && map) map.set(id, found);
+  return found;
+};
 
 const edgeKey = (e) => `${e.from}->${e.to}:${e.line}`;
 const currentViewScope = () => ({

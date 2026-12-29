@@ -6,7 +6,7 @@
  * 避免「文件树 → 定位 → 文件树」的循环引用。
  */
 import { frameOf } from '/core/frames.js';
-import { state } from './state.js';
+import { state, nodeById } from './state.js';
 import { boxInViewport, focusBox } from './camera.js';
 import { draw } from './render.js';
 import { hooks } from './hooks.js';
@@ -19,10 +19,10 @@ const FLASH_MS = 1500;
 function flash(box) {
   if (!box) return;
   state.flash = { view: state.view, box, until: performance.now() + FLASH_MS, dur: FLASH_MS };
-  draw();
+  draw({ selectionOnly: true });
 }
 
-const findNode = (id) => (state.view ? state.view.nodes.find((n) => n.id === id) : null);
+const findNode = (id) => nodeById(id);
 
 /** 定位到某个函数：选中、居中并闪一下。 */
 export async function locateNode(id) {
@@ -34,13 +34,14 @@ export async function locateNode(id) {
   if (!n) return false;
   if (state.pairFlow) clearPairFlow({ paint: false });
   applySelection(state, { node: id, group: n.group });
+  state.flash = { view: state.view, box: n, until: performance.now() + FLASH_MS, dur: FLASH_MS };
   hooks.renderDetail(id);
   hooks.renderVars?.();
   hooks.loadVars?.();
   renderLabelPanel();
-  draw();
+  // 合并原本的 3 次连续 draw：居中动画首帧或直接重绘均会一并画上选中与闪烁
   focusBox(n);
-  flash(n);
+  draw({ selectionOnly: true });
   return true;
 }
 

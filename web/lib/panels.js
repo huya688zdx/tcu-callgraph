@@ -12,6 +12,7 @@ import { hooks } from './hooks.js';
 import { showMenuSections, hideMenu } from './ctxmenu.js';
 import { locateNode, locateBox, peekNode } from './locate.js';
 import { draw } from './render.js';
+import { sceneOf } from './scene-index.js';
 import { analyseDataflow, clearDataflow } from './df.js';
 import { findCallOrder } from './call-order.js';
 import { absentText, asideText, showExpansion, previewAddition } from './expand.js';
@@ -88,18 +89,78 @@ els.stats?.addEventListener('click', (event) => {
 // ---------------- 全局变量 / 常量 ----------------
 
 let varList = null;
+let varsByFile = null;
+let varsListVersion = 0;
 let varsLoading = false;
 let varsError = '';
 let varsSeq = 0;
+let varsCollapsedRev = 0;
+let varsRenderGen = 0;
+let lastVarsSig = '';
+let lastVarsScopeKey = '';
+let canvasVarsCache = null;
+let varsEventsBound = false;
+let activeVarsPump = null;
+const viewObjIds = new WeakMap();
+let nextViewObjId = 1;
+const getViewObjId = (v) => {
+  if (!v) return 0;
+  let id = viewObjIds.get(v);
+  if (!id) { id = nextViewObjId++; viewObjIds.set(v, id); }
+  return id;
+};
+
+function cancelVarsBatch() {
+  varsRenderGen++;
+  activeVarsPump = null;
+}
+
+function buildVarsByFile(list) {
+  const map = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const bucket = map.get(item.file);
+    if (bucket) bucket.push(item);
+    else map.set(item.file, [item]);
+  }
+  return map;
+}
+
+/** O(F × depth) 计算文件最短可区分后缀，避免 O(F²) 扫描 */
+function buildVarPlaces(files) {
+  const counts = new Map();
+  const splitFiles = files.map((file) => file.split('/'));
+  for (const parts of splitFiles) {
+    for (let n = 2; n <= parts.length; n++) {
+      const suf = parts.slice(-n).join('/');
+      counts.set(suf, (counts.get(suf) || 0) + 1);
+    }
+  }
+  const places = new Map();
+  for (let i = 0; i < files.length; i++) {
+    const parts = splitFiles[i];
+    let n = 2;
+    while (n < parts.length && (counts.get(parts.slice(-n).join('/')) || 0) > 1) n++;
+    places.set(files[i], parts.slice(-n).join('/'));
+  }
+  return places;
+}
 
 export function resetVars() {
   varsSeq++;
+  cancelVarsBatch();
   varList = null;
+  varsByFile = null;
+  varsListVersion++;
   varsLoading = false;
   varsError = '';
   varQuery = '';
   varMode = 'all';
   collapsedFiles.clear();
+  varsCollapsedRev++;
+  lastVarsSig = '';
+  lastVarsScopeKey = '';
+  canvasVarsCache = null;
   renderVars();
 }
 
@@ -114,6 +175,10 @@ async function loadVars() {
     if (seq !== varsSeq) return;
     if (!Array.isArray(result?.list)) throw new Error(result?.error || t('vars.failed'));
     varList = result.list;
+    varsByFile = buildVarsByFile(varList);
+    varsListVersion++;
+    lastVarsSig = '';
+    canvasVarsCache = null;
     void loadStats().catch(() => {});
   } catch (err) {
     if (seq !== varsSeq) return;
@@ -156,6 +221,92 @@ let varQuery = '';
 let varMode = 'all';
 const collapsedFiles = new Set();
 
+/** 一次性事件委托绑定在 #vars 容器上，避免每次渲染批量 querySelectorAll + addEventListener */
+function bindVarsEvents(el) {
+  if (varsEventsBound) return;
+  varsEventsBound = true;
+  el.addEventListener('input', (event) => {
+    const filter = event.target.closest('#varFilter');
+    if (!filter) return;
+    const { selectionStart, selectionEnd } = filter;
+    varQuery = filter.value;
+    const scroller = el.querySelector('.vars-list');
+    if (scroller) scroller.scrollTop = 0;
+    renderVars();
+    const again = el.querySelector('#varFilter');
+    if (again) {
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(selectionStart, selectionEnd);
+    }
+  });
+  el.addEventListener('click', (event) => {
+    if (event.target.closest('[data-load-vars]')) {
+      void loadVars();
+      return;
+    }
+    const modeBtn = event.target.closest('[data-var-mode]');
+    if (modeBtn) {
+      varMode = modeBtn.dataset.varMode;
+      const scroller = el.querySelector('.vars-list');
+      if (scroller) scroller.scrollTop = 0;
+      renderVars();
+      el.querySelector(`[data-var-mode="${varMode}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const fileBtn = event.target.closest('.var-file');
+    if (fileBtn) {
+      const f = fileBtn.dataset.file;
+      if (collapsedFiles.has(f)) collapsedFiles.delete(f);
+      else collapsedFiles.add(f);
+      varsCollapsedRev++;
+      renderVars();
+      el.querySelector(`.var-file[data-file="${CSS.escape(f)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const accessBtn = event.target.closest('[data-var-access]');
+    if (accessBtn) {
+      event.preventDefault();
+      analyseDataflow(accessBtn.dataset.varAccess);
+    }
+  });
+  el.addEventListener('change', async (event) => {
+    const cb = event.target.closest('.var-row input');
+    if (!cb) return;
+    const id = cb.closest('.var-row')?.dataset.id;
+    if (!id) return;
+    try { await hooks.toggleVar(id, cb.checked); }
+    catch (error) { alert(error.message || t('app.viewFailed')); }
+  });
+  el.addEventListener('scroll', (event) => {
+    const scroller = event.target;
+    if (!scroller?.classList?.contains('vars-list') || !activeVarsPump) return;
+    if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 360) {
+      activeVarsPump();
+    }
+  }, true);
+}
+
+function renderVarRowHtml({ x, checked, linked }) {
+  return `<label class="var-row" data-id="${esc(x.id)}" title="${esc(varTitle(x))}">
+      <span class="var-name">
+        <input type="checkbox" aria-label="${esc(x.name)}" ${checked ? 'checked' : ''} ${state.at ? 'disabled' : ''}>
+        <span class="vn">${esc(x.name)}</span>${variantTag(x)}
+      </span>
+      <span class="var-meta">
+        ${x.isConst ? '<span class="vg">const</span>' : ''}
+        ${x.isStatic ? '<span class="vg static">static</span>' : ''}
+        <span class="vt">${esc(typeLabel(x))}${x.line ? ` :${esc(x.line)}` : ''}</span>
+        ${linked ? `<span class="vg in-canvas">${t('vars.linked')}</span>` : ''}
+        ${window.__EXPORT || !x.writers.length && !x.readers.length ? `<span class="vc ro">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</span>`
+          : `<button type="button" class="vc src-link" data-var-access="${esc(x.id)}" title="${esc(t('df.openAccesses'))}">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</button>`}
+      </span>
+    </label>`;
+}
+
+const VARS_BATCH_THRESHOLD = 120;
+const VARS_INITIAL_BATCH = 36;
+const VARS_STEP_BATCH = 48;
+
 /**
  * 渲染右侧「全局变量 / 常量」清单
  * 范围跟随当前点选的框：点文件框 → 该文件；点层级框 → 该目录下所有文件；
@@ -165,36 +316,87 @@ const collapsedFiles = new Set();
 export function renderVars() {
   const el = els.vars;
   if (!el) return;
+  bindVarsEvents(el);
   const v = state.view;
   // 周期组和层级组不是文件名。选中函数以后始终按真实文件定位。
-  const selected = v?.nodes.find(n => n.id === state.selected);
+  const selected = state.selected ? nodeById(state.selected) : null;
   const file = selected?.file;
   const boxes = state.groupMode === 'file' && state.ctxBox && !state.ctxBox.of;
   const ctx = file ? { kind: 'file', id: file } : boxes ? state.ctxBox :
     v?.nodes.length ? { kind: 'canvas', id: '' } : null;
   if (!v || !ctx) {
+    const emptySig = 'empty';
+    if (lastVarsSig === emptySig && el.firstChild) return;
+    cancelVarsBatch();
+    lastVarsSig = emptySig;
     el.innerHTML = `<div class="empty">${t('vars.hint')}</div>`;
     return;
   }
   if (!varList) {
+    const loadSig = `load|${ctx.kind}|${varsLoading ? 1 : 0}|${varsError}`;
+    if (lastVarsSig === loadSig && el.firstChild) return;
+    cancelVarsBatch();
+    lastVarsSig = loadSig;
     el.innerHTML = `<div class="empty">${esc(varsError || t('vars.onDemand'))}</div>
       <button type="button" data-load-vars ${varsLoading ? 'disabled' : ''}>${t(varsLoading ? 'vars.loading' : ctx.kind === 'canvas' ? 'vars.canvasFiles' : 'vars.load')}</button>`;
-    el.querySelector('[data-load-vars]').addEventListener('click', () => loadVars());
     return;
   }
 
+  const varNodeIds = [];
+  let fnCount = 0;
+  for (let i = 0; i < v.nodes.length; i++) {
+    const n = v.nodes[i];
+    if (n.kind === 'var') varNodeIds.push(n.id);
+    else fnCount++;
+  }
   const path = pathOf(ctx), prefix = path ? path + '/' : '';
-  const filesInView = new Set(v.nodes.map(n => n.file));
-  const scope = varList.filter((x) =>
-    ctx.kind === 'canvas' ? filesInView.has(x.file) : ctx.kind === 'file' ? x.file === path : x.file === path || x.file.startsWith(prefix)
-  );
+  const scopeKey = `${getViewObjId(v)}|${ctx.kind}|${path}`;
+  const sameScope = scopeKey === lastVarsScopeKey;
+  const lang = document.documentElement.lang || '';
+  const sig = `${scopeKey}|${varsListVersion}|${varQuery}|${varMode}|${varsCollapsedRev}|${state.at}|${fnCount}|${varNodeIds.join(',')}|${lang}`;
+  if (sig === lastVarsSig && el.firstChild) return;
+
+  // 若用户从节点切回画布空白且整画布变量 DOM 缓存签名一致，直接复用已挂载子树，0ms 瞬切
+  if (ctx.kind === 'canvas' && canvasVarsCache && canvasVarsCache.sig === sig) {
+    cancelVarsBatch();
+    lastVarsSig = sig;
+    lastVarsScopeKey = scopeKey;
+    el.replaceChildren(canvasVarsCache.barEl, canvasVarsCache.listEl);
+    activeVarsPump = canvasVarsCache.done ? null : canvasVarsCache.pump;
+    return;
+  }
+
+  cancelVarsBatch();
+  lastVarsSig = sig;
+  lastVarsScopeKey = scopeKey;
+
+  const filesInView = ctx.kind === 'canvas' ? new Set(v.nodes.map((n) => n.file)) : null;
+  let scope = [];
+  if (ctx.kind === 'file') {
+    scope = varsByFile?.get(path) || [];
+  } else if (ctx.kind === 'canvas') {
+    for (const f of filesInView) {
+      const bucket = varsByFile?.get(f);
+      if (bucket) for (let i = 0; i < bucket.length; i++) scope.push(bucket[i]);
+    }
+  } else if (varsByFile) {
+    for (const [f, bucket] of varsByFile) {
+      if (f === path || f.startsWith(prefix)) {
+        for (let i = 0; i < bucket.length; i++) scope.push(bucket[i]);
+      }
+    }
+  }
   if (!scope.length) {
     el.innerHTML = `<div class="empty">${t(varList.length ? 'vars.none' : 'vars.projectEmpty')}</div>`;
     return;
   }
 
-  const inView = new Set(v.nodes.filter((n) => n.kind === 'var').map((n) => n.id));
-  const functions = new Set(v.nodes.filter((n) => n.kind !== 'var').map((n) => n.id));
+  const inView = new Set(varNodeIds);
+  const functions = new Set();
+  for (let i = 0; i < v.nodes.length; i++) {
+    const n = v.nodes[i];
+    if (n.kind !== 'var') functions.add(n.id);
+  }
   const isInCanvas = (peer) => functions.has(varPeerId(peer));
   const rows = scope.map((x) => {
     const checked = inView.has(x.id);
@@ -202,19 +404,21 @@ export function renderVars() {
     const mutable = !x.isConst && x.writers.length > 0;
     return { x, checked, linked, mutable };
   });
-  const files = [...new Set(scope.map((x) => x.file))], multiFile = files.length > 1;
-  // 末两级相同的文件（各车型的同一份文件）显示到能区分为止。
-  const varPlaces = new Map(files.map((file) => {
-    const parts = file.split('/');
-    let n = 2;
-    while (n < parts.length && files.some((other) => other !== file && other.split('/').slice(-n).join('/') === parts.slice(-n).join('/'))) n++;
-    return [file, parts.slice(-n).join('/')];
-  }));
-  const checkedCount = rows.filter((row) => row.checked).length;
-  const mutableCount = rows.filter((row) => row.mutable).length;
+  const fileSet = new Set();
+  for (let i = 0; i < scope.length; i++) fileSet.add(scope[i].file);
+  const files = [...fileSet], multiFile = files.length > 1;
+  const varPlaces = multiFile ? buildVarPlaces(files) : null;
+  let checkedCount = 0;
+  let mutableCount = 0;
+  let linkedCount = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].checked) checkedCount++;
+    if (rows[i].mutable) mutableCount++;
+    if (rows[i].linked) linkedCount++;
+  }
   const modes = [
     ['all', t('common.all'), rows.length],
-    ['linked', t('vars.linked'), rows.filter((row) => row.linked).length],
+    ['linked', t('vars.linked'), linkedCount],
     ['mutable', t('vars.mutable'), mutableCount],
     ['readonly', t('vars.readonly'), rows.length - mutableCount],
   ];
@@ -235,52 +439,18 @@ export function renderVars() {
 
   const fileCounts = new Map();
   if (multiFile) {
-    for (const row of list) {
-      const { x, checked } = row;
-      if (!fileCounts.has(x.file)) fileCounts.set(x.file, { rows: [], checked: 0 });
-      const count = fileCounts.get(x.file);
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i];
+      let count = fileCounts.get(row.x.file);
+      if (!count) { count = { rows: [], checked: 0 }; fileCounts.set(row.x.file, count); }
       count.rows.push(row);
-      if (checked) count.checked++;
+      if (row.checked) count.checked++;
     }
   }
+  const groupedList = multiFile ? Array.from(fileCounts.values()).flatMap((group) => group.rows) : list;
 
-  const parts = [];
-  let lastFile = null;
-  const groupedList = multiFile ? Array.from(fileCounts.values()).flatMap(group => group.rows) : list;
-  for (const { x, checked, linked } of groupedList) {
-    const folded = multiFile && collapsedFiles.has(x.file);
-    if (multiFile && x.file !== lastFile) {
-      if (lastFile !== null) parts.push('</div>');
-      lastFile = x.file;
-      const count = fileCounts.get(x.file);
-      parts.push(`<div>
-        <button type="button" class="var-file" data-file="${esc(x.file)}" title="${esc(x.file)}" aria-expanded="${!folded}">
-          <span class="tw" aria-hidden="true">${folded ? '▶' : '▼'}</span>
-          <span class="fn">${esc(varPlaces.get(x.file))}</span><span class="cnt">${count.checked}/${count.rows.length}</span>
-        </button>`);
-    }
-    if (folded) continue;
-    parts.push(`<label class="var-row" data-id="${esc(x.id)}" title="${esc(varTitle(x))}">
-      <span class="var-name">
-        <input type="checkbox" aria-label="${esc(x.name)}" ${checked ? 'checked' : ''} ${state.at ? 'disabled' : ''}>
-        <span class="vn">${esc(x.name)}</span>${variantTag(x)}
-      </span>
-      <span class="var-meta">
-        ${x.isConst ? '<span class="vg">const</span>' : ''}
-        ${x.isStatic ? '<span class="vg static">static</span>' : ''}
-        <span class="vt">${esc(typeLabel(x))}${x.line ? ` :${esc(x.line)}` : ''}</span>
-        ${linked ? `<span class="vg in-canvas">${t('vars.linked')}</span>` : ''}
-        ${window.__EXPORT || !x.writers.length && !x.readers.length ? `<span class="vc ro">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</span>`
-          : `<button type="button" class="vc src-link" data-var-access="${esc(x.id)}" title="${esc(t('df.openAccesses'))}">${t('vars.rwCount', { write: x.writers.length, read: x.readers.length })}</button>`}
-      </span>
-    </label>`);
-  }
-  if (lastFile !== null) parts.push('</div>');
-
-  if (!list.length) parts.push(`<div class="empty">${t('vars.noMatch')}</div>`);
-  const scrollTop = el.querySelector('.vars-list')?.scrollTop || 0;
   const filterLabel = esc(t('vars.filter'));
-  el.innerHTML = `<div class="vars-bar">
+  const barHtml = `<div class="vars-bar">
     <div class="vars-search">
       <input id="varFilter" type="search" aria-label="${filterLabel}" placeholder="${filterLabel}" value="${esc(varQuery)}">
       <span class="vars-cnt" title="${t('vars.checked')}">${checkedCount}/${scope.length}</span>
@@ -288,47 +458,92 @@ export function renderVars() {
     <div class="vars-modes">${modes.map(([mode, label, count]) =>
       `<button type="button" data-var-mode="${mode}" aria-pressed="${varMode === mode}">${label} (${count})</button>`
     ).join('')}</div>
-  </div><div class="vars-list">${parts.join('')}</div>`;
-  const scroller = el.querySelector('.vars-list');
-  scroller.scrollTop = scrollTop;
+  </div>`;
 
-  const filter = el.querySelector('#varFilter');
-  filter.addEventListener('input', () => {
-    const { selectionStart, selectionEnd } = filter;
-    varQuery = filter.value;
-    scroller.scrollTop = 0;
-    renderVars();
-    const again = el.querySelector('#varFilter');
-    again.focus({ preventScroll: true });
-    again.setSelectionRange(selectionStart, selectionEnd);
-  });
-  el.querySelectorAll('[data-var-mode]').forEach((button) => {
-    button.addEventListener('click', () => {
-      varMode = button.dataset.varMode;
-      scroller.scrollTop = 0;
-      renderVars();
-      el.querySelector(`[data-var-mode="${varMode}"]`).focus({ preventScroll: true });
-    });
-  });
-  el.querySelectorAll('.var-file').forEach((h) => {
-    h.addEventListener('click', () => {
-      const f = h.dataset.file;
-      if (collapsedFiles.has(f)) collapsedFiles.delete(f);
-      else collapsedFiles.add(f);
-      renderVars();
-      el.querySelector(`.var-file[data-file="${CSS.escape(f)}"]`)?.focus({ preventScroll: true });
-    });
-  });
-  el.querySelectorAll('[data-var-access]').forEach((button) => {
-    button.addEventListener('click', (event) => { event.preventDefault(); analyseDataflow(button.dataset.varAccess); });
-  });
-  el.querySelectorAll('.var-row input').forEach((cb) => {
-    cb.addEventListener('change', async () => {
-      const id = cb.closest('.var-row').dataset.id;
-      try { await hooks.toggleVar(id, cb.checked); }
-      catch (error) { alert(error.message || t('app.viewFailed')); }
-    });
-  });
+  // 小列表保持全同步一次渲染，DOM 与原有结构完全一致
+  if (groupedList.length <= VARS_BATCH_THRESHOLD) {
+    const parts = [];
+    let lastFile = null;
+    for (let i = 0; i < groupedList.length; i++) {
+      const row = groupedList[i];
+      const f = row.x.file;
+      const folded = multiFile && collapsedFiles.has(f);
+      if (multiFile && f !== lastFile) {
+        if (lastFile !== null) parts.push('</div>');
+        lastFile = f;
+        const count = fileCounts.get(f);
+        parts.push(`<div>
+        <button type="button" class="var-file" data-file="${esc(f)}" title="${esc(f)}" aria-expanded="${!folded}">
+          <span class="tw" aria-hidden="true">${folded ? '▶' : '▼'}</span>
+          <span class="fn">${esc(varPlaces.get(f))}</span><span class="cnt">${count.checked}/${count.rows.length}</span>
+        </button>`);
+      }
+      if (!folded) parts.push(renderVarRowHtml(row));
+    }
+    if (lastFile !== null) parts.push('</div>');
+    if (!list.length) parts.push(`<div class="empty">${t('vars.noMatch')}</div>`);
+    const scrollTop = sameScope ? (el.querySelector('.vars-list')?.scrollTop || 0) : 0;
+    el.innerHTML = `${barHtml}<div class="vars-list">${parts.join('')}</div>`;
+    const scroller = el.querySelector('.vars-list');
+    if (scroller && scrollTop > 0) scroller.scrollTop = scrollTop;
+    return;
+  }
+
+  // 超长列表：首屏同步渲染前 VARS_INITIAL_BATCH 行，其余行仅在用户滚动靠近底部时按需追加
+  const prevScrollTop = sameScope ? (el.querySelector('.vars-list')?.scrollTop || 0) : 0;
+  el.innerHTML = `${barHtml}<div class="vars-list"></div>`;
+  const barEl = el.firstElementChild;
+  const listEl = el.lastElementChild;
+  let cursor = 0;
+  let lastFile = null;
+  let currentGroupEl = null;
+
+  const appendChunk = (limit) => {
+    const end = Math.min(groupedList.length, cursor + limit);
+    let buffer = [];
+    const flushGroup = () => {
+      if (!buffer.length) return;
+      if (currentGroupEl) currentGroupEl.insertAdjacentHTML('beforeend', buffer.join(''));
+      else listEl.insertAdjacentHTML('beforeend', buffer.join(''));
+      buffer = [];
+    };
+    while (cursor < end) {
+      const row = groupedList[cursor++];
+      const f = row.x.file;
+      const folded = multiFile && collapsedFiles.has(f);
+      if (multiFile && f !== lastFile) {
+        flushGroup();
+        lastFile = f;
+        const count = fileCounts.get(f);
+        currentGroupEl = document.createElement('div');
+        currentGroupEl.innerHTML = `<button type="button" class="var-file" data-file="${esc(f)}" title="${esc(f)}" aria-expanded="${!folded}">
+          <span class="tw" aria-hidden="true">${folded ? '▶' : '▼'}</span>
+          <span class="fn">${esc(varPlaces.get(f))}</span><span class="cnt">${count.checked}/${count.rows.length}</span>
+        </button>`;
+        listEl.appendChild(currentGroupEl);
+      }
+      if (!folded) buffer.push(renderVarRowHtml(row));
+    }
+    flushGroup();
+    if (cursor >= groupedList.length) {
+      if (cacheEntry) cacheEntry.done = true;
+      if (activeVarsPump === pump) activeVarsPump = null;
+      return true;
+    }
+    return false;
+  };
+
+  const pump = () => {
+    if (!listEl.isConnected) return;
+    appendChunk(VARS_STEP_BATCH);
+  };
+
+  const cacheEntry = ctx.kind === 'canvas' ? { sig, barEl, listEl, done: false, pump } : null;
+  if (cacheEntry) canvasVarsCache = cacheEntry;
+
+  const doneNow = appendChunk(VARS_INITIAL_BATCH);
+  if (prevScrollTop > 0) listEl.scrollTop = prevScrollTop;
+  activeVarsPump = doneNow ? null : pump;
 }
 
 // ---------------- 文件树 ----------------
@@ -460,7 +675,7 @@ export function syncTreeSelection() {
   if (shownOnly) renderShownFunctions();
 }
 
-const inCanvas = (id) => state.view?.nodes.some((node) => node.id === id);
+const inCanvas = (id) => Boolean(nodeById(id));
 
 function addFunctionButton(id, node) {
   if (id.startsWith('var::')) return '';
@@ -966,6 +1181,7 @@ function syncDetailSections(isFn) {
  * （否则面板显示 A 的内容却标在 B 上，或把备注写到已经切换掉的节点）
  */
 let detailSeq = 0;
+let lastDetailKey = '';
 
 const impactRoles = {
   added: ['added', 'compare.version.added'],
@@ -1109,19 +1325,31 @@ function periodDetail(node) {
 async function renderDetail(id, boxDetail = null, { notifySelection = true } = {}) {
   clearDataflow();
   state.hoverRelation = null;
-  const my = ++detailSeq;
   const target = id ? nodeById(id) : null;
-  if (notifySelection && (target || !state.selectedEdge)) publishAiSelection(target ? nodeAiDetail(target) : boxDetail);
   const isFn = !!target && target.kind !== 'var';
   const comparison = state.compareInfo?.active ? state.compareInfo : state.view?.comparison;
+  const boxKey = boxDetail ? `${boxDetail.kind || ''}:${boxDetail.id || boxDetail.path || ''}` : '';
+  const detailKey = [
+    getViewObjId(state.view), id || '', boxKey, comparison?.id || '', state.at,
+    state.view?.nodes?.length || 0, state.view?.edges?.length || 0,
+    target?.change || '', target?.name || '', target?.displayName || '', target?.nameModeOverride || '',
+    state.selectedEdge ? edgeKey(state.selectedEdge) : '',
+  ].join('|');
+  // 对同一节点/空白态重复调用且相关状态未变时直接跳过重写
+  if (!boxDetail && detailKey === lastDetailKey && (isFn || !target ? true : Boolean(els.detail.firstChild))) {
+    if (notifySelection && (target || !state.selectedEdge)) publishAiSelection(target ? nodeAiDetail(target) : boxDetail);
+    return;
+  }
+  const my = ++detailSeq;
+  if (notifySelection && (target || !state.selectedEdge)) publishAiSelection(target ? nodeAiDetail(target) : boxDetail);
   syncDetailSections(isFn);
-  if (!target && comparison && showEdgeDetails(state.selectedEdge)) return;
+  if (!target && comparison && showEdgeDetails(state.selectedEdge)) { lastDetailKey = detailKey; return; }
   const askAiButton = target && !window.__EXPORT
     ? `<button class="flowchart-detail" type="button" data-node-ask-ai="${esc(target.id)}">${t('ai.ask')}</button>`
     : '';
-  const inViewIds = new Set((state.view?.nodes || []).map((n) => n.id));
-  const dataEdges = target ? state.view.edges.filter(e => isDataEdge(e) && (e.from === id || e.to === id)) : [];
-  const names = dataEdges.length ? new Map(state.view.nodes.map(n => [n.id, n.displayName || n.name])) : null;
+  // 通过场景索引 O(deg) 获取目标节点的关联边，避免全图扫描
+  const ownEdges = target && state.view ? (sceneOf(state.view, false)?.edgesOf(id) || []) : [];
+  const dataEdges = target ? ownEdges.filter((e) => isDataEdge(e) && (e.from === id || e.to === id)) : [];
   const dataDir = (e) => {
     const dir = edgeDirection(e);
     if (dir === 'both') return 'both';
@@ -1130,14 +1358,16 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   };
   const dataRows = dataEdges.map(e => {
     const peerId = e.from === id ? e.to : e.from;
+    const peerNode = nodeById(peerId);
     const dir = dataDir(e);
-    const inView = inViewIds.has(peerId);
-    const fullCaption = edgeCaption(e, nodeId => names.get(nodeId) || nodeId);
+    const inView = Boolean(peerNode);
+    const fullCaption = edgeCaption(e, nodeId => { const nd = nodeById(nodeId); return nd?.displayName || nd?.name || nodeId; });
     // 用字说出读写，不让人猜 ↔ 和 ←。
     const verb = dir === 'both' ? 'df.verb.both' : (dir === 'out') === (e.from === id) ? 'df.verb.write' : 'df.verb.read';
-    const caption = dir ? '' : edgeCaption(e, nodeId => compactDetailText((names.get(nodeId) || nodeId).split('::').at(-1)));
-    const words = `<b class="rel-dir ${dir === 'both' ? 'both' : dir}">${dir === 'both' ? '↔' : dir === 'in' ? '←' : '→'}</b> ${esc(e.from === id ? t(verb) : '')} ${esc(compactDetailText((names.get(peerId) || peerId).split('::').at(-1)))} ${esc(e.from === id ? '' : t(verb))}`;
-    return `<div class="df-dir-item call-relation${inView ? ' in-view' : ''}" data-peer-id="${esc(peerId)}" data-edge-key="${esc(edgeKey(e))}"${dir ? ` data-rel-dir="${dir}"` : ''}${inView ? ` title="${esc(t('common.locateClick'))}"` : ''}><span title="${esc(fullCaption)}">${variantTag(nodeById(peerId))}${dir ? words : esc(caption)}</span>${addFunctionButton(peerId, nodeById(peerId))}</div>`;
+    const caption = dir ? '' : edgeCaption(e, nodeId => { const nd = nodeById(nodeId); return compactDetailText((nd?.displayName || nd?.name || nodeId).split('::').at(-1)); });
+    const peerLabel = (peerNode?.displayName || peerNode?.name || peerId).split('::').at(-1);
+    const words = `<b class="rel-dir ${dir === 'both' ? 'both' : dir}">${dir === 'both' ? '↔' : dir === 'in' ? '←' : '→'}</b> ${esc(e.from === id ? t(verb) : '')} ${esc(compactDetailText(peerLabel))} ${esc(e.from === id ? '' : t(verb))}`;
+    return `<div class="df-dir-item call-relation${inView ? ' in-view' : ''}" data-peer-id="${esc(peerId)}" data-edge-key="${esc(edgeKey(e))}"${dir ? ` data-rel-dir="${dir}"` : ''}${inView ? ` title="${esc(t('common.locateClick'))}"` : ''}><span title="${esc(fullCaption)}">${variantTag(peerNode)}${dir ? words : esc(caption)}</span>${addFunctionButton(peerId, peerNode)}</div>`;
   }).join('');
   const dataDirections = dataEdges.length > 4 ? `<details class="period-detail" open>
     <summary><span class="period-summary-label">${t('node.rwDirections')}</span><span class="period-summary-rate">(${dataEdges.length})</span></summary>
@@ -1156,21 +1386,25 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
       `;
     bindStatusControl(els.detail, target);
     els.edges.innerHTML = '';
+    lastDetailKey = detailKey;
     return;
   }
   if (!isFn) {
-    els.detail.innerHTML = '';
-    els.edges.innerHTML = '';
+    if (els.detail.firstChild) els.detail.innerHTML = '';
+    if (els.edges.firstChild) els.edges.innerHTML = '';
+    lastDetailKey = detailKey;
     return;
   }
   if (!id) {
     els.detail.innerHTML = `<div class="empty">${t('empty.detail')}</div>`;
     els.edges.innerHTML = `<div class="empty">${t('empty.edges')}</div>`;
+    lastDetailKey = detailKey;
     return;
   }
   const d = await api.node(id);
   if (my !== detailSeq) return; // 已经切到别的节点，丢弃这次的结果
   if (d.error) return;
+  lastDetailKey = detailKey;
   const n = comparison ? { ...d.node, ...target } : d.node;
 
   els.detail.innerHTML = `
@@ -1207,7 +1441,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     actions.className = 'quick-actions';
     for (const [direction, edges, key] of [['up', inE, 'from'], ['down', outE, 'to']]) {
       const targets = new Set(edges.map(e => e[key]));
-      const missing = [...targets].filter(peer => !inViewIds.has(peer)).length;
+      const missing = [...targets].filter(peer => !nodeById(peer)).length;
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.quick = direction;
@@ -1232,7 +1466,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     els.detail.querySelector('.detail-meta')?.after(actions);
   }
   const callsByPeer = new Map();
-  for (const edge of state.view.edges) {
+  for (const edge of ownEdges) {
     if (isDataEdge(edge) || (edge.from !== id && edge.to !== id)) continue;
     const peer = edge.from === id ? edge.to : edge.from;
     if (!callsByPeer.has(peer)) callsByPeer.set(peer, []);
@@ -1241,7 +1475,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   const item = (e, dir) => {
     const other = dir === 'in' ? e.from : e.to;
     const nm = e.callee || other.split('::')[1] || other;
-    const inView = inViewIds.has(other);
+    const inView = Boolean(nodeById(other));
     let chip = '';
     if (e.kind === 'macro') chip = `<span class="chip macro">${t('edge.chipMacro')}${e.via ? ':' + esc(e.via) : ''}</span>`;
     else if (e.kind === 'fnptr') chip = `<span class="chip fnptr">${t('edge.chipFnptr')}${e.via ? ':' + esc(e.via) : ''}</span>`;

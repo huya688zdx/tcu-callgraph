@@ -1650,6 +1650,7 @@ function showDrawer() {
   if (singlePane.matches) closeBtn.focus({ preventScroll: true });
   // 关闭期间积累的内容在可见后才量得出宽度。
   composer.refresh();
+  repaintBlank();
   talk.places.changed();
   void loadProjectChats();
   void mcp.load();
@@ -1662,7 +1663,11 @@ function askToConnect() {
   composer.notice(() => t('ai.setupMissing'), { bad: true, acts: [{ label: () => t('ai.configure'), run: openModelSettings, kind: 'pri' }] });
 }
 
-document.addEventListener('cg:selection-changed', (event) => { composer.select(event.detail); repaintBlank(); });
+document.addEventListener('cg:selection-changed', (event) => {
+  const shown = drawer.classList.contains('show');
+  composer.select(event.detail, false, { paint: shown });
+  if (shown) repaintBlank();
+});
 document.addEventListener('cg:pair-flow-cleared', ({ detail: ids }) => {
   const selection = ids.length === 1 ? { kind: 'node', id: ids[0] } : { kind: 'pair', ids };
   if (selectionKey(composer.candidate) === selectionKey(selection)) composer.select(null);

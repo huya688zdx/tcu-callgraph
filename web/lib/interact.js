@@ -267,7 +267,7 @@ const moveReady = (kind, item) => state.moveTarget?.view === state.view &&
 function selectEdge(edge, { scrollToTrunkBranch = false, ...options } = {}) {
   if (state.pairFlow) clearPairFlow({ paint: false });
   applySelection(state, { edge, ...options });
-  draw();
+  draw({ selectionOnly: true });
   renderDetail(null);
   renderLabelPanel({ scrollToTrunkBranch });
 }
@@ -388,7 +388,7 @@ function selectBox(hit, { unlock = false } = {}) {
   renderDetail(null, boxAiDetail(hit));
   renderVars();
   renderLabelPanel();
-  draw();
+  draw({ selectionOnly: true });
 }
 
 const askNodeItem = { value: 'askAi', label: 'ai.askNode' };
@@ -1008,7 +1008,7 @@ els.cv.addEventListener('pointermove', (e) => {
 function selectNodes(nodes) {
   if (state.pairFlow) clearPairFlow({ paint: false });
   applySelection(state, { nodes });
-  draw();
+  draw({ selectionOnly: true });
   renderDetail(null);
   renderVars();
   renderLabelPanel();
@@ -1271,10 +1271,8 @@ els.cv.addEventListener('dblclick', (e) => {
   if (n) {
     if (activeTrunk()?.some((edge) => edge.from === n.id || edge.to === n.id)) return;
     if (state.pairFlow) clearPairFlow({ paint: false });
-    selectNode(n.id);
-    state.moveTarget = { kind: 'node', item: n, view: state.view };
     els.cv.style.cursor = 'move';
-    draw();
+    selectNode(n.id, { moveTarget: { kind: 'node', item: n, view: state.view } });
     return;
   }
   const title = hitTitle(e);
@@ -1292,14 +1290,14 @@ els.cv.addEventListener('dblclick', (e) => {
     preTrunkCycle = null;
     selectEdge(saved.edge, { trunkHits: saved.trunkHits, directPair: saved.directPair });
     if (!state.view?.comparison) state.moveTarget = { kind: 'edge', item: saved.edge, view: state.view };
-    draw();
+    draw({ selectionOnly: true });
     return;
   }
   preTrunkCycle = null;
   if (pickEdgeAt(e, (edge, selection) => {
     selectEdge(edge, selection);
     if (!state.view?.comparison) state.moveTarget = { kind: 'edge', item: edge, view: state.view };
-    draw();
+    draw({ selectionOnly: true });
   }, true)) return;
   const box = !state.view?.comparison ? hitBox(e) : null;
   if (box) selectBox(box, { unlock: true });

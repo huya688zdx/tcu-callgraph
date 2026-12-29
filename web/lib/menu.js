@@ -1,7 +1,7 @@
 /**
  * 右键菜单：变更分类标记、连线状态、选中
  */
-import { state, edgeKey, THEME } from './state.js';
+import { state, edgeKey, nodeById, THEME } from './state.js';
 import { edgeInk } from './paint.js';
 import { hideMenu, showMenu, showMenuSections } from './ctxmenu.js';
 import { draw } from './render.js';
@@ -91,10 +91,16 @@ async function setEdgeChange(edge, change) {
 }
 
 /** 选中函数 / 变量；id 为空时清空点选。面板跟着切换，画布规则见 selection-state.js。 */
-function selectNode(id) {
-  const n = id && state.view ? state.view.nodes.find((x) => x.id === id) : null;
+function selectNode(id, { moveTarget = null } = {}) {
+  const n = id && state.view ? nodeById(id) : null;
+  if (moveTarget && id && id === state.selected && !state.selectedEdge && !state.multiSelection && !state.selectedLabel) {
+    state.moveTarget = moveTarget;
+    draw({ selectionOnly: true });
+    return;
+  }
   applySelection(state, id ? { node: id, group: n?.group } : null);
-  draw();
+  if (moveTarget) state.moveTarget = moveTarget;
+  draw({ selectionOnly: true });
   renderDetail(id);
   renderVars();
   if (n?.file && !n.external && !window.__EXPORT) void loadVars();

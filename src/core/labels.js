@@ -477,9 +477,19 @@ class NearGrid {
   insertBox(b) { this.insert(b, b.x, b.y, b.x + b.w, b.y + b.h); }
 
   query({ x, y, w, h }, pad) {
-    const found = [], pass = ++this.pass, { seen, cells, items } = this;
+    const { cells, items } = this;
+    const sx = Math.floor((x - pad) / NEAR_CELL), sy = Math.floor((y - pad) / NEAR_CELL);
     const ex = Math.floor((x + w + pad) / NEAR_CELL), ey = Math.floor((y + h + pad) / NEAR_CELL);
-    for (let cx = Math.floor((x - pad) / NEAR_CELL); cx <= ex; cx++) for (let cy = Math.floor((y - pad) / NEAR_CELL); cy <= ey; cy++) {
+    // 单格命中快路径：无需 seen 去重与排序，保持登记先后顺序完全一致
+    if (sx === ex && sy === ey) {
+      const cell = cells.get(sx * 1048576 + sy);
+      if (!cell) return [];
+      const out = new Array(cell.length);
+      for (let i = 0; i < cell.length; i++) out[i] = items[cell[i]];
+      return out;
+    }
+    const found = [], pass = ++this.pass, { seen } = this;
+    for (let cx = sx; cx <= ex; cx++) for (let cy = sy; cy <= ey; cy++) {
       const cell = cells.get(cx * 1048576 + cy);
       if (cell) for (const i of cell) if (seen[i] !== pass) { seen[i] = pass; found.push(i); }
     }

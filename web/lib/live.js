@@ -15,7 +15,7 @@ import { t } from '../i18n.js';
  * 「过去」和「现在」搅在一起；只弹提示，让用户自己决定何时回到最新。
  */
 import { state, cam, els, currentViewScope, edgeKey, hasContent, isUnsaved, scopeFingerprint } from './state.js';
-import { api, clientId } from './api.js';
+import { api, clientId, clearApiReadCache } from './api.js';
 import { hooks } from './hooks.js';
 import { loadStats, renderVars, renderDetail } from './panels.js';
 import { refreshVariants } from './variants.js';
@@ -122,6 +122,7 @@ async function flushReload() {
       const prevIds = new Set(prevNodes.map((node) => node.id));
       const prevEdges = new Set((state.view?.edges || []).map(edgeKey));
       // loadView 成功后才安装新范围，并用旧范围生成画布的返回记录。
+      clearApiReadCache();
       const view = await hooks.loadView(page.roots, {
         nav: true, step: { key: 'step.assistant' }, incremental: true, expansions: page.expansions || [],
         up: page.up ?? 0, down: page.down ?? 0, group: page.group, groupMode: page.groupMode, empty: !!page.empty,
@@ -168,6 +169,7 @@ async function flushReload() {
         } : {}),
       });
     } else {
+      clearApiReadCache();
       await hooks.reloadKeepCam({ aiLayout: lastAiOp === 'layout.save', aiReset: lastAiOp === 'layout.clear' });
       toast(n > 1 ? t('live.edits', { n }) : lastAiOp === 'layout.save' ? t('layout.aiArranged') : lastAiOp === 'layout.clear' ? t('layout.aiReset') : t('live.updated'));
     }
@@ -417,6 +419,28 @@ async function sendDrafts() {
   }
 }
 
+// 廉价状态签名：定时轮询未发生变化时跳过 captureGeometry / currentViewScope / JSON.stringify
+let lastCheapSig = '';
+let lastCheapView = null;
+function cheapPageSig(placedRevision) {
+  const v = state.view;
+  const bm = state.activeBookmark;
+  const s = state.selected || '';
+  const se = state.selectedEdge;
+  const cb = state.ctxBox;
+  return [
+    v.projectId, v.comparison?.id ?? '', v.sessionRevision ?? '', pageRevision, placedRevision ?? '',
+    v.empty ? 1 : 0, v.keepPositions ? 1 : 0, v.nodes?.length || 0, v.edges?.length || 0,
+    state.roots.length, state.roots[0] || '', state.expansions?.length || 0,
+    state.up, state.down, state.group ? 1 : 0, state.groupMode,
+    state.vars.size, state.hiddenVars.size, state.omitted.length, state.memberIds?.length ?? -1,
+    bm?.id ?? '', bm?.revision ?? '', bm?.baseFingerprint ?? '',
+    s, se ? `${se.from}->${se.to}:${se.line}` : '',
+    cb ? `${cb.kind}:${cb.id}:${cb.path || ''}:${cb.of || ''}` : '',
+    cam.x, cam.y, cam.k, state.at, state.canvas?.id ?? '',
+  ].join('|');
+}
+
 /** 串行写入，退出时等待最后一次选择落盘，避免旧请求覆盖新状态。没送出的草稿排在前面，存下之前旧画布不能被盖掉。 */
 export function savePage(force = false, placedRevision) {
   if (hasUnsentDrafts() && !pendingSave) queueSave();
@@ -424,13 +448,18 @@ export function savePage(force = false, placedRevision) {
       (!state.at && state.view.reviewSnapshot !== undefined) ||
       (!state.view.empty && !hasContent()) ||
       (!force && isInteracting())) return pendingSave ?? Promise.resolve();
+  const cheapSig = cheapPageSig(placedRevision);
+  if (!force && !hasUnsentDrafts() && state.view === lastCheapView && cheapSig === lastCheapSig) {
+    return pendingSave ?? Promise.resolve();
+  }
+  const scope = currentViewScope();
   const page = {
     projectId: state.view.projectId,
     comparisonId: state.view.comparison?.id ?? null,
     revision: pageRevision,
     roots: state.roots,
     expansions: state.expansions,
-    positions: currentViewScope().positions,
+    positions: scope.positions,
     manualGeometry: captureGeometry(state.view),
     placedRevision,
     empty: !state.roots.length && !state.expansions.length,
@@ -450,8 +479,10 @@ export function savePage(force = false, placedRevision) {
     cam: { ...cam },
     at: state.at,
     ...canvasFields(),
-    unsaved: !state.at && isUnsaved(currentViewScope()),
+    unsaved: !state.at && isUnsaved(scope),
   };
+  lastCheapView = state.view;
+  lastCheapSig = cheapSig;
   const sig = JSON.stringify(page);
   if (sig !== queuedPage?.sig && (queuedPage || sig !== (reportingSig ?? lastSig))) queuedPage = { page, sig };
   if (!pendingSave && queuedPage) queueSave();

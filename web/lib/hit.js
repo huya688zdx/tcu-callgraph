@@ -11,8 +11,38 @@ import { hitLabel } from './edge-labels.js';
 import { hintAt } from './render.js';
 import { focusBox } from './camera.js';
 
+// 缓存画布与父容器边界矩形，避免单次 pointer 事件内多次读取 getBoundingClientRect 触发强制回流
+let cachedParentRect = null;
+let cachedCvRect = null;
+let rectObserver = null;
+let rectListenersReady = false;
+const invalidateRects = () => { cachedParentRect = cachedCvRect = null; };
+function ensureRectTracking() {
+  if (rectListenersReady) return;
+  rectListenersReady = true;
+  if (typeof window !== 'undefined') {
+    window.addEventListener?.('resize', invalidateRects, { passive: true });
+    window.addEventListener?.('scroll', invalidateRects, { capture: true, passive: true });
+  }
+  if (typeof ResizeObserver !== 'undefined' && els.cv) {
+    rectObserver = new ResizeObserver(invalidateRects);
+    rectObserver.observe(els.cv);
+    if (els.cv.parentElement) rectObserver.observe(els.cv.parentElement);
+  }
+}
+function parentRect() {
+  ensureRectTracking();
+  if (!cachedParentRect) cachedParentRect = els.cv.parentElement.getBoundingClientRect();
+  return cachedParentRect;
+}
+function cvRect() {
+  ensureRectTracking();
+  if (!cachedCvRect) cachedCvRect = els.cv.getBoundingClientRect();
+  return cachedCvRect;
+}
+
 export function worldPos(e) {
-  const rect = els.cv.parentElement.getBoundingClientRect();
+  const rect = parentRect();
   return {
     x: (e.clientX - rect.left - cam.x) / cam.k,
     y: (e.clientY - rect.top - cam.y) / cam.k,
@@ -73,7 +103,7 @@ export function hitOwnLabel(e) {
 }
 
 export function hitHint(e) {
-  const rect = els.cv.getBoundingClientRect();
+  const rect = cvRect();
   return hintAt(e.clientX - rect.left, e.clientY - rect.top);
 }
 
@@ -93,7 +123,7 @@ export function showTooltip(e, html, delay = TOOLTIP_DELAY) {
   clearTimeout(tooltipTimer);
   const place = () => {
     if (tip.innerHTML !== html) tip.innerHTML = html;
-    const rect = els.cv.getBoundingClientRect();
+    const rect = cvRect();
     const x = clientX - rect.left, y = clientY - rect.top, w = tip.offsetWidth, h = tip.offsetHeight;
     // 靠近右边、下边时翻到指针另一侧，不被画布裁掉。
     tip.style.left = `${x + 14 + w > rect.width - 6 ? Math.max(6, x - w - 10) : x + 14}px`;

@@ -182,14 +182,33 @@ window.addEventListener('resize', position);
 
 function scan(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return;
-  if (node.matches('select')) upgrade(node);
-  node.querySelectorAll('select').forEach(upgrade);
+  if (node.tagName === 'SELECT') { upgrade(node); return; }
+  // 无子元素节点时不可能包含后代 select，直接跳过
+  if (!node.firstElementChild) return;
+  const selects = node.getElementsByTagName('select');
+  for (let i = 0; i < selects.length; i++) upgrade(selects[i]);
 }
 document.querySelectorAll('select').forEach(upgrade);
 new MutationObserver((records) => {
   for (const record of records) {
-    if (record.type === 'childList') record.addedNodes.forEach(scan);
-    const sel = record.target.nodeType === Node.ELEMENT_NODE ? record.target.closest('select') : record.target.parentElement?.closest('select');
+    const target = record.target;
+    if (record.type === 'childList') {
+      // 目标子树中不含任何 select 时 O(1) 跳过整批 addedNodes（例如上千行变量列表重建）
+      if (target.nodeType === Node.ELEMENT_NODE && target.tagName !== 'SELECT' &&
+          target.getElementsByTagName('select').length === 0) continue;
+      record.addedNodes.forEach(scan);
+      if (target.nodeType === Node.ELEMENT_NODE && target.tagName === 'SELECT') sync(target);
+      else if (target.parentElement?.tagName === 'OPTGROUP' && target.parentElement.parentElement?.tagName === 'SELECT') {
+        sync(target.parentElement.parentElement);
+      }
+      continue;
+    }
+    // 仅属性/文本变更落在 select/option/optgroup 内部时才触发同步
+    const el = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+    if (!el) continue;
+    const tag = el.tagName;
+    if (tag !== 'SELECT' && tag !== 'OPTION' && tag !== 'OPTGROUP') continue;
+    const sel = tag === 'SELECT' ? el : el.closest('select');
     if (sel) sync(sel);
   }
   if (active && !active.isConnected) close();
