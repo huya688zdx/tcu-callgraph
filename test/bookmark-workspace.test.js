@@ -147,7 +147,7 @@ test('只用「直接加入」搭起来的画布可以另存、更新和记录�
   await u.type('#bookmarkName', '我的图');
   await u.click('#bookmarkSave');
   assert.equal(await u.feedback(), '已保存');
-  assert.match(await u.evaluate("document.querySelector('.bm .meta').textContent"), /加入：shift_top, shift_mid/);
+  assert.equal(await u.evaluate("document.querySelector('.bm .bm-title').textContent"), '我的图');
   await u.closePanel();
   await u.go();
   assert.equal(await u.canvas(), '我的图 r1 |  / shift_top+shift_mid / file');

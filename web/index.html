@@ -1091,7 +1091,7 @@
   #gitCompareRefresh { background: #FEF0CA; border-color: #C68C24; color: #6D4300; }
 
   #timelineModal { width: min(640px, calc(100% - 24px)); }
-  #bookmarkModal { width: min(680px, calc(100% - 24px)); }
+  #bookmarkModal { width: min(620px, calc(100% - 24px)); max-height: min(86vh, 720px); }
   .ev {
     display: flex; align-items: center; gap: 12px; padding: 9px 10px; margin-bottom: 4px;
     border: 1px solid #EEEDE8; border-radius: 8px; cursor: pointer;
@@ -1199,60 +1199,65 @@
   #bookmarkModal button:disabled, #timelineModal button:disabled { opacity: .45; cursor: default; }
   #bookmarkModal input:disabled, #bookmarkModal select:disabled, #timelineModal input:disabled { opacity: .6; cursor: default; }
   .bm-toolbar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    padding: 8px 12px; margin-top: 8px;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 12px; margin-top: 6px;
     border-top: 1px solid #ECEAE2; border-bottom: 1px solid #ECEAE2; background: #FAF9F6;
   }
   .bm-toolbar input {
-    flex: 1 1 180px; min-width: 0; height: 28px; padding: 0 9px; font-size: 12.5px; font-family: inherit;
-    border: 1px solid rgba(0, 0, 0, 0.16); border-radius: 7px; background: #fff; outline: none;
+    flex: 1 1 160px; min-width: 0; height: 28px; padding: 0 9px; font-size: 12.5px; font-family: inherit;
+    border: 1px solid rgba(0, 0, 0, 0.14); border-radius: 7px; background: #fff; outline: none;
   }
   .bm-toolbar input:focus { border-color: #185FA5; }
   .bm-toolbar select {
     flex: none; height: 28px; padding: 0 8px; font-size: 12px; font-family: inherit;
-    border: 1px solid rgba(0, 0, 0, 0.16); border-radius: 7px; background: #fff; color: #3D3C38;
+    border: 1px solid rgba(0, 0, 0, 0.14); border-radius: 7px; background: #fff; color: #3D3C38;
   }
-  .bm-count { flex: none; font-size: 11.5px; color: #75746E; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bm-count { flex: none; font-size: 11px; color: #75746E; white-space: nowrap; font-variant-numeric: tabular-nums; }
   #bookmarkList .bm {
-    display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; margin-bottom: 6px;
-    border: 1px solid #E5E3DC; border-radius: 9px; background: #fff; cursor: pointer;
+    display: flex; align-items: center; gap: 10px; padding: 8px 11px; margin-bottom: 5px;
+    border: 1px solid #E7E5DE; border-radius: 8px; background: #fff; cursor: pointer;
     transition: background .12s ease, border-color .12s ease;
   }
   #bookmarkList .bm:hover { background: #F7F9FC; border-color: #C7D7E8; }
   #bookmarkList .bm.is-active { border-color: #8FC0EB; background: #F4F9FE; }
-  .bm-content { display: flex; flex-direction: column; gap: 3px; }
+  .bm-content { display: flex; flex-direction: column; gap: 2px; }
   .bm-content .nm {
     display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
-    font-size: 13.5px; font-weight: 650; color: #1F1F1D; line-height: 1.35; overflow-wrap: anywhere;
+    font-size: 13.5px; font-weight: 600; color: #1F1F1D; line-height: 1.35; overflow-wrap: anywhere;
   }
-  .bm-desc { font-size: 12px; line-height: 1.45; color: #4A4945; overflow-wrap: anywhere; }
-  .bm-desc.is-empty { color: #8A8982; font-style: italic; }
+  .bm-desc { font-size: 12px; line-height: 1.4; color: #55544E; overflow-wrap: anywhere; }
+  .bm-desc-edit { margin-top: 2px; }
   .bm-desc-input {
     box-sizing: border-box; width: 100%; height: 26px; padding: 0 8px; font-size: 12px; font-family: inherit;
-    border: 1px solid rgba(0, 0, 0, 0.2); border-radius: 6px; background: #fff;
+    border: 1px solid rgba(0, 0, 0, 0.18); border-radius: 6px; background: #fff; outline: none;
   }
+  .bm-desc-input:focus { border-color: #185FA5; }
   .bm-times {
-    display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 1px;
-    font-size: 11px; color: #66655F; font-variant-numeric: tabular-nums;
+    display: flex; flex-wrap: wrap; gap: 1px 10px;
+    font-size: 11px; color: #75746E; font-variant-numeric: tabular-nums;
   }
   .bm-times .is-unknown { color: #9A6700; }
-  .bm-content .meta { font-size: 11.5px; color: #75746E; line-height: 1.35; }
-  .bm-actions { display: flex; align-items: center; gap: 4px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
-  .bm-foot { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
-  .bm-foot-row { display: flex; align-items: center; gap: 8px; }
-  .bm-foot-row input { flex: 1; min-width: 0; }
-  #bookmarkDesc {
-    width: 100%; box-sizing: border-box; height: 28px; padding: 0 9px; font-size: 12px; font-family: inherit;
-    border: 1px solid rgba(0, 0, 0, 0.14); border-radius: 7px; background: #fff;
+  .bm-actions { display: flex; align-items: center; gap: 4px; flex: none; flex-wrap: nowrap; }
+  #bookmarkList .bm-actions button:not(.bm-open):not(.primary) {
+    background: transparent; border-color: #E2E0D8; color: #66655F;
   }
-  .bm-scope-hint { padding-top: 0; padding-bottom: 8px; border-top: 1px solid #F0EEE8; color: #6E6D67; font-size: 11.5px; }
+  #bookmarkList .bm-actions button:not(.bm-open):not(.primary):hover:enabled {
+    background: #F4F3EE; border-color: #CFCBC0; color: #1F1F1D;
+  }
+  #bookmarkList .bm-actions .bm-delete:hover:enabled {
+    background: #FEF2F2; border-color: #F2B8B5; color: #A32D2D;
+  }
+  .bm-scope-hint { padding: 4px 12px 6px; border-top: 1px solid #F0EEE8; color: #8A8982; font-size: 11px; line-height: 1.35; }
   .bm-empty-filter { text-align: center; padding: 20px 12px; color: #6E6D67; font-size: 12.5px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   .bm-empty-filter button { height: 28px; padding: 0 12px; font-size: 12px; }
   @media (max-width: 520px) {
-    #bookmarkList .bm { flex-direction: column; align-items: stretch; gap: 8px; }
-    .bm-actions { justify-content: flex-start; }
-    .bm-foot-row { flex-wrap: wrap; }
-    .bm-foot-row button { width: 100%; }
+    #bookmarkModal { width: calc(100% - 16px); max-height: calc(100vh - 20px); }
+    #bookmarkList .bm { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 10px; }
+    .bm-actions { flex-wrap: wrap; justify-content: flex-start; }
+    .bm-toolbar { gap: 5px; }
+    #bookmarkModal .modal-foot { flex-wrap: nowrap; gap: 6px; padding: 8px 10px; }
+    #bookmarkModal .modal-foot input { flex: 1 1 auto; }
+    #bookmarkModal .modal-foot button { flex: none; white-space: nowrap; }
   }
   /* 矮窗口里说明文字会把列表挤没，改成整个面板一起滚动，保存栏留在底部 */
   @media (max-height: 560px) {
@@ -1984,7 +1989,7 @@
     </div>
     <div id="bookmarkSummary" class="bm-summary"></div>
     <div class="bm-toolbar">
-      <input id="bookmarkFilter" type="search" placeholder="搜索标题、简介或入口…" data-i18n-ph="bookmark.searchPlaceholder" aria-label="搜索标题、简介或入口…" data-i18n-aria-label="bookmark.searchPlaceholder">
+      <input id="bookmarkFilter" type="search" placeholder="搜索书签…" data-i18n-ph="bookmark.searchPlaceholder" aria-label="搜索书签…" data-i18n-aria-label="bookmark.searchPlaceholder">
       <select id="bookmarkSort" aria-label="排序方式" data-i18n-aria-label="bookmark.sortLabel">
         <option value="updated_desc" data-i18n="bookmark.sortUpdated">最近更新</option>
         <option value="created_desc" data-i18n="bookmark.sortCreatedDesc">最近创建</option>
@@ -1995,12 +2000,9 @@
     </div>
     <div class="modal-body" id="bookmarkList"></div>
     <div id="bookmarkFeedback" class="bm-feedback" role="status"></div>
-    <div class="modal-foot bm-foot">
-      <div class="bm-foot-row">
-        <input id="bookmarkName" type="text" placeholder="给当前视图起个名字，如「换挡链路」" data-i18n-ph="bookmark.placeholder">
-        <button id="bookmarkSave" class="primary" data-i18n="bookmark.save">另存为新书签</button>
-      </div>
-      <input id="bookmarkDesc" type="text" maxlength="200" placeholder="简短说明这张图的用途（可选）" data-i18n-ph="bookmark.descPlaceholder" aria-label="简短说明这张图的用途（可选）" data-i18n-aria-label="bookmark.descPlaceholder">
+    <div class="modal-foot">
+      <input id="bookmarkName" type="text" placeholder="给当前视图起个名字，如「换挡链路」" data-i18n-ph="bookmark.placeholder">
+      <button id="bookmarkSave" class="primary" data-i18n="bookmark.save">另存为新书签</button>
     </div>
     <p class="save-hint bm-scope-hint" data-i18n="bookmark.scopeHint">书签保存入口、函数、深度、分组、变量、节点位置和本图移出项。备注、标签和全工程隐藏项共享。手调折点和框大小不随书签保存。</p>
   </div>

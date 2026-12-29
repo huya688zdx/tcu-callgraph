@@ -12,30 +12,29 @@ const rowsInfo = (u) => u.evaluate(`[...document.querySelectorAll('#bookmarkList
   id: Number(row.dataset.id),
   name: row.querySelector('.bm-title')?.textContent?.trim() ?? '',
   desc: row.querySelector('.bm-desc')?.textContent?.trim() ?? '',
-  descEmpty: Boolean(row.querySelector('.bm-desc.is-empty')),
+  hasDesc: Boolean(row.querySelector('.bm-desc')),
+  hasMeta: Boolean(row.querySelector('.meta')),
   created: row.querySelector('.bm-created')?.textContent?.trim() ?? '',
   createdUnknown: Boolean(row.querySelector('.bm-created.is-unknown')),
   updated: row.querySelector('.bm-updated')?.textContent?.trim() ?? '',
-  meta: row.querySelector('.meta')?.textContent?.trim() ?? '',
 }))`);
 
-test('新建带简介与无简介书签，单列显示创建/更新时间，更新和改名不改变真实创建时间', async (t) => {
+test('极简书签列表：底部无简介框，空简介不渲染占位，编辑可维护简介且不改真实创建时间', async (t) => {
   const ws = await openWorkspace(t, { bookmarks: false });
   if (!ws) return;
   await ws.post('/api/page', { roots: [fn('shift_top')], up: 0, down: 2 });
-  const u = await ws.window({ width: 1280 });
+  const u = await ws.window({ width: 1280, height: 800 });
   await u.panel();
+  assert.equal(await u.evaluate("Boolean(document.getElementById('bookmarkDesc'))"), false);
   await u.type('#bookmarkName', '换挡主链路');
-  await u.type('#bookmarkDesc', '用于核对升挡与油压时序');
   await u.click('#bookmarkSave');
   await u.br.waitFor("document.querySelectorAll('#bookmarkList .bm').length === 1");
 
   const first = (await ws.get('/api/bookmarks')).list[0];
-  assert.equal(first.description, '用于核对升挡与油压时序');
+  assert.equal(first.description, '');
   assert.equal(typeof first.createdAt, 'number');
-  assert.equal(typeof first.updatedAt, 'number');
 
-  // 新建无简介书签
+  // 新建第二条书签
   await u.type('#bookmarkName', 'ADC采集');
   await u.click('#bookmarkSave');
   await u.br.waitFor("document.querySelectorAll('#bookmarkList .bm').length === 2");
@@ -43,20 +42,21 @@ test('新建带简介与无简介书签，单列显示创建/更新时间，更�
   const items = await rowsInfo(u);
   const shiftRow = items.find((r) => r.name === '换挡主链路');
   const adcRow = items.find((r) => r.name === 'ADC采集');
-  assert.equal(shiftRow.desc, '用于核对升挡与油压时序');
-  assert.equal(shiftRow.descEmpty, false);
+  assert.equal(shiftRow.hasDesc, false);
+  assert.equal(shiftRow.hasMeta, false);
+  assert.equal(adcRow.hasDesc, false);
+  assert.equal(adcRow.hasMeta, false);
   assert.match(shiftRow.created, /^创建：\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
-  assert.match(shiftRow.updated, /^更新：\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   assert.equal(shiftRow.createdUnknown, false);
-  assert.equal(adcRow.desc, '暂无简介');
-  assert.equal(adcRow.descEmpty, true);
+  const listText = await u.evaluate("document.getElementById('bookmarkList').innerText");
+  assert.doesNotMatch(listText, /暂无简介|入口：|范围项|简短说明这张图的用途/);
 
-  // 通过行内编辑改名与简介后，createdAt 必须保持原值不变
+  // 通过行内编辑改名与添加简介后，createdAt 必须保持原值不变
   await u.row('换挡主链路', '.bm-rename');
   await u.type('.bm-rename-input', '换挡主链路V2');
   await u.type('.bm-desc-input', '核对升挡、降挡与油压时序');
   await u.click('.bm-rename-save');
-  await u.br.waitFor("document.querySelector('.bm-title')?.textContent.includes('换挡主链路V2') || [...document.querySelectorAll('.bm-title')].some(e => e.textContent === '换挡主链路V2')");
+  await u.br.waitFor("[...document.querySelectorAll('.bm-title')].some(e => e.textContent === '换挡主链路V2')");
 
   const afterRename = (await ws.get('/api/bookmarks')).list.find((b) => b.id === first.id);
   assert.equal(afterRename.name, '换挡主链路V2');
@@ -190,42 +190,61 @@ test('支持按标题/简介/入口检索、清空筛选，按创建时间排序
   assert.equal(await u.evaluate("document.getElementById('bookmarkCount').textContent"), '共 3 个');
 });
 
-test('长名/无简介/窄屏 420px 无横向溢出，切换书签不改已有书签元数据，三语文案完整', async (t) => {
+test('桌面 1280 与窄屏 390px 列表空间充足、无 144px 空白、无横向溢出且三语文案完整', async (t) => {
   const ws = await openWorkspace(t, { bookmarks: false });
   if (!ws) return;
   const longName = '超长书签名称_变速箱油压控制与升挡降挡全链路排查_V2026_测试专用';
   const a = (await ws.post('/api/bookmarks', { name: longName, roots: [fn('shift_top')], up: 0, down: 1 })).bookmark;
   const b = (await ws.post('/api/bookmarks', { name: '短名', description: '对照书签', roots: [fn('oil_top')], up: 0, down: 1 })).bookmark;
+  for (let i = 1; i <= 4; i++) {
+    await ws.post('/api/bookmarks', { name: `示例书签_${i}`, roots: [fn('diag_read')], up: 0, down: 0 });
+  }
 
-  const u = await ws.window({ width: 420, height: 800 });
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    const u = await ws.window({ width, height });
+    await u.panel();
+    const geom = await u.evaluate(`(() => {
+      const m = document.getElementById('bookmarkModal');
+      const l = document.getElementById('bookmarkList');
+      const f = m.querySelector('.modal-foot');
+      return {
+        modalOverflow: m.scrollWidth - m.clientWidth,
+        listOverflow: l.scrollWidth - l.clientWidth,
+        listHeight: l.clientHeight,
+        footHeight: f.offsetHeight,
+        rows: l.querySelectorAll('.bm').length,
+      };
+    })()`);
+    assert.ok(geom.modalOverflow <= 2, `${width}px 弹窗横向溢出: ${geom.modalOverflow}`);
+    assert.ok(geom.listOverflow <= 2, `${width}px 列表横向溢出: ${geom.listOverflow}`);
+    assert.ok(geom.listHeight >= 180, `${width}px 列表可视高度过小: ${geom.listHeight}`);
+    assert.ok(geom.footHeight <= 90, `${width}px 底部保存栏过高: ${geom.footHeight}`);
+    assert.equal(geom.rows, 6);
+  }
+
+  const u = await ws.window({ width: 390, height: 844 });
   await u.panel();
-  const overflow = await u.evaluate(`(() => {
-    const m = document.getElementById('bookmarkModal');
-    const l = document.getElementById('bookmarkList');
-    return { modal: m.scrollWidth - m.clientWidth, list: l.scrollWidth - l.clientWidth };
-  })()`);
-  assert.ok(overflow.modal <= 2, `弹窗窄屏横向溢出: ${overflow.modal}`);
-  assert.ok(overflow.list <= 2, `列表窄屏横向溢出: ${overflow.list}`);
-
   // 切换打开 A、再打开 B，不删不改任何已有书签元数据
   await u.row(longName, '.bm-open');
   await u.panel();
   await u.row('短名', '.bm-open');
   const after = (await ws.get('/api/bookmarks')).list;
-  assert.equal(after.length, 2);
+  assert.equal(after.length, 6);
   const byId = Object.fromEntries(after.map((item) => [item.id, item]));
   assert.deepEqual([byId[a.id].name, byId[a.id].description, byId[a.id].createdAt], [a.name, a.description, a.createdAt]);
   assert.deepEqual([byId[b.id].name, byId[b.id].description, byId[b.id].createdAt], [b.name, b.description, b.createdAt]);
 
-  // 三语切换验证
+  // 三语切换验证（不出现「暂无简介/No description/説明なし」）
   await u.panel();
-  for (const [lang, expected] of [
-    ['ja', /説明なし|作成：|更新：/],
-    ['en', /No description|Created:|Updated:/],
-    ['zh-CN', /暂无简介|创建：|更新：/],
+  for (const [lang, expected, forbidden] of [
+    ['ja', /作成：/, /説明なし|入口：/],
+    ['en', /Created:/, /No description|Entry points:/],
+    ['zh-CN', /创建：/, /暂无简介|入口：/],
   ]) {
     await u.evaluate(`import('/i18n.js').then((m) => m.setLang('${lang}'))`);
     await u.settle();
-    assert.match(await u.evaluate("document.getElementById('bookmarkList').innerText"), expected, lang);
+    const text = await u.evaluate("document.getElementById('bookmarkList').innerText");
+    assert.match(text, expected, lang);
+    assert.doesNotMatch(text, forbidden, lang);
   }
 });

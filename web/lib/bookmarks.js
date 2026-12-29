@@ -15,7 +15,6 @@ import { describeChange, modeLabel, shortNames } from './scope-diff.js';
 const btn = document.getElementById('bookmarkBtn');
 const listEl = document.getElementById('bookmarkList');
 const nameInput = document.getElementById('bookmarkName');
-const descInput = document.getElementById('bookmarkDesc');
 const filterInput = document.getElementById('bookmarkFilter');
 const sortSelect = document.getElementById('bookmarkSort');
 const countEl = document.getElementById('bookmarkCount');
@@ -266,7 +265,6 @@ async function render() {
   lastReadOnly = readOnly;
   saveBtn.disabled = readOnly || writing;
   nameInput.disabled = readOnly;
-  if (descInput) descInput.disabled = readOnly;
   if (filterInput) filterInput.disabled = readOnly;
   if (sortSelect) sortSelect.disabled = readOnly;
   const seq = ++renderSeq;
@@ -374,17 +372,18 @@ function paintList(rows, drafts, loose, readOnly) {
         const status = active && canvasStatus();
         const own = drafts.filter((d) => d.bookmarkId === b.id);
         const createdKnown = isReliableTime(b.createdAt);
+        const updatedKnown = isReliableTime(b.updatedAt);
+        const showUpdated = updatedKnown && (!createdKnown || b.updatedAt - b.createdAt >= 60_000);
         const desc = (b.description || '').trim();
         return `
     <div class="bm${active ? ' is-active' : ''}" data-id="${b.id}">
       <div class="bm-content">
         <div class="nm"><span class="bm-title">${esc(b.name)}</span>${active ? ` <span class="bm-active-tag">${esc(t('bookmark.activeTag') + (status.name ? ` · ${status.text}` : ''))}</span>` : own.length ? ` <span class="bm-draft-tag">${esc(t('bookmark.hasDraft'))}</span>` : ''}</div>
-        <div class="bm-desc${desc ? '' : ' is-empty'}">${esc(desc || t('bookmark.noDesc'))}</div>
         <div class="bm-times">
           <span class="bm-created${createdKnown ? '' : ' is-unknown'}">${esc(t('bookmark.created', { time: formatBookmarkTime(b.createdAt) }))}</span>
-          <span class="bm-updated">${esc(t('bookmark.updatedAt', { time: formatBookmarkTime(b.updatedAt) }))}</span>
+          ${showUpdated ? `<span class="bm-updated">${esc(t('bookmark.updatedAt', { time: formatBookmarkTime(b.updatedAt) }))}</span>` : ''}
         </div>
-        <div class="meta">${esc(meta(b))}</div>
+        ${desc ? `<div class="bm-desc">${esc(desc)}</div>` : ''}
       </div>
       <div class="bm-actions">
         <button type="button" class="bm-open">${esc(t('bookmark.open'))}</button>
@@ -484,29 +483,29 @@ function editName(row, bookmark, renameButton) {
   listEl.querySelector('.bm-rename-cancel')?.click();
   feedback('');
 
+  const contentEl = row.querySelector('.bm-content');
   const name = row.querySelector('.nm');
-  const descEl = row.querySelector('.bm-desc');
+  const existingDescEl = row.querySelector('.bm-desc');
   const prevNameHtml = name.innerHTML;
-  const prevDescHtml = descEl ? descEl.innerHTML : '';
-  const prevDescEmpty = descEl ? descEl.classList.contains('is-empty') : false;
+  const prevDescText = existingDescEl ? existingDescEl.textContent : '';
+  const createdTempDesc = !existingDescEl;
+  const descEl = existingDescEl || Object.assign(document.createElement('div'), { className: 'bm-desc bm-desc-edit' });
   const actions = row.querySelector('.bm-actions');
   const buttons = [...actions.children];
   name.innerHTML = `<input class="bm-rename-input" type="text" maxlength="80"
     aria-label="${esc(t('project.rename'))}" style="box-sizing: border-box; width: 100%; font: inherit">`;
-  if (descEl) {
-    descEl.classList.remove('is-empty');
-    descEl.innerHTML = `<input class="bm-desc-input" type="text" maxlength="200"
-      placeholder="${esc(t('bookmark.descPlaceholder'))}" aria-label="${esc(t('bookmark.descPlaceholder'))}">`;
-  }
+  descEl.innerHTML = `<input class="bm-desc-input" type="text" maxlength="200"
+    placeholder="${esc(t('bookmark.descPlaceholder'))}" aria-label="${esc(t('bookmark.descPlaceholder'))}">`;
+  if (createdTempDesc && contentEl) contentEl.append(descEl);
   actions.innerHTML = `
     <button type="button" class="bm-rename-save primary">${esc(t('common.save'))}</button>
     <button type="button" class="bm-rename-cancel">${esc(t('common.cancel'))}</button>`;
   const input = name.querySelector('input');
-  const editDescInput = descEl?.querySelector('input');
+  const editDescInput = descEl.querySelector('input');
   const saveButton = actions.querySelector('.bm-rename-save');
   const cancelButton = actions.querySelector('.bm-rename-cancel');
   input.value = bookmark.name;
-  if (editDescInput) editDescInput.value = bookmark.description || '';
+  editDescInput.value = bookmark.description || '';
 
   const onKey = (event) => {
     if (event.key === 'Escape') {
@@ -521,10 +520,8 @@ function editName(row, bookmark, renameButton) {
   cancelButton.addEventListener('click', () => {
     row.removeEventListener('keydown', onKey);
     name.innerHTML = prevNameHtml;
-    if (descEl) {
-      descEl.innerHTML = prevDescHtml;
-      descEl.classList.toggle('is-empty', prevDescEmpty);
-    }
+    if (createdTempDesc) descEl.remove();
+    else descEl.textContent = prevDescText;
     actions.replaceChildren(...buttons);
     feedback('');
     renameButton.focus();
@@ -533,14 +530,14 @@ function editName(row, bookmark, renameButton) {
   saveButton.addEventListener('click', async () => {
     if (writing) return;
     const nextName = input.value.trim();
-    const nextDesc = editDescInput ? editDescInput.value.trim() : undefined;
+    const nextDesc = editDescInput.value.trim();
     if (!nextName) {
       feedback(t('bookmark.needName'), true);
       input.focus();
       return;
     }
     input.readOnly = true;
-    if (editDescInput) editDescInput.readOnly = true;
+    editDescInput.readOnly = true;
     cancelButton.disabled = true;
     try {
       const saved = await write(saveButton, 'bookmark.failed', async () => {
@@ -554,14 +551,16 @@ function editName(row, bookmark, renameButton) {
       if (saved) {
         row.removeEventListener('keydown', onKey);
         name.textContent = nextName;
-        if (descEl) {
-          descEl.textContent = nextDesc || t('bookmark.noDesc');
-          descEl.classList.toggle('is-empty', !nextDesc);
+        if (nextDesc) {
+          descEl.classList.remove('bm-desc-edit');
+          descEl.textContent = nextDesc;
+        } else {
+          descEl.remove();
         }
       }
     } finally {
       input.readOnly = false;
-      if (editDescInput) editDescInput.readOnly = false;
+      editDescInput.readOnly = false;
       cancelButton.disabled = false;
       if (input.isConnected) input.focus();
       if (refreshPending) reloadBookmarks();
@@ -721,12 +720,11 @@ function save(name, description) {
       throw error;
     }
     if (nameInput.value.trim() === name) nameInput.value = '';
-    if (descInput && descInput.value.trim() === (description || '')) descInput.value = '';
     return t('bookmark.saved');
   });
 }
 
-const saveCurrent = () => save(nameInput.value.trim(), descInput?.value.trim() || '');
+const saveCurrent = () => save(nameInput.value.trim());
 
 /** 面板开着时的 Ctrl+S：和画布上一样更新当前书签；正在输名字就按这个名字另存。结果都写在面板里。 */
 function saveFromPanel(saveAs) {
@@ -755,9 +753,6 @@ btn?.addEventListener('click', () => {
 });
 saveBtn?.addEventListener('click', saveCurrent);
 nameInput?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.isComposing) saveCurrent();
-});
-descInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) saveCurrent();
 });
 filterInput?.addEventListener('input', () => {
