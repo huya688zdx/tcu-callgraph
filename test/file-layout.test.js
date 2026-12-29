@@ -33,6 +33,29 @@ test('同父目录或文件按实际尺寸选横排、纵排或折行，长标�
   }
 });
 
+test('不同宽度的串行框折行时，跨行线让出相邻水平直线的端口', async () => {
+  for (const [dir, count] of [[true, 12], [false, 8], [false, 12]]) {
+    const nodes = [{ id: 'Start', file: 'outside/start.c' }], edges = [];
+    for (let i = 0; i < count; i++) {
+      const label = 'module_' + String(i).padStart(2, '0') + (i % 3 ? '' : '_长目录名称_油压控制与换挡阶段说明');
+      const id = 'S' + i;
+      edges.push({ from: nodes.at(-1).id, to: id, kind: 'direct', line: i + 1 });
+      nodes.push({ id, name: id + (i % 4 ? '' : '_MuchLongerFunctionNameForSizing'),
+        file: 'root/mod/' + label + (dir ? '/step.c' : '.c') });
+    }
+    const view = await layoutElk(nodes, edges, { groupMode: 'file' });
+    assert.ok(validLayout(view));
+    assert.ok(Math.max(view.width, view.height) / Math.min(view.width, view.height) < 1.4);
+    assert.deepEqual(view.edges.map(({ points, ...edge }) => edge), edges);
+    const metrics = routeLengthAndCrossings(view.edges);
+    assert.equal(metrics.crossings, 0);
+    assert.equal(metrics.overlapLength, 0);
+    for (let i = 1; i < view.edges.length; i++) {
+      assert.notDeepEqual(view.edges[i - 1].points.at(-1), view.edges[i].points[0]);
+    }
+  }
+});
+
 test('点重新排版将竖长串行目录折成相邻的行，窄窗口看全部能容纳整图', async t => {
   const names = [...'ABCDE'];
   const extra = { 'outside/start.c': 'void Start(void) { Stage_A(); }' };

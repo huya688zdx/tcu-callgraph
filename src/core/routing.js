@@ -536,7 +536,7 @@ export function collapse(pts) {
 // ---------------- 分类 ----------------
 
 const callKinds = new Set(['direct', 'macro', 'fnptr', 'manual']);
-const isCall = e => callKinds.has(e.kind);
+export const isCall = e => callKinds.has(e.kind);
 
 // 横向间隔清楚、纵向投影相交或几乎相接时，层方向不能强迫边在端口处拐小弯。
 export function nearFacing(a, b) {

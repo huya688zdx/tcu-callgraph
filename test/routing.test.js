@@ -177,8 +177,11 @@ test('ELK 已有的同源调用通道合并，目标明确的函数指针调用�
   edges[1].resolution = 'possible';
   for (const render of [exportSvg, buildSVGFromLayout]) {
     const svg = render({ nodes, edges, width: 700, height: 700 });
-    assert.match(svg, /<path[^>]*data-evidence="possible"[^>]*data-to="b"/);
-    assert.doesNotMatch(svg, /<path[^>]*data-evidence="possible"[^>]*data-to="a"/);
+    // SVG 属性顺序不影响语义，证据标记只能出现在指向 b 的调用线上。
+    const marked = svg.match(/<path[^>]*data-evidence="possible"[^>]*>/g) || [];
+    assert.equal(marked.length, 1);
+    assert.match(marked[0], /data-to="b"/);
+    assert.doesNotMatch(marked[0], /stroke-dasharray/);
   }
 });
 

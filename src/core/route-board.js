@@ -4,7 +4,7 @@
  * 其余折线不动时，给一条边找画面上最划算的走法；把每条边依次这样换一遍，就是整图布线、整理、补线和拖动后的修整。
  * 汇流、避让、换面都不是单独的步骤：沿着同样式的线走更便宜，穿过别的线、压住标题、多拐弯和背离首选面都要加价。
  */
-import { callEndpoints, semanticFaces, nearFacing, straightConnection, shortPortDeficit, nearestSide, edgeStyleKey, STUB,
+import { callEndpoints, isCall, semanticFaces, nearFacing, straightConnection, shortPortDeficit, nearestSide, edgeStyleKey, STUB,
   pathLength, routeBounds, boundsMeet, incompatibleOverlap, routeEdges, followEnds, fairRoute } from './routing.js';
 import { ObstacleIndex, BoxIndex, TitleIndex, Worlds, RouteIndex, crossingVertices } from './route-index.js';
 import { textWidth } from './layout-metrics.js';
@@ -48,6 +48,13 @@ export class RouteBoard {
     this.routes = new RouteIndex(this.obstacles, { scored: true });
     this.numbers = new Map(view.edges.map((e) => [e, this.routes.add(e)]));
     this.callNodes = callEndpoints(view.edges);
+    // 仅在进出各一条的串行节点预留直连端口，分支、汇合仍按整束布线。
+    this.incoming = new Map();
+    this.outgoing = new Map();
+    for (const e of view.edges) if (isCall(e) && e.from !== e.to) {
+      this.incoming.set(e.to, this.incoming.has(e.to) ? null : e);
+      this.outgoing.set(e.from, this.outgoing.has(e.from) ? null : e);
+    }
     this.directions = new Map(view.groups?.map((g) => [g.id, g.layoutDirection]));
     // 每条边的两组同伴：同一个起点、同一个终点的同样式的边，以及它们的走廊
     const groups = new Map();
@@ -95,6 +102,19 @@ export class RouteBoard {
     return group.lines = found.map((lines) => [...lines.values()]);
   }
 
+  // 折行时给相邻行内的水平直线让出端口，避免稍后分离进出线时绕到另一条线上。
+  straightSide(node, end) {
+    const prev = this.incoming.get(node.id), next = this.outgoing.get(node.id);
+    if (!prev || !next) return;
+    const edge = end ? next : prev;
+    if (edge.custom || edge.fromSide || edge.toSide) return;
+    const a = this.obstacles.get(edge.from), b = this.obstacles.get(edge.to);
+    if (!a || !b || a.y + a.h / 2 !== b.y + b.h / 2) return;
+    const line = straightConnection(edge, a, b);
+    if (line && !this.worlds.between(a.group, b.group).pathBlocked(line.points,
+      this.obstacles.number(a.id), this.obstacles.number(b.id))) return line.sides[1 - end];
+  }
+
   /** 布线要用到的两端、样式、障碍和换面代价；节点挪动之前不变 */
   link(edge) {
     let link = this.links.get(edge);
@@ -103,10 +123,13 @@ export class RouteBoard {
     const roles = semanticFaces(edge, a, b, this.view.layoutDirection, this.callNodes, this.directions) || nearFacing(a, b);
     // 出、入面各自背离首选面时加的分；钉住的面不计
     const weight = roles ? nearFacing(a, b) ? FACING : FACE : 0, pinned = [edge.fromSide, edge.toSide];
+    const reserved = isCall(edge) && a.group && b.group && a.group !== b.group && b.y >= a.y + a.h
+      ? [this.straightSide(a, 0), this.straightSide(b, 1)] : null;
     this.links.set(edge, link = { e: edge, a, b, ka: obstacles.number(edge.from), kb: obstacles.number(edge.to),
       style: this.routes.routes[number].style, world: this.worlds.between(a.group, b.group), kin: this.kin[number],
       met: this.before?.get(edge)?.met, // 障碍只是挪了位置，序号不变：上次撞到过的这次多半还要避开
-      off: (end, side) => weight && !pinned[end] && side !== roles[end] ? weight : 0 });
+      off: (end, side) => pinned[end] ? 0 : (weight && side !== roles[end] ? weight : 0) +
+        (reserved?.[end] === side ? CROSS + 2 * BEND : 0) });
     return link;
   }
 
