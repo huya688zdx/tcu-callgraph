@@ -48,6 +48,7 @@ import {
   SUBAGENT_READONLY_TOOLS,
   isReadOnlyAiTool,
   readIntent,
+  canvasEditIntent,
   compactConversation,
   listModels as listAiModels,
   normalizeAiConfig,
@@ -3952,6 +3953,23 @@ export const server = http.createServer(async (req, res) => {
       try { cfg = normalizeAiConfig(p.config || {}, saved, tr); } catch (err) { return bad(res, err.message); }
       const prompt = String(p.prompt || '').trim();
       if (!prompt) return bad(res, tr('noPrompt'));
+      const editPage = !COMPARISON && latestPage();
+      const priorMessage = Array.isArray(p.history) ? p.history.at(-1) : null;
+      const choosing = priorMessage?.role === 'assistant' && (priorMessage.content ?? priorMessage.text) === tr('canvas.choose');
+      let editIntent = !COMPARISON && canvasEditIntent(prompt, editPage);
+      if (!COMPARISON && choosing && editIntent !== 'new') {
+        editIntent = editPage?.activeBookmark?.name === prompt || editIntent === 'current' ? 'current' : 'choose';
+      }
+      // 在对话里选名字不会自动切换网页。明确指向另一张图时不能误写屏幕上这一张。
+      if (editIntent === 'current' && store.listBookmarks(PROJECT.id).some(b => b.id !== editPage.activeBookmark?.id &&
+          ['给', '在', '到', '往', '书签', '「', '“', 'to ', 'into '].some(prefix => prompt.includes(prefix + b.name)))) {
+        editIntent = 'choose';
+      }
+      const keepCanvas = editIntent === 'current';
+      const targetChanged = () => {
+        const now = latestPage();
+        return editPage?.activeBookmark?.id !== now?.activeBookmark?.id || (editPage?.canvas ?? null) !== (now?.canvas ?? null);
+      };
       const accessMode = p.readOnly === true ? 'read' : p.accessMode ?? 'edit';
       if (!['read', 'edit'].includes(accessMode)) return bad(res, tr('turn.mode'));
       const scope = { projectId: PROJECT.id, sessionRevision, threadId: p.threadId };
@@ -5845,6 +5863,12 @@ export const server = http.createServer(async (req, res) => {
           };
         }
         if (name === 'add_to_canvas') {
+          if (editIntent === 'choose' || (keepCanvas && targetChanged())) return { ok: false, error: tr('canvas.choose') };
+          // 用户要求补图时，即使模型沿用上一轮的拆分、替换或另存参数，也只追加到原画布。
+          if (keepCanvas) {
+            if (Array.isArray(args.groups)) return { ok: false, error: tr('canvas.continue') };
+            args = { ...args, mode: 'add', splitByGroup: false, bookmarkName: undefined };
+          }
           const includeTasks = args.includeTasks !== false;
           const includePaths = normalizePathPrefixes(args.includePaths);
           const excludePaths = normalizePathPrefixes(args.excludePaths);
@@ -5968,7 +5992,7 @@ export const server = http.createServer(async (req, res) => {
           const implicitVars = hasExplicitFns || (fromGit && !includeDataflow) ? [] : filterByPath(defaultVarIds);
           const varRes = hasExplicitVars ? resolveGroupSymbols(args.vars, 'var') : { resolved: implicitVars, ambiguous: [], notFound: [] };
           // 按改动自动分组时每组各存一个书签，不受一张画布 80 个函数的限制；其余情况先取前 80 个，剩下的在结果里列出。
-          const splitting = !custom && !COMPARISON && fromGit && args.splitByGroup !== false && !hasExplicitFns;
+          const splitting = !custom && !COMPARISON && fromGit && args.mode !== 'add' && args.splitByGroup !== false && !hasExplicitFns;
           let actualFnIds = custom ? [...new Set(explicitGroups.flatMap(g => g.fnIds))]
             : fnRes.resolved.slice(0, splitting ? MAX_GROUPED_FUNCTIONS : MAX_CANVAS_BATCH);
           const varIds = custom ? [...new Set(explicitGroups.flatMap(g => g.varIds))] : varRes.resolved.slice(0, MAX_CANVAS_BATCH);
@@ -6212,6 +6236,7 @@ export const server = http.createServer(async (req, res) => {
               existingFunctions: mode === 'add' ? visibleNodeIds(currentPage) : null,
             }),
           };
+          if (keepCanvas && targetChanged()) return { ok: false, error: tr('canvas.choose') };
           try {
             composed = compose(composePayload, composeOptions);
           } catch (err) {
@@ -6403,6 +6428,7 @@ export const server = http.createServer(async (req, res) => {
             ...(removedEarlier.length && { shownAgain: removedEarlier, shownAgainNote: tr('shownAgain') }),
             autoTaskLabels,
             ...(createdBookmarks.length ? { bookmarks: createdBookmarks, activeBookmark: createdBookmarks[0].name } : {}),
+            ...(keepCanvas && { updatedCurrentCanvas: true, currentBookmarkId: composed.page.activeBookmark?.id }),
             ...listPage('roots', composed.page.roots, 30),
             ...listPage('vars', composed.page.vars, 40),
             resolved: actualFnIds.filter(id => placed.has(id)),
@@ -6960,6 +6986,10 @@ export const server = http.createServer(async (req, res) => {
         }
         if (name === 'manage_bookmarks') {
           const action = String(args.action || '').trim();
+          if (keepCanvas && (action === 'save' || (action === 'update' &&
+              (targetChanged() || Number(args.id) !== editPage.activeBookmark?.id)))) {
+            return { ok: false, error: tr('canvas.continue') };
+          }
           if (action === 'list') {
             return { ok: true, action, bookmarks: store.listBookmarks(PROJECT.id) };
           }
@@ -7433,6 +7463,8 @@ export const server = http.createServer(async (req, res) => {
           isGitRepo: Boolean(gitInfo?.isRepo),
           gitDirtyFiles: gitInfo?.isRepo ? gitInfo.dirtyFiles : [],
           rangeQuestion, gitDraw,
+          ...(editIntent === 'choose' && { bookmarkQuestion: { question: tr('canvas.choose'), allowCustom: true,
+            options: editPage?.activeBookmark ? [{ label: editPage.activeBookmark.name }] : [] } }),
           tasks,
           ...(uiContext ? { uiContext } : {}),
         };

@@ -3245,8 +3245,11 @@ test('AI 按 ID 更新书签时原子保存项目内的书签里程碑', async t
     assert.equal(e.ctx.action, 'update');
     assert.equal(e.ctx.milestone, true);
     assert.match(e.ctx.diffSummary, /Gear_Apply/);
-    assert.deepEqual(e.before, { name: recorded.name, ...before });
-    const { groupMode, ...afterScope } = after;
+    const updated = (await list()).find(b => b.id === recorded.id);
+    assert.ok(recorded.memberIds.includes(before.roots[0]));
+    assert.ok(updated.memberIds.includes(after.roots[0]));
+    assert.deepEqual(e.before, { name: recorded.name, ...before, memberIds: recorded.memberIds });
+    const { groupMode, ...afterScope } = { ...after, memberIds: updated.memberIds };
     assert.deepEqual(e.after, { name: recorded.name, ...afterScope, view: { ...afterScope, groupMode, empty: false } });
     const timeline = (await get('/api/events?level=milestone&bookmarkId=' + recorded.id)).events;
     const item = timeline.find(entry => entry.id === e.id);

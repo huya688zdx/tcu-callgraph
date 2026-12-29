@@ -850,6 +850,7 @@ function canvasSystemPrompt(context, tr) {
     tr('verify'),
     tr('git'),
     tr('git.scope'),
+    tr('canvas.continue'),
     tr('present'),
     tr('analyze'),
     tr('labels'),
@@ -1588,7 +1589,7 @@ const EXPLAIN = [
 ];
 const EXPLAIN_EN = /^(?:please\s+)?(?:why\b|what\s+(?:is|are|does|do)\b|how\s+(?:does|do|is|are)\b|explain\b|describe\b)/i;
 const EDIT = [
-  /(?:加入|加到|加上|添加到|放进|拉进|推上|画到|画出来|画一下|构图|组图|补齐|补全|补边|补上|连上|连起来|连线|连接|修复|修正|修改|修一下|改一下|改好|移除|删除|去掉|剔除|清理|清空|标注|打标|加标签|写标签|移动|挪到|对齐|排布|排版|排列|整理|重排|调整位置|重置|恢复布局|拆分|分组|替换|保存书签|存为书签|新建书签|加变量|加上游|加下游|展开|呈现|展示|导览|检查点)/u,
+  /(?:加入|加到|加上|添加到|放进|拉进|推上|画到|画出来|画一下|构图|组图|补齐|补全|补边|补上|补到|补进|补充到|追加到|连上|连起来|连线|连接|修复|修正|修改|修一下|改一下|改好|移除|删除|去掉|剔除|清理|清空|标注|打标|加标签|写标签|移动|挪到|对齐|排布|排版|排列|整理|重排|调整位置|重置|恢复布局|拆分|分组|替换|保存书签|存为书签|新建书签|加变量|加上游|加下游|展开|呈现|展示|导览|检查点)/u,
   /(?:追加|削除|外して|消して|修正|直して|補完|つなげ|接続して|付けて|移動|揃えて|整列|並べ|整理|リセット|分割|グループ化|置き換え|保存|図に(?:して|表示)|配置して)/u,
 ];
 const EDIT_EN = /^(?:(?:please|then|also|and|now|can you|could you)\s+)*(?:add|put|remove|delete|drop|fix|repair|connect|label|tag|annotate|move|align|arrange|tidy|lay\s?out|reset|split|group|replace|save|bookmark|expand|highlight)\b/i;
@@ -1607,6 +1608,17 @@ export function readIntent(userText) {
       (EDIT[1].test(clause) && /(?:て|ください|お願い|たい|する)/u.test(clause)) || EDIT_EN.test(clause);
   });
   return { explaining, hasEditIntent };
+}
+
+/** 判断本轮要编辑哪张图。只取用户这次的要求，不能复用上一轮创建分组时的意图。 */
+export function canvasEditIntent(text, page) {
+  const positive = text.replace(/(?:不要|不用|别|无需|禁止)\s*(?:再|另行)?\s*(?:新建|另存|创建|拆分|覆盖|替换)|\b(?:do not|don't)\s+(?:create(?: a new)?|split|replace|save as)\b|新規作成(?:せず|しない)/giu, '');
+  if (/(?:新建|另存|另建|另画|单独画|再画一|保存为|存为书签|拆成|拆分|分成|分别画|替换画布|重新生成|从头画)|(?:新規|別名で保存|分割して)|\b(?:create|new (?:bookmark|canvas|diagram)|save as|split|replace)\b/iu.test(positive)) return 'new';
+  const add = /(?:加入|加到|加上|添加|追加|放进|补到|补进|补上|补齐|补全|补充|加变量|加上游|加下游|再加|漏了|少了|漏掉|足して|加えて|補完)|\b(?:add|append|include|missing|extend)\b/iu.test(text);
+  if (!add) return;
+  const here = /(?:当前|这张|本图|原图|现在的|这一张|今の|現在の|この図)|\b(?:this|current|open) (?:canvas|diagram|graph|bookmark)\b/iu.test(text);
+  if (!here && /(?:其中一[个张]|哪一?张图|其中某|某一?张图|いずれかの図|one of (?:these|the) (?:graphs|diagrams|bookmarks))/iu.test(text)) return 'choose';
+  if (page?.roots?.length && (here || page.activeBookmark || /漏了|少了|漏掉|再加|继续(?:添|加|补)|追加|补上|补齐|补全|补进|補完|\b(?:append|missing|also add)\b/iu.test(text))) return 'current';
 }
 
 const NARRATION_CHARS = 200;
@@ -1902,8 +1914,9 @@ async function runTurn({
     return result;
   }
 
-  if (context.rangeQuestion && !isSubagent && !readOnlyQuestion && activeToolNames.has('ask_user')) {
-    return finish(context.rangeQuestion.question, [], context.rangeQuestion);
+  const initialQuestion = context.bookmarkQuestion || context.rangeQuestion;
+  if (initialQuestion && !isSubagent && !readOnlyQuestion && activeToolNames.has('ask_user')) {
+    return finish(initialQuestion.question, [], initialQuestion);
   }
 
   // 不少模型每一步都从同一个编号重新开始，界面要按编号找到各自的那一行。
