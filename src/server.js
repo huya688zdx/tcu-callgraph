@@ -15,7 +15,7 @@ import { searchSources } from './core/ai-source-search.js';
 import { competingBranches, nearMisses, variantBranchOf, variantLens } from './core/ai-variants.js';
 import { listPage } from './core/ai-tool-view.js';
 import { outlineFunctions } from './core/function-outline.js';
-import { multiTargetDispatchKeys, readFunctionHeaderComment } from './core/detect-tasks.js';
+import { hasMultipleCallSites, multiTargetDispatchKeys, readFunctionHeaderComment } from './core/detect-tasks.js';
 import { createTurnRegistry } from './core/ai-turns.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -82,7 +82,7 @@ import { applyDataflow, diffParserModels } from './core/parsers/ir.js';
 import { foldVariableFamilies, visibleVariableFamilies } from './core/variable-family-view.js';
 import {
   LABEL_PRESETS,
-  visibleCallOrderMap,
+  visibleCallOrderMap, hasVisibleCallSequence,
   normalizeLabel,
   normalizeLabels,
   nextConnNumber,
@@ -3094,7 +3094,7 @@ function callOrderForEdges(model, comparison, visibleNodes = null) {
 }
 
 // 先按实际画出的调用边分组，再在调用方内部连续编号。即使目标节点仍在，移出的线也不占号。
-function ordersOnCanvas(edges) {
+function ordersOnCanvas(edges, { model, singles } = {}) {
   const callers = new Map(), orders = new Map();
   for (const edge of edges) {
     if (!CALL_KINDS.has(edge.kind) || edge.headerReference) continue;
@@ -3103,13 +3103,22 @@ function ordersOnCanvas(edges) {
   }
   for (const [caller, outgoing] of callers) {
     const visible = visibleCallOrderMap({ edges: outgoing }, caller);
-    for (const { edge, order } of visible.values()) orders.set(edgeKeyOf(edge), order);
+    // 代表边可能合并了同一行的多处调用，不能只看边数或行数。
+    if (model && visible.size === 1 && hasMultipleCallSites(model._index.outAdj.get(caller) || [], visible)) {
+      visible.values().next().value.edge.multipleCallSites = true;
+    }
+    const single = singles && !hasVisibleCallSequence(visible);
+    for (const { edge, order } of visible.values()) {
+      const key = edgeKeyOf(edge);
+      orders.set(key, order);
+      if (single) singles.add(key);
+    }
   }
   return orders;
 }
 
 // 旧 AI 编号属于当时的画布。切换书签或缩小范围时只调整本次视图，不改原始标注或手填编号。
-function canvasCallLabels(orders, viewOverlay) {
+function canvasCallLabels(orders, viewOverlay, singles) {
   const replacements = new Map();
   if (COMPARISON || viewOverlay.edges !== overlay.edges) return replacements;
   const stale = new Map();
@@ -3117,12 +3126,16 @@ function canvasCallLabels(orders, viewOverlay) {
     const ov = viewOverlay.edges[key];
     if (!ov) continue;
     const call = normalizeLabels(ov.labels ?? ov.label).find(l => l.preset === 'call');
-    if (call && callLabelOrder(call.text) && callLabelOrder(call.text) !== order) stale.set(key, call.text);
+    if (call && callLabelOrder(call.text) && (singles.has(key) || callLabelOrder(call.text) !== order)) stale.set(key, call.text);
   }
   for (const key of store.aiCallLabels(PROJECT.id, stale)) {
     const ov = viewOverlay.edges[key];
-    replacements.set(key, normalizeLabels(ov.labels ?? ov.label).map(l =>
-      l.preset === 'call' ? { ...l, text: LABEL_PRESETS.call.text + orders.get(key) } : l));
+    const labels = normalizeLabels(ov.labels ?? ov.label);
+    // 只调整已核实来源的第一条编号，不连带隐藏同一条线上用户另加的文字。
+    const call = labels.find(l => l.preset === 'call');
+    replacements.set(key, singles.has(key)
+      ? labels.filter(l => l !== call)
+      : labels.map(l => l === call ? { ...l, text: LABEL_PRESETS.call.text + orders.get(key) } : l));
   }
   return replacements;
 }
@@ -3432,8 +3445,9 @@ async function buildView(
     const numbers = getCallOrder(e);
     if (numbers) e.callNumbers = numbers;
   }
-  const callOrders = ordersOnCanvas(viewEdges);
-  const callLabels = canvasCallLabels(callOrders, viewOverlay);
+  const singles = new Set();
+  const callOrders = ordersOnCanvas(viewEdges, COMPARISON ? {} : { model, singles });
+  const callLabels = canvasCallLabels(callOrders, viewOverlay, singles);
   if (varSel.labelScope) return { nodes: clean, edges: viewEdges, callOrders, callLabels };
   if (!COMPARISON) {
     for (const e of viewEdges) {

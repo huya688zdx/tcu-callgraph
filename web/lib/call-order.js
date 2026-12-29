@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { hooks } from './hooks.js';
 import { openModal, closeModal } from './modal.js';
 import { edgeLabels, makeLabel, applyLabels } from './edge-labels.js';
-import { LABELS_MAX, LABEL_PRESETS, numberedCallLabel, visibleCallOrderMap } from '/core/labels.js';
+import { LABELS_MAX, LABEL_PRESETS, hasVisibleCallSequence, numberedCallLabel, visibleCallOrderMap } from '/core/labels.js';
 import { draw } from './render.js';
 import { pushHistory } from './history.js';
 
@@ -36,7 +36,7 @@ export async function findCallOrder(fnId) {
     const source = nodes.get(fnId);
     // 只对画布上可见的被调函数按首次调用排序，保留已保存的编号。
     const visibleOrders = visibleCallOrderMap(view, fnId);
-    const rows = [...visibleOrders.values()].map(({ order, edge }) => ({
+    const rows = (hasVisibleCallSequence(visibleOrders) ? [...visibleOrders.values()] : []).map(({ order, edge }) => ({
       suggestion: {
         kind: 'call',
         preset: 'call',

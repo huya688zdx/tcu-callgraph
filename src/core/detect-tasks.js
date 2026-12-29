@@ -35,6 +35,19 @@ const edgeKeyOf = (e) => `${e.from}->${e.to}:${e.line}`;
 // 优先用源码调用点区分同行的两次独立调用，旧模型缺少位置信息时按调用者和行号归组。
 const dispatchSite = e => e.siteId || `${e.from}@${e.line}:${e.col ?? 0}`;
 
+// 画布会把同一目标的多处调用合成一条线。回到源码记录计数，既能区分同行的两次调用，
+// 也不会把一次分派的多个目标或多车型实现算成多次调用。
+export function hasMultipleCallSites(calls, targets) {
+  let first;
+  for (const e of calls) {
+    if (e.headerReference || !Object.hasOwn(CALL_RANK, e.kind) || !targets.has(e.to)) continue;
+    const site = e.kind === 'fnptr' ? dispatchSite(e) : callOrderSite(e) || e;
+    if (first && first !== site) return true;
+    first = site;
+  }
+  return false;
+}
+
 /** 使用完整源码边判定，即使这次只展示或提交了一个目标也不能固定其调用顺序。 */
 export function multiTargetDispatchKeys(edges) {
   const first = new Map(), keys = new Set();
@@ -243,9 +256,12 @@ export function detectTasks(model, from = null, options = {}) {
   const skipped = [];
   for (const fn of fns) {
     if ((from && fn.id !== from) || (onlyIds && !onlyIds.has(fn.id))) continue;
-    const calls = out(fn.id).filter((e) => Object.hasOwn(CALL_RANK, e.kind))
+    const calls = out(fn.id).filter((e) => !e.headerReference && Object.hasOwn(CALL_RANK, e.kind))
       .sort((a, b) => a.line - b.line);
     if (calls.length < 2) continue;
+    const targets = new Set(calls.filter(e => (!onlyIds || visibleEdge(e)) &&
+      (!callOrders || callOrders.has(edgeKeyOf(e)))).map(e => e.to));
+    if (!hasMultipleCallSites(calls, targets)) continue;
     if (fn.hasNestedCalls ?? hasNestedCall(fn.bodyTokens || [], calls)) {
       skipped.push({ from: fn.id, reason: '当前函数含嵌套实参调用，コール順 请手动标注' });
       continue;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
 import { multiTargetDispatchKeys } from '../src/core/detect-tasks.js';
+import { displayEdgeLabels } from '../src/core/labels.js';
 
 const source = `void A(void) {}
 void B(void) {}
@@ -142,10 +143,50 @@ test('画布中两个节点都在，仅移出它们之间的一条线时，隐�
   assert.equal(response.ok, true);
   const ctx = await bench.one('find_symbols', {}, request);
   const outer = ctx.suggestedLabels.filter(s => s.from === first.from);
-  assert.deepEqual(outer.map(s => [s.to, s.order]), [[fn('Right'), 1]]);
+  assert.deepEqual(outer, [], '只剩一次调用时不再给该调用方推荐编号');
   const result = await bench.one('apply_labels', { autoDetect: true }, request);
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(orders(await visible(bench))['Outer>Right'], 'コール順1');
+  const after = orders(await visible(bench));
+  assert.equal(after['Outer>Right'], undefined);
+  assert.equal(after['Other>Right'], 'コール順1');
+  assert.equal(after['Other>Left'], 'コール順2');
+});
+
+test('单一调用不显示旧 AI 编号，手工文字和 TASK 保留，恢复第二条调用后原编号仍在', async t => {
+  const bench = await toolBench(t, { 'main.c': partialSource });
+  await show(bench, subset);
+  const apply = () => bench.one('apply_labels', { autoDetect: true }, request);
+  assert.equal((await apply()).applied, 4);
+  const full = await visible(bench);
+  const right = full.find(e => e.from === fn('Outer') && e.to === fn('Right'));
+  const edgeKey = right.from + '->' + right.to + ':' + right.line;
+  const extras = [{ preset: 'free', text: '保持手写说明' }, { preset: 'task', text: 'TASK:5ms' }];
+  const write = labels => bench.post('/api/overlay', { edgeKey, data: { labels } });
+  await write([...right.labels, ...extras]);
+  const single = ['Outer', 'Right'];
+  await show(bench, single);
+  const [edge] = await visible(bench);
+  assert.equal(edge.to, right.to);
+  assert.deepEqual(displayEdgeLabels(edge, edge.labels, { edges: [edge] }).map(l => l.text), extras.map(l => l.text));
+  assert.equal((await apply()).applied, 0);
+  assert.deepEqual((await bench.get('/api/detect-tasks?canvas=1')).suggestions.filter(s => s.kind === 'call'), []);
+  await show(bench, subset);
+  assert.deepEqual(orders(await visible(bench)), expected);
+  await write([{ preset: 'call', text: 'コール順7' }, ...extras]);
+  await show(bench, single);
+  assert.equal(orders(await visible(bench))['Outer>Right'], 'コール順7');
+});
+
+test('同一行两处真实调用保留首次编号，单点分派和单次调用均不产生顺序', async t => {
+  const bench = await toolBench(t, { 'main.c': source + 'void Twice(void) { A(); A(); }\nvoid Once(void) { A(); }\n' });
+  await show(bench, ['Run', 'Twice', 'Once', 'A', 'B']);
+  const edges = await visible(bench);
+  const labels = edges.flatMap(e => displayEdgeLabels(e, [], { edges }).map(l => [e.from, l.text]));
+  assert.deepEqual(labels, [[fn('Twice'), 'コール順1']]);
+  const { suggestions } = await bench.get('/api/detect-tasks?canvas=1');
+  assert.deepEqual(suggestions.filter(s => s.kind === 'call').map(s => [s.from, s.text]), labels);
+  assert.equal((await bench.one('apply_labels', { autoDetect: true }, request)).applied, 1);
+  assert.equal(orders(await visible(bench))['Twice>A'], 'コール順1');
 });
 
 test('画布范围的 MCP 建议与本地 AI 一致，模型误传源码长序号时写入实际可见顺序', async t => {

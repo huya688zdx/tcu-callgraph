@@ -168,6 +168,14 @@ export function visibleCallOrderMap(view, callerId) {
   return map;
 }
 
+// 单点不需要自动编号。多处调用同一目标仍沿用首次出现的编号，不另占号。
+export function hasVisibleCallSequence(orders) {
+  for (const { order, edge } of orders.values()) {
+    if (order > 1 || edge.multipleCallSites) return true;
+  }
+  return false;
+}
+
 /** 编号来自源码调用顺序，不按已占号码分配空号。 */
 export function callOrderForEdge(view, edge) {
   const existing = view?.edges || [];
@@ -185,7 +193,7 @@ export function displayEdgeLabels(edge, labels = [], viewOrCaller) {
     orderNum = parseInt(edge.callNumbers[0], 10) || 1;
   } else if (viewOrCaller?.edges) {
     const orders = visibleCallOrderMap(viewOrCaller, edge.from);
-    if (new Set([...orders.values()].map(({ order }) => order)).size < 2) return labels;
+    if (!hasVisibleCallSequence(orders)) return labels;
     const entry = orders.get(edge.to);
     if (!entry || entry.edge !== edge) return labels;
     orderNum = entry.order;
