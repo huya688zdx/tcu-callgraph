@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { toolBench } from './fixtures/ai-tool-bench.mjs';
+import { canvasEditIntent, requestsBookmarkUpdate } from '../src/core/ai-agent.js';
 
 async function twoBookmarks(t) {
   const bench = await toolBench(t, { 'app.c': 'void Before(void) {}\n' }, { prepare(dir) {
@@ -66,6 +67,51 @@ test('当前画布追加时不自动拆分，也不能另用书签工具保存�
     const blocked = await one('manage_bookmarks', args, request);
     assert.equal(blocked.ok, false);
   }
+  assert.deepEqual(await marks(), original);
+});
+
+test('分句匹配保存与另存请求，否定拆分、询问保存方法不会授权写入', () => {
+  const page = { activeBookmark: { id: 1 }, vars: ['g'] };
+  for (const text of ['给当前图补上 Extra，不要拆成新的书签', '补上 Extra，怎么保存书签？',
+    'この図に Extra を追加、ブックマークを保存しないで', "Add Extra to this graph, don't split or save the current bookmark"]) {
+    assert.equal(canvasEditIntent(text, page), 'current', text);
+    assert.equal(requestsBookmarkUpdate(text), false, text);
+  }
+  for (const text of ['补上 Extra，保存到当前书签', 'この図に追加、ブックマークを保存して',
+    'Add Extra and save the current bookmark']) assert.equal(requestsBookmarkUpdate(text), true, text);
+  assert.equal(canvasEditIntent('把 A 和 B 分别画到新书签', page), 'new');
+});
+
+test('补图默认不保存，明确不保存时模型也不能更新或删除当前书签', async t => {
+  const { runSteps, one, id, page, marks, original } = await twoBookmarks(t);
+  const add = ['add_to_canvas', { functions: ['Extra'], includeTasks: false }];
+  const update = ['manage_bookmarks', { action: 'update', id }];
+  const { outputs } = await runSteps([[add], [update]], { prompt: '把Extra补到当前图，不要保存书签' });
+  assert.equal(outputs[0].ok, true);
+  assert.equal(outputs[1].ok, false);
+  assert.equal((await page()).activeBookmark.id, id);
+  const request = { prompt: '当前图追加 Extra' };
+  assert.equal((await one(...update, request)).ok, false);
+  assert.equal((await one('manage_bookmarks', { action: 'delete', id }, request)).ok, false);
+  assert.deepEqual(await marks(), original);
+  const saved = await one(...update, { prompt: '把 Extra 补到当前图并保存当前书签' });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  const next = await marks();
+  assert.equal(next.length, 2);
+  assert.equal(next.find(b => b.id === id).revision, original.find(b => b.id === id).revision + 1);
+  assert.deepEqual(next.find(b => b.id !== id), original.find(b => b.id !== id));
+});
+
+test('不要拆成新书签仍属于补图，不能被模型误传的替换和另存参数覆盖', async t => {
+  const { one, id, page, marks, original } = await twoBookmarks(t);
+  const before = await page();
+  const result = await one('add_to_canvas', {
+    functions: ['Extra'], includeTasks: false, mode: 'replace', bookmarkName: '误拆图',
+  }, { prompt: '当前图追加 Extra，不要拆成新的书签' });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const after = await page();
+  assert.equal(after.activeBookmark?.id, id);
+  assert.deepEqual(after.roots, before.roots);
   assert.deepEqual(await marks(), original);
 });
 

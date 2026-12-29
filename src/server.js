@@ -49,6 +49,7 @@ import {
   isReadOnlyAiTool,
   readIntent,
   canvasEditIntent,
+  requestsBookmarkUpdate,
   compactConversation,
   listModels as listAiModels,
   normalizeAiConfig,
@@ -3966,6 +3967,7 @@ export const server = http.createServer(async (req, res) => {
         editIntent = 'choose';
       }
       const keepCanvas = editIntent === 'current';
+      const saveCurrent = keepCanvas && requestsBookmarkUpdate(prompt);
       const targetChanged = () => {
         const now = latestPage();
         return editPage?.activeBookmark?.id !== now?.activeBookmark?.id || (editPage?.canvas ?? null) !== (now?.canvas ?? null);
@@ -6986,8 +6988,9 @@ export const server = http.createServer(async (req, res) => {
         }
         if (name === 'manage_bookmarks') {
           const action = String(args.action || '').trim();
-          if (keepCanvas && (action === 'save' || (action === 'update' &&
-              (targetChanged() || Number(args.id) !== editPage.activeBookmark?.id)))) {
+          if (editIntent === 'choose' && action !== 'list') return { ok: false, error: tr('canvas.choose') };
+          if (keepCanvas && (action === 'save' || action === 'delete' || (action === 'update' &&
+              (!saveCurrent || targetChanged() || Number(args.id) !== editPage.activeBookmark?.id)))) {
             return { ok: false, error: tr('canvas.continue') };
           }
           if (action === 'list') {

@@ -1610,15 +1610,29 @@ export function readIntent(userText) {
   return { explaining, hasEditIntent };
 }
 
+// 按分句识别创建和保存请求，避免把“不要拆成新的书签”中的“拆成”当作授权。
+function affirmativeCanvasClauses(text) {
+  const negative = /(?:不(?!同)|(?<!分)别|无需|禁止|勿|しない|せず|しなく|せぬ|ません)|\b(?:never|not|no|don['’]t|without)\b/iu;
+  return text.split(/[，,。！？!?；;、\n]|\.\s|(?:然后|而是|但是)|\b(?:but|then)\b/iu)
+    .map(s => s.trim()).filter(s => s && !negative.test(s));
+}
+
+export function requestsBookmarkUpdate(text) {
+  return affirmativeCanvasClauses(text).some(s =>
+    !/(?:怎么|如何|为什么|是否|説明|なぜ|\b(?:how|why|whether)\b)/iu.test(s) &&
+    /(?:保存|更新|覆盖)(?:到|至|一下)?(?:当前|这张|这个|原有|原来的|原)?的?书签|(?:^|并|后|再)保存(?:一下)?$|(?:ブックマークを?(?:保存|更新|上書き)|上書き保存)|\b(?:save|update|overwrite)\s+(?:(?:the|this|current|active) )*bookmark\b|\bsave$/iu.test(s));
+}
+
 /** 判断本轮要编辑哪张图。只取用户这次的要求，不能复用上一轮创建分组时的意图。 */
 export function canvasEditIntent(text, page) {
-  const positive = text.replace(/(?:不要|不用|别|无需|禁止)\s*(?:再|另行)?\s*(?:新建|另存|创建|拆分|覆盖|替换)|\b(?:do not|don't)\s+(?:create(?: a new)?|split|replace|save as)\b|新規作成(?:せず|しない)/giu, '');
-  if (/(?:新建|另存|另建|另画|单独画|再画一|保存为|存为书签|拆成|拆分|分成|分别画|替换画布|重新生成|从头画)|(?:新規|別名で保存|分割して)|\b(?:create|new (?:bookmark|canvas|diagram)|save as|split|replace)\b/iu.test(positive)) return 'new';
+  const positive = affirmativeCanvasClauses(text).join('\n');
+  if (/(?:新建|创建(?:新)?书签|另存|另建|另画|单独画|再画一|保存为|存为书签|拆成|拆分|分成|分别画|替换画布|重新生成|从头画)|(?:新規|別名で保存|分割して)|\b(?:create|new (?:bookmark|canvas|diagram)|save as|split|replace)\b/iu.test(positive)) return 'new';
   const add = /(?:加入|加到|加上|添加|追加|放进|补到|补进|补上|补齐|补全|补充|加变量|加上游|加下游|再加|漏了|少了|漏掉|足して|加えて|補完)|\b(?:add|append|include|missing|extend)\b/iu.test(text);
   if (!add) return;
   const here = /(?:当前|这张|本图|原图|现在的|这一张|今の|現在の|この図)|\b(?:this|current|open) (?:canvas|diagram|graph|bookmark)\b/iu.test(text);
   if (!here && /(?:其中一[个张]|哪一?张图|其中某|某一?张图|いずれかの図|one of (?:these|the) (?:graphs|diagrams|bookmarks))/iu.test(text)) return 'choose';
-  if (page?.roots?.length && (here || page.activeBookmark || /漏了|少了|漏掉|再加|继续(?:添|加|补)|追加|补上|补齐|补全|补进|補完|\b(?:append|missing|also add)\b/iu.test(text))) return 'current';
+  if ((page?.roots?.length || page?.activeBookmark || page?.vars?.length) &&
+      (here || page.activeBookmark || /漏了|少了|漏掉|再加|继续(?:添|加|补)|追加|补上|补齐|补全|补进|補完|\b(?:append|missing|also add)\b/iu.test(text))) return 'current';
 }
 
 const NARRATION_CHARS = 200;
