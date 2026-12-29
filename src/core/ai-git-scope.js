@@ -85,3 +85,19 @@ export function matchesChange(keywords, selectedFiles = []) {
     });
   };
 }
+
+/** 关键词用于找文件，随后在同一比较快照中按完整路径核对变更。只收录真实变更，不引入同名文件或未改邻居。 */
+export function gitFileScope(comparison, keywords, selectedFiles) {
+  const direct = matchesChange(keywords, selectedFiles);
+  if (!keywords.length) return direct;
+  const found = new Set();
+  const include = item => {
+    if (item.file) found.add(normalizeFile(item.file));
+    if (item.oldFile) found.add(normalizeFile(item.oldFile));
+  };
+  for (const file of comparison.git?.changedFiles || []) if (direct(file)) include(file);
+  for (const list of [comparison.model?.functions, comparison.model?.variables]) {
+    for (const n of list || []) if ((n.detectedChange || n.change) !== 'existing' && direct(n)) include(n);
+  }
+  return item => [item?.file, item?.oldFile].some(path => path && found.has(normalizeFile(path)));
+}

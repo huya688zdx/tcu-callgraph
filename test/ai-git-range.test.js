@@ -237,16 +237,21 @@ test('工作区有修改时提供组合选项，明确说了最近一次或未�
   assert.equal(read.events.some(e => e.type === 'question'), false);
 });
 
-test('可用代码别名补充中文描述，查询未命中也不能在入图时退回全部改动', async t => {
+test('代码别名定位变更文件，核对同文件其他变更，未命中不退回全部改动', async t => {
   const bench = await fixture(t);
   bench.write({ 'shift.c': 'void Gear_Shift(void) {}\nvoid Unrelated(void) {}\n' });
   const options = { prompt: '把未提交修改的换挡部分画出来' };
   const { outputs: [changes, result] } = await bench.runSteps([
     [['get_git_changes', { keywords: ['gearshift'] }]], [['add_to_canvas', add]],
   ], options);
-  assert.deepEqual(changes.changedFunctions.map(n => n.name), ['Gear_Shift']);
+  assert.deepEqual(changes.changedFunctions.map(n => [n.name, n.keywordMatch]).sort(), [['Gear_Shift', true], ['Unrelated', false]]);
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(states(await bench.view()), { Gear_Shift: 'added' });
+  assert.deepEqual(states(await bench.view()), { Gear_Shift: 'added', Unrelated: 'added' });
+  // 首次入图刷新了工程，用新快照验证下一轮只传 snapshotId 仍保留关键词范围。
+  const fresh = await bench.one('get_git_changes', { keywords: ['gearshift'] }, options);
+  const again = await bench.draw({ snapshotId: fresh.snapshotId, mode: 'replace' });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(states(await bench.view()), { Gear_Shift: 'added', Unrelated: 'added' });
   const before = await bench.get('/api/page?saved=1');
   const { outputs: [empty, skipped] } = await bench.runSteps([
     [['get_git_changes', { keywords: ['no_such_module'] }]], [['add_to_canvas', add]],
@@ -257,6 +262,40 @@ test('可用代码别名补充中文描述，查询未命中也不能在入图�
   assert.equal(skipped.ok, false);
   assert.equal(skipped.noMatch, true);
   assert.deepEqual(await bench.get('/api/page?saved=1'), before);
+});
+
+test('关键词只发现文件，按指定快照列全新增、修改与删除，保留显式函数范围', async t => {
+  const bench = await fixture(t);
+  const options = { prompt: '画出本轮变更' };
+  const query = { ...range, keywords: ['Entry', 'entry', 'Extra'], selectedFiles: ['app.c'] };
+  const { outputs: [changes, result] } = await bench.runSteps([
+    [['get_git_changes', query]], [['add_to_canvas', { ...add, includeNewCalls: false }]],
+  ], options);
+  assert.deepEqual(changes.changedFunctions.map(n => [n.name, n.change]).sort(), [['Added', 'added'], ['Entry', 'modified']]);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(states(await bench.view()), { Entry: 'modified', Added: 'added' });
+  const narrow = await bench.draw({ ...query, functions: ['Entry'], mode: 'replace', includeNewCalls: false });
+  assert.equal(narrow.ok, true, JSON.stringify(narrow));
+  assert.deepEqual(states(await bench.view()), { Entry: 'modified' });
+  bench.write({ 'app.c': 'void Entry(void) { int a = 1; }\nvoid Local(void) {}\nint g_signal = 2;\n' });
+  const dirty = await bench.one('get_git_changes', { keywords: ['g_signal'] }, options);
+  assert.deepEqual(dirty.changedFunctions.map(n => [n.name, n.change]).sort(), [['Added', 'deleted'], ['Entry', 'modified']]);
+  assert.deepEqual(dirty.changedVars.map(v => v.name), ['g_signal']);
+});
+
+test('关键词匹配到只改注释的文件时，不误报未改函数，也不扩大到其他目录的同名文件', async t => {
+  const bench = await fixture(t, false);
+  bench.write({ 'skip/extra.c': '// comment\nvoid Extra(void) { int x = 2; }\n',
+    'extra.c': 'void Other(void) {}\n' });
+  const args = { keywords: ['extra'], selectedFiles: ['skip/extra.c'] };
+  const changes = await bench.one('get_git_changes', args, { prompt: '核对修改' });
+  assert.deepEqual(changes.changedFiles.map(f => f.file), ['skip/extra.c']);
+  assert.deepEqual(changes.changedFunctions, []);
+  assert.deepEqual(changes.changedVars, []);
+  assert.ok(!changes.noMatch && !changes.noChanges);
+  const draw = await bench.draw(args);
+  assert.equal(draw.ok, false);
+  assert.equal(draw.noMatch, true);
 });
 
 for (const manual of [false, true]) test('浏览器从 Git 开始，' + (manual ? '手填范围并保留模块' : '点选提交') + '后只授权本次改图', async t => {

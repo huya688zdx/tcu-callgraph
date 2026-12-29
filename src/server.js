@@ -58,7 +58,7 @@ import {
 } from './core/ai-agent.js';
 import { aiTranslator } from './core/ai-messages.js';
 import { gitDataflow, modelDataflow, flowForGroup } from './core/ai-git-dataflow.js';
-import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange, selectedGitFiles } from './core/ai-git-scope.js';
+import { changeKeywords, gitDrawIntent, gitFileScope, gitRangeQuestion, matchesChange, selectedGitFiles } from './core/ai-git-scope.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
 import { routeEdges } from './core/routing.js';
@@ -1454,6 +1454,7 @@ async function readMcpChanges(q, req, { bypassMcpAccess = false, forceGit = fals
     if (!sessionCurrent() || MODEL !== model || (!bypassMcpAccess && mcpAccess() === 'off')) throw new Error('工程或访问权限已改变');
     if (requestId !== latestSnapshotRequest) throw new Error('较新的 Git 查询已开始，请使用最新查询的快照');
     snapshot = { id: randomUUID(), comparison, revision: sessionRevision,
+      ...(bypassMcpAccess && q.has('keywords') && { keywords: q.getAll('keywords') }),
       ...(bypassMcpAccess && q.has('selectedFiles') && { selectedFiles: q.getAll('selectedFiles') }) };
   }
   if (query.id && snapshot.comparison.analyze) {
@@ -1692,6 +1693,7 @@ function aiGitQuery(args, req) {
   }
   for (const ref of excludeCommits) q.append('excludeCommits', ref);
   for (const file of selectedGitFiles(args.selectedFiles)) q.append('selectedFiles', file);
+  for (const term of changeKeywords(args.keywords)) q.append('keywords', term);
   const forceGit = Boolean(COMPARISON && (COMPARISON.git?.baseRef !== baseRef || COMPARISON.git?.targetRef !== targetRef ||
     !isDeepStrictEqual(excludeCommits, COMPARISON.git?.excludeCommits ?? [])));
   return sharedGitChanges(q, req, forceGit);
@@ -5029,7 +5031,7 @@ export const server = http.createServer(async (req, res) => {
           const wantsWorktree = !keywords.length && !chosenFiles.length && !args.excludeCommits?.length && args.baseRef === undefined && args.targetRef === undefined;
           queriedGitSnapshot = queriedTarget = queriedRange = undefined;
           queriedKeywords = queriedFiles = [];
-          const full = aiGitQuery(chosenFiles.length ? { ...args, selectedFiles: chosenFiles } : args, req);
+          const full = aiGitQuery({ ...args, keywords, ...(chosenFiles.length && { selectedFiles: chosenFiles }) }, req);
           let timer;
           const waited = pendingGitChanges ? Date.now() - pendingGitChanges.startedAt : 0;
           const late = new Promise(resolve => { timer = setTimeout(resolve, Math.max(200, GIT_GRACE_MS - waited), null); });
@@ -5063,11 +5065,13 @@ export const server = http.createServer(async (req, res) => {
           const compared = snap.comparison.model;
           // 分页接口每页最多 100 项，这里要的是全部改动，才能给出准确的总数。
           const allNodes = compared ? changesPage(snap.comparison, { offset: 0, limit: compared.functions.length + compared.variables.length }).nodes : [];
-          const describe = c => ({ id: c.id, name: c.name, file: c.file, line: c.line, change: c.change });
+          const direct = matchesChange(keywords, chosenFiles);
+          const describe = c => ({ id: c.id, name: c.name, file: c.file, line: c.line,
+            change: keywords.length ? c.detectedChange : c.change, ...(keywords.length && { keywordMatch: direct(c) }) });
           const files = snap.comparison.git?.changedFiles || [];
-          const matches = matchesChange(keywords, chosenFiles);
+          const matches = gitFileScope(snap.comparison, keywords, chosenFiles);
           const filtered = keywords.length || chosenFiles.length;
-          const selected = filtered ? allNodes.filter(matches) : allNodes;
+          const selected = filtered ? allNodes.filter(n => matches(n) && (!keywords.length || n.detectedChange !== 'existing')) : allNodes;
           const selectedFiles = new Set(selected.map(c => c.file));
           const allFiles = filtered ? files.filter(f => selectedFiles.has(f.file) || matches(f)) : files;
           const changedFunctions = selected.filter(c => c.kind !== 'var').map(describe);
@@ -5099,7 +5103,7 @@ export const server = http.createServer(async (req, res) => {
             ...(keywords.length && { keywords }),
             ...(chosenFiles.length && { selectedFiles: chosenFiles }),
             // 让模型用实际工程命名补充同义词，示例不计入匹配结果。
-            ...(filtered && allNodes.length && !selected.length && {
+            ...(filtered && !allFiles.length && !selected.length && (allNodes.length || files.length) && {
               noMatch: true, note: tr('git.noMatch'),
               samplePaths: files.filter(matchesChange([], chosenFiles)).slice(0, 12).map(f => f.file),
               sampleNames: allNodes.filter(matchesChange([], chosenFiles)).slice(0, 24).map(n => n.name),
@@ -5872,6 +5876,7 @@ export const server = http.createServer(async (req, res) => {
             args[k] === undefined || isDeepStrictEqual(args[k], queriedRange[k] ?? (k === 'excludeCommits' ? [] : undefined)));
           const reuseQuery = sameRange && (args.snapshotId === undefined || args.snapshotId === queriedGitSnapshot);
           let chosenFiles = fromGit && args.selectedFiles === undefined && reuseQuery ? queriedFiles : selectedGitFiles(args.selectedFiles);
+          let snapshotKeywords;
           const excludeColorPaths = normalizePathPrefixes(args.excludeColorPaths);
           if (fromGit || (custom && COMPARISON)) {
             if (fromGit) {
@@ -5894,6 +5899,7 @@ export const server = http.createServer(async (req, res) => {
                 snap = getMcpChangeSnapshot(gitRes.snapshotId);
               }
               if (args.selectedFiles === undefined && snap.selectedFiles) chosenFiles = snap.selectedFiles;
+              snapshotKeywords = snap.keywords;
               gitComparison = snap.comparison;
               if (!gitComparison.model) return { ok: false, ...gitRangeOf(gitComparison), error: tr('gitClean') };
               if (COMPARISON) snapshotId = snap.id;
@@ -5902,9 +5908,9 @@ export const server = http.createServer(async (req, res) => {
             const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
             const directFns = (targetModel.functions || []).filter(n => !n.external && !hidden[n.id] && n.change !== 'existing');
             const impactFns = directFns.length ? directFns : (targetModel.functions || []).filter(n => !n.external && !hidden[n.id] && (n.impact || n.macroImpact || n.periodImpact));
-            const keywords = fromGit ? changeKeywords(args.keywords?.length ? args.keywords : reuseQuery ? queriedKeywords : [], gitDraw?.part) : [];
-            const matches = matchesChange(keywords, chosenFiles);
-            defaultFnIds = impactFns.filter(matches).map(n => n.id);
+            const keywords = fromGit ? changeKeywords(args.keywords?.length ? args.keywords : reuseQuery ? queriedKeywords : snapshotKeywords, gitDraw?.part) : [];
+            const matches = gitFileScope(gitComparison, keywords, chosenFiles);
+            defaultFnIds = (keywords.length ? directFns : impactFns).filter(matches).map(n => n.id);
             defaultVarIds = (targetModel.variables || []).filter(v => !hidden[v.id] && v.change !== 'existing' && matches(v)).map(v => v.id);
             if ((keywords.length || chosenFiles.length) && !defaultFnIds.length && !defaultVarIds.length && !custom && !args.functions?.length) {
               return { ok: false, noMatch: true, keywords, error: tr('git.noMatch') };
