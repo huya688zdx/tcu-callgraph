@@ -57,7 +57,7 @@ import {
   testConnection as testAiConnection,
 } from './core/ai-agent.js';
 import { aiTranslator } from './core/ai-messages.js';
-import { gitDataflow, flowForGroup } from './core/ai-git-dataflow.js';
+import { gitDataflow, modelDataflow, flowForGroup } from './core/ai-git-dataflow.js';
 import { changeKeywords, gitDrawIntent, gitRangeQuestion, matchesChange, selectedGitFiles } from './core/ai-git-scope.js';
 import { SUPPORTED_LANGS } from '../web/lib/message-catalog.js';
 import { normalizeExpansions } from './core/expansion.js';
@@ -2049,7 +2049,7 @@ function pathExpansion(root, targets) {
 }
 
 function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [], selectedFiles, includeNewCalls, includeDataflow,
-  fromGit = false, groupTargets, existingFunctions } = {}) {
+  fromGit = false, groupTargets, peerTargets = null, existingFunctions } = {}) {
   // 所有检查在切换画布前完成，失败时不改变工程、预览或时间轴。
   const comparison = p.snapshotId === undefined ? COMPARISON : getMcpChangeSnapshot(p.snapshotId).comparison;
   const entering = comparison && !COMPARISON;
@@ -2101,8 +2101,22 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [],
     ? { includePaths: p.includePaths, excludePaths: p.excludePaths }
     : null;
   const scope = changedFunctionScope(model, comparison, changes, isNode, pathFilter, { fallbackCallers: Boolean(p.fallbackCallers), includeNewCalls, includeDataflow });
-  const targets = fromGit ? groupTargets ?? scope.taskTargets : null;
-  if (targets && !groupTargets) for (const id of functions) targets.delete(id);
+  let targets = fromGit ? groupTargets ?? scope.taskTargets : null;
+  if (targets && !groupTargets) {
+    for (const id of functions) if (!peerTargets?.has(id)) targets.delete(id);
+  }
+  if (peerTargets?.size) {
+    // 合并跨函数数据流对端的上游中转目标，避免中转节点带出无关兄弟调用边。
+    const merged = new Map(targets ? [...targets].map(([id, next]) => [id, new Set(next)]) : []);
+    const protectedIds = new Set([...changes, ...roots]);
+    for (const [id, next] of peerTargets) {
+      if (protectedIds.has(id)) continue;
+      const set = merged.get(id) || new Set();
+      for (const target of next) set.add(target);
+      merged.set(id, set);
+    }
+    targets = merged;
+  }
   if (changes.length) {
     roots = [...new Set([...scope.taskRoots, ...roots])];
     const rootSet = new Set(roots);
@@ -5850,7 +5864,7 @@ export const server = http.createServer(async (req, res) => {
           const fromGit = Boolean(gitDraw?.picked || args.fromGit || args.snapshotId !== undefined || args.baseRef !== undefined ||
             args.targetRef !== undefined || args.selectedFiles !== undefined || args.excludeCommits !== undefined);
           const includeNewCalls = fromGit && (args.includeNewCalls ?? !custom);
-          const includeDataflow = fromGit && args.includeDataflow !== false;
+          let includeDataflow = Boolean((fromGit || args.includeDataflow === true) && args.includeDataflow !== false);
           // 本轮用户选中的范围优先。同轮查询已锁定快照时继续使用快照，不能悄悄改查工作区。
           if (fromGit && gitDraw?.refs) args = { ...args, ...gitDraw.refs, snapshotId: args.snapshotId ?? queriedGitSnapshot };
           const hasRefs = args.baseRef !== undefined || args.targetRef !== undefined || args.excludeCommits !== undefined;
@@ -5971,11 +5985,51 @@ export const server = http.createServer(async (req, res) => {
           // 仅勾选了变量定义文件时，用实际读写函数连接变量。读写者只作为上下文，不再从它们寻找其他改动。
           const variableOnly = fromGit && !actualFnIds.length && varIds.length > 0 && !hasExplicitFns && !custom;
           const hidden = (snapshotId ? comparisonBase?.overlay ?? overlay : overlay).deleted.nodes;
-          const { dataflow } = includeDataflow || variableOnly ? gitDataflow(gitComparison, actualFnIds, varIds, {
-            live: COMPARISON ? groupModel : MODEL, worlds: activeWorlds(groupModel),
-            visible: id => !hidden[id] && !matchesNodePath(targetModel, id, excludePaths),
-          }) : { dataflow: [] };
-          let contextTruncated = false;
+          // 即使漏传 fromGit/snapshotId，若当前处于对比会话、同轮已查 Git 快照，或所选函数含改动标记，也自动开启数据流追踪。
+          let dataflowComparison = gitComparison;
+          let modelDataflowSeeds = null;
+          if (!includeDataflow && args.includeDataflow !== false && !variableOnly && actualFnIds.length) {
+            const isModOrAdd = (model, id) => ['modified', 'added'].includes(model?._index?.byId?.get(id)?.change);
+            if (COMPARISON && actualFnIds.some(id => isModOrAdd(COMPARISON.model, id))) {
+              dataflowComparison = COMPARISON;
+              includeDataflow = true;
+            } else if (queriedGitSnapshot) {
+              try {
+                const snap = getMcpChangeSnapshot(queriedGitSnapshot);
+                if (snap?.comparison?.model && actualFnIds.some(id => isModOrAdd(snap.comparison.model, id))) {
+                  dataflowComparison = snap.comparison;
+                  includeDataflow = true;
+                }
+              } catch { /* 快照已过期时不强行报错，继续按普通标记判断 */ }
+            }
+            if (!includeDataflow) {
+              const modifiedOverlayFns = actualFnIds.filter(id => ['modified', 'added'].includes(overlay.nodes?.[id]?.change));
+              if (modifiedOverlayFns.length) {
+                modelDataflowSeeds = modifiedOverlayFns;
+                includeDataflow = true;
+              }
+            }
+          }
+          const dfGroupModel = dataflowComparison?.afterModel || groupModel;
+          if (includeDataflow) {
+            if (!COMPARISON && MODEL.source !== 'dot') await ensureAnalysis(MODEL);
+            if (dfGroupModel !== MODEL) await ensureAnalysis(dfGroupModel);
+            assertActive();
+          }
+          const visibleNode = id => !hidden[id] && !matchesNodePath(targetModel, id, excludePaths);
+          const dfResult = includeDataflow || variableOnly
+            ? (dataflowComparison
+              ? gitDataflow(dataflowComparison, actualFnIds, varIds, {
+                live: COMPARISON ? dfGroupModel : MODEL, worlds: activeWorlds(dfGroupModel),
+                visible: visibleNode,
+              })
+              : modelDataflow(targetModel, modelDataflowSeeds ?? actualFnIds, varIds, {
+                worlds: activeWorlds(targetModel),
+                visible: visibleNode,
+              }))
+            : { dataflow: [], truncated: false };
+          const { dataflow } = dfResult;
+          let contextTruncated = Boolean(dfResult.truncated);
           if (variableOnly) {
             const peers = new Set(dataflow.flatMap(v => [...v.writers, ...v.readers]));
             contextTruncated = peers.size > MAX_CANVAS_BATCH;
@@ -6032,6 +6086,15 @@ export const server = http.createServer(async (req, res) => {
           if (removedEarlier.length) write(() => setRemoved({ nodes: removedEarlier }, true, 'ai'));
           const isNode = id => targetModel._index.byId.has(id) && !hidden[id] && !targetModel._index.byId.get(id).external;
           const assignedFns = new Set(actualFnIds);
+          const mergeTaskTargets = (dst, src, skipIds = new Set()) => {
+            if (!src?.size) return;
+            for (const [id, next] of src) {
+              if (skipIds.has(id)) continue;
+              const set = dst.get(id) || new Set();
+              for (const t of next) set.add(t);
+              dst.set(id, set);
+            }
+          };
           for (const g of scopes) {
             const flows = flowForGroup(dataflow, g.fnIds, g.varIds);
             g.varIds = [...new Set([...g.varIds, ...flows.map(v => v.id)])];
@@ -6042,23 +6105,61 @@ export const server = http.createServer(async (req, res) => {
               includeNewCalls, down, max: capacity,
               canAdd: id => isNode(id) && !assignedFns.has(id) && !matchesNodePath(targetModel, id, excludePaths),
             }) : [];
-            const peers = flows.flatMap(v => [...v.writers, ...v.readers]).filter(id => !assignedFns.has(id));
+            const peers = [...new Set(flows.flatMap(v => [...v.writers, ...v.readers]).filter(id => !assignedFns.has(id)))];
             const context = [...new Set([...callees, ...peers])];
             contextTruncated ||= context.length > capacity;
             g.contextIds = context.slice(0, capacity);
             g.callees = callees.slice(0, capacity);
-            if (!grouped) continue;
+            g.peerRoots = [];
+            g.peerChainFns = [];
+            g.peerTargets = new Map();
             await breathe();
             assertActive();
             const withinGroup = id => !assignedFns.has(id) || g.fnIds.includes(id);
-            const trace = includeTasks ? changedFunctionScope(groupModel, null, g.fnIds, isNode, pathFilter, { fallbackCallers: true }) : null;
+            const trace = (grouped && includeTasks) ? changedFunctionScope(dfGroupModel, null, g.fnIds, isNode, pathFilter, { fallbackCallers: true }) : null;
+            // 为跨函数数据流对端补齐上游 TASK / 调用链，并限制其上游中转节点不带出无关兄弟调用边。
+            if (includeTasks && includeDataflow && !variableOnly && peers.length) {
+              const peerSet = new Set(peers);
+              const baseCountIds = new Set([...g.fnIds, ...g.contextIds, ...(trace?.taskRoots || []), ...(trace?.functionIds || [])].filter(withinGroup));
+              const addedPeerRoots = new Set();
+              const addedPeerChain = new Set();
+              const protectedPeerTargets = new Set([...g.fnIds, ...peers, ...(trace?.taskRoots || [])]);
+              for (const peer of peers) {
+                if (!g.contextIds.includes(peer)) continue;
+                let peerTrace;
+                try {
+                  peerTrace = changedFunctionScope(dfGroupModel, null, [peer], isNode, pathFilter, { fallbackCallers: true });
+                } catch {
+                  contextTruncated = true;
+                  continue;
+                }
+                const nextRoots = [...peerTrace.taskRoots].filter(withinGroup);
+                const nextChain = [...peerTrace.functionIds].filter(id => withinGroup(id) && !peerSet.has(id));
+                const nextAll = new Set([...baseCountIds, ...addedPeerRoots, ...addedPeerChain, ...nextRoots, ...nextChain]);
+                if (nextAll.size > MAX_CANVAS_BATCH) {
+                  contextTruncated = true;
+                  continue;
+                }
+                for (const id of nextRoots) {
+                  addedPeerRoots.add(id);
+                  protectedPeerTargets.add(id);
+                }
+                for (const id of nextChain) addedPeerChain.add(id);
+                mergeTaskTargets(g.peerTargets, peerTrace.taskTargets, protectedPeerTargets);
+              }
+              for (const id of protectedPeerTargets) g.peerTargets.delete(id);
+              g.peerRoots = [...addedPeerRoots];
+              g.peerChainFns = [...addedPeerChain].filter(id => !addedPeerRoots.has(id));
+            }
+            if (!grouped) continue;
             if (fromGit && trace) {
               g.taskTargets = trace.taskTargets;
               for (const id of g.contextIds) g.taskTargets.delete(id);
+              mergeTaskTargets(g.taskTargets, g.peerTargets, new Set([...g.fnIds, ...g.contextIds, ...trace.taskRoots, ...g.peerRoots]));
             }
-            const roots = [...(trace?.taskRoots || [])].filter(withinGroup);
+            const roots = [...new Set([...(trace?.taskRoots || []), ...g.peerRoots])].filter(withinGroup);
             g.roots = roots.length ? roots : g.fnIds;
-            g.functions = [...new Set([...(trace?.functionIds || g.fnIds), ...g.contextIds])]
+            g.functions = [...new Set([...(trace?.functionIds || g.fnIds), ...g.contextIds, ...g.peerChainFns])]
               .filter(id => withinGroup(id) && !g.roots.includes(id));
             if (g.roots.length + g.functions.length > MAX_CANVAS_BATCH) {
               if (custom) return { ok: false, error: '分组超过 80 个函数：' + g.name };
@@ -6072,6 +6173,7 @@ export const server = http.createServer(async (req, res) => {
           const activeGroup = grouped ? active : null;
           const activeFnsForCanvas = active.fnIds;
           const activeVarsForCanvas = active.varIds;
+          const activeNonGroupFns = [...new Set([...active.contextIds, ...active.peerChainFns])];
           const composePayload = pureVars
             ? { mode: 'add', roots: currentPage.roots.slice(0, 1), changedFunctionIds: [], vars: varIds, up: 0, down: 0, reason: reason || tr('reason.addVars') }
             : {
@@ -6080,7 +6182,12 @@ export const server = http.createServer(async (req, res) => {
               ...(includePaths.length ? { includePaths } : {}),
               ...(excludePaths.length ? { excludePaths } : {}),
               ...(grouped ? { roots: active.roots, functionIds: active.functions, changedFunctionIds: [] }
-                : includeTasks ? { changedFunctionIds: activeFnsForCanvas, functionIds: active.contextIds, fallbackCallers: true }
+                : includeTasks ? {
+                  changedFunctionIds: activeFnsForCanvas,
+                  ...(active.peerRoots.length ? { roots: active.peerRoots } : {}),
+                  functionIds: activeNonGroupFns,
+                  fallbackCallers: true,
+                }
                 : { roots: activeFnsForCanvas, functionIds: active.contextIds, changedFunctionIds: [] }),
               vars: activeVarsForCanvas,
               up: custom ? 0 : up,
@@ -6089,9 +6196,16 @@ export const server = http.createServer(async (req, res) => {
             };
           let composed;
           let fallbackNote = '';
-          const composeOptions = { chatClientId, excludePaths, ...(fromGit && { excludeColorPaths, selectedFiles: chosenFiles,
-            includeNewCalls, includeDataflow, fromGit, groupTargets: active.taskTargets,
-            existingFunctions: mode === 'add' ? visibleNodeIds(currentPage) : null }) };
+          const composeOptions = {
+            chatClientId,
+            excludePaths,
+            ...(active.peerTargets?.size ? { peerTargets: active.peerTargets } : {}),
+            ...(fromGit && {
+              excludeColorPaths, selectedFiles: chosenFiles,
+              includeNewCalls, includeDataflow, fromGit, groupTargets: active.taskTargets,
+              existingFunctions: mode === 'add' ? visibleNodeIds(currentPage) : null,
+            }),
+          };
           try {
             composed = compose(composePayload, composeOptions);
           } catch (err) {
@@ -6273,7 +6387,8 @@ export const server = http.createServer(async (req, res) => {
             editable: !COMPARISON,
             ...(fromGit && { ...gitRangeOf(gitComparison), ...(!COMPARISON && { colored }),
               ...(excludeColorPaths.length && { excludeColorPaths }), ...(chosenFiles.length && { selectedFiles: chosenFiles }) }),
-            ...(fromGit && { includeNewCalls, includeDataflow, ...listPage('downstreamIds', [...new Set(scopes.flatMap(g => g.callees))].filter(id => placed.has(id)), 80) }),
+            ...((fromGit || includeDataflow || args.includeDataflow !== undefined) && { includeDataflow }),
+            ...(fromGit && { includeNewCalls, ...listPage('downstreamIds', [...new Set(scopes.flatMap(g => g.callees))].filter(id => placed.has(id)), 80) }),
             ...(contextTruncated && { contextTruncated: true, contextNote: tr('git.contextLimit') }),
             addedCount: addedIds.length,
             addedNames: [...new Set(addedNames)].slice(0, 30),
