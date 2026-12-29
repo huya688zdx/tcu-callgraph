@@ -1322,6 +1322,22 @@ function periodDetail(node) {
   </details>`;
 }
 
+const EDGES_BATCH_THRESHOLD = 80;
+const EDGES_INITIAL_BATCH = 40;
+const EDGES_STEP_BATCH = 60;
+let activeEdgesPump = null;
+let edgesScrollBound = false;
+
+function bindEdgesScroll() {
+  if (edgesScrollBound) return;
+  const scroller = els.edges?.closest('#right');
+  if (!scroller) return;
+  edgesScrollBound = true;
+  scroller.addEventListener('scroll', () => {
+    if (activeEdgesPump) activeEdgesPump();
+  }, { passive: true });
+}
+
 async function renderDetail(id, boxDetail = null, { notifySelection = true } = {}) {
   clearDataflow();
   state.hoverRelation = null;
@@ -1340,6 +1356,7 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
     if (notifySelection && (target || !state.selectedEdge)) publishAiSelection(target ? nodeAiDetail(target) : boxDetail);
     return;
   }
+  activeEdgesPump = null;
   const my = ++detailSeq;
   if (notifySelection && (target || !state.selectedEdge)) publishAiSelection(target ? nodeAiDetail(target) : boxDetail);
   syncDetailSections(isFn);
@@ -1452,7 +1469,9 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
         if (missing) return handleFunctionViewAction(direction, id);
         const dir = direction === 'up' ? 'in' : 'out';
         els.edges.querySelector('.call-group-heading.' + dir)?.scrollIntoView({ block: 'nearest' });
+        let animCount = 0;
         for (const row of els.edges.querySelectorAll('[data-rel-dir="' + dir + '"]')) {
+          if (++animCount > 40) break;
           row.animate([{ backgroundColor: '#CFE5FB' }, { backgroundColor: 'transparent' }], 1600);
         }
       });
@@ -1501,15 +1520,64 @@ async function renderDetail(id, boxDetail = null, { notifySelection = true } = {
   const outTitle = sites < outE.length
     ? t('edge.outTargets', { n: sites, targets: new Set(outE.map(e => e.to)).size })
     : t('edge.calls', { n: sites });
-  els.edges.innerHTML =
-    (inE.length
-      ? `<div class="call-group-heading in">${t('edge.calledBy', { n: countPeers(inE, 'from') })}</div>` +
-        inE.map((e) => item(e, 'in')).join('')
-      : '') +
+  const totalRows = inE.length + outE.length;
+  if (!totalRows) {
+    els.edges.innerHTML = `<div class="empty">${t('empty.noEdges')}</div>`;
+  } else if (totalRows <= EDGES_BATCH_THRESHOLD) {
+    // 小列表保持一次同步全量渲染，行为与原实现完全一致
+    els.edges.innerHTML =
+      (inE.length
+        ? `<div class="call-group-heading in">${t('edge.calledBy', { n: countPeers(inE, 'from') })}</div>` +
+          inE.map((e) => item(e, 'in')).join('')
+        : '') +
+        (outE.length
+          ? `<div class="call-group-heading out">${outTitle}</div>` +
+            outE.map((e) => item(e, 'out')).join('')
+          : '');
+  } else {
+    // 高扇入/高扇出函数（如公共库函数）按需分批追加，标题仍显示精确总人数
+    els.edges.innerHTML =
+      (inE.length
+        ? `<div class="call-group-heading in">${t('edge.calledBy', { n: countPeers(inE, 'from') })}</div><div class="edge-group" data-dir="in"></div>`
+        : '') +
       (outE.length
-        ? `<div class="call-group-heading out">${outTitle}</div>` +
-          outE.map((e) => item(e, 'out')).join('')
-        : '') || `<div class="empty">${t('empty.noEdges')}</div>`;
+        ? `<div class="call-group-heading out">${outTitle}</div><div class="edge-group" data-dir="out"></div>`
+        : '');
+    const groups = [];
+    if (inE.length) groups.push({ el: els.edges.querySelector('.edge-group[data-dir="in"]'), list: inE, dir: 'in', index: 0 });
+    if (outE.length) groups.push({ el: els.edges.querySelector('.edge-group[data-dir="out"]'), list: outE, dir: 'out', index: 0 });
+    const appendBatch = (g, count) => {
+      const end = Math.min(g.list.length, g.index + count);
+      if (end <= g.index) return false;
+      let html = '';
+      for (let i = g.index; i < end; i++) html += item(g.list[i], g.dir);
+      g.index = end;
+      g.el.insertAdjacentHTML('beforeend', html);
+      return true;
+    };
+    for (const g of groups) appendBatch(g, EDGES_INITIAL_BATCH);
+    if (groups.some((g) => g.index < g.list.length)) {
+      const scroller = els.edges.closest('#right');
+      const pump = () => {
+        if (my !== detailSeq || activeEdgesPump !== pump) return;
+        const bottomLimit = scroller
+          ? scroller.getBoundingClientRect().bottom + 420
+          : window.innerHeight + 420;
+        for (const g of groups) {
+          if (g.index >= g.list.length) continue;
+          let guard = 0;
+          while (g.index < g.list.length && guard < 4 && g.el.getBoundingClientRect().bottom <= bottomLimit) {
+            appendBatch(g, EDGES_STEP_BATCH);
+            guard++;
+          }
+          if (g.index < g.list.length) break;
+        }
+        if (groups.every((g) => g.index >= g.list.length)) activeEdgesPump = null;
+      };
+      activeEdgesPump = pump;
+      bindEdgesScroll();
+    }
+  }
 }
 
 /** 对方是几个函数。同一处调用的几个候选（各车型各有实现，或看不出是哪一份）按一个算。 */

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { labelObstacles } from '../src/core/labels.js';
+import { RouteIndex, tickAt } from '../src/core/route-index.js';
 import { Layer } from '../web/lib/layer-cache.js';
 import { launchServer } from '../scripts/lib/server.mjs';
 import { launchCdp, resolveChromePath } from '../scripts/lib/cdp.mjs';
@@ -223,4 +224,171 @@ test('1800 全局变量合成工程：点击空白/节点无长任务且搜索�
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await cdp.waitFor(`document.querySelector('#vars .var-row')?.dataset.id?.includes('g_Sig_1799')`, { timeoutMs: 5000 });
+});
+
+test('RouteIndex.price 竖向行优先与朴素参考逐格等价，hasForeignLane 与 foreignLanes 严格一致', () => {
+  const index = new RouteIndex({ minX: 0, maxX: 500, minY: 0, maxY: 500 }, { scored: true });
+  const edges = [
+    { from: 'a', to: 'b', kind: 'direct', points: [[10, 50], [400, 50], [400, 300]] },
+    { from: 'c', to: 'd', kind: 'var', points: [[50, 20], [50, 400], [200, 400]] },
+    { from: 'e', to: 'f', kind: 'direct', points: [[0, 120], [350, 120]] },
+    { from: 'g', to: 'h', kind: 'direct', points: [[100, 0], [100, 450]] },
+    { from: 'i', to: 'j', kind: 'var', points: [[150, 50], [150, 350]] },
+    { from: 'k', to: 'l', kind: 'direct', points: [[250, 80], [450, 80], [450, 450]] },
+  ];
+  edges.forEach((e) => index.add(e));
+
+  const xs = Float64Array.from([0, 25, 50, 75, 100, 150, 200, 250, 300, 350, 400, 450, 500]);
+  const ys = Float64Array.from([0, 20, 50, 80, 120, 200, 300, 350, 400, 450, 500]);
+  const W = xs.length, H = ys.length;
+  const makeGrid = () => ({
+    W, H, xs, ys,
+    right: new Float64Array(W * H),
+    down: new Float64Array(W * H),
+    passRow: new Float64Array(W * H),
+    passColumn: new Float64Array(W * H),
+  });
+  const got = makeGrid();
+  const ref = makeGrid();
+  const style = 0, toll = 100;
+  index.price(got, style, toll);
+
+  // 朴素逐格参考实现（含交叉收费、同样式减价与已有线退费）
+  const refPriceLines = (axis, lines, m, across, ticks, n, along, step, pass) => {
+    const min = ticks[0], max = ticks[n - 1], crossing = 1 - axis, busy = index.busy[crossing], last = index.slot(crossing, max);
+    const crossedList = [];
+    for (let b = 0; b < busy.length && busy[b] <= last; b++) {
+      const runs = index.union(crossing, busy[b]);
+      for (let r = 0; r < runs.length; r += 3) {
+        const x = runs[r], lo = runs[r + 1], hi = runs[r + 2];
+        if (hi <= lines[0] || lo >= lines[m - 1]) continue;
+        let i = 0;
+        while (i + 1 < n && ticks[i + 1] <= x + 1e-6) i++;
+        if (ticks[i] > x + 1e-6) continue;
+        const isPass = x - ticks[i] < 1e-6;
+        for (let j = 0; j < m; j++) {
+          if (lines[j] > lo && lines[j] < hi) (isPass ? pass : step)[j * across + i * along] += toll;
+        }
+        crossedList.push([x, lo, hi, isPass ? 2 * i + 1 : 2 * i]);
+      }
+    }
+    for (let j = 0; j < m; j++) {
+      const at = lines[j], slot = index.slot(axis, at);
+      if (!index.slots[axis][slot]?.length) continue;
+      index.discount(axis, at, ticks, n, j * across, along, step, style);
+      const runs = index.union(axis, slot);
+      for (let r = 0; r < runs.length; r += 3) {
+        const lo = runs[r + 1], hi = runs[r + 2];
+        if (Math.abs(runs[r] - at) >= 1e-6 || hi <= min || lo >= max) continue;
+        for (const [x, clo, chi, cat] of crossedList) {
+          if (x > lo && x < hi && at > clo && at < chi) {
+            (cat & 1 ? pass : step)[j * across + (cat >> 1) * along] -= toll;
+          }
+        }
+      }
+    }
+  };
+  refPriceLines(0, ys, H, W, xs, W, 1, ref.right, ref.passRow);
+  refPriceLines(1, xs, W, 1, ys, H, W, ref.down, ref.passColumn);
+
+  for (const key of ['right', 'passRow', 'down', 'passColumn']) {
+    for (let i = 0; i < W * H; i++) {
+      assert.ok(Math.abs(got[key][i] - ref[key][i]) < 1e-9, `${key}[${i}] 期望 ${ref[key][i]}，实际 ${got[key][i]}`);
+    }
+  }
+
+  // 验证 hasForeignLane 与 foreignLanes(...).length > 0 在多组查询上完全一致
+  let seed = 42;
+  const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let q = 0; q < 200; q++) {
+    const axis = q & 1;
+    const at = Math.floor(rand() * 500);
+    const lo = Math.floor(rand() * 400);
+    const hi = lo + Math.floor(rand() * 200);
+    const reach = [0.5, 10, 26, 60][q % 4];
+    const qStyle = q % 2;
+    const self = q % 5 === 0 ? 0 : -2;
+    const expected = index.foreignLanes(axis, at, lo, hi, reach, qStyle, self).length > 0;
+    const actual = index.hasForeignLane(axis, at, lo, hi, reach, qStyle, self);
+    assert.equal(actual, expected, `q=${q} axis=${axis} at=${at} [${lo},${hi}] reach=${reach}`);
+  }
+  assert.ok(tickAt(xs, W, 150) === 5);
+});
+
+test('高扇入公共函数点击详情无长任务、标题人数完整且支持滚动按需追加', { skip: !hasChrome }, async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-fanin-perf-test-'));
+  const srcDir = path.join(workDir, 'src');
+  let server = null;
+  let cdp = null;
+  t.after(async () => {
+    if (cdp) await cdp.close().catch(() => {});
+    if (server) await server.close().catch(() => {});
+    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* 忽略清理错误 */ }
+  });
+
+  execFileSync(process.execPath, [
+    GEN_TCU, srcDir, '--modules', '36', '--files', '8', '--fns', '10', '--vehicles', '2', '--seed', '1',
+  ], { stdio: 'ignore' });
+
+  server = await launchServer({ target: srcDir, timeoutMs: 60000 });
+  cdp = await launchCdp({ url: `${server.baseUrl}/`, width: 1400, height: 950, timeoutMs: 60000 });
+  await cdp.waitFor('!!(window.__cg && window.__cg.view)', { timeoutMs: 60000 });
+
+  await cdp.evaluate(`(async () => {
+    const { hooks } = await import('/lib/hooks.js');
+    await hooks.loadView(['common/os/os_task.c::main'], { up: 0, down: 3, nav: false, fitOnLoad: true });
+  })()`);
+  await cdp.waitFor('window.__cg.view.nodes.length > 20', { timeoutMs: 30000 });
+
+  const result = await cdp.evaluate(`(async () => {
+    const { api } = await import('/lib/api.js');
+    const { renderDetail } = await import('/lib/panels.js');
+    const { state } = await import('/lib/state.js');
+    const mul = window.__cg.view.nodes.find((n) => n.name === 'Lib_Fixmath_Mul');
+    const other = window.__cg.view.nodes.find((n) => n.name !== 'Lib_Fixmath_Mul' && n.kind !== 'var');
+    const data = await api.node(mul.id);
+    const inCallCount = (data.inEdges || []).filter((e) => e.kind !== 'var' && e.kind !== 'dataflow' && !e.kind?.startsWith('df-')).length;
+
+    const longTasks = [];
+    const po = new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) longTasks.push(e.duration);
+    });
+    po.observe({ type: 'longtask', buffered: false });
+
+    state.selected = other.id;
+    await renderDetail(other.id);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    const t0 = performance.now();
+    state.selected = mul.id;
+    await renderDetail(mul.id);
+    const handlerMs = performance.now() - t0;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    po.disconnect();
+
+    const heading = document.querySelector('#edges .call-group-heading.in')?.textContent || '';
+    const initialRows = document.querySelectorAll('#edges .edge-item').length;
+    const scroller = document.getElementById('right');
+    scroller.scrollTop = scroller.scrollHeight;
+    scroller.dispatchEvent(new Event('scroll'));
+    await new Promise((r) => requestAnimationFrame(r));
+    const afterScrollRows = document.querySelectorAll('#edges .edge-item').length;
+
+    // 切回小扇入函数，确认保持无 .edge-group 的同步全量渲染
+    state.selected = other.id;
+    await renderDetail(other.id);
+    const smallGrouped = Boolean(document.querySelector('#edges .edge-group'));
+    const smallRows = document.querySelectorAll('#edges .edge-item').length;
+
+    return { inCallCount, handlerMs, longTasks, heading, initialRows, afterScrollRows, smallGrouped, smallRows };
+  })()`);
+
+  assert.ok(result.inCallCount >= 300, `期望 Lib_Fixmath_Mul 被调用 >= 300 次，实际 ${result.inCallCount}`);
+  assert.ok(result.handlerMs < 50, `高扇入详情 renderDetail handler 应 < 50ms，实际 ${result.handlerMs.toFixed(2)}ms`);
+  assert.equal(result.longTasks.length, 0, `不应出现 >50ms 长任务，实际: ${JSON.stringify(result.longTasks)}`);
+  assert.ok(/\d{3,}/.test(result.heading), `组标题应包含完整调用方数量，实际: ${result.heading}`);
+  assert.ok(result.initialRows > 0 && result.initialRows <= 60, `首屏应按需渲染 <= 60 条，实际 ${result.initialRows}`);
+  assert.ok(result.afterScrollRows > result.initialRows, `滚动 #right 后应追加新行，实际 ${result.initialRows} -> ${result.afterScrollRows}`);
+  assert.equal(result.smallGrouped, false, '小扇入函数不应启用 .edge-group 分批容器');
+  assert.ok(result.smallRows > 0, '小扇入函数应正常渲染调用关系');
 });

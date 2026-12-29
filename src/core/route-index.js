@@ -344,9 +344,13 @@ export class TitleIndex {
       const l = rects[k], r = rects[k + 1], t = rects[k + 2], b = rects[k + 3];
       if (minX >= r || maxX <= l || minY >= b || maxY <= t) continue;
       const c0 = Math.max(0, tickAt(xs, W, l) - 1), r0 = Math.max(0, tickAt(ys, H, t) - 1);
-      for (let j = r0; j < H && ys[j] < b; j++) for (let i = c0; i < W && xs[i] < r; i++) {
-        if (i + 1 < W && ys[j] > t) right[j * W + i] += rate * Math.max(0, Math.min(xs[i + 1], r) - Math.max(xs[i], l));
-        if (j + 1 < H && xs[i] > l) down[j * W + i] += rate * Math.max(0, Math.min(ys[j + 1], b) - Math.max(ys[j], t));
+      for (let j = r0; j < H && ys[j] < b; j++) {
+        const rowBase = j * W, yj = ys[j], ygt = yj > t, dy = j + 1 < H ? Math.max(0, Math.min(ys[j + 1], b) - Math.max(yj, t)) : 0;
+        for (let i = c0; i < W && xs[i] < r; i++) {
+          const xi = xs[i];
+          if (i + 1 < W && ygt) right[rowBase + i] += rate * Math.max(0, Math.min(xs[i + 1], r) - Math.max(xi, l));
+          if (dy > 0 && xi > l) down[rowBase + i] += rate * dy;
+        }
       }
     }
   }
@@ -726,6 +730,20 @@ export class RouteIndex {
     return found;
   }
 
+  /** 是否存在与 [lo, hi] 重叠、离 at 不超过 reach 的其他样式平行线段（零数组分配） */
+  hasForeignLane(axis, at, lo, hi, reach, style, self = -2, exempt = null) {
+    for (let s = this.slot(axis, at - reach), end = this.slot(axis, at + reach); s <= end; s++) {
+      const list = this.slots[axis][s];
+      if (list === undefined) continue;
+      for (let i = 0; i < list.length; i++) {
+        const k = list[i];
+        if (this.use[k] & OVERLAP && this.style[k] !== style && this.owner[k] !== self && !exempt?.has(this.owner[k]) && Math.abs(this.at[k] - at) <= reach &&
+            Math.min(hi, this.hi[k]) > Math.max(lo, this.lo[k])) return true;
+      }
+    }
+    return false;
+  }
+
   // ---- 计分查询：画上这条折线会怎样；它自己若已登记，要先撤下 ----
 
   endsKey(points, style) {
@@ -869,13 +887,14 @@ export class RouteIndex {
 
   /** axis 方向的 m 条坐标线，被 n 个刻度切成段；第 j 条线第 i 段的价在 step[j * across + i * along] */
   priceLines(axis, lines, m, across, ticks, n, along, step, pass, style, toll) {
-    const min = ticks[0], max = ticks[n - 1], first = lines[0], end = lines[m - 1], size = (m + 1) * n * 2;
-    if (tolls.length < size) tolls = new Float64Array(2 * size);
-    tolls.fill(0, 0, size);
+    const min = ticks[0], max = ticks[n - 1], first = lines[0], end = lines[m - 1];
+    const rowStride = 2 * n;
+    const colStride = 2 * (m + 1);
+    const size = axis ? n * colStride : (m + 1) * rowStride;
 
     // 一条已画的线与连续的几条坐标线相交：只在首尾记一笔，最后顺着坐标线的次序累加
     const { x: X, lo: LO, hi: HI, at: AT } = crossed, crossing = 1 - axis, busy = this.busy[crossing], last = this.slot(crossing, max);
-    let count = 0, i = 0;
+    let count = 0, i = 0, minFrom = m, minI = n, maxI = -1;
     for (let b = firstFrom(busy, this.slot(crossing, min)); b < busy.length && busy[b] <= last; b++) {
       const runs = this.union(crossing, busy[b]);
       effort.lines += runs.length / 3;
@@ -890,28 +909,62 @@ export class RouteIndex {
         if (lines[from] <= lo) from++;
         if (lines[to] < hi) to++;
         if (from >= to) continue;
+        if (count === 0) {
+          if (tolls.length < size) tolls = new Float64Array(2 * size);
+          tolls.fill(0, 0, size);
+        }
         // 正好落在刻度上的算直穿格点，记在单数位
-        const at = x - ticks[i] >= 1e-6 ? 2 * i : 2 * i + 1;
-        tolls[2 * n * from + at] += toll;
-        tolls[2 * n * to + at] -= toll;
+        const atBit = x - ticks[i] >= 1e-6 ? 0 : 1;
+        const at = 2 * i + atBit;
+        if (axis) {
+          // 竖向改为行优先差分布局，累加阶段按行顺序写 down/passColumn，避免跨步长 W 缓存失效
+          if (i < minI) minI = i;
+          if (i > maxI) maxI = i;
+          const base = i * colStride + atBit;
+          tolls[base + 2 * from] += toll;
+          tolls[base + 2 * to] -= toll;
+        } else {
+          if (from < minFrom) minFrom = from;
+          tolls[rowStride * from + at] += toll;
+          tolls[rowStride * to + at] -= toll;
+        }
         X[count] = x;
         LO[count] = lo;
         HI[count] = hi;
         AT[count++] = at;
       }
     }
-    for (let j = 0, t = 0; j < m; j++) for (let k = 0; k < n; k++, t += 2) {
-      const cell = j * across + k * along;
-      step[cell] += tolls[t];
-      pass[cell] += tolls[t + 1];
-      tolls[t + 2 * n] += tolls[t];
-      tolls[t + 2 * n + 1] += tolls[t + 1];
+    if (count > 0) {
+      if (axis) {
+        for (let k = minI; k <= maxI; k++) {
+          let t = k * colStride, acc0 = 0, acc1 = 0;
+          const rowBase = k * along;
+          for (let j = 0; j < m; j++, t += 2) {
+            acc0 += tolls[t];
+            acc1 += tolls[t + 1];
+            step[rowBase + j] += acc0;
+            pass[rowBase + j] += acc1;
+          }
+        }
+      } else {
+        for (let j = minFrom, t = minFrom * rowStride; j < m; j++) {
+          const rowBase = j * across;
+          for (let k = 0; k < n; k++, t += 2) {
+            const t0 = tolls[t], t1 = tolls[t + 1];
+            step[rowBase + k] += t0;
+            pass[rowBase + k] += t1;
+            tolls[t + rowStride] += t0;
+            tolls[t + rowStride + 1] += t1;
+          }
+        }
+      }
     }
 
     for (let j = 0; j < m; j++) {
       const at = lines[j], slot = this.slot(axis, at);
       if (!this.slots[axis][slot]?.length) continue;
       this.discount(axis, at, ticks, n, j * across, along, step, style);
+      if (count === 0) continue;
       // 沿着已有的线走时，它的交点早就在画面上，收过的退回
       const runs = this.union(axis, slot);
       for (let r = 0; r < runs.length; r += 3) {

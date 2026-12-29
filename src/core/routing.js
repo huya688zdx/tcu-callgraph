@@ -456,26 +456,44 @@ function routeThroughGaps(it, starts, goals, { obstacles, routes, self, exempt =
   if (!starts.length || !goals.length) return null;
   const whole = ({ start, goal, points }) => collapse([start.port, ...points, goal.port]);
   // 压住了别的线，就把那一带的平行线都当障碍重找。范围每轮加倍：一捆线并排时，一条一条地让要找几十遍。
-  const avoided = new Set();
+  // 与原 avoided.has(lane.join()) 100% 语义等价，但用数字数组去重消除字符串分配
+  const avoided = [new Map(), new Map()];
+  const seenLane = (axis, at, lo, hi) => {
+    const list = avoided[axis].get(at);
+    if (!list) {
+      avoided[axis].set(at, [lo, hi]);
+      return false;
+    }
+    for (let i = 0; i < list.length; i += 2) {
+      if (list[i] === lo && list[i + 1] === hi) return true;
+    }
+    list.push(lo, hi);
+    return false;
+  };
   let reach = SPACING;
   const clashes = (route) => {
     const points = whole(route), lanes = [];
     if (!foreignOverlap({ routes, self, exempt }, it, points)) return lanes;
     for (let i = 1; i < points.length; i++) {
       const p = points[i - 1], q = points[i], axis = p[1] === q[1] ? 0 : 1, at = q[1 - axis], lo = Math.min(p[axis], q[axis]), hi = Math.max(p[axis], q[axis]);
-      if (!routes.foreignLanes(axis, at, lo, hi, 0.5, it.style, self, exempt).length) continue;
+      if (!routes.hasForeignLane(axis, at, lo, hi, 0.5, it.style, self, exempt)) continue;
       const bundle = routes.foreignLanes(axis, at, lo, hi, reach, it.style, self, exempt), known = lanes.length;
-      for (const lane of bundle) {
-        const key = lane.join();
-        if (avoided.has(key)) continue;
-        avoided.add(key);
-        lanes.push([...lane, []]);
+      const ats = new Set();
+      for (let b = 0; b < bundle.length; b++) {
+        const lane = bundle[b];
+        ats.add(lane[1]);
+        if (seenLane(lane[0], lane[1], lane[2], lane[3])) continue;
+        lanes.push([lane[0], lane[1], lane[2], lane[3], []]);
       }
       // 整捆只在两侧各开几条通道，网格不随捆里的条数变大
       const free = (sign) => {
         const spots = [];
         for (let spot = at + sign * SPACING; spots.length < BESIDE; spot += sign * SPACING) {
-          if (!bundle.some((lane) => Math.abs(lane[1] - spot) < SPACING * 0.8)) spots.push(spot);
+          let blocked = false;
+          for (const lat of ats) {
+            if (Math.abs(lat - spot) < SPACING * 0.8) { blocked = true; break; }
+          }
+          if (!blocked) spots.push(spot);
         }
         return spots;
       };
