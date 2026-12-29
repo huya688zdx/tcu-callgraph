@@ -12,7 +12,6 @@ import { textWidth } from './layout-metrics.js';
 import { numberedCallLabel } from './labels.js';
 
 export const ROW = -1, COL = -2, END = -3;
-export const FOLD_FROM = 6;
 
 export const isReverseFlow = (e) => (e.kind === 'var' || e.kind === 'df-read') && e.via === '读';
 export const flowSource = (e) => isReverseFlow(e) ? e.to : e.from;
@@ -153,18 +152,18 @@ export function canvasModel(nodes, edges, { group = true, paths = null } = {}) {
   return { nodes, n, boxes, B, owner, slot, S, T, Q, R, C, out, incoming, touch, pairs, group };
 }
 
-/** 只横排覆盖全部同级子框的短链。touch 已按实际流向投影到最近公共父框，-1 表示框外。 */
+/** 识别覆盖全部同级子框的串行链。touch 已按实际流向投影到最近公共父框，-1 表示框外。 */
 export function serialRows({ group, boxes, touch, n }) {
   const rows = new Map();
   if (!group) return rows;
   boxes.forEach(({ id, file, kids }, b) => {
-    if (file || kids.length < 2 || kids.length >= FOLD_FROM) return;
+    if (file || kids.length < 2) return;
     const next = new Map(), prev = new Map(), links = touch[b];
     for (let i = 0; i < links.length; i += 3) {
       const s = links[i + 1], t = links[i + 2];
-      // 同一对框之间可有多条边。外部边只允许从链头进入或从链尾离开。
-      if (s >= 0 && next.has(s) && next.get(s) !== t) return;
-      if (t >= 0 && prev.has(t) && prev.get(t) !== s) return;
+      // 同一对端点的重复调用已在建模时合并。多个函数汇入同一个兄弟框仍是汇合。
+      // 框外的边只能从链头进入或从链尾离开。
+      if ((s >= 0 && next.has(s)) || (t >= 0 && prev.has(t))) return;
       if (s >= 0) next.set(s, t);
       if (t >= 0) prev.set(t, s);
     }
@@ -643,8 +642,6 @@ const optionsOf = (p, b) => p.m.boxes[b].kids.map(id => id < p.m.n ? plain(p.W[i
 /** 子项不多时，沿先后顺序逐段合并：每一段或并排或叠放，按段与段之间的真实连线计价。 */
 function sliceShapes(p, b, seq, local) {
   const k = seq.length, all = optionsOf(p, b), gx = p.gapX(b), gy = p.gapY(b), { below, above } = p.tune, { links } = local;
-  // 明确串行时只允许横向合并，仍比较每个子框内部的不同排法。
-  const minRow = p.rows?.has(p.m.boxes[b].id) ? 1 : 0;
   const at = new Int32Array(k);
   seq.forEach((slot, i) => { at[slot] = i; });
   const table = Array.from({ length: k }, (_, i) => {
@@ -657,7 +654,7 @@ function sliceShapes(p, b, seq, local) {
     const j = i + len - 1, shelf = new Shelf(p.price);
     for (let c = i; c < j; c++) {
       const cross = ends.filter(e => e.lo >= i && e.lo <= c && e.hi > c && e.hi <= j);
-      for (const u of table[i][c]) for (const v of table[c + 1][j]) for (let row = 1; row >= minRow; row--) {
+      for (const u of table[i][c]) for (const v of table[c + 1][j]) for (let row = 1; row >= 0; row--) {
         const dx = row ? u.w + gx : 0, dy = row ? 0 : u.h + gy;
         const w = row ? dx + v.w : Math.max(u.w, v.w), h = row ? Math.max(u.h, v.h) : dy + v.h;
         let cost = u.cost + v.cost;
@@ -1175,7 +1172,7 @@ export function refine(p, passes, tries = 0) {
   let J = p.total(), known = true;
   for (let b = 0; b < m.B; b++) {
     const k = m.boxes[b].kids.length, id = m.n + b;
-    if (k < 2 || p.rows?.has(m.boxes[b].id)) continue;
+    if (k < 2) continue;
     search.load(b);
     if (!search.improve(p.prog[b], k > tune.exhaustive ? tries : 0, passes)) continue;
     const before = p.prog[b], next = Array.from(search.cur.subarray(0, search.len)), w = p.W[id], h = p.H[id];
@@ -1199,7 +1196,6 @@ export function refine(p, passes, tries = 0) {
 export function placeCanvas(nodes, edges, { group = true, loose = 1, tune } = {}) {
   const wide = v => Math.round(v * loose);
   const p = new Placement(nodes, edges, { group, tune, space: { nodeX: wide(SPACE.nodeX), nodeY: wide(SPACE.nodeY), boxX: wide(SPACE.boxX), boxY: wide(SPACE.boxY) } });
-  p.rows = serialRows(p.m);
   solve(p);
   const { m, X, Y, W, H } = p, { n, boxes, owner } = m;
   const view = { nodes: nodes.map((node, i) => ({ ...node, x: X[i], y: Y[i], w: W[i], ...(group && { group: boxes[owner[i]].id }) })),

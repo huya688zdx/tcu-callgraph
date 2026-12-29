@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { layoutElk, validLayout } from '../src/core/layout-elk.js';
 import { routeLengthAndCrossings, textWidth } from '../src/core/layout-metrics.js';
 import { canvasModel, serialRows } from '../src/core/placement.js';
+import { openWorkspace } from './fixtures/workspace.js';
 
-test('同父目录或文件的串行链从左到右，嵌套、长标题和快速布局均保留连接顺序', async () => {
+test('同父目录或文件按实际尺寸选横排、纵排或折行，长标题和大图不拉成长条', async () => {
   for (const dir of [true, false]) for (const n of [2, 3, 5, 65]) {
     const count = Math.min(n, 5);
     const paths = Array.from({ length: count }, (_, i) =>
@@ -21,11 +22,51 @@ test('同父目录或文件的串行链从左到右，嵌套、长标题和快�
     assert.deepEqual(view.nodes.map(v => v.id).sort(), nodes.map(v => v.id).sort());
     const boxes = paths.map(path => (dir ? view.containers : view.groups).find(b => b.id === path));
     assert.ok(boxes.every(b => b.w >= textWidth(b.label)));
+    assert.ok(Math.max(view.width, view.height) / Math.min(view.width, view.height) < 1.6, JSON.stringify(boxes));
     for (let i = 1; i < count; i++) {
       const a = boxes[i - 1], b = boxes[i];
-      assert.ok(a.x + a.w <= b.x && a.y < b.y + b.h && b.y < a.y + a.h, JSON.stringify(boxes));
+      const sameRow = a.y < b.y + b.h && b.y < a.y + a.h;
+      const nextRow = b.y >= a.y + a.h && a.x < b.x + b.w && b.x < a.x + a.w;
+      assert.ok(sameRow || nextRow, JSON.stringify(boxes));
     }
+    if (n === 65) assert.ok(boxes.every((b, i) => !i || b.x >= boxes[i - 1].x + boxes[i - 1].w));
   }
+});
+
+test('点重新排版将竖长串行目录折成相邻的行，窄窗口看全部能容纳整图', async t => {
+  const names = [...'ABCDE'];
+  const extra = { 'outside/start.c': 'void Start(void) { Stage_A(); }' };
+  const positions = [['outside/start.c::Start', 70, 160]];
+  names.forEach((name, i) => {
+    const file = 'app/modules/' + name + '/step.c';
+    extra[file] = 'void Stage_' + name + '(void) { ' + (names[i + 1] ? 'Stage_' + names[i + 1] + '();' : '') + ' }';
+    positions.push([file + '::Stage_' + name, 284, 160 + i * 164]);
+  });
+  const ws = await openWorkspace(t, { bookmarks: false, extra });
+  if (!ws) return;
+  await ws.post('/api/page', { roots: ['outside/start.c::Start'], up: 0, down: 6, groupMode: 'file', positions });
+  const u = await ws.window();
+  await u.br.waitFor('window.__cg?.view?.nodes.length === 6');
+  const read = () => u.evaluate(`(() => {
+    const { view, cam } = window.__cg, rect = document.getElementById('cv').getBoundingClientRect();
+    const boxes = view.containers.filter(c => c.id.startsWith('app/modules/'));
+    return { cols: new Set(boxes.map(b => b.x)).size, rows: new Set(boxes.map(b => b.y)).size,
+      edges: view.edges.map(e => [e.from, e.to]).sort(), ratio: view.width / view.height,
+      fits: cam.x >= 0 && cam.y >= 0 && cam.x + view.width * cam.k <= rect.width + 1 && cam.y + view.height * cam.k <= rect.height + 1 };
+  })()`);
+  const before = await read();
+  assert.equal(before.cols, 1);
+  await u.click('#resetLayout');
+  await u.settle();
+  const after = await read();
+  assert.ok(after.cols > 1 && after.rows > 1 && after.ratio > 0.75 && after.ratio < 1.35);
+  assert.equal(after.edges.length, 5);
+  assert.deepEqual(after.edges, before.edges);
+  await u.br.send('Emulation.setDeviceMetricsOverride', { width: 480, height: 820, deviceScaleFactor: 1, mobile: false });
+  await u.settle();
+  await u.click('#fitView');
+  await u.settle();
+  assert.ok((await read()).fits);
 });
 
 test('串行判定合并重复边，按变量读写方向连接，拒绝分支、汇合、环路及借道框外的链', () => {
@@ -42,6 +83,8 @@ test('串行判定合并重复边，按变量读写方向连接，拒绝分支�
   const trio = nodes.slice(0, 3);
   assert.deepEqual(serialRows(canvasModel(trio, flow)).get('mod'), trio.map(n => n.file));
   assert.equal(serialRows(canvasModel(trio, flow, { group: false })).size, 0);
+  nodes.push({ id: 'y', file: 'mod/a.c' });
+  assert.equal(order(...chain, 'yb'), undefined, '同一文件的不同函数汇入下一个文件');
 });
 
 function network(access) {

@@ -1,5 +1,5 @@
 // 文件分组中，先确定函数的调用方向，再把共享变量放在实际访问点附近。
-import { callRank, FOLD_FROM, isDataEdge } from './placement.js';
+import { callRank, isDataEdge } from './placement.js';
 
 /**
  * 在格点上试排函数和变量。允许变量占两排函数之间的空位，优先让直接相邻的节点直连。
@@ -76,9 +76,45 @@ export function accessGrid(nodes, edges, vertical, gapX, gapY) {
   return best;
 }
 
+/** 试排串行子框。相邻行反向，换行的两端留在同一列，避免长回线穿过中间的框。 */
+export function serialGrid(items, order, gap) {
+  const byId = new Map(items.map(it => [it.ref.id, it]));
+  const sequence = order.map(id => byId.get(id));
+  const n = sequence.length;
+  let best;
+  for (let cols = 2; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const widths = Array(cols).fill(0), heights = Array(rows).fill(0);
+    const column = i => Math.floor(i / cols) % 2 ? cols - 1 - i % cols : i % cols;
+    sequence.forEach(({ width, height }, i) => {
+      const row = Math.floor(i / cols), col = column(i);
+      widths[col] = Math.max(widths[col], width);
+      heights[row] = Math.max(heights[row], height);
+    });
+    const w = widths.reduce((a, b) => a + b) + gap * (cols - 1);
+    const h = heights.reduce((a, b) => a + b) + gap * (rows - 1);
+    // 先用真实行高、列宽估计局部占地，整图布线后再与横排、纵排等方案比较。
+    const score = Math.max(w, h) + Math.sqrt(w * h) / 2;
+    if (best && best.score <= score) continue;
+    const pos = new Map();
+    let y = 0;
+    for (let r = 0; r < rows; r++) {
+      let x = 0;
+      for (let c = 0; c < cols; c++) {
+        const it = sequence[r * cols + (r % 2 ? cols - 1 - c : c)];
+        if (it) pos.set(it.id, { x: x + (widths[c] - it.width) / 2, y: y + (heights[r] - it.height) / 2 });
+        x += widths[c] + gap;
+      }
+      y += heights[r] + gap;
+    }
+    best = { w, h, pos, score };
+  }
+  return best;
+}
+
 /** 多条链并排时，将细长的文件序列分栏。每栏仍从上向下读，保留栏间的回行通道。 */
 export function fileColumns(items, links, gap, fromRight) {
-  if (items.length < FOLD_FROM || links.size !== items.length - 1) return;
+  if (items.length < 6 || links.size !== items.length - 1) return;
   const next = new Map(), targets = new Set(), byId = new Map(items.map(it => [it.id, it]));
   for (const { s, t } of links.values()) {
     if (next.has(s) || targets.has(t)) return;
