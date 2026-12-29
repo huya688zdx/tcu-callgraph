@@ -427,6 +427,43 @@ test('区间端点跟随勾选项，工作区可单选或跨过中间提交，�
   assert.deepEqual(pickedRange(history, [2], true), { baseRef: ':empty', targetRef: 'WORKTREE', excludeCommits: ['C', 'B'] });
 });
 
+test('端点净变化忽略中途改回的函数、变量和调用，跳过同步提交后可完全归零', async t => {
+  const { dir, write, post, one, draw, view } = await fixture(t, false);
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' });
+  const commit = (subject, files) => {
+    write(files);
+    git('add', '-A');
+    git('commit', '-qm', subject);
+  };
+  const pick = (indices, worktree = false) => pickedRange(
+    git('rev-list', 'HEAD').trim().split('\n').map(sha => ({ sha })), indices, worktree);
+  const check = async (refs, files, names) => {
+    const preview = await (await post('/api/git/selection-files', refs)).json();
+    assert.deepEqual(preview, { ok: true, files });
+    const query = await one('get_git_changes', refs, prompt);
+    assert.equal(query.ok, true, JSON.stringify(query));
+    assert.equal(query.noChanges, !files.length);
+    assert.deepEqual(query.changedFiles.map(f => f.file).sort(), files);
+    assert.deepEqual(query.changedFunctions.map(f => f.name).sort(), names);
+    assert.deepEqual(query.changedVars, []);
+    assert.deepEqual(query.addedCalls, []);
+  };
+  // 夹具的第二笔提交改了三个文件，新增 Added 和调用，同时改动了 g_state。
+  const before = Object.fromEntries(['app.c', 'lib/ctx.c', 'skip/extra.c'].map(file => [file, git('show', 'HEAD~1:' + file)]));
+  commit('sync', { 'external.c': 'void External(void) {}\n' });
+  commit('restore', before);
+  await check({ baseRef: 'HEAD~3', targetRef: 'HEAD' }, ['external.c'], ['External']);
+  await check(pick([0, 2]), [], []);
+  commit('net', { 'app.c': before['app.c'].replace('Local(void) {}', 'Local(void) { int i = 1; }') });
+  await check(pick([0, 1, 2, 3]), ['app.c', 'external.c'], ['External', 'Local']);
+  const selected = pick([0, 1, 3]);
+  await check(selected, ['app.c'], ['Local']);
+  assert.ok((await draw(selected)).ok);
+  assert.deepEqual(states(await view()), { Local: 'modified' });
+  write(before);
+  await check(pick([0, 1, 3], true), [], []);
+});
+
 async function mixedHistory(t, overlap = false) {
   const bench = await fixture(t, false);
   const git = (...args) => execFileSync('git', ['-C', bench.dir, '-c', 'user.name=t', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
