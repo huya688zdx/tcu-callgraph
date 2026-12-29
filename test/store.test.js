@@ -449,8 +449,16 @@ test('store：旧版本写出的 v6 库升级后一行不少，并可存草稿',
   old.close();
 
   store = openStore({ dbPath: file });
-  assert.equal(store.version, 10);
-  for (const row of before.bookmark) Object.assign(row, { positions: '[]', omitted: '[]', member_ids: null });
+  assert.equal(store.version, 11);
+  for (const row of before.bookmark) {
+    Object.assign(row, {
+      positions: '[]',
+      omitted: '[]',
+      member_ids: null,
+      description: '',
+      created_at_reliable: row.created_at < Date.UTC(2000, 0, 1) || (row.updated_at >= Date.UTC(2000, 0, 1) && row.created_at > row.updated_at + 60_000) ? 0 : 1,
+    });
+  }
   assert.deepEqual(dump(store.db), before);
   const id = before.project[0].id;
   assert.deepEqual(store.listDrafts(id), []);
@@ -490,7 +498,7 @@ test('store：草稿按画布存，互不顶替；删除书签后草稿仍在，
 
 test('store：v6 书签支持 hiddenVars / revision 乐观锁与 milestone / bookmarkId 事件过滤', (t) => {
   const s = tmpStore(t);
-  assert.equal(s.version, 10);
+  assert.equal(s.version, 11);
   const p = s.upsertProject({ path: PROJ_A, name: 'alpha' });
   const r1 = s.saveBookmark(p.id, { name: '链路A', roots: ['a.c::f1'], hiddenVars: ['var::v1'], vars: ['var::v2'] });
   assert.equal(r1.bookmark.revision, 1);
@@ -550,7 +558,7 @@ test('store：v9 升级保留旧书签的动态范围，成员列表区分缺省
   s.db.exec('ALTER TABLE bookmark DROP COLUMN member_ids; PRAGMA user_version = 9');
   s.close();
   s = openStore({ dbPath });
-  assert.equal(s.version, 10);
+  assert.equal(s.version, 11);
   assert.deepEqual(s.getBookmark(id, bookmark.id), bookmark);
   const updated = s.updateBookmarkById(id, bookmark.id, { memberIds: ['Task', 'A', 'Task'] }, 1).bookmark;
   assert.deepEqual(updated.memberIds, ['A', 'Task']);
@@ -570,7 +578,7 @@ test('store：v7 升级保留范围和版本，坐标独立保存、覆盖、清
   s.db.exec('ALTER TABLE bookmark DROP COLUMN positions; PRAGMA user_version = 7');
   s.close();
   s = openStore({ dbPath });
-  assert.equal(s.version, 10);
+  assert.equal(s.version, 11);
   assert.deepEqual(s.listBookmarks(id), [bookmark]);
   const positions = [['a.c::f1', 200.5, 301]];
   const write = (patch, rev) => s.updateBookmarkById(id, bookmark.id, patch, rev).bookmark;
@@ -580,10 +588,42 @@ test('store：v7 升级保留范围和版本，坐标独立保存、覆盖、清
   s.db.exec('ALTER TABLE bookmark DROP COLUMN omitted; PRAGMA user_version = 8');
   s.close();
   s = openStore({ dbPath });
-  assert.equal(s.version, 10);
+  assert.equal(s.version, 11);
   assert.equal(s.listBookmarks(id)[0].omitted, undefined);
   const omitted = ['e:a->b:5', 'n:a.c::b'];
   assert.deepEqual(write({ omitted }, 4).omitted, omitted);
   assert.deepEqual(write({ up: 3 }, 5).omitted, omitted);
   assert.equal(write({ omitted: [] }, 6).omitted, undefined);
+});
+
+test('store：v10 升级到 v11 固化异常 created_at，改名/更新/覆盖/导入均不洗白', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-v10-'));
+  const dbPath = path.join(dir, 'old.db');
+  let s = openStore({ dbPath });
+  t.after(() => { s.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); });
+  const { id } = s.upsertProject({ path: PROJ_A, name: 'alpha' });
+  const tBase = Date.UTC(2025, 5, 1, 10, 0);
+  const { bookmark: odd } = s.saveBookmark(id, { name: '异常时间', roots: ['a.c::f1'] });
+  s.db.prepare('UPDATE bookmark SET created_at = ?, updated_at = ? WHERE id = ?').run(tBase + 10 * 60_000, tBase, odd.id);
+  s.db.exec('ALTER TABLE bookmark DROP COLUMN description; ALTER TABLE bookmark DROP COLUMN created_at_reliable; PRAGMA user_version = 10');
+  s.close();
+
+  s = openStore({ dbPath });
+  assert.equal(s.version, 11);
+  assert.equal(s.db.prepare('SELECT created_at_reliable FROM bookmark WHERE id = ?').get(odd.id).created_at_reliable, 0);
+  assert.equal(s.getBookmark(id, odd.id).createdAt, null);
+  const renamed = s.renameBookmark(id, odd.id, '异常时间_改名', '改简介');
+  assert.equal(renamed.createdAt, null);
+  const updated = s.updateBookmarkById(id, odd.id, { roots: ['a.c::f2'] }, renamed.revision).bookmark;
+  assert.equal(updated.createdAt, null);
+  const overwritten = s.saveBookmark(id, { name: '异常时间_改名', roots: ['a.c::f3'] }).bookmark;
+  assert.equal(overwritten.createdAt, null);
+  const imported = s.saveBookmark(id, {
+    name: '导入异常时间',
+    roots: ['a.c::f4'],
+    createdAt: tBase + 10 * 60_000,
+    updatedAt: tBase,
+    fromImport: true,
+  }).bookmark;
+  assert.equal(imported.createdAt, null);
 });

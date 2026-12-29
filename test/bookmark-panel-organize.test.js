@@ -90,11 +90,14 @@ test('旧记录不可靠创建时间及缺时间戳导入书签均返回 null �
     db.close();
   }
 
-  // 会话导入缺少 createdAt 的旧书签，不得拿当前导入时间冒充
+  // 会话导入缺少 createdAt 或携带异常时间对（createdAt > updatedAt）的旧书签，均不得冒充
   const imp = await ws.post('/api/session/import', {
     format: 'tcu-callgraph-session',
     version: 1,
-    bookmarks: [{ name: '旧会话导入无时间', roots: [fn('adc_poll')], up: 0, down: 0 }],
+    bookmarks: [
+      { name: '旧会话导入无时间', roots: [fn('adc_poll')], up: 0, down: 0 },
+      { name: '导入异常时间对', roots: [fn('adc_poll')], up: 0, down: 0, createdAt: t2 + 10 * 60_000, updatedAt: t2 },
+    ],
   });
   assert.equal(imp.ok, true);
 
@@ -105,12 +108,33 @@ test('旧记录不可靠创建时间及缺时间戳导入书签均返回 null �
   assert.equal(byName['标记不可靠旧书签'].createdAt, null);
   assert.equal(byName['创建晚于更新异常'].createdAt, null);
   assert.equal(byName['旧会话导入无时间'].createdAt, null);
+  assert.equal(byName['导入异常时间对'].createdAt, null);
+
+  // 对「创建晚于更新异常」依次执行改名、原地更新、同名覆盖，绝不可因 updated_at 被刷新而洗白
+  const oddId = byName['创建晚于更新异常'].id;
+  const renamedOdd = await ws.post('/api/bookmarks/rename', { id: oddId, name: '创建晚于更新异常_改名', description: '仍应未知' });
+  assert.equal(renamedOdd.ok, true);
+  assert.equal(renamedOdd.bookmark.createdAt, null);
+  const updatedOdd = await ws.post('/api/bookmarks/update', { id: oddId, expectedRevision: renamedOdd.bookmark.revision, roots: [fn('diag_read')] });
+  assert.equal(updatedOdd.ok, true);
+  assert.equal(updatedOdd.bookmark.createdAt, null);
+  const overwrittenOdd = await ws.post('/api/bookmarks', { name: '创建晚于更新异常_改名', roots: [fn('shift_top')], up: 0, down: 0 });
+  assert.equal(overwrittenOdd.ok, true);
+  assert.equal(overwrittenOdd.bookmark.createdAt, null);
+
+  const checkDb = new DatabaseSync(path.join(ws.dir, 'callgraph.db'));
+  try {
+    assert.equal(checkDb.prepare('SELECT created_at_reliable FROM bookmark WHERE id = ?').get(oddId).created_at_reliable, 0);
+    assert.equal(checkDb.prepare('SELECT created_at_reliable FROM bookmark WHERE name = ?').get('导入异常时间对').created_at_reliable, 0);
+  } finally {
+    checkDb.close();
+  }
 
   await u.panel();
   const rows = await rowsInfo(u);
   const uiByName = Object.fromEntries(rows.map((r) => [r.name, r]));
   assert.equal(uiByName['可靠早期书签'].createdUnknown, false);
-  for (const name of ['零时间戳旧书签', '标记不可靠旧书签', '创建晚于更新异常', '旧会话导入无时间']) {
+  for (const name of ['零时间戳旧书签', '标记不可靠旧书签', '创建晚于更新异常_改名', '旧会话导入无时间', '导入异常时间对']) {
     assert.equal(uiByName[name].created, '创建：未知', name);
     assert.equal(uiByName[name].createdUnknown, true, name);
   }
