@@ -1,7 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutElk, validLayout } from '../src/core/layout-elk.js';
-import { routeLengthAndCrossings } from '../src/core/layout-metrics.js';
+import { routeLengthAndCrossings, textWidth } from '../src/core/layout-metrics.js';
+import { canvasModel, serialRows } from '../src/core/placement.js';
+
+test('同父目录或文件的串行链从左到右，嵌套、长标题和快速布局均保留连接顺序', async () => {
+  for (const dir of [true, false]) for (const n of [2, 3, 5, 65]) {
+    const count = Math.min(n, 5);
+    const paths = Array.from({ length: count }, (_, i) =>
+      'app/modules/' + (n === 5 ? '长标题_控制流程_采集和计算阶段_' : '') + (count - i) + (dir ? '' : '.c'));
+    const nodes = [{ id: 'start', file: 'outside/start.c' }], edges = [];
+    for (let i = 0; i < n; i++) {
+      const id = 'f' + i;
+      edges.push({ from: nodes.at(-1).id, to: id, kind: 'direct', line: i + 1 });
+      nodes.push({ id, file: paths[Math.floor(i * count / n)] + (dir ? '/step.c' : '') });
+    }
+    const view = await layoutElk(nodes.reverse(), edges, { groupMode: 'file' });
+    assert.ok(validLayout(view));
+    assert.deepEqual(view.edges.map(({ points, ...edge }) => edge), edges);
+    assert.deepEqual(view.nodes.map(v => v.id).sort(), nodes.map(v => v.id).sort());
+    const boxes = paths.map(path => (dir ? view.containers : view.groups).find(b => b.id === path));
+    assert.ok(boxes.every(b => b.w >= textWidth(b.label)));
+    for (let i = 1; i < count; i++) {
+      const a = boxes[i - 1], b = boxes[i];
+      assert.ok(a.x + a.w <= b.x && a.y < b.y + b.h && b.y < a.y + a.h, JSON.stringify(boxes));
+    }
+  }
+});
+
+test('串行判定合并重复边，按变量读写方向连接，拒绝分支、汇合、环路及借道框外的链', () => {
+  const nodes = [...'abcde'].map(id => ({ id, file: 'mod/' + id + '.c' }));
+  nodes.push({ id: 'x', file: 'outside/start.c' });
+  const order = (...pairs) => serialRows(canvasModel(nodes,
+    pairs.map(([from, to]) => ({ from, to })))).get('mod');
+  const chain = ['ab', 'bc', 'cd', 'de'];
+  assert.deepEqual(order('xa', ...chain, 'bc'), nodes.slice(0, 5).map(n => n.file));
+  for (const pair of ['ac', 'ae', 'ea', 'xb', 'bx']) assert.equal(order(...chain, pair), undefined);
+  assert.equal(order('ab', 'bc', 'de', 'ed'), undefined);
+  assert.equal(order('ab', 'bx', 'xc', 'cd', 'de'), undefined);
+  const flow = [{ from: 'a', to: 'b', kind: 'var', via: '写' }, { from: 'c', to: 'b', kind: 'var', via: '读' }];
+  const trio = nodes.slice(0, 3);
+  assert.deepEqual(serialRows(canvasModel(trio, flow)).get('mod'), trio.map(n => n.file));
+  assert.equal(serialRows(canvasModel(trio, flow, { group: false })).size, 0);
+});
 
 function network(access) {
   const functions = ['task', 'sample', 'update', 'calc', 'check', 'exec', 'report', 'send'];

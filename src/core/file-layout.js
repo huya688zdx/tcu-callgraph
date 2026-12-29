@@ -1,5 +1,5 @@
 // 文件分组中，先确定函数的调用方向，再把共享变量放在实际访问点附近。
-import { callRank, isDataEdge } from './placement.js';
+import { callRank, FOLD_FROM, isDataEdge } from './placement.js';
 
 /**
  * 在格点上试排函数和变量。允许变量占两排函数之间的空位，优先让直接相邻的节点直连。
@@ -78,7 +78,7 @@ export function accessGrid(nodes, edges, vertical, gapX, gapY) {
 
 /** 多条链并排时，将细长的文件序列分栏。每栏仍从上向下读，保留栏间的回行通道。 */
 export function fileColumns(items, links, gap, fromRight) {
-  if (items.length < 6 || links.size !== items.length - 1) return;
+  if (items.length < FOLD_FROM || links.size !== items.length - 1) return;
   const next = new Map(), targets = new Set(), byId = new Map(items.map(it => [it.id, it]));
   for (const { s, t } of links.values()) {
     if (next.has(s) || targets.has(t)) return;

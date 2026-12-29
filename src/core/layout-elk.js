@@ -9,7 +9,7 @@ import { textWidth, routeScore, directoryWhitespace } from './layout-metrics.js'
 import { routeView, settleView, repairView } from './route-board.js';
 import { edgeStyleKey, routeOverlapConflicts, portAt, pathBlockedByNodes, separateCallPorts } from './routing.js';
 import { ObstacleIndex, BoxIndex } from './route-index.js';
-import { ACCESS_GAP, sharedFiles, callRank, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas } from './placement.js';
+import { ACCESS_GAP, sharedFiles, callRank, canvasModel, fileClearance, flowSource, flowTarget, isDataEdge, isReverseFlow, placeCanvas, serialRows } from './placement.js';
 import { insertIntoLayout, priceOf, keepWidths } from './layout-insert.js';
 import { pathOf } from './frames.js';
 const require = createRequire(import.meta.url);
@@ -618,7 +618,7 @@ function placeStateWing(box, states, peers, external, origin) {
   [box.w, box.h] = best.dims;
 }
 
-async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packMain = false, networks, columns = false, period = null, previous = null, cache = new Map(), deferRouting = false }) {
+async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packMain = false, networks, rows, columns = false, period = null, previous = null, cache = new Map(), deferRouting = false }) {
   const order = modelOrder(sized, edges);
   let depths;
   const peers = new Map(sized.map(n => [n.id, []]));
@@ -654,7 +654,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     mainBox = child;
   }
   // 多个并列目录可以沿两轴摆放，避免层级链占满整个主轴。
-  if (packMain && mainBox.children.size < 3) return null;
+  if (packMain && (mainBox.children.size < 3 || rows?.has(mainBox.id))) return null;
 
   async function layoutBox(box, depth, dirOverride = null) {
     await layoutBoxContents(box, depth, dirOverride);
@@ -703,7 +703,9 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     const sidePad = box.pad = isRoot ? ROOT_PAD : 14 + extra / 2;
     const top = box.top = TOP_PADDING + extra / 2;
     box.gap = NODE_GAP + extra;
-    const direction = box.fileGroup ? (fileDir === 'AUTO' ? rootDir : fileDir) : box === mainBox ? rootDir : dirDir;
+    const serial = rows?.has(box.id);
+    const direction = box.fileGroup ? (fileDir === 'AUTO' ? rootDir : fileDir)
+      : serial ? 'RIGHT' : box === mainBox ? rootDir : dirDir;
     const grid = networks?.has(box.id) && box.fileGroup
       ? accessGrid(box.leafNodes, edges, direction === 'DOWN', ACCESS_GAP.x + extra, ACCESS_GAP.y + extra)
       : columns && !box.fileGroup && box !== mainBox && direction === 'DOWN' && fileColumns(childItems, agg, 24,
@@ -847,7 +849,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
     };
     let usedDir = dirOverride || direction;
     let best = await run(usedDir, (!agg.size && !partitioned) || pack);
-    if (hybrid && !dirOverride && agg.size && !pack && box !== mainBox) {
+    if (hybrid && !serial && !dirOverride && agg.size && !pack && box !== mainBox) {
       const other = direction === 'RIGHT' ? 'DOWN' : 'RIGHT';
       // 投影到本层的真实边同时反映链深、扇出和文件之间的访问频率。
       // 父层水平组合时偏好窄框；父层垂直组合时偏好宽框。
@@ -1050,7 +1052,7 @@ async function bottomUpCandidate(sized, edges, { rootDir, dirDir, fileDir, packM
 
   const view = { nodes: [], groups: [], containers: [], width: root.w, height: root.h,
     layoutDirection: mainBox.children.size === 1 ? mainBox.children.values().next().value.usedDir :
-      packMain && fileDir === 'AUTO' ? mainBox.usedDir : rootDir };
+      rows?.has(mainBox.id) || (packMain && fileDir === 'AUTO') ? mainBox.usedDir : rootDir };
   const flatten = (box, ox, oy, depth) => {
     for (const child of box.children.values()) {
       const p = box.relPos.get('box:' + child.id);
@@ -1210,6 +1212,20 @@ function growLayout({ view, shift }, previous, edges) {
   return validLayout(whole) || !validLayout(previous) ? whole : null;
 }
 
+// 画幅接近方形的候选可能把完整短链拆到多行。先比较断开的串行关系，再比较走线。
+function brokenRows(view, rows) {
+  if (!rows.size) return 0;
+  const byId = new Map([...view.groups, ...view.containers].map(box => [box.id, box]));
+  let count = 0;
+  for (const order of rows.values()) {
+    for (let i = 1; i < order.length; i++) {
+      const a = byId.get(order[i - 1]), b = byId.get(order[i]);
+      if (!a || !b || a.x + a.w > b.x || a.y >= b.y + b.h || b.y >= a.y + a.h) count++;
+    }
+  }
+  return count;
+}
+
 /** 小图：比较 ELK 的横向、纵向布局和自底向上的几种分组排布，按走线实际得分取优。 */
 async function elkLayout(sized, edges, group) {
   let rightFaces;
@@ -1232,14 +1248,18 @@ async function elkLayout(sized, edges, group) {
   };
   // 全部候选统一在整理干线后校验和评分，避免纵向/分层候选因未合并干线而被过早淘汰。
   const networks = group ? sharedFiles(sized, edges) : new Set();
+  const rows = group && edges.length ? serialRows(canvasModel(sized, edges)) : new Map();
   const baseline = routeCandidate(await generate('RIGHT'));
   let view = baseline, score = validLayout(baseline) ? quality(baseline, networks) : Infinity;
+  let breaks = Number.isFinite(score) ? brokenRows(view, rows) : Infinity;
   const consider = candidate => {
     if (!candidate || !validLayout(candidate)) return;
     if (!preservesSemanticOrder(baseline, candidate, edges)) return;
+    const missed = brokenRows(candidate, rows);
     const next = quality(candidate, networks);
-    if (next < score) {
+    if (missed < breaks || (missed === breaks && next < score)) {
       view = candidate;
+      breaks = missed;
       score = next;
     }
   };
@@ -1253,7 +1273,7 @@ async function elkLayout(sized, edges, group) {
   if (group && canFold(sized, edges)) buConfigs.push({ rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', columns: true, networks });
   if (networks.size) buConfigs.push({ rootDir: 'RIGHT', dirDir: 'DOWN', networks }, { rootDir: 'DOWN', dirDir: 'RIGHT', networks });
   const buTasks = group && sized.length <= 120 && edges.length <= 240
-    ? buConfigs.map(cfg => bottomUpCandidate(sized, edges, { fileDir: 'AUTO', ...cfg, cache }))
+    ? buConfigs.map(cfg => bottomUpCandidate(sized, edges, { fileDir: 'AUTO', ...cfg, cache, rows }))
     : [];
   const [downView, ...buViews] = await Promise.all([downTask, ...buTasks]);
   consider(downView);
@@ -1285,8 +1305,9 @@ async function elkLayout(sized, edges, group) {
 /** 首尾相接的一条长链：每个文件一行最清楚，仍由 ELK 分层。 */
 async function chainLayout(sized, edges) {
   const cache = new Map();
+  const rows = serialRows(canvasModel(sized, edges));
   for (const packMain of [true, false]) {
-    const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', packMain, cache, deferRouting: true });
+    const view = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', packMain, cache, rows, deferRouting: true });
     if (view && validLayout(routeCandidate(view))) return polishRoutes(view);
   }
   return null;
@@ -1320,7 +1341,8 @@ async function freshLayout(sized, edges, group, placed) {
     if (group && sized.length <= 120 && edges.length <= 240) {
       const networks = sharedFiles(sized, edges);
       if (networks.size || canFold(sized, edges)) {
-        const alt = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', columns: true, networks });
+        const rows = serialRows(canvasModel(sized, edges));
+        const alt = await bottomUpCandidate(sized, edges, { rootDir: 'RIGHT', dirDir: 'DOWN', fileDir: 'RIGHT', columns: true, networks, rows });
         if (alt && validLayout(alt) && preservesSemanticOrder(view, alt, edges) && quality(alt, networks) < quality(view, networks)) {
           return polishRoutes(alt);
         }
