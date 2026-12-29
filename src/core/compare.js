@@ -11,6 +11,7 @@ import { isScheduleFile, readScheduleFiles } from './tcu-schedule.js';
 import { buildDataflowIndex, dataflowFor } from './dataflow.js';
 import { getParser } from './parsers/registry.js';
 import { fingerprint } from './parsers/builtin-comparison.js';
+import { diffAccessSites } from './parsers/access-diff.js';
 import { nodeTaskPeriods, periodLabels, taskPeriods, withTaskPeriods } from './task-periods.js';
 import { detectProjectVariants, nodeWorlds, variantsOf } from './variants.js';
 import { removeTempDir } from './temp-dir.js';
@@ -225,7 +226,12 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
     if (model.files.some((f) => /\.(cc|cpp|hh|hpp)$/i.test(f.rel))) throw new Error('工程比较目前只支持 C 文件（.c / .h）');
     return model;
   };
+  const accessFiles = options.accessFiles && new Set(options.accessFiles);
   const analyzeDataflow = async (model) => {
+    if (accessFiles && model.parserId === 'builtin') {
+      model._accessFiles = accessFiles;
+      model._accessSites = new Map();
+    }
     if (model.parserId === 'builtin' || !model.parserId) model._keepAnalysisSources = true;
     const df = await buildDataflowIndex(model);
     if (df.failedFiles) throw new Error('部分源码分析失败，无法发布不完整的比较结果');
@@ -288,6 +294,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
   const summary = { functions: blankCounts(), variables: blankCounts() };
   const merged = new Map();
   const changed = new Map();
+  const accessChanges = [];
   const trackWrites = (id, separateMacroWrites) => {
     const expanded = changedWrites(beforeDefs.writes.get(id), afterDefs.writes.get(id));
     const a = beforeDefs.rawWrites.get(id), b = afterDefs.rawWrites.get(id);
@@ -354,8 +361,15 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
       }
       if (kind === 'fn' && (change !== 'existing' || oldExpanded?.value !== newExpanded?.value)) {
         trackWrites(id, change === 'modified' && macroImpact);
+        if (accessFiles?.has(node.file)) {
+          for (const site of diffAccessSites(beforeModel, afterModel, id)) accessChanges.push(site);
+        }
       }
     }
+  }
+  for (const side of [beforeModel, afterModel]) {
+    delete side._accessFiles;
+    delete side._accessSites;
   }
   const oldEdges = groupedEdges(beforeModel, fingerprint), newEdges = groupedEdges(afterModel, fingerprint), edges = [];
   for (const key of new Set([...oldEdges.keys(), ...newEdges.keys()])) {
@@ -407,7 +421,7 @@ export async function compareProjects(projectPath, beforePath, afterPath, option
       impactRole: 'unrelated', impactChainIds: [] })),
     edges, _df: null, _dfPending: null });
   return { projectPath, beforePath, afterPath, beforeModel, afterModel, model, summary, roots, impactIds, warnings, mappings,
-    macroChanges, macroDetails, changePoints, totalNodes: roots.length };
+    macroChanges, macroDetails, changePoints, ...(accessFiles && { accessChanges }), totalNodes: roots.length };
 }
 
 // Resolve an access against this side's function and parser records before merging the models.

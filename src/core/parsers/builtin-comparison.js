@@ -47,7 +47,9 @@ function localTarget(node) {
 // 用数据流索引确认全局读写，再按 AST 拆分同行语句和不同成员。
 function functionWrites(fn, model, id, findMacros) {
   const { reads, writes } = model._df.fnAccess.get(id) || {};
-  if (!writes?.size) return new Map();
+  const sites = !findMacros && model._accessSites?.get(id);
+  if (!writes?.size && !sites?.length) return new Map();
+  const byStart = sites?.length ? Map.groupBy(sites, s => s.start) : null;
   // 公共函数读写的同名变量在各车型里各是一个。
   const byName = (records) => Map.groupBy([...records].map(([varId, rec]) => ({ varId, rec, variable: model._df.byId.get(varId) })),
     ({ variable }) => variable.name);
@@ -122,6 +124,12 @@ function functionWrites(fn, model, id, findMacros) {
 
   function visit(node, guards, shadowed) {
     const field = name => node.childForFieldName(name);
+    // 复用写入分析已有的局部值及控制条件依赖。只比较访问所在的表达式，不比较整个函数。
+    const matching = byStart?.get(node.startIndex)?.filter(s => s.end === node.endIndex && s.text === node.text);
+    if (matching?.length) {
+      const { signature } = effect(node, guards, [node]);
+      for (const site of matching) site.signature = signature;
+    }
     const scope = node.type === 'compound_statement' || node.type === 'for_statement' ? new Map() : shadowed;
     if (node.type === 'declaration') for (const child of node.childrenForFieldName('declarator')) {
       if (child.type !== 'identifier' && child.type !== 'array_declarator') continue;
@@ -283,7 +291,11 @@ export async function definitionsOf(model, macrosIn, prevDefs = null, { retainBy
         }
         for (const [name, fn] of expandedFunctions) {
           const id = `${f.rel}::${name}`;
-          if (model._df.fnAccess.get(id)?.writes.size) file.writes.set(id, functionWrites(fn, model, id));
+          const writes = model._df.fnAccess.get(id)?.writes;
+          if (writes?.size || model._accessSites?.get(id)?.length) {
+            const effects = functionWrites(fn, model, id);
+            if (writes?.size) file.writes.set(id, effects);
+          }
         }
       } finally {
         if (expandedTree !== rawTree) expandedTree.delete();

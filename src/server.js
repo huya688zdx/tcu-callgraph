@@ -5104,8 +5104,11 @@ export const server = http.createServer(async (req, res) => {
           assertActive();
           const fnIds = analyzed.map(f => f.id), varIds = changedVars.map(v => v.id);
           const { dataflow, newlyReferencedVars } = gitDataflow(snap.comparison, fnIds, varIds, {
+            allReferences: args.dataflowScope === 'all',
             visible: id => !overlay.deleted.nodes[id], worlds: activeWorlds(groupModel),
           });
+          const changedIds = new Set(changedFunctions.map(fn => fn.id));
+          const accessChanges = (snap.comparison.accessChanges || []).filter(site => changedIds.has(site.fnId));
           const groups = analyzed.length > 1
             ? await splitChangedGroups(groupModel, fnIds, varIds, dataflow)
             : [];
@@ -5132,6 +5135,7 @@ export const server = http.createServer(async (req, res) => {
             ...listPage('changedFiles', allFiles, GIT_LIST, offset),
             ...listPage('changedFunctions', changedFunctions, GIT_LIST, offset),
             ...listPage('changedVars', changedVars, GIT_LIST, offset),
+            ...listPage('accessChanges', accessChanges, GIT_LIST, offset),
             ...listPage('addedCalls', addedCalls, GIT_LIST, offset),
             ...listPage('newlyReferencedVars', newlyReferencedVars, 40),
             ...listPage('dataflow', dataflow.map(v => ({ id: v.id, name: v.name, file: v.file, line: v.line,
@@ -6020,7 +6024,7 @@ export const server = http.createServer(async (req, res) => {
           // 即使漏传 fromGit/snapshotId，若当前处于对比会话、同轮已查 Git 快照，或所选函数含改动标记，也自动开启数据流追踪。
           let dataflowComparison = gitComparison;
           let modelDataflowSeeds = null;
-          if (!includeDataflow && args.includeDataflow !== false && !variableOnly && actualFnIds.length) {
+          if (!dataflowComparison && args.includeDataflow !== false && !variableOnly && actualFnIds.length) {
             const isModOrAdd = (model, id) => ['modified', 'added'].includes(model?._index?.byId?.get(id)?.change);
             if (COMPARISON && actualFnIds.some(id => isModOrAdd(COMPARISON.model, id))) {
               dataflowComparison = COMPARISON;
@@ -6053,6 +6057,7 @@ export const server = http.createServer(async (req, res) => {
             ? (dataflowComparison
               ? gitDataflow(dataflowComparison, actualFnIds, varIds, {
                 live: COMPARISON ? dfGroupModel : MODEL, worlds: activeWorlds(dfGroupModel),
+                allReferences: args.dataflowScope === 'all',
                 visible: visibleNode,
               })
               : modelDataflow(targetModel, modelDataflowSeeds ?? actualFnIds, varIds, {

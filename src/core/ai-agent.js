@@ -173,6 +173,7 @@ const buildToolDefinitions = tr => [
         keywords: { type: 'array', items: { type: 'string' }, maxItems: 12, description: tr('tool.get_git_changes.keywords') },
         excludeCommits: { type: 'array', items: { type: 'string' }, description: tr('tool.get_git_changes.excludeCommits') },
         selectedFiles: { type: 'array', items: { type: 'string' }, minItems: 1, description: tr('tool.get_git_changes.selectedFiles') },
+        dataflowScope: { type: 'string', enum: ['changed', 'all'], description: tr('tool.git.dataflowScope') },
         offset: { type: 'integer', minimum: 0, description: tr('tool.offset') },
       },
     },
@@ -304,6 +305,7 @@ const buildToolDefinitions = tr => [
         includeTasks: { type: 'boolean', description: tr('tool.add_to_canvas.includeTasks') },
         includeNewCalls: { type: 'boolean', description: tr('tool.add_to_canvas.includeNewCalls') },
         includeDataflow: { type: 'boolean', description: tr('tool.add_to_canvas.includeDataflow') },
+        dataflowScope: { type: 'string', enum: ['changed', 'all'], description: tr('tool.git.dataflowScope') },
         up: { type: 'integer', description: tr('tool.add_to_canvas.up') },
         down: { type: 'integer', description: tr('tool.add_to_canvas.down') },
         reason: { type: 'string', description: tr('tool.add_to_canvas.reason') },
@@ -850,6 +852,7 @@ function canvasSystemPrompt(context, tr) {
     tr('verify'),
     tr('git'),
     tr('git.scope'),
+    tr('git.access'),
     tr('canvas.continue'),
     tr('present'),
     tr('analyze'),
@@ -1408,6 +1411,7 @@ function summarizeToolResult(name, result, tr) {
 }
 
 const DIGEST_FIELDS = [
+  'dataflowScope',
   'snapshotId', 'baseRef', 'targetRef', 'excludeCommits', 'selectedFiles', 'keywords', 'includePaths', 'excludePaths', 'excludeColorPaths', 'includeAllBranches', 'functions', 'vars', 'fromGit', 'splitByGroup', 'includeTasks', 'includeNewCalls', 'includeDataflow', 'down', 'downstreamIds',
   'id', 'file', 'pathBranches', 'needsVehicleChoice', 'isolatedGroups', 'changedFunctions', 'changedFiles', 'changedVars',
   'roots', 'matches', 'upstreamChains', 'applied', 'removed', 'bookmarks', 'edgeKeys', 'error',

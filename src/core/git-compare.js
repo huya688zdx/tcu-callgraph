@@ -983,6 +983,7 @@ async function analyzeGitSnapshot(repo, before, after, metadata, compareOptions,
     const { runComparison = compareProjects, ...options } = compareOptions;
     const comparison = await runComparison(repo.root, beforePath, afterPath, {
       ...options,
+      accessFiles: changes.flatMap(f => f.oldFile ? [f.oldFile, f.file] : [f.file]),
       snapshots: { beforeFiles: beforeSnapshot.files, afterFiles: afterSnapshot.files, mappings: [], sameSources },
     });
     metadata.importFacts = importFacts(comparison);

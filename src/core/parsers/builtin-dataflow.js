@@ -3,6 +3,7 @@ import path from 'node:path';
 import { preprocessProfile } from './builtin-includes.js';
 import { addPointerTargets } from './pointer-targets.js';
 import { familyEvidence } from './variable-families.js';
+import { recordAccessSite } from './access-diff.js';
 import { parseFile, pointerReferences, declaratorName, collectGlobals, collectFunctions, collectParameters, collectAccesses } from '../cparse.js';
 import { decodeSource } from '../source-files.js';
 import { taskDeclarations } from '../task-declarations.js';
@@ -265,9 +266,16 @@ export async function buildBuiltinDataflow(model) {
       const id = queue[i];
       queued.delete(id);
       const rec = records.get(id);
-      const observeAccess = evidence.observe(id, rec.nodes);
+      const familyObserver = evidence.observe(id, rec.nodes);
+      // 指针绑定可能迭代多轮，只取最后收敛的结果。普通建图不保存这些临时证据。
+      const sites = model._accessFiles?.has(model._index.byId.get(id)?.file) ? [] : null;
+      if (sites) model._accessSites.set(id, sites);
       const accs = rec.nodes.map(node => collectAccesses(node, rec.resolveAll, {
-        bindings: rec.bindings, pointerTypes, observeAccess,
+        bindings: rec.bindings, pointerTypes,
+        observeAccess: sites ? (ref, access, mode) => {
+          familyObserver?.(ref, access, mode);
+          recordAccessSite(sites, ref, access, mode);
+        } : familyObserver,
         globalPointer(key) {
           addTo(pointerUsers, key, id);
           return visible([...(globalBindings.get(key)?.values() || [])], rec.worlds);

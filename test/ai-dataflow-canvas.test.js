@@ -103,15 +103,124 @@ test('写端仅改条件分支未改赋值行时，自动补入读端函数及�
   assert.deepEqual(states(graph), {
     Task_10ms: 'existing',
     Calc_A: 'modified',
+    // 分支条件本身修改了对 g_flag 的比较，定义仍为既存；受此条件控制的写入也要保留。
+    g_flag: 'existing',
     g_sig: 'existing',
     Task_20ms: 'existing',
     Handle_B: 'existing',
     Use_B: 'existing',
   });
   assert.deepEqual(varEdges(graph), [
+    ['Calc_A', 'g_flag', '读', 'existing'],
     ['Calc_A', 'g_sig', '写', 'existing'],
     ['Use_B', 'g_sig', '读', 'existing'],
   ]);
+});
+
+async function accessFixture(t, before, after) {
+  let git;
+  const bench = await toolBench(t, {
+    'unit.c': before,
+    'shared.c': 'int A, B, C;\nvoid SourceA(void) { A = 1; }\nvoid SourceB(void) { B = 2; }\nint SinkC(void) { return C; }\n',
+  }, { prepare(dir) { git = gitInit(dir); } });
+  bench.write({ 'unit.c': after });
+  git('commit', '-qam', 'modify accesses');
+  return bench;
+}
+
+test('Git 默认只补变动的访问和对端，同行不变访问、行号偏移和注释不扩大范围', async t => {
+  const before = 'int F(void) {\n int r = A + 1; int s = B;\n return r + s;\n}\n';
+  const bench = await accessFixture(t, before, before.replace('int r = A + 1;', '/* comment */\n int r = A + 2;'));
+  const options = { fromGit: true, includeTasks: false, splitByGroup: false };
+  const { outputs: [query, draw], requests } = await bench.runSteps([
+    [['get_git_changes', range]], [['add_to_canvas', options]],
+  ], prompt);
+  assert.equal(draw.ok, true, JSON.stringify(draw));
+  for (const name of ['get_git_changes', 'add_to_canvas']) {
+    const schema = requests[0].tools.find(t => t.function.name === name).function.parameters.properties;
+    assert.deepEqual(schema.dataflowScope.enum, ['changed', 'all']);
+  }
+  assert.deepEqual(query.accessChanges, [{ fnId: 'unit.c::F', variableId: 'var::A', kind: 'read',
+    change: 'modified', beforeLine: 2, afterLine: 3 }]);
+  assert.deepEqual(query.dataflow.map(v => v.name), ['A']);
+  const expected = { F: 'modified', A: 'existing', SourceA: 'existing' };
+  assert.deepEqual(states(await viewOf(bench)), expected);
+  const full = await bench.one('get_git_changes', { ...range, dataflowScope: 'all' }, prompt);
+  assert.deepEqual(full.dataflow.map(v => v.name).sort(), ['A', 'B']);
+  for (const extra of [{ dataflowScope: 'all' }, { vars: ['B'] }]) {
+    assert.ok((await bench.one('add_to_canvas', { ...options, ...range, ...extra }, prompt)).ok);
+    assert.deepEqual(states(await viewOf(bench)), { ...expected, B: 'existing', SourceB: 'existing' });
+  }
+  const result = await bench.runSteps([[['get_git_changes', range]], [['add_to_canvas', {
+    functions: ['F'], mode: 'replace', includeDataflow: true, includeTasks: false,
+  }]]], prompt);
+  assert.ok(result.outputs[1].ok);
+  assert.deepEqual(Object.keys(states(await viewOf(bench))).sort(), ['A', 'F', 'SourceA']);
+});
+
+test('工作区差分追加保留已有书签和手动节点，撤销回到追加前', async t => {
+  const bench = await accessFixture(t, 'int F(void) { return 0; }\n', 'int F(void) { int s = B; return A + 1; }\n');
+  bench.write({ 'unit.c': 'int F(void) { int s = B; return A + 2; }\n' });
+  const initial = await bench.one('add_to_canvas', { functions: ['SinkC'], bookmarkName: '原图', includeTasks: false },
+    { prompt: '新建书签原图' });
+  assert.ok(initial.ok);
+  const page = async () => (await bench.get('/api/page?saved=1')).page;
+  const { id, name, revision } = (await bench.get('/api/bookmarks')).list[0];
+  await bench.post('/api/page', { ...await page(), activeBookmark: { id, name, revision }, canvas: 'before-append' });
+  const original = await page();
+  assert.ok(original.activeBookmark?.id);
+  const marks = await bench.get('/api/bookmarks');
+  const result = await bench.run([['add_to_canvas', { fromGit: true, baseRef: 'HEAD', targetRef: 'WORKTREE',
+    mode: 'replace', bookmarkName: '误建', includeTasks: false }]], { prompt: '把工作区改动补到当前图' });
+  assert.ok(result.outputs[0].ok);
+  assert.equal((await page()).activeBookmark.id, original.activeBookmark.id);
+  assert.deepEqual(states(await viewOf(bench)), { SinkC: 'existing', A: 'existing', F: 'modified', SourceA: 'existing' });
+  const after = await bench.get('/api/bookmarks');
+  assert.deepEqual(after.list, marks.list);
+  assert.deepEqual(after.drafts.map(d => d.scope.vars), [['var::A']]);
+  assert.ok((await (await bench.post('/api/ai/undo-changeset', { changesetId: result.changeset })).json()).ok);
+  assert.deepEqual(states(await viewOf(bench)), { SinkC: 'existing' });
+  assert.equal((await page()).activeBookmark.id, original.activeBookmark.id);
+});
+
+test('旧访问仅列出删除位置，不把已删关系或同函数不变关系补回；新增写入补对端', async t => {
+  const bench = await accessFixture(t,
+    'int F(void) {\n int r = A;\n return B;\n}\n',
+    'int F(void) {\n C = 5;\n return B;\n}\n');
+  const query = await bench.one('get_git_changes', range, prompt);
+  assert.deepEqual(query.accessChanges.map(s => [s.variableId, s.kind, s.change, s.beforeLine, s.afterLine]).sort(),
+    [['var::A', 'read', 'deleted', 2, null], ['var::C', 'write', 'added', null, 2]]);
+  assert.deepEqual(query.dataflow.map(v => v.name), ['C']);
+  assert.ok((await bench.one('add_to_canvas', { fromGit: true, snapshotId: query.snapshotId }, prompt)).ok);
+  assert.deepEqual(states(await viewOf(bench)), { C: 'existing', F: 'modified', SinkC: 'existing' });
+});
+
+test('只改局部返回值或删去读写中的写入，不误报剩余原有读为新增', async t => {
+  const bench = await accessFixture(t,
+    'int F(void) { A = 1; int x = A; return x + 2; }\nint G(void) { int y = B; return y; }\n',
+    'int F(void) { int x = A; return x + 3; }\nint G(void) { int y = B; return y + 1; }\n');
+  const query = await bench.one('get_git_changes', range, prompt);
+  assert.deepEqual(query.accessChanges.map(s => [s.variableId, s.kind, s.change]), [['var::A', 'write', 'deleted']]);
+  assert.deepEqual(query.newlyReferencedVars, []);
+  assert.deepEqual(query.dataflow, []);
+  assert.ok((await bench.one('add_to_canvas', { fromGit: true, ...range, splitByGroup: false }, prompt)).ok);
+  assert.deepEqual(states(await viewOf(bench)), { F: 'modified', G: 'modified' });
+});
+
+test('同一指针指向的两个成员仅改其中一处，不扩展另一成员的读取者', async t => {
+  const before = [
+    'typedef struct { int rpm; int flag; } Sensor;',
+    'Sensor state;',
+    'void Update(void) { Sensor *p = &state; p->rpm = 1; p->flag = 2; }',
+    'int Rpm(void) { return state.rpm; }',
+    'int Flag(void) { return state.flag; }',
+  ].join('\n') + '\n';
+  const bench = await accessFixture(t, before, before.replace('rpm = 1', 'rpm = 3'));
+  const query = await bench.one('get_git_changes', range, prompt);
+  assert.deepEqual(query.accessChanges.map(s => [s.variableId, s.field, s.change]), [['var::state', 'rpm', 'modified']]);
+  assert.deepEqual(query.dataflow.map(v => v.readers), [['unit.c::Rpm']]);
+  assert.ok((await bench.one('add_to_canvas', { fromGit: true, ...range }, prompt)).ok);
+  assert.deepEqual(states(await viewOf(bench)), { Update: 'modified', state: 'existing', Rpm: 'existing' });
 });
 
 test('本地 AI API 查 get_git_changes 后漏传 fromGit 与 snapshotId，仍自动开启数据流追踪补入跨链路对端', async t => {

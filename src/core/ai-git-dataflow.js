@@ -6,7 +6,7 @@ const DEFAULT_MAX_TOTAL_PEERS = 24;
 
 /**
  * 收集目标函数/变量涉及的全局变量跨函数读写关系。
- * - 有 comparison（Git 差分）时保留新增边、受影响链和改动函数（含读端改动/写端仅改条件）的跨函数连接；
+ * - Git 差分只由本次实际变动的访问或变量定义发起，另一端可为既存函数；
  * - 无 comparison（普通入图显式开启数据流）时直接从种子函数出发补齐读写对端；
  * - 对非显式选中的高频全局变量做单变量与全局外部对端扇出上限保护。
  */
@@ -18,6 +18,7 @@ function collectDataflow({
   varIds,
   visible,
   worlds,
+  allReferences = false,
   maxPeersPerVar = DEFAULT_MAX_PEERS_PER_VAR,
   maxTotalPeers = DEFAULT_MAX_TOTAL_PEERS,
 }) {
@@ -27,6 +28,16 @@ function collectDataflow({
   if (!df) return { dataflow, newlyReferencedVars, truncated };
   const current = live?._df ?? df, space = variantsOf(target);
   const selected = new Set(fnIds), selectedVars = new Set(varIds);
+  const strict = !allReferences && Array.isArray(comparison?.accessChanges);
+  const touched = new Map();
+  if (strict) for (const site of comparison.accessChanges) {
+    if (!selected.has(site.fnId) || site.afterLine == null) continue;
+    const key = JSON.stringify([site.variableId, site.fnId, site.kind]);
+    if (!touched.has(key)) touched.set(key, { fields: new Set(), whole: false });
+    const record = touched.get(key);
+    if (site.field) record.fields.add(site.field);
+    else record.whole = true;
+  }
   const variables = new Set(selectedVars), additions = new Map();
   const hasDirectVarImpact = new Set();
   const masks = new Map();
@@ -45,12 +56,15 @@ function collectDataflow({
     if (!comparison) continue;
     for (const edge of comparison.model._index.outAdj.get(fn) || []) {
       if (edge.kind !== 'var' || edge.change !== 'added') continue;
+      // 读写合并边从「读写」退化为「读」也会生成一条新增边，不能据此推断新增了读取。
+      if (comparison.accessChanges && ['reads', 'writes'].every(k => !access[k].has(edge.to) ||
+          comparison.beforeModel._df.fnAccess.get(fn)?.[k].has(edge.to))) continue;
       hasDirectVarImpact.add(fn);
       if (!additions.has(edge.to)) additions.set(edge.to, new Map());
       additions.get(edge.to).set(fn, edge.via);
     }
   }
-  if (comparison) {
+  if (comparison && !strict && !allReferences) {
     for (const node of comparison.model._index.byId.values()) {
       if (node.kind !== 'var' || !node.impactChainIds?.length) continue;
       for (const seed of node.impactChainIds) {
@@ -67,11 +81,14 @@ function collectDataflow({
     const changed = comparison?.model._index.byId.get(id);
     const added = additions.get(id);
     const definition = changed?.change === 'added' || changed?.change === 'modified';
+    const hit = (fn, kind) => touched.get(JSON.stringify([id, fn, kind]));
+    const newAccess = (fn, kind) => added?.has(fn) && !comparison.beforeModel._df.fnAccess.get(fn)?.[kind].has(id);
     const impacted = Boolean(changed?.impactChainIds?.some(seed => selected.has(seed) || selectedVars.has(seed)));
     const access = (fn, kind) => df.fnAccess.get(fn)?.[kind].get(id);
     const eligible = (fn, kind) => (mask(fn) & mask(id)) && current.fnAccess.get(fn)?.[kind].has(id);
-    const connects = (writer, reader) => writer !== reader && (mask(writer) & mask(reader) & mask(id)) &&
-      accessesOverlap(def, access(writer, 'writes'), access(reader, 'reads')) &&
+    const connects = (writer, reader, write = access(writer, 'writes'), read = access(reader, 'reads')) =>
+      writer !== reader && (mask(writer) & mask(reader) & mask(id)) &&
+      accessesOverlap(def, write, read) &&
       (current === df || accessesOverlap(current.byId.get(id), current.fnAccess.get(writer).writes.get(id),
         current.fnAccess.get(reader).reads.get(id)));
     const allWriters = [...(df.writers.get(id) || [])].filter(fn => eligible(fn, 'writes')).sort();
@@ -82,6 +99,21 @@ function collectDataflow({
       // 变量本身是用户选择的变更点，保留所有直接读写者，单边读或写也要显示。
       for (const fn of allWriters) writers.add(fn);
       for (const fn of allReaders) readers.add(fn);
+    } else if (strict || allReferences) {
+      // 只从命中的一侧向外追踪，避免用同函数中不相关的访问扩大范围。
+      for (const writer of allWriters) {
+        if (!selected.has(writer)) continue;
+        const write = hit(writer, 'write');
+        if (!allReferences && !write && !definition && !newAccess(writer, 'writes')) continue;
+        writers.add(writer);
+        for (const reader of allReaders) if (connects(writer, reader, write)) readers.add(reader);
+      }
+      for (const reader of pickedReaders) {
+        const read = hit(reader, 'read');
+        if (!allReferences && !read && !definition && !newAccess(reader, 'reads')) continue;
+        readers.add(reader);
+        for (const writer of allWriters) if (connects(writer, reader, undefined, read)) writers.add(writer);
+      }
     } else {
       // 只从所选端点出发，避免对高频全局变量的全部读写者两两配对。
       for (const writer of allWriters) {
@@ -108,6 +140,8 @@ function collectDataflow({
           readers.add(reader);
         }
       }
+    }
+    if (!selectedVars.has(id)) {
       // 扇出保护：单变量外部对端超上限时跳过该变量的外部扇出，仅保留已选函数之间的连接。
       const candidatePeers = [...new Set([...writers, ...readers].filter(fn => !selected.has(fn)))].sort();
       if (candidatePeers.length > maxPeersPerVar) {
@@ -118,7 +152,7 @@ function collectDataflow({
           readers.delete(fn);
         }
         // 放弃外部扇出后，若没有已选内部的真实连接且非定义/新增访问，不保留孤立端点。
-        if (!definition && !added?.size) {
+        if (!definition && !added?.size && !strict && !allReferences) {
           const hasInternalPair = [...writers].some(w => [...readers].some(r => connects(w, r)));
           if (!hasInternalPair) {
             writers.clear();
