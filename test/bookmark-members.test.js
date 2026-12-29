@@ -101,6 +101,26 @@ test('成员限制只约束自动加入，空列表仍保留入口、指定变�
   assert.deepEqual((await ws.get('/api/bookmarks')).list, []);
 });
 
+test('MCP 追加入口按指定层数扩充书签成员，只展开这次的新入口', async t => {
+  const ws = await openWorkspace(t, { bookmarks: false });
+  if (!ws) return;
+  await ws.post('/api/mcp-config', { level: 'readwrite' });
+  const scope = { roots: [fn('shift_top')], up: 0, down: 2, memberIds: [fn('shift_top')] };
+  for (const [root, up, down, omitted, expected] of [
+    ['oil_top', 0, 0, [], ['oil_top']],
+    ['oil_top', 0, 1, [], ['oil_mid', 'oil_top']],
+    ['oil_leaf', 2, 0, [], ['oil_leaf', 'oil_mid', 'oil_top']],
+    ['oil_top', 0, 2, ['n:' + fn('oil_leaf')], ['oil_mid', 'oil_top']],
+  ]) {
+    await ws.post('/api/page', { ...scope, omitted });
+    const { page } = await ws.post('/api/mcp-compose', { mode: 'add', roots: [fn(root)], up, down });
+    const view = await ws.post('/api/view', page);
+    assert.deepEqual(view.nodes.map(n => n.name).sort(), [...expected, 'shift_top']);
+    assert.ok(!page.memberIds.includes(fn('shift_mid')));
+    if (omitted.length) assert.ok(!page.memberIds.includes(fn('oil_leaf')));
+  }
+});
+
 test('AI 追加和移除只处理本书签可见函数，不能把同入口的其他分支补回', async t => {
   const { post, get, one } = await toolBench(t, { 'main.c': [
     'void A(void) {}', 'void B(void) {}', 'void C(void) {}', 'void D(void) {}',

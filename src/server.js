@@ -2156,7 +2156,15 @@ function composeMcpView(p, { chatClientId, excludeColorPaths, excludePaths = [],
     canvas: mode === 'add' ? before?.canvas ?? null : randomUUID(), unsaved: true,
     selectedEdge: null, ctxBox: null, cam: prior?.cam ?? null, at: 0, reviewing: false, ts: Date.now(),
   };
-  if (!comparison) Object.assign(page, omitExpandedPaths(model, page, excludePaths));
+  if (!comparison) {
+    Object.assign(page, omitExpandedPaths(model, page, excludePaths));
+    // 旧书签的成员快照继续限制原入口。只为本次主动追加的入口解析局部层数，
+    // 防止旧入口在重扫后多带出邻居，也不让原快照挡住新入口的上下游。
+    if (page.memberIds && addedScopes.length) {
+      const added = bookmarkMembers({ expansions: addedScopes, omitted: page.omitted });
+      if (added) page.memberIds = memberFields([...new Set([...page.memberIds, ...added])]).memberIds;
+    }
+  }
   const reason = p.reason?.trim() ?? '';
   if (comparison) {
     const visible = [...new Set([...allRoots, ...expansions.map(scope => scope.root), ...page.vars])];
